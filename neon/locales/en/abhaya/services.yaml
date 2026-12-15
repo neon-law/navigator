@@ -28,6 +28,7 @@ bands:
       Start with your situation. The chart shows common routes and flat attorney fees for
       the standard work described. Government filing fees and third-party costs are separate.
       A lawyer reviews your eligibility and confirms the scope and fee in writing.
+      If your income qualifies, purchasing power parity (PPP) lowers our fee by 50%, 90%, or 100%.
     items:
       - id: start
         title: What brings you here?
@@ -135,6 +136,29 @@ bands:
               href: https://www.uscis.gov/n-400
         details:
           - Covers a standard N-400 application, supporting evidence, and interview preparation.
+  - kind: cards
+    anchor: ppp
+    overline: ""
+    heading: Income-based legal fees
+    description: >-
+      Purchasing power parity (PPP) is our income-based discount on legal fees.
+      If your income qualifies, we reduce the published fee by 50%, 90%, or 100%.
+    items:
+      - title: What you would pay
+        body:
+          - - text: >-
+                On a $500 legal fee, a 50% discount leaves $250 to pay.
+                A 90% discount leaves $50. A 100% discount covers the full legal fee.
+          - - text: >-
+                Government filing fees and other third-party costs are separate.
+                The agency decides whether to waive or reduce its own fees.
+      - title: How to ask about eligibility
+        body:
+          - - text: >-
+                Ask for an income-based fee when you contact us. We will discuss
+                eligibility and confirm your scope and fee in writing before you hire us.
+        href: /contact
+        href_label: Ask about a reduced fee
   - kind: cards
     anchor: work
     overline: Work, talent, and investment
@@ -302,29 +326,6 @@ bands:
           - - text: >-
                 Assess the concerns in the notice, explain the available
                 response, and prepare supporting evidence and legal arguments.
-  - kind: steps
-    anchor: how
-    overline: Your next step
-    heading: From the first conversation to the filing
-    description: >-
-      You do not need to know the visa category before you book. Tell us your
-      plans, current location, and any deadline so we can discuss the right scope.
-    items:
-      - title: Book a consultation
-        body:
-          - - text: >-
-                Talk through your goals and any immigration history or notice
-                that may affect your options.
-      - title: Agree on the work and fee
-        body:
-          - - text: >-
-                We confirm the legal work and flat fee in writing. Government
-                filing fees and other agreed costs are separate.
-      - title: Prepare the case together
-        body:
-          - - text: >-
-                We identify the documents needed, prepare the agreed work, and
-                have a licensed attorney review it before submission.
   - kind: services
     anchor: prices
     overline: Filings

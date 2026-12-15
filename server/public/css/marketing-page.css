@@ -1677,3 +1677,12 @@
     animation: none;
   }
 }
+
+/* On a phone the hero's own top padding is the whole gap under the header: the
+   shell's column padding on top of it left the opening screen floating a
+   thumb's width below the navbar. */
+@media (max-width: 40rem) {
+  .public-shell__main:has(> .fm-page:first-child > .fm-hero:first-child) {
+    padding-top: 0;
+  }
+}

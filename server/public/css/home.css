@@ -159,16 +159,24 @@
 
 .home-lead-modal__close {
   flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
   border: 1px solid var(--nav-color-border);
   border-radius: 50%;
-  width: 2.25rem;
-  height: 2.25rem;
+  width: 2.5rem;
+  height: 2.5rem;
   padding: 0;
   background: transparent;
   color: var(--nav-color-text);
-  font-size: 1.5rem;
-  line-height: 1;
+  line-height: 0;
   cursor: pointer;
+}
+
+.home-lead-modal__close-mark {
+  display: block;
+  width: 1rem;
+  height: 1rem;
 }
 
 .home-lead-modal__close:hover,

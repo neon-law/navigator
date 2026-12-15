@@ -854,7 +854,22 @@ fn HomeLeadModal(
                     r#type: "button",
                     "aria-label": "Close",
                     "data-lead-modal-close": "true",
-                    "×"
+                    // Drawn rather than typed: a "×" glyph sits wherever the
+                    // Brand's face puts it, which is never the box's centre.
+                    svg {
+                        class: "home-lead-modal__close-mark",
+                        xmlns: "http://www.w3.org/2000/svg",
+                        "viewBox": "0 0 16 16",
+                        width: "16",
+                        height: "16",
+                        "aria-hidden": "true",
+                        path {
+                            d: "M3 3l10 10M13 3L3 13",
+                            stroke: "currentColor",
+                            "stroke-width": "2",
+                            "stroke-linecap": "round",
+                        }
+                    }
                 }
             }
             if !intro.is_empty() {

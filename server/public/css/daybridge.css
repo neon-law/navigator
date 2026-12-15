@@ -91,13 +91,20 @@
   max-height: 100dvh;
   border-inline: 0;
   border-radius: 0;
-  padding: clamp(1.25rem, 4vw, 3rem);
+  padding-block: clamp(1.25rem, 4vw, 3rem);
+  padding-inline: clamp(1.5rem, 8vw, 8rem);
   box-shadow: none;
 }
 
+/* The form sits on the modal's own inset, so its fields line up under the
+   title instead of starting a card's padding further in. */
 .daybridge-home .home-lead-modal .nav-form-card {
   width: 100%;
   max-width: none;
+}
+
+.daybridge-home .home-lead-modal .nav-card__body {
+  padding-inline: 0;
 }
 
 html:has(.daybridge-home .home-lead-modal[open]) { overflow: hidden; }
