@@ -1806,7 +1806,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ----------------------------------------------------------------------------------------
-aws-lc-sys 0.47.0
+aws-lc-sys 0.48.0
 
 AWS Libcrypto (AWS-LC)
 
@@ -2813,22 +2813,22 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 
 ----------------------------------------------------------------------------------------
-aws-credential-types 1.3.2
-aws-runtime 1.11.0
-aws-sigv4 1.7.0
+aws-credential-types 1.4.0
+aws-runtime 1.12.0
+aws-sigv4 1.7.1
 aws-smithy-async 1.3.1
 aws-smithy-checksums 0.65.2
 aws-smithy-eventstream 0.61.6
 aws-smithy-http 0.64.3
-aws-smithy-http-client 1.6.0
+aws-smithy-http-client 1.6.1
 aws-smithy-json 0.65.2
 aws-smithy-observability 0.3.1
-aws-smithy-runtime 1.17.0
-aws-smithy-runtime-api 1.22.3
+aws-smithy-runtime 1.17.1
+aws-smithy-runtime-api 1.23.0
 aws-smithy-runtime-api-macros 1.2.0
 aws-smithy-schema 1.3.1
 aws-smithy-types 1.10.0
-aws-smithy-xml 0.64.2
+aws-smithy-xml 0.64.3
 aws-types 1.8.0
 
 Apache License
@@ -3443,6 +3443,7 @@ Apache License
 windows-core 0.62.2
 windows-implement 0.60.2
 windows-interface 0.59.3
+windows-link 0.100.0
 windows-link 0.101.0
 windows-link 0.2.1
 windows-registry 0.101.0
@@ -5317,10 +5318,9 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------------------------
-moxcms 0.8.1
-pic-scale 0.7.16
-pxfm 0.1.30
-pxfm 0.2.0
+moxcms 0.8.2
+pic-scale 0.7.17
+pxfm 0.2.2
 
 Apache License
                            Version 2.0, January 2004
@@ -7027,7 +7027,7 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------------------------
-aws-sdk-s3 1.165.0
+aws-sdk-s3 1.166.0
 
 Apache License
                            Version 2.0, January 2004
@@ -8746,7 +8746,7 @@ verus_syn 0.0.0-2026-09-06-0133
 wasm-streams 0.4.2
 wasm-streams 0.5.0
 whoami 2.1.3
-xmp-writer 0.3.3
+xmp-writer 0.3.4
 
 Apache License
                         Version 2.0, January 2004
@@ -9757,7 +9757,7 @@ limitations under the License.
 
 ----------------------------------------------------------------------------------------
 cookie 0.16.2
-cookie 0.18.3
+cookie 0.18.4
 
 Apache License
                         Version 2.0, January 2004
@@ -12847,7 +12847,7 @@ arrayvec 0.7.9
 as-slice 0.2.1
 async-lock 3.5.0
 atomic-waker 1.1.2
-autocfg 1.5.1
+autocfg 1.5.2
 az 1.3.0
 base64 0.22.1
 base64 0.23.1
@@ -12860,7 +12860,7 @@ bstr 1.14.0
 bumpalo 3.20.4
 by_address 1.2.1
 bytes-utils 0.1.4
-cc 1.13.0
+cc 1.14.0
 cff-parser 0.2.0
 cfg-if 1.0.5
 cmake 0.1.58
@@ -12893,7 +12893,7 @@ fantoccini 0.22.2
 fastrand 2.5.0
 ff 0.14.0
 filetime 0.2.30
-find-msvc-tools 0.1.17
+find-msvc-tools 0.1.18
 flate2 1.1.11
 fnv 1.0.7
 form_urlencoded 1.2.3
@@ -12911,12 +12911,12 @@ heck 0.5.0
 hermit-abi 0.5.3
 html5ever 0.40.1
 httparse 1.10.1
-hyper-rustls 0.27.10
+hyper-rustls 0.27.11
 hyper-timeout 0.5.2
 idna 1.1.0
 idna_adapter 1.2.2
 indexmap 1.9.3
-indexmap 2.14.2
+indexmap 2.15.0
 itertools 0.13.0
 itertools 0.14.0
 itertools 0.15.0
@@ -12973,12 +12973,12 @@ regex-automata 0.4.19
 regex-lite 0.1.9
 regex-syntax 0.8.12
 roaring 0.11.5
-roxmltree 0.21.2
+roxmltree 0.21.3
 rsa 0.10.0
 rustc-hash 1.1.0
 rustc_version 0.4.1
 rustix 1.1.6
-rustls 0.23.48
+rustls 0.23.49
 rustls-native-certs 0.8.5
 scopeguard 1.2.0
 sealed 0.6.0
@@ -12992,7 +12992,7 @@ signal-hook-registry 1.4.9
 simd_cesu8 1.2.1
 simplecss 0.2.2
 smallvec 1.16.6
-socket2 0.6.5
+socket2 0.6.7
 stable_deref_trait 1.2.1
 stacker 0.1.25
 string_cache 0.11.0
@@ -13000,7 +13000,7 @@ string_cache_codegen 0.11.2
 svgtypes 0.16.2
 system-configuration 0.8.0
 system-configuration-sys 0.6.0
-tar 0.4.46
+tar 0.4.47
 tempfile 3.27.0
 tendril 0.5.1
 thread_local 1.1.10
@@ -15210,7 +15210,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ----------------------------------------------------------------------------------------
-httpdate 1.0.3
+httpdate 1.0.4
 
 Apache License
 Version 2.0, January 2004
@@ -17636,11 +17636,11 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-cc 1.13.0
+cc 1.14.0
 cfg-if 1.0.5
 cmake 0.1.58
 filetime 0.2.30
-find-msvc-tools 0.1.17
+find-msvc-tools 0.1.18
 git2 0.21.0
 jobserver 0.1.35
 js-sys 0.3.107
@@ -17648,7 +17648,7 @@ libgit2-sys 0.18.8+1.9.7
 longest-increasing-subsequence 0.1.0
 openssl-probe 0.2.2
 pkg-config 0.3.34
-socket2 0.6.5
+socket2 0.6.7
 stacker 0.1.25
 wait-timeout 0.2.1
 wasm-bindgen 0.2.130
@@ -17715,7 +17715,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-mio 1.2.5
+mio 1.2.6
 
 Copyright (c) 2014 Carl Lerche and other MIO contributors
 
@@ -18947,8 +18947,8 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-hyper-rustls 0.27.10
-rustls 0.23.48
+hyper-rustls 0.27.11
+rustls 0.23.49
 rustls-native-certs 0.8.5
 
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
@@ -18978,7 +18978,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-httpdate 1.0.3
+httpdate 1.0.4
 
 Copyright (c) 2016 Pyfisch
 
@@ -19097,7 +19097,7 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
 indexmap 1.9.3
-indexmap 2.14.2
+indexmap 2.15.0
 
 Copyright (c) 2016--2017
 
@@ -19787,7 +19787,7 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
 cookie 0.16.2
-cookie 0.18.3
+cookie 0.18.4
 
 Copyright (c) 2017 Sergio Benitez
 Copyright (c) 2014 Alex Crichton
@@ -20326,7 +20326,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-autocfg 1.5.1
+autocfg 1.5.2
 
 Copyright (c) 2018 Josh Stone
 
@@ -21434,14 +21434,14 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-tracing 0.1.44
-tracing-attributes 0.1.31
-tracing-core 0.1.36
+tracing 0.1.45
+tracing-attributes 0.1.32
+tracing-core 0.1.37
 tracing-futures 0.2.5
 tracing-log 0.2.0
 tracing-opentelemetry 0.34.0
-tracing-serde 0.2.0
-tracing-subscriber 0.3.23
+tracing-serde 0.2.1
+tracing-subscriber 0.3.24
 
 Copyright (c) 2019 Tokio Contributors
 
@@ -22997,10 +22997,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-moxcms 0.8.1
-pic-scale 0.7.16
-pxfm 0.1.30
-pxfm 0.2.0
+moxcms 0.8.2
+pic-scale 0.7.17
+pxfm 0.2.2
 
 Copyright (c) Radzivon Bartoshyk. All rights reserved.
 
@@ -23116,7 +23115,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-tar 0.4.46
+tar 0.4.47
 
 Copyright (c) The tar-rs Project Contributors
 
@@ -23500,8 +23499,8 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------------------------
-tonic 0.14.9
-tonic-types 0.14.9
+tonic 0.14.10
+tonic-types 0.14.10
 
 Copyright 2019 gRPC authors.
 
@@ -24041,8 +24040,8 @@ The files under third-party/chromium are licensed as described in
 third-party/chromium/LICENSE.
 
 ----------------------------------------------------------------------------------------
-hyper-rustls 0.27.10
-rustls 0.23.48
+hyper-rustls 0.27.11
+rustls 0.23.49
 rustls-native-certs 0.8.5
 
 ISC License (ISC)
@@ -25646,6 +25645,7 @@ https://creativecommons.org/licenses/by-sa/3.0/
 windows-core 0.62.2
 windows-implement 0.60.2
 windows-interface 0.59.3
+windows-link 0.100.0
 windows-link 0.101.0
 windows-link 0.2.1
 windows-registry 0.101.0
@@ -26095,31 +26095,6 @@ cookie_store 0.22.1
 MIT License
 
 Copyright (c) 2017 
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-----------------------------------------------------------------------------------------
-fs_extra 1.3.0
-
-MIT License
-
-Copyright (c) 2017 Denis Kurilenko
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -27593,7 +27568,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-tokio 1.54.1
+tokio 1.54.2
 tokio-stream 0.1.19
 tokio-util 0.7.20
 
@@ -27799,7 +27774,7 @@ subsetter 0.2.6
 unicode-math-class 0.1.0
 unscanny 0.1.0
 whoami 2.1.3
-xmp-writer 0.3.3
+xmp-writer 0.3.4
 
 MIT License
 
@@ -29666,7 +29641,7 @@ respectively.  You may use this software under the terms of any
 of these licenses, at your option.
 
 ----------------------------------------------------------------------------------------
-aws-lc-rs 1.19.0
+aws-lc-rs 1.20.0
 
 SPDX-License-Identifier: ISC AND (Apache-2.0 OR ISC)
 
@@ -30143,7 +30118,7 @@ jiff-tzdb-platform 0.1.3
 jiff-tzdb-platform 1.0.0
 memchr 2.8.4
 walkdir 2.5.1
-walkdir 3.1.0
+walkdir 3.1.1
 
 The MIT License (MIT)
 
@@ -30604,7 +30579,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-pem 4.0.0
+pem 4.0.1
 
 The MIT License (MIT)
 
@@ -30909,7 +30884,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-roxmltree 0.21.2
+roxmltree 0.21.3
 
 The MIT License (MIT)
 
@@ -31539,7 +31514,7 @@ jiff-tzdb-platform 1.0.0
 memchr 2.8.4
 same-file 1.0.6
 walkdir 2.5.1
-walkdir 3.1.0
+walkdir 3.1.1
 winapi-util 0.1.11
 
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -32137,19 +32112,19 @@ gloo-utils 0.3.1  —  MIT OR Apache-2.0
 hashify 0.3.2  —  Apache-2.0 OR MIT
 include_dir 0.7.4  —  MIT
 include_dir_macros 0.7.4  —  MIT
-jni 0.22.4  —  MIT OR Apache-2.0
-jni-macros 0.22.4  —  MIT OR Apache-2.0
+jni 0.22.5  —  MIT OR Apache-2.0
+jni-macros 0.22.5  —  MIT OR Apache-2.0
 jni-sys-macros 0.4.1  —  MIT OR Apache-2.0
 krilla 0.8.2  —  MIT OR Apache-2.0
 krilla-svg 0.8.1  —  MIT OR Apache-2.0
 lazy-js-bundle 0.7.10  —  MIT OR Apache-2.0
 libwebp-sys 0.9.6  —  MIT
-mail-parser 1.0.4  —  Apache-2.0 OR MIT
+mail-parser 1.0.5  —  Apache-2.0 OR MIT
 manganis 0.7.10  —  MIT OR Apache-2.0
 manganis-core 0.7.10  —  MIT OR Apache-2.0
 manganis-macro 0.7.10  —  MIT OR Apache-2.0
-msvc_spectre_libs 0.2.4  —  MIT
-msvc_spectre_libs_build 0.1.4  —  MIT
+msvc_spectre_libs 0.2.5  —  MIT
+msvc_spectre_libs_build 0.1.5  —  MIT
 ndk 0.9.0  —  MIT OR Apache-2.0
 ndk-context 0.1.1  —  MIT OR Apache-2.0
 ndk-sys 0.6.0+11769913  —  MIT OR Apache-2.0
@@ -32157,9 +32132,9 @@ objc2 0.6.5  —  MIT
 objc2-core-foundation 0.3.2  —  Zlib OR Apache-2.0 OR MIT
 objc2-encode 4.1.0  —  MIT
 objc2-system-configuration 0.3.2  —  Zlib OR Apache-2.0 OR MIT
-ohno 0.5.5  —  MIT
-ohno_macros 0.5.5  —  MIT
-ohno_macros_impl 0.5.5  —  MIT
+ohno 0.5.6  —  MIT
+ohno_macros 0.5.6  —  MIT
+ohno_macros_impl 0.5.6  —  MIT
 opentelemetry 0.33.1  —  Apache-2.0
 opentelemetry-appender-tracing 0.33.1  —  Apache-2.0
 opentelemetry-otlp 0.33.1  —  Apache-2.0
@@ -32183,7 +32158,7 @@ subsecond 0.7.10  —  MIT OR Apache-2.0
 subsecond-types 0.7.10  —  MIT OR Apache-2.0
 synthez-codegen 0.4.0  —  BlueOak-1.0.0
 synthez-core 0.4.0  —  BlueOak-1.0.0
-tonic-prost 0.14.9  —  MIT
+tonic-prost 0.14.10  —  MIT
 type1-encoding-parser 0.1.1  —  MIT
 typst 0.15.1  —  Apache-2.0
 typst-eval 0.15.1  —  Apache-2.0
