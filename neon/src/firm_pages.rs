@@ -1665,31 +1665,11 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     ));
     routers.push(moved_permanently("/pricing", "/#prices"));
     routers.push(moved_permanently("/ppp", "/#ppp"));
-    let services_copy = branded_optional_map(branding, |resolved| {
-        let path = dioxus_app::FIRM_SERVICES_PATH;
-        (resolved.brand_key.publishes_firm_path(path)
-            && !matches!(resolved.brand_key, BrandKey::Daybridge | BrandKey::Vesta))
-        .then(|| webapp::marketing_page::InjectedMarketingPage {
-            path: path.to_string(),
-            content: firm_copy::legal_services(resolved),
-        })
-    });
     routers.push(dioxus_app::marketing_page_router(
         views::brand::VESTA_PROBATE_PATH,
         locales::probate(BrandKey::Vesta.resolve_branding(branding)),
         state.sessions.clone(),
         portal::secure_cookies(state),
-    ));
-    routers.push(with_branded(
-        dioxus_app::marketing_page_router(
-            dioxus_app::FIRM_SERVICES_PATH,
-            // Neon publishes no `/services`, so the fallback copy is a
-            // publishing brand's; `services_copy` injects each host's own.
-            firm_copy::legal_services(BrandKey::GuiebShook.resolve_branding(branding)),
-            state.sessions.clone(),
-            portal::secure_cookies(state),
-        ),
-        services_copy,
     ));
     // `/delete-your-debt` — Neon's own gateway to the DeleteYourDebt.com
     // practice. Neon-only, like `/legal-aid`: no `with_branded` injection,
@@ -1782,6 +1762,9 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     routers
         .into_iter()
         .map(|router| router.layer(from_fn(reject_unpublished_firm_path)))
+        .chain([Router::new()
+            .route("/services", axum::routing::get(retired_services))
+            .route("/services/", axum::routing::get(retired_services))])
         .collect()
 }
 
@@ -1866,6 +1849,31 @@ async fn redirect_neon_page(req: Request, next: Next, destination: &'static str)
     }
 }
 
+async fn retired_services(req: Request) -> Response {
+    let key = req
+        .extensions()
+        .get::<BrandKey>()
+        .copied()
+        .unwrap_or_default();
+    let destination = match key {
+        BrandKey::Daybridge | BrandKey::Vesta => "/#prices".to_string(),
+        BrandKey::GuiebShook => "/#practice".to_string(),
+        BrandKey::Abhaya => req
+            .uri()
+            .query()
+            .map_or_else(|| "/".to_string(), |query| format!("/?{query}")),
+        BrandKey::Neon | BrandKey::DeleteYourDebt => "/".to_string(),
+        BrandKey::DeleteYourData => {
+            return (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response();
+        }
+    };
+    (
+        StatusCode::MOVED_PERMANENTLY,
+        [(axum::http::header::LOCATION, destination)],
+    )
+        .into_response()
+}
+
 async fn reject_unpublished_firm_path(req: Request, next: Next) -> Response {
     let key = req
         .extensions()
@@ -1873,23 +1881,8 @@ async fn reject_unpublished_firm_path(req: Request, next: Next) -> Response {
         .copied()
         .unwrap_or_default();
     let path = req.uri().path();
-    if matches!(key, BrandKey::Daybridge | BrandKey::Vesta) && path == "/services" {
-        return (
-            StatusCode::MOVED_PERMANENTLY,
-            [(axum::http::header::LOCATION, "/#prices")],
-        )
-            .into_response();
-    }
     if key.publishes_firm_path(path) {
         next.run(req).await
-    } else if key == BrandKey::Neon && req.uri().path().trim_end_matches('/') == "/services" {
-        // Neon's fee schedule is retired; its published links land on the
-        // home page with a 301, the status the retired `/personal` answers.
-        (
-            StatusCode::MOVED_PERMANENTLY,
-            [(axum::http::header::LOCATION, "/")],
-        )
-            .into_response()
     } else {
         (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response()
     }

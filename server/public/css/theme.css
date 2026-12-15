@@ -4486,9 +4486,7 @@ a.lawyer-detail__fact-value:focus-visible {
   margin: 0 0 1rem;
 }
 
-/* Inline record creation on the matter-open form. The two HTMX-swapped
- * Bootstrap modals became native <details> disclosures with their own POST
- * forms, so the page needs no JavaScript at all. */
+/* Inline record creation uses native disclosures with their own POST forms. */
 .inline-create-group {
   margin-top: 2.5rem;
   padding-top: 1.5rem;

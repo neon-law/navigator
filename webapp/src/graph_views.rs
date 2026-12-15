@@ -376,8 +376,7 @@ fn not_found_body() -> Element {
 }
 
 /// The graph page shell: chrome, depth selector, legend, and the one mount
-/// `<div>` the island fills. Without JavaScript the status line says the
-/// graph needs it — the same graceful fallback the PDF viewer applies.
+/// `<div>` the island fills. The data link uses the same authorized endpoint.
 #[component]
 pub fn GraphPageShell(view: GraphPageView) -> Element {
     let GraphPageView {
@@ -405,16 +404,18 @@ pub fn GraphPageShell(view: GraphPageView) -> Element {
                 p { a { class: "nav-link", href: "{back_href}", "{back_text}" } }
                 DepthSelector { depth }
                 GraphLegend {}
+                a { class: "nav-link", href: "{endpoint}", "View graph data (JSON)" }
             }
             div {
                 class: "graph-view",
                 "data-endpoint": "{endpoint}",
+                "data-scripts": serde_json::to_string(&crate::browser_assets::GRAPH_SCRIPTS).unwrap_or_default(),
                 "data-href-person": href_person.unwrap_or_default(),
                 "data-href-firm": href_firm.unwrap_or_default(),
                 "data-href-entity": href_entity.unwrap_or_default(),
                 role: "region",
                 "aria_label": "Relationship graph",
-                p { class: "muted graph-view__status", "Loading graph…" }
+                p { class: "muted graph-view__status", role: "status", hidden: true }
             }
             document::Script { src: GRAPH_VIEW_SCRIPT_HREF, defer: true }
         }
@@ -545,8 +546,8 @@ mod tests {
         assert!(html.contains(r#"data-href-person="""#));
         assert!(html.contains(r#"data-href-firm="""#));
         assert!(
-            html.contains("Loading graph…"),
-            "the no-JavaScript status line"
+            html.contains(r#"href="/app/api/graph/project/42?depth=2">View graph data (JSON)</a>"#),
+            "the graph data link works without JavaScript"
         );
         assert!(
             html.contains("graph-legend"),
@@ -664,7 +665,10 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("← Back to the matter"), "{html}");
-        assert!(html.contains("Loading graph…"), "{html}");
+        assert!(
+            html.contains(r#"class="muted graph-view__status" role="status" hidden"#),
+            "{html}"
+        );
         assert!(html.contains("graph-legend"), "{html}");
         assert!(html.contains("graph-depth"), "{html}");
     }

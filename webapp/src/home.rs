@@ -137,6 +137,10 @@ pub struct HomeContent {
     /// A home surface composed from the shared marketing bands.
     #[serde(default)]
     pub marketing_page: Option<crate::marketing_page::PageContent>,
+    #[serde(default)]
+    pub service_bands: Vec<crate::marketing_page::Band>,
+    #[serde(default)]
+    pub service_query: String,
     pub head_title: String,
     pub meta_description: String,
     /// The `og:description` override; `None` previews `meta_description`.
@@ -320,8 +324,11 @@ pub async fn home_page_view() -> Result<HomePageView, ServerFnError> {
 
 #[cfg(feature = "server")]
 async fn home_page_data() -> Result<HomePageView, ServerFnError> {
-    let injected =
+    let mut injected =
         crate::public_chrome::copy_from_request_or_context(consume_context::<InjectedHome>).await;
+    if !injected.content.service_bands.is_empty() {
+        injected.content.service_query = crate::marketing_page::search_query().await;
+    }
     let application_store = consume_context::<store::application_store::ApplicationStore>();
     let testimonials = if injected.content.daybridge.is_some() {
         Vec::new()
@@ -642,15 +649,16 @@ fn HomePageBody(
         if lead_capture.is_some() && (content.company.is_some() || content.estate.is_some() || content.daybridge.is_some()) {
             document::Script { src: "/public/js/lead-capture-modal.js", defer: true }
         }
-        if content.estate.is_some() {
+        if content.estate.is_some() || content.daybridge.is_some() || !content.service_bands.is_empty() {
             document::Stylesheet { href: crate::marketing_page::MARKETING_STYLESHEET_HREF }
+        }
+        if content.estate.is_some() {
             document::Stylesheet { href: "/public/css/vesta.css" }
         }
         if content.privacy.is_some() {
             document::Stylesheet { href: "/public/css/privacy.css" }
         }
         if content.daybridge.is_some() {
-            document::Stylesheet { href: crate::marketing_page::MARKETING_STYLESHEET_HREF }
             document::Stylesheet { href: "/public/css/daybridge.css" }
         }
         PublicShell { header, footer,
@@ -746,6 +754,15 @@ fn HomePageBody(
                     }
                 }
             }
+            }
+            if !content.service_bands.is_empty() {
+                crate::marketing_page::Bands {
+                    items: content.service_bands.clone(),
+                    query: content.service_query.clone(),
+                    signed_in: chrome.utility.iter().any(|link| link.href == "/auth/logout"),
+                    lead_context: lead_context.clone(),
+                    lead_copy: lead_capture.clone().unwrap_or_default(),
+                }
             }
             if let Some(copy) = lead_capture.filter(|_| content.daybridge.is_none()) {
                 if content.company.is_some() || content.estate.is_some() {
@@ -1221,6 +1238,7 @@ mod tests {
                         company: None,
                         bare: None,
                         estate: None,
+                        ..Default::default()
                     },
                 }
             }

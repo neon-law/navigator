@@ -159,7 +159,10 @@ pub fn sitemap_for(
     match key {
         // These brands publish their offer on the homepage and keep office
         // details and testimonials on their own pages.
-        BrandKey::DeleteYourData | BrandKey::Daybridge => ["/", "/contact", "/testimonials"]
+        BrandKey::DeleteYourData
+        | BrandKey::Daybridge
+        | BrandKey::Abhaya
+        | BrandKey::DeleteYourDebt => ["/", "/contact", "/testimonials"]
             .iter()
             .map(|path| (*path).to_string())
             .collect(),
@@ -172,12 +175,6 @@ pub fn sitemap_for(
         .into_iter()
         .map(str::to_string)
         .collect(),
-        BrandKey::Abhaya | BrandKey::DeleteYourDebt => {
-            ["/", "/services", "/contact", "/testimonials"]
-                .iter()
-                .map(|path| (*path).to_string())
-                .collect()
-        }
         BrandKey::GuiebShook => guieb_shook::public_pages()
             .map(|(path, _)| path.to_string())
             .chain(
@@ -226,8 +223,7 @@ pub fn sitemap_for(
     }
 }
 
-/// The `llms.txt` index for a practice brand: its home and services,
-/// described in its own compiled `Branding`.
+/// The `llms.txt` index for a practice brand, described in its own `Branding`.
 ///
 /// Lifted out of [`llms_txt`] because every practice brand answers this the
 /// same way — the arm would otherwise repeat once per brand, and the five of
@@ -239,25 +235,11 @@ fn practice_brand_llms_txt(key: BrandKey) -> portal::LlmsTxt {
         title: mark.to_string(),
         summary: branding.mission_description.to_string(),
         introduction: None,
-        pages: vec![
-            portal::LlmsTxtLink {
-                title: mark.to_string(),
-                path: "/".to_string(),
-                description: branding.mission_description.to_string(),
-            },
-            portal::LlmsTxtLink {
-                title: "Services".to_string(),
-                path: "/services".to_string(),
-                description: branding.service_description.to_string(),
-            },
-        ]
-        .into_iter()
-        .filter(|page| {
-            key.publishes_firm_path(&page.path)
-                && !(matches!(key, BrandKey::Daybridge | BrandKey::Vesta)
-                    && page.path == "/services")
-        })
-        .collect(),
+        pages: vec![portal::LlmsTxtLink {
+            title: mark.to_string(),
+            path: "/".to_string(),
+            description: branding.mission_description.to_string(),
+        }],
         sections: Vec::new(),
     }
 }

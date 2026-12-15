@@ -88,7 +88,7 @@ DBOS workflow code follows the [durability rules](dbos-durability.md).
 ## Dependencies and assets
 
 - `cargo update` refreshes the lockfile; `cargo upgrade` changes requirements and needs explicit review. Update crates
-  and vendored assets separately. Serve web assets same-origin; never use runtime CDNs.
+  and vendored assets separately. Follow the [design system’s asset rules](design.md) for browser dependencies.
 
 ## Where we differ from Google
 
