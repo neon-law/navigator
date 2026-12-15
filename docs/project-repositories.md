@@ -1297,7 +1297,8 @@ add`, which calls `POST /app/api/projects/{id}/relationships/adverse`.
 A dry run is only as good as its session. `navigator site import --dry-run --as-ci` plans under the scoped-session rules
 CI carries, for the Project this checkout's `navigator.yaml` names, so a seed CI cannot perform fails on the operator's
 machine as the same `403 scope_violation` the pull-request run reports. The reusable gate's `seeds` job runs that scoped
-dry run on every pull request with a reachable host, so the violation never reaches `main`.
+dry run on every pull request with a reachable host, so the violation never reaches `main`. A violation one record
+raises names that record by its position in the document and its key, such as a Person's email.
 
 ## Open and scaffold a Project
 
