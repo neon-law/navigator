@@ -268,7 +268,20 @@ async fn practice_pages_link_to_vesta_and_abhaya() {
         get("www.neonlaw.com", "/probate").await.unwrap().status(),
         404
     );
+}
 
+#[tokio::test]
+async fn retired_services_redirects_to_the_brand_homepage() {
+    let app = public_app().await;
+    let get = |host, path| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
     for (host, destination) in [
         ("www.neonlaw.com", "/"),
         ("www.guiebshook.com", "/#practice"),
