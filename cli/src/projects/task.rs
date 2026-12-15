@@ -554,7 +554,33 @@ mod tests {
             .request()
             .is_err());
         assert!(parse(&["complete", &id, "--outcome", "finished"]).is_err());
-        assert!(parse(&["complete", &id, "--evidence", "folder:x"]).is_err());
+        assert!(parse(&[
+            "complete",
+            &id,
+            "--outcome",
+            "completed",
+            "--evidence",
+            "folder:x"
+        ])
+        .is_err());
+        assert!(parse(&[
+            "complete",
+            &id,
+            "--outcome",
+            "completed",
+            "--evidence",
+            "document"
+        ])
+        .is_err());
+        assert!(parse(&[
+            "complete",
+            &id,
+            "--outcome",
+            "completed",
+            "--evidence",
+            "document:x"
+        ])
+        .is_err());
         let (_, path, body) = parse(&[
             "block",
             &id,
@@ -579,6 +605,92 @@ mod tests {
             .unwrap();
         assert_eq!(body, Some(json!({"blocker": null})));
         assert!(parse(&["resolve", &id]).unwrap().request().is_err());
+    }
+
+    #[test]
+    fn each_verb_sends_its_method_path_and_body() {
+        use reqwest::Method;
+        let id = uuid::Uuid::nil().to_string();
+        let person = uuid::Uuid::max();
+        let request = |args: &[&str]| parse(args).unwrap().request().unwrap();
+        let notation = uuid::Uuid::max();
+        assert_eq!(
+            request(&[
+                "resolve",
+                &id,
+                "--outcome",
+                "superseded",
+                "--explanation",
+                "Replaced by the amended motion.",
+                "--evidence",
+                &format!("notation:{notation}"),
+            ]),
+            (
+                Method::POST,
+                format!("tasks/{id}/resolution"),
+                Some(
+                    json!({"outcome": "superseded", "explanation": "Replaced by the amended motion.",
+                    "evidence": [{"kind": "notation", "id": notation}]})
+                )
+            )
+        );
+        assert_eq!(
+            request(&["block", &id, "--note", "Court closed"]).2,
+            Some(json!({"blocker": {"note": "Court closed", "next_action": null}}))
+        );
+        assert!(parse(&["block", &id, "--next-action", "Call"]).is_err());
+        assert!(parse(&["block", &id]).is_err());
+        assert_eq!(
+            request(&["start", &id]),
+            (
+                Method::POST,
+                format!("tasks/{id}/transition"),
+                Some(json!({"state": "in_progress"}))
+            )
+        );
+        assert_eq!(
+            request(&["assign", &id, "--assignee", &person.to_string()]).2,
+            Some(json!({"assignee_id": person}))
+        );
+        assert_eq!(
+            request(&["assign", &id, "--clear"]).2,
+            Some(json!({"assignee_id": null}))
+        );
+        assert_eq!(
+            request(&[
+                "update",
+                &id,
+                "--title",
+                "Serve",
+                "--clear-body",
+                "--due-on",
+                "2027-01-04"
+            ]),
+            (
+                Method::PATCH,
+                format!("tasks/{id}"),
+                Some(json!({"title": "Serve", "body": "", "due_on": "2027-01-04"}))
+            )
+        );
+        assert!(parse(&["update", &id]).is_err());
+        assert_eq!(
+            request(&["create", "--title", "Serve", "--due-on", "2027-01-04"]),
+            (
+                Method::POST,
+                "tasks".to_string(),
+                Some(
+                    json!({"title": "Serve", "due_on": "2027-01-04", "body": null, "assignee_id": null})
+                )
+            )
+        );
+        assert_eq!(
+            request(&["show", &id]),
+            (Method::GET, format!("tasks/{id}"), None)
+        );
+        assert_eq!(
+            request(&["delete", &id]),
+            (Method::DELETE, format!("tasks/{id}"), None)
+        );
     }
 
     #[test]

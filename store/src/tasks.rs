@@ -1086,6 +1086,29 @@ mod tests {
     }
 
     #[test]
+    fn outcome_and_evidence_words_round_trip() {
+        use super::{EvidenceKind, TaskOutcome};
+        for outcome in [
+            TaskOutcome::Completed,
+            TaskOutcome::AlreadyDone,
+            TaskOutcome::Superseded,
+            TaskOutcome::NoActionNeeded,
+        ] {
+            assert_eq!(TaskOutcome::parse(outcome.as_str()), Some(outcome));
+        }
+        for kind in [
+            EvidenceKind::Document,
+            EvidenceKind::Notation,
+            EvidenceKind::Deadline,
+            EvidenceKind::Communication,
+        ] {
+            assert_eq!(EvidenceKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(TaskOutcome::parse("finished"), None);
+        assert_eq!(EvidenceKind::parse("folder"), None);
+    }
+
+    #[test]
     fn accepts_a_titled_task() {
         assert!(validate(&input()).is_ok());
     }
@@ -1750,6 +1773,138 @@ mod tests {
             let unchanged = find_by_id(&pg, task.id).await.unwrap();
             assert_eq!(unchanged.state, TaskState::InProgress);
             assert_eq!(list_events(&pg, task.id).await.unwrap().len(), 2);
+        }
+
+        #[tokio::test]
+        async fn malformed_or_misplaced_blockers_are_refused() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let other = seed_project(&pg).await;
+            let task = create(&pg, seed.project_id, seed.assignee, &task_input(None))
+                .await
+                .unwrap();
+            let note = BlockerInput {
+                note: "Waiting on the signer.".into(),
+                next_action: Some("x".repeat(501)),
+            };
+            assert!(matches!(
+                set_blocker(&pg, seed.project_id, task.id, seed.assignee, Some(&note)).await,
+                Err(ProjectTaskError::Invalid("next action"))
+            ));
+            assert!(matches!(
+                set_blocker(&pg, other, task.id, seed.assignee, None).await,
+                Err(ProjectTaskError::NotFound)
+            ));
+            // Clearing a note that is not there records nothing; clearing a real one is audited.
+            set_blocker(&pg, seed.project_id, task.id, seed.assignee, None)
+                .await
+                .unwrap();
+            let note = BlockerInput {
+                next_action: None,
+                ..note
+            };
+            set_blocker(&pg, seed.project_id, task.id, seed.assignee, Some(&note))
+                .await
+                .unwrap();
+            let cleared = set_blocker(&pg, seed.project_id, task.id, seed.assignee, None)
+                .await
+                .unwrap();
+            assert_eq!(cleared.blocker, None);
+            assert_eq!(list_events(&pg, task.id).await.unwrap().len(), 3);
+        }
+
+        #[tokio::test]
+        async fn malformed_or_misplaced_resolutions_are_refused() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let other = seed_project(&pg).await;
+            let task = create(&pg, seed.project_id, seed.assignee, &task_input(None))
+                .await
+                .unwrap();
+            transition(&pg, task.id, seed.assignee, TaskState::InProgress)
+                .await
+                .unwrap();
+            let blank = ResolutionInput {
+                outcome: TaskOutcome::NoActionNeeded,
+                explanation: "  ".into(),
+                evidence: Vec::new(),
+            };
+            assert!(matches!(
+                transition_with_resolution(
+                    &pg,
+                    task.id,
+                    seed.assignee,
+                    TaskState::Done,
+                    Some(&blank)
+                )
+                .await,
+                Err(ProjectTaskError::Invalid("explanation"))
+            ));
+            let crowded = ResolutionInput {
+                explanation: "Superseded by the amended order.".into(),
+                evidence: (0..21)
+                    .map(|_| EvidenceLink {
+                        kind: EvidenceKind::Notation,
+                        id: Uuid::new_v4(),
+                    })
+                    .collect(),
+                ..blank
+            };
+            assert!(matches!(
+                transition_with_resolution(
+                    &pg,
+                    task.id,
+                    seed.assignee,
+                    TaskState::Done,
+                    Some(&crowded)
+                )
+                .await,
+                Err(ProjectTaskError::Invalid("evidence"))
+            ));
+            let unknown = ResolutionInput {
+                evidence: vec![EvidenceLink {
+                    kind: EvidenceKind::Communication,
+                    id: Uuid::new_v4(),
+                }],
+                ..crowded.clone()
+            };
+            assert!(matches!(
+                transition_with_resolution(
+                    &pg,
+                    task.id,
+                    seed.assignee,
+                    TaskState::Done,
+                    Some(&unknown)
+                )
+                .await,
+                Err(ProjectTaskError::EvidenceOutsideProject)
+            ));
+            let done = transition_with_resolution(
+                &pg,
+                task.id,
+                seed.assignee,
+                TaskState::Done,
+                Some(&ResolutionInput {
+                    evidence: Vec::new(),
+                    ..crowded
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                done.resolution.unwrap().outcome,
+                TaskOutcome::NoActionNeeded
+            );
+            assert!(matches!(
+                record_resolution(&pg, other, task.id, seed.assignee, &unknown).await,
+                Err(ProjectTaskError::NotFound)
+            ));
         }
 
         #[tokio::test]
