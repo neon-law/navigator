@@ -2293,6 +2293,20 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "action_task_step_summary",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "action_task_step_summary_id_seq",
+        "kind": "sequence",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "action_tasks_version",
         "kind": "table",
         "accessible": true
@@ -2350,6 +2364,34 @@
         "action": "export",
         "schema": "public",
         "name": "attachment_id_seq",
+        "kind": "sequence",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "authorized_integ_resource_repo",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "authorized_integ_resource_repo_id_seq",
+        "kind": "sequence",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "authorized_integration",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "authorized_integration_id_seq",
         "kind": "sequence",
         "accessible": true
       },
