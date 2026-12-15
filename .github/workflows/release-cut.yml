@@ -133,6 +133,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    # No checkout here, so `gh pr` needs the repository named.
+    env:
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: mint the release-train App token
         id: app-token

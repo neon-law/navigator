@@ -183,6 +183,19 @@ fn the_merge_job_verifies_the_diff_shape_before_merging() {
     );
 }
 
+/// The merge job checks nothing out, so `gh pr` must be told the repository;
+/// otherwise it looks for `.git` and the diff-shape check fails before it reads
+/// a single path.
+#[test]
+fn the_merge_job_names_the_repository_for_gh_without_a_checkout() {
+    let merge = job("merge");
+    assert_eq!(
+        merge["env"]["GH_REPO"].as_str(),
+        Some("${{ github.repository }}"),
+        "the `merge` job must set GH_REPO: it has no checkout for `gh pr` to read"
+    );
+}
+
 #[test]
 fn the_release_app_token_grant_never_falls_back_to_the_workflow_token() {
     let merge_text = job_text("merge");
