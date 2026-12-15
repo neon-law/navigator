@@ -3316,6 +3316,7 @@ mod tests {
             updated_at: "2026-10-30T00:00:00+00:00".into(),
             calendar_sequence: Some(0),
             calendar_review_pending: false,
+            satisfied_by_efiling_id: None,
             filing: None,
         }
     }

@@ -594,6 +594,8 @@ pub(crate) struct TriageDeadlineRequest {
     relative_days: Option<u64>,
     #[serde(default)]
     preview: bool,
+    /// The accepted e-filing that satisfied a court-filing Deadline; lets `complete` run before the due date.
+    filing: Option<String>,
 }
 
 fn triage_conflict() -> Response {
@@ -652,6 +654,16 @@ pub(crate) async fn triage_deadline(
                 deadline_id,
                 expected,
                 date,
+                input.confirmed,
+            )
+            .await
+        }
+        TriageAction::Complete if input.filing.is_some() => {
+            store::project_deadlines::complete_with_filing(
+                &state.application_store,
+                id,
+                deadline_id,
+                input.filing.as_deref().unwrap_or_default(),
                 input.confirmed,
             )
             .await

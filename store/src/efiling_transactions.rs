@@ -4,6 +4,11 @@
 //! submission, keyed by `(project_id, transaction_id)`. A write merges into the
 //! existing row: fields the caller leaves unset keep their stored value.
 //!
+//! An envelope that carries several lead filings is one row per lead, each
+//! naming its `envelope`, plus the envelope's own row (`transaction_id` equal
+//! to `envelope`) holding the one receipt and fee. Acceptance, return and
+//! service belong to the leads, never to the envelope row.
+//!
 //! Two invariants keep a pending filing from reading as filed:
 //!
 //! - `filed_on`, `accepted_on` and `conformed_document_id` are refused unless
@@ -19,7 +24,8 @@ use uuid::Uuid;
 
 use crate::application_store::ApplicationStore;
 pub use model::efiling_transactions::{
-    normalize_transaction_id, STATUS_ACCEPTED, STATUS_REJECTED, STATUS_SUBMITTED, STATUS_UNKNOWN,
+    lead_transaction_id, normalize_transaction_id, SERVICE_PENDING, SERVICE_SERVED,
+    STATUS_ACCEPTED, STATUS_REJECTED, STATUS_SUBMITTED, STATUS_UNKNOWN,
 };
 
 pub mod fees;
@@ -61,6 +67,28 @@ pub struct EfilingTransaction {
     pub note: String,
     pub inserted_at: String,
     pub updated_at: String,
+    /// The provider envelope this lead filing rode in. The envelope's own row
+    /// names itself; a transaction outside any envelope names none.
+    #[serde(default)]
+    pub envelope: Option<String>,
+    /// `pending` until the provider reports this filing served, then `served`.
+    #[serde(default = "service_pending")]
+    pub service_status: String,
+    /// The court-local filing time exactly as the provider printed it.
+    #[serde(default)]
+    pub filed_at: Option<String>,
+}
+
+fn service_pending() -> String {
+    SERVICE_PENDING.to_owned()
+}
+
+impl EfilingTransaction {
+    /// The envelope's own row, which holds its receipt and fee.
+    #[must_use]
+    pub fn is_envelope(&self) -> bool {
+        self.envelope.as_deref() == Some(self.transaction_id.as_str())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -96,6 +124,10 @@ pub struct EfilingReport {
     pub conformed_document_id: Option<Uuid>,
     pub needs_entered_order: Option<bool>,
     pub note: Option<String>,
+    pub envelope: Option<String>,
+    /// The provider reported this filing served. Service is never withdrawn.
+    pub served: bool,
+    pub filed_at: Option<String>,
 }
 
 /// Whether a status records the court's decision.
@@ -224,7 +256,13 @@ async fn record_postgres_with_fee(
     )
     .await?;
     let fee = if let Some(receipt_id) = receipt_id {
-        Some(fees::observe(&mut tx, &stored, receipt_id).await?)
+        let envelope = match stored.envelope.as_deref() {
+            Some(envelope) if !stored.is_envelope() => {
+                envelope_row(&mut tx, &stored, envelope).await?
+            }
+            _ => stored.clone(),
+        };
+        Some(fees::observe(&mut tx, &envelope, receipt_id).await?)
     } else {
         None
     };
@@ -233,6 +271,65 @@ async fn record_postgres_with_fee(
         filing: stored,
         fee,
     })
+}
+
+/// The envelope's own row for a lead, opened as `submitted` on first use.
+async fn envelope_row(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    lead: &EfilingTransaction,
+    envelope: &str,
+) -> Result<EfilingTransaction, EfilingError> {
+    let existing: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM efiling_transactions t WHERE project_id = $1 AND transaction_id = $2",
+    )
+    .bind(lead.project_id)
+    .bind(envelope)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(matter::MatterAuthorityError::from)?;
+    if let Some(row) = existing {
+        return Ok(serde_json::from_value(row).map_err(matter::MatterAuthorityError::from)?);
+    }
+    let report = EfilingReport {
+        project_id: lead.project_id,
+        transaction_id: envelope.to_owned(),
+        status: STATUS_SUBMITTED.to_owned(),
+        efsp: Some(lead.efsp.clone()),
+        court: Some(lead.court.clone()),
+        case_number: Some(lead.case_number.clone()),
+        envelope: Some(envelope.to_owned()),
+        ..EfilingReport::default()
+    };
+    let row = merge(&report, envelope.to_owned(), None)?;
+    Ok(matter::upsert_on(
+        &mut **tx,
+        TABLE,
+        serde_json::to_value(row).map_err(matter::MatterAuthorityError::from)?,
+    )
+    .await?)
+}
+
+/// The envelope a report names, which must match the one already stored.
+fn merged_envelope(
+    report: &EfilingReport,
+    transaction_id: &str,
+    existing: Option<&EfilingTransaction>,
+) -> Result<Option<String>, EfilingError> {
+    let envelope = report
+        .envelope
+        .as_deref()
+        .map(normalize_transaction_id)
+        .transpose()
+        .map_err(EfilingError::Invalid)?;
+    let stored = existing.and_then(|row| row.envelope.clone());
+    if let (Some(reported), Some(stored)) = (&envelope, &stored) {
+        if reported != stored {
+            return Err(EfilingError::Invalid(format!(
+                "transaction {transaction_id} belongs to envelope {stored}, not {reported}"
+            )));
+        }
+    }
+    Ok(envelope.or(stored))
 }
 
 /// Fold one report into the stored row (or a new one), enforcing that only an
@@ -266,9 +363,22 @@ fn merge(
     let conformed_document_id = report
         .conformed_document_id
         .or_else(|| existing.and_then(|row| row.conformed_document_id));
+    let filed_at = trimmed(report.filed_at.clone())
+        .filter(|value| !value.is_empty())
+        .or_else(|| existing.and_then(|row| row.filed_at.clone()));
+    let envelope = merged_envelope(report, &transaction_id, existing)?;
+    let served = report.served || existing.is_some_and(|row| row.service_status == SERVICE_SERVED);
+    if envelope.as_deref() == Some(transaction_id.as_str())
+        && (is_decision(&status) || served || conformed_document_id.is_some())
+    {
+        return Err(EfilingError::Invalid(format!(
+            "envelope {transaction_id} keeps its receipt and fee; record acceptance, return and service on its lead filings"
+        )));
+    }
     if status != STATUS_ACCEPTED {
         for (name, present) in [
             ("filed_on", filed_on.is_some()),
+            ("filed_at", filed_at.is_some()),
             ("accepted_on", accepted_on.is_some()),
             ("conformed_document_id", conformed_document_id.is_some()),
         ] {
@@ -320,6 +430,14 @@ fn merge(
         note,
         inserted_at: existing.map_or_else(|| now.clone(), |row| row.inserted_at.clone()),
         updated_at: now,
+        envelope,
+        service_status: if served {
+            SERVICE_SERVED
+        } else {
+            SERVICE_PENDING
+        }
+        .to_owned(),
+        filed_at,
     })
 }
 

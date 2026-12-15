@@ -22,20 +22,7 @@ pub(super) fn parse(raw: &[u8]) -> Option<ServiceNotice> {
         return None;
     }
     let body = message.body_text(0)?;
-    let provider = subject.to_ascii_lowercase().contains("efilenv")
-        || body.to_ascii_lowercase().contains("efilenv")
-        || message
-            .from()
-            .and_then(|from| from.first())
-            .and_then(|from| from.address())
-            .and_then(|address| address.rsplit_once('@'))
-            .is_some_and(|(_, domain)| {
-                let domain = domain.to_ascii_lowercase();
-                domain == "tylerhost.net"
-                    || domain.ends_with(".tylerhost.net")
-                    || domain == "tylertech.cloud"
-                    || domain.ends_with(".tylertech.cloud")
-            });
+    let provider = crate::projects::efiling::from_efilenv(&message, &format!("{subject}\n{body}"));
     if !provider {
         return None;
     }

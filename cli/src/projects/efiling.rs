@@ -5,7 +5,9 @@
 //! - `record <email.eml>` reads an EFSP status email, takes the transaction id
 //!   from it, and records the status. A conformed PDF attached to an
 //!   acceptance email is filed as `--kind filing` and linked to the
-//!   transaction.
+//!   transaction. A notice that names only an eFileNV envelope reports one of
+//!   its lead filings, named by the email's Filing ID or `--lead`; with no lead
+//!   it can only record the envelope itself.
 //! - `pair <pdf> --transaction <id>` files a stamped copy the attorney
 //!   downloaded by hand and links it to the same transaction, instead of
 //!   leaving it an unrelated upload.
@@ -37,9 +39,18 @@ use crate::{
 /// What an EFSP status email says about one transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EfspEmail {
-    pub transaction_id: String,
+    /// The EFSP's own transaction id. Never an eFileNV payment transaction.
+    pub transaction_id: Option<String>,
+    /// The provider envelope the notice names.
+    pub envelope: Option<String>,
+    /// The provider's id for the lead filing inside the envelope.
+    pub lead: Option<String>,
     /// `submitted`, `accepted`, `rejected`, or `unknown`.
     pub status: &'static str,
+    /// The notice reports the filing served.
+    pub served: bool,
+    /// The court-local filed time, as printed, on an accepted notice.
+    pub filed_at: Option<String>,
     pub efsp: Option<String>,
     pub court: Option<String>,
     pub case_number: Option<String>,
@@ -81,9 +92,15 @@ pub fn parse_email(raw: &[u8]) -> Result<EfspEmail> {
     if let Some(body) = message.body_text(0) {
         text.push_str(&body);
     }
-    let transaction_id = transaction_id(&text)
-        .or_else(|| envelope_number(&text))
-        .ok_or_else(|| anyhow!("the email names no e-filing envelope or transaction id"))?;
+    let envelope = envelope_number(&text);
+    // An eFileNV notice's "Transaction Id" is the card payment, not a filing.
+    let transaction_id =
+        transaction_id(&text).filter(|_| envelope.is_none() || !from_efilenv(&message, &text));
+    if transaction_id.is_none() && envelope.is_none() {
+        return Err(anyhow!(
+            "the email names no e-filing envelope or transaction id"
+        ));
+    }
     let fields = labelled_fields(&text);
     let field = |names: &[&str]| {
         fields
@@ -93,14 +110,23 @@ pub fn parse_email(raw: &[u8]) -> Result<EfspEmail> {
     };
     let status = field(&["status", "filing status", "transaction status"])
         .and_then(|value| status_word(&value))
-        .or_else(|| message.subject().and_then(status_subject))
+        .or_else(|| {
+            message
+                .subject()
+                .and_then(status_subject)
+                .map(|(status, _)| status)
+        })
         .or_else(|| status_phrase(&text))
         .unwrap_or(model::efiling_transactions::STATUS_UNKNOWN);
+    let served = message
+        .subject()
+        .and_then(status_subject)
+        .is_some_and(|(_, served)| served);
     let decided = status == model::efiling_transactions::STATUS_ACCEPTED;
-    let filed_on = decided
+    let filed_at = decided
         .then(|| field(&["date filed", "filed date", "filing date", "filed on"]))
-        .flatten()
-        .and_then(|value| parse_date(&value));
+        .flatten();
+    let filed_on = filed_at.as_deref().and_then(parse_date);
     let accepted_on = decided
         .then(|| {
             field(&["date accepted", "accepted date", "accepted on"])
@@ -127,7 +153,28 @@ pub fn parse_email(raw: &[u8]) -> Result<EfspEmail> {
             ])
         })
         .flatten();
-    let efsp = message
+    let efsp = sender(&message);
+    let attachment = pdf_attachment(&message);
+    Ok(EfspEmail {
+        transaction_id,
+        envelope,
+        lead: field(&["filing id", "lead filing id", "filing #"]),
+        status,
+        served,
+        filed_at,
+        efsp,
+        court: field(&["court", "court name", "court location"]),
+        case_number: field(&["case number", "case no.", "case no", "case #"]),
+        filed_on,
+        accepted_on,
+        note,
+        attachment,
+    })
+}
+
+/// The sender's display name, else its domain: the EFSP that wrote.
+fn sender(message: &mail_parser::Message<'_>) -> Option<String> {
+    message
         .from()
         .and_then(|from| from.first())
         .and_then(|from| {
@@ -140,8 +187,12 @@ pub fn parse_email(raw: &[u8]) -> Result<EfspEmail> {
                         .and_then(|address| address.rsplit_once('@'))
                         .map(|(_, domain)| domain.to_string())
                 })
-        });
-    let attachment = message.attachments().find_map(|part| {
+        })
+}
+
+/// The first PDF attachment: the conformed copy on an acceptance email.
+fn pdf_attachment(message: &mail_parser::Message<'_>) -> Option<Attachment> {
+    message.attachments().find_map(|part| {
         let filename = part
             .attachment_name()
             .unwrap_or("conformed.pdf")
@@ -154,18 +205,60 @@ pub fn parse_email(raw: &[u8]) -> Result<EfspEmail> {
             filename,
             bytes: part.decoded().into_owned(),
         })
-    });
-    Ok(EfspEmail {
-        transaction_id,
-        status,
-        efsp,
-        court: field(&["court", "court name", "court location"]),
-        case_number: field(&["case number", "case no.", "case no", "case #"]),
-        filed_on,
-        accepted_on,
-        note,
-        attachment,
     })
+}
+
+impl EfspEmail {
+    /// The row this notice reports, and the envelope it rode in: the EFSP's
+    /// transaction id, else the envelope's lead (`lead` wins over the email's
+    /// Filing ID), else the envelope itself for an envelope-level notice.
+    ///
+    /// # Errors
+    /// The notice names only an envelope but reports a lead's outcome, service
+    /// or stamped copy, so recording it on the envelope would misstate a lead.
+    pub fn key(&self, lead: Option<&str>) -> Result<(String, Option<String>)> {
+        if let Some(id) = &self.transaction_id {
+            return Ok((id.clone(), None));
+        }
+        let envelope = self
+            .envelope
+            .clone()
+            .ok_or_else(|| anyhow!("the email names no e-filing envelope or transaction id"))?;
+        if let Some(lead) = lead.or(self.lead.as_deref()) {
+            let key = model::efiling_transactions::lead_transaction_id(&envelope, lead)
+                .map_err(|error| anyhow!(error))?;
+            return Ok((key, Some(envelope)));
+        }
+        let lead_fact = self.served
+            || self.attachment.is_some()
+            || matches!(
+                self.status,
+                model::efiling_transactions::STATUS_ACCEPTED
+                    | model::efiling_transactions::STATUS_REJECTED
+            );
+        if lead_fact {
+            return Err(anyhow!(
+                "the email names envelope {envelope} but not which lead filing it reports; pass --lead <filing id>"
+            ));
+        }
+        Ok((envelope.clone(), Some(envelope)))
+    }
+}
+
+/// Whether a notice comes from Odyssey eFileNV.
+pub(super) fn from_efilenv(message: &mail_parser::Message<'_>, text: &str) -> bool {
+    text.to_ascii_lowercase().contains("efilenv")
+        || message
+            .from()
+            .and_then(|from| from.first())
+            .and_then(|from| from.address())
+            .and_then(|address| address.rsplit_once('@'))
+            .is_some_and(|(_, domain)| {
+                let domain = domain.to_ascii_lowercase();
+                ["tylerhost.net", "tylertech.cloud"]
+                    .iter()
+                    .any(|known| domain == *known || domain.ends_with(&format!(".{known}")))
+            })
 }
 
 /// Fallback for provider notices that name an envelope without a transaction id.
@@ -261,30 +354,25 @@ fn status_word(value: &str) -> Option<&'static str> {
     }
 }
 
-fn status_subject(subject: &str) -> Option<&'static str> {
+/// The status a subject line reports, and whether it reports service.
+fn status_subject(subject: &str) -> Option<(&'static str, bool)> {
+    use model::efiling_transactions::{STATUS_ACCEPTED, STATUS_REJECTED, STATUS_SUBMITTED};
     let subject = subject.trim().to_ascii_lowercase();
     [
-        (
-            "filing accepted",
-            model::efiling_transactions::STATUS_ACCEPTED,
-        ),
-        (
-            "filing rejected",
-            model::efiling_transactions::STATUS_REJECTED,
-        ),
-        (
-            "filing submitted",
-            model::efiling_transactions::STATUS_SUBMITTED,
-        ),
+        ("filing accepted", STATUS_ACCEPTED, false),
+        ("filing rejected", STATUS_REJECTED, false),
+        ("filing returned", STATUS_REJECTED, false),
+        ("filing submitted", STATUS_SUBMITTED, false),
+        ("notification of service", STATUS_SUBMITTED, true),
     ]
     .into_iter()
-    .find_map(|(label, status)| {
+    .find_map(|(label, status, served)| {
         subject
             .strip_prefix(label)
             .filter(|rest| {
                 rest.is_empty() || rest.starts_with(|ch: char| !ch.is_ascii_alphanumeric())
             })
-            .map(|_| status)
+            .map(|_| (status, served))
     })
 }
 
@@ -337,6 +425,10 @@ pub struct Overrides {
     pub filed_on: Option<String>,
     pub judge_signed: bool,
     pub fee_receipt: Option<Uuid>,
+    /// The provider envelope a lead filing rode in.
+    pub envelope: Option<String>,
+    /// The provider's id for the lead filing inside its envelope.
+    pub lead: Option<String>,
 }
 
 struct Coordinates {
@@ -794,6 +886,8 @@ async fn record_email(
 ) -> Result<Value> {
     let raw = std::fs::read(email).with_context(|| format!("read {}", email.display()))?;
     let parsed = parse_email(&raw)?;
+    let (transaction_id, envelope) = parsed.key(overrides.lead.as_deref())?;
+    let envelope = overrides.envelope.clone().or(envelope);
     let accepted = parsed.status == model::efiling_transactions::STATUS_ACCEPTED;
     let filed_on = overrides.filed_on.clone().or(parsed.filed_on.clone());
     if !accepted && overrides.filed_on.is_some() {
@@ -822,23 +916,18 @@ async fn record_email(
 
     let at = coordinates(host, project).await?;
     let conformed_id = match (conformed, filed_on.as_deref()) {
-        (Some(attachment), Some(filed_on)) => Some(
-            file_email_copy(
-                &at,
-                &parsed.transaction_id,
-                attachment,
-                filed_on,
-                &overrides,
-            )
-            .await?,
-        ),
+        (Some(attachment), Some(filed_on)) => {
+            Some(file_email_copy(&at, &transaction_id, attachment, filed_on, &overrides).await?)
+        }
         _ => None,
     };
 
     let mut body = json!({
-        "transaction_id": parsed.transaction_id,
+        "transaction_id": transaction_id,
         "status": parsed.status,
+        "served": parsed.served,
     });
+    insert_some(&mut body, "envelope", envelope);
     insert_some(
         &mut body,
         "fee_receipt_document_id",
@@ -859,6 +948,7 @@ async fn record_email(
     if accepted {
         insert_some(&mut body, "filed_on", filed_on);
         insert_some(&mut body, "accepted_on", parsed.accepted_on);
+        insert_some(&mut body, "filed_at", parsed.filed_at);
     }
     insert_some(
         &mut body,
@@ -955,12 +1045,13 @@ pub(super) async fn record_clark_receipt(
     post_row(&at, &body).await
 }
 
-/// `navigator project efiling pair <pdf> --transaction <id>`
+/// `navigator project efiling pair <pdf> --transaction <id>`, or
+/// `--envelope <envelope> --lead <filing id>` for one lead of an envelope.
 pub async fn pair(
     host: Option<&str>,
     project: Option<&str>,
     file: &Path,
-    transaction: &str,
+    transaction: Option<&str>,
     accepted_on: Option<String>,
     overrides: Overrides,
 ) -> ExitCode {
@@ -970,16 +1061,47 @@ pub async fn pair(
     )
 }
 
+/// The row a stamped copy pairs with: the named transaction, or the lead of
+/// the named envelope.
+fn pair_key(transaction: Option<&str>, overrides: &Overrides) -> Result<String> {
+    let key = match (transaction, &overrides.envelope, &overrides.lead) {
+        (Some(transaction), None, None) => {
+            model::efiling_transactions::normalize_transaction_id(transaction)
+        }
+        (None, Some(envelope), Some(lead)) => {
+            model::efiling_transactions::lead_transaction_id(envelope, lead)
+        }
+        _ => {
+            return Err(anyhow!(
+                "name the stamped copy's filing with --transaction <id>, or with --envelope <envelope> --lead <filing id>"
+            ))
+        }
+    };
+    key.map_err(|error| anyhow!(error))
+}
+
+/// Refuse a stamped copy whose case differs from the case its lead recorded.
+fn require_same_case(existing: Option<&Value>, case_number: Option<&str>) -> Result<()> {
+    let recorded = existing
+        .and_then(|row| row["case_number"].as_str())
+        .filter(|case| !case.is_empty());
+    match (recorded, case_number) {
+        (Some(recorded), Some(named)) if recorded != named.trim() => Err(anyhow!(
+            "the filing is recorded in case {recorded}, not {named}"
+        )),
+        _ => Ok(()),
+    }
+}
+
 async fn pair_file(
     host: Option<&str>,
     project: Option<&str>,
     file: &Path,
-    transaction: &str,
+    transaction: Option<&str>,
     accepted_on: Option<String>,
     overrides: Overrides,
 ) -> Result<Value> {
-    let transaction = model::efiling_transactions::normalize_transaction_id(transaction)
-        .map_err(|error| anyhow!("{error}"))?;
+    let transaction = pair_key(transaction, &overrides)?;
     let filed_on = overrides
         .filed_on
         .clone()
@@ -992,6 +1114,7 @@ async fn pair_file(
     let at = coordinates(host, project).await?;
     let existing = find_row(&at, &transaction).await?;
     require_linkable(existing.as_ref(), overrides.submitted, &transaction)?;
+    require_same_case(existing.as_ref(), overrides.case_number.as_deref())?;
     let submitted = overrides.submitted.map(|id| id.to_string()).or_else(|| {
         existing
             .as_ref()
@@ -1025,6 +1148,7 @@ async fn pair_file(
         overrides.submitted.map(|id| id.to_string()),
     );
     insert_some(&mut body, "accepted_on", accepted_on);
+    insert_some(&mut body, "envelope", overrides.envelope);
     if overrides.judge_signed {
         mark_judge_signed(&mut body);
     }
@@ -1040,27 +1164,81 @@ mod tests {
     const NOTIFICATION: &[u8] = include_bytes!("../../tests/fixtures/efiling/notification.eml");
 
     #[test]
-    fn envelope_notices_share_id_and_leave_service_notifications_unknown() {
-        for (subject, status) in [
-            ("Filing Submitted", "submitted"),
-            ("Notification of Service", "unknown"),
-            ("Filing Accepted", "accepted"),
+    fn envelope_notices_name_their_lead_and_never_record_a_lead_fact_on_the_envelope() {
+        for (subject, status, served) in [
+            ("Filing Submitted", "submitted", false),
+            ("Notification of Service", "submitted", true),
+            ("Filing Accepted", "accepted", false),
+            ("Filing Returned", "rejected", false),
         ] {
             let eml = format!(
                 "From: Filing Service <filing@example.test>\r\nSubject: {subject}\r\n\r\n\
                  Envelope Number: TEST-4242\r\n"
             );
             let parsed = super::parse_email(eml.as_bytes()).unwrap();
-            assert_eq!(parsed.transaction_id, "TEST-4242");
-            assert_eq!(parsed.status, status);
+            assert_eq!((parsed.status, parsed.served), (status, served));
+            assert_eq!(
+                parsed.key(Some("F-1")).unwrap(),
+                ("TEST-4242:F-1".to_owned(), Some("TEST-4242".to_owned()))
+            );
+            let envelope_only = parsed.key(None);
+            if subject == "Filing Submitted" {
+                assert_eq!(envelope_only.unwrap().0, "TEST-4242");
+            } else {
+                assert!(envelope_only.unwrap_err().to_string().contains("--lead"));
+            }
         }
+    }
+
+    #[test]
+    fn an_efilenv_notice_reads_its_filing_id_and_never_keys_on_the_payment_transaction() {
+        let raw = b"From: eFileNV <no-reply@example.test>\r\n\
+                    Subject: Filing Accepted - eFileNV Envelope Number: 4242\r\n\r\n\
+                    Envelope Number: 4242\r\nFiling ID: 9001\r\nTransaction Id: 5555\r\n\
+                    Date Filed: 12/10/2026 4:58 PM PST\r\n";
+        let parsed = super::parse_email(raw).unwrap();
+        assert_eq!(parsed.transaction_id, None);
+        assert_eq!(parsed.filed_at.as_deref(), Some("12/10/2026 4:58 PM PST"));
+        assert_eq!(parsed.filed_on.as_deref(), Some("2026-12-10"));
+        assert_eq!(parsed.key(None).unwrap().0, "4242:9001");
+        let unpaid = String::from_utf8_lossy(raw).replace("Transaction Id: 5555\r\n", "");
+        assert_eq!(
+            super::parse_email(unpaid.as_bytes())
+                .unwrap()
+                .key(None)
+                .unwrap()
+                .0,
+            "4242:9001"
+        );
+    }
+
+    #[test]
+    fn a_stamped_copy_names_its_lead_and_stays_in_its_case() {
+        let lead = Overrides {
+            envelope: Some("4242".into()),
+            lead: Some("9001".into()),
+            ..Overrides::default()
+        };
+        assert_eq!(pair_key(None, &lead).unwrap(), "4242:9001");
+        assert_eq!(
+            pair_key(Some("TX-1"), &Overrides::default()).unwrap(),
+            "TX-1"
+        );
+        assert!(pair_key(None, &Overrides::default()).is_err());
+        let row = json!({"case_number": "D-26-000001-D"});
+        assert!(require_same_case(Some(&row), Some("D-26-000001-D")).is_ok());
+        assert!(require_same_case(Some(&row), Some("D-26-000002-D")).is_err());
+        assert!(require_same_case(None, Some("D-26-000002-D")).is_ok());
     }
 
     #[test]
     fn existing_transaction_label_keeps_its_key_when_an_envelope_is_also_named() {
         let raw = b"From: Filing Service <filing@example.test>\r\nSubject: Filing Accepted\r\n\r\n\
                     Envelope Number: TEST-4242\r\nTransaction Number: TEST-7423\r\n";
-        assert_eq!(super::parse_email(raw).unwrap().transaction_id, "TEST-7423");
+        assert_eq!(
+            super::parse_email(raw).unwrap().transaction_id.as_deref(),
+            Some("TEST-7423")
+        );
     }
 
     #[test]
@@ -1087,7 +1265,7 @@ mod tests {
     #[test]
     fn an_acceptance_email_yields_the_filed_date_and_the_conformed_copy() {
         let email = parse_email(ACCEPTED).unwrap();
-        assert_eq!(email.transaction_id, "EX-20261005-0042");
+        assert_eq!(email.transaction_id.as_deref(), Some("EX-20261005-0042"));
         assert_eq!(email.status, "accepted");
         assert_eq!(email.efsp.as_deref(), Some("Example EFSP"));
         assert_eq!(
@@ -1105,7 +1283,7 @@ mod tests {
     #[test]
     fn a_rejection_email_yields_its_reason_and_no_filed_date() {
         let email = parse_email(REJECTED).unwrap();
-        assert_eq!(email.transaction_id, "EX-20261005-0043");
+        assert_eq!(email.transaction_id.as_deref(), Some("EX-20261005-0043"));
         assert_eq!(email.status, "rejected");
         assert_eq!(email.filed_on, None);
         assert_eq!(email.accepted_on, None);
@@ -1119,7 +1297,7 @@ mod tests {
     #[test]
     fn a_notification_only_email_is_unknown_never_accepted() {
         let email = parse_email(NOTIFICATION).unwrap();
-        assert_eq!(email.transaction_id, "EX-20261005-0044");
+        assert_eq!(email.transaction_id.as_deref(), Some("EX-20261005-0044"));
         assert_eq!(email.status, "unknown");
         assert_eq!(email.filed_on, None);
         assert_eq!(email.accepted_on, None);
@@ -1193,6 +1371,7 @@ mod tests {
             .and(body_json(json!({
                 "transaction_id": "EX-20261005-0043",
                 "status": "rejected",
+                "served": false,
                 "efsp": "Override EFSP",
                 "court": "Override Court",
                 "case_number": "26EXCV00099",
@@ -1210,7 +1389,7 @@ mod tests {
             case_number: Some("26EXCV00099".into()),
             filed_on: None,
             judge_signed: true,
-            fee_receipt: None,
+            ..Overrides::default()
         };
         let email = files.path().join("rejected.eml");
         let recorded = record(Some(&host), Some(CODE), &email, overrides.clone()).await;
@@ -1260,9 +1439,16 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
-            let error = pair_file(host, Some(CODE), &pdf, "EX-20261005-0042", None, dated())
-                .await
-                .unwrap_err();
+            let error = pair_file(
+                host,
+                Some(CODE),
+                &pdf,
+                Some("EX-20261005-0042"),
+                None,
+                dated(),
+            )
+            .await
+            .unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
         }
 
@@ -1277,12 +1463,12 @@ mod tests {
             ),
             (&notes, "EX-1", dated(), "is not a PDF"),
         ] {
-            let error = pair_file(host, Some(CODE), file, transaction, None, overrides)
+            let error = pair_file(host, Some(CODE), file, Some(transaction), None, overrides)
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
         }
-        let paired = pair(host, None, &pdf, "EX-1", None, dated()).await;
+        let paired = pair(host, None, &pdf, Some("EX-1"), None, dated()).await;
         assert_eq!(paired, ExitCode::FAILURE);
     }
 
