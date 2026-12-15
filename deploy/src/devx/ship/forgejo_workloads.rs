@@ -122,12 +122,6 @@ pub(super) fn render(
                 "a Forgejo runner requires its organization and two integration audiences"
             );
         };
-        ensure!(
-            coordinates
-                .get(store::config::NAVIGATOR_STAGING)
-                .is_some_and(|v| v == "true"),
-            "the organization-scoped Forgejo runner is configured for staging only"
-        );
         cloud::forgejo_governance::repository_target(&format!("{owner}/runner"))?;
         ensure!(
             valid_audience(audience) && valid_audience(publisher) && audience != publisher,
@@ -446,7 +440,7 @@ mod tests {
                 "https://forge.example.test/".into(),
             ),
             (RULES_IDENTITIES.into(), identities.to_string()),
-            (store::config::NAVIGATOR_STAGING.into(), "true".into()),
+            (store::config::NAVIGATOR_STAGING.into(), "false".into()),
             (RUNNER.into(), "sample-firm".into()),
             (RUNNER_AUDIENCE.into(), "u:2:runner".into()),
             (PUBLISHER_AUDIENCE.into(), "u:3:publisher".into()),

@@ -109,12 +109,12 @@ rehearsal compares the journal and the synthetic effect receipt after recovery.
 
 ## Forgejo repository backup
 
-The staging web executor runs the Git backup when `NAVIGATOR_DBOS_FORGEJO_BACKUP_ENABLED=true`. The schedule admits one
-workflow at 03:00 UTC per day. The DBOS queue serializes captures and a replacement executor resumes the original
-workflow and its per-repository checkpoints. The job reconciles open and closed Projects with their Firm's Forgejo
-inventory. It records empty, GitHub-only, unprovisioned, unavailable and unexpected sources explicitly.
+The web executor runs the Git backup when `NAVIGATOR_DBOS_FORGEJO_BACKUP_ENABLED=true`. The schedule admits one workflow
+at 03:00 UTC per day. The DBOS queue serializes captures and a replacement executor resumes the original workflow and
+its per-repository checkpoints. The job reconciles open and closed Projects with their Firm's Forgejo inventory. It
+records empty, GitHub-only, unprovisioned, unavailable and unexpected sources explicitly.
 
-`hudson ops ship` renders the switch from the staging deployment record together with
+`hudson ops ship` renders the switch from the deployment record together with
 `NAVIGATOR_FORGEJO_ARCHIVE_WRITER_PROVIDER` and `NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_PROVIDER`, the full names of two
 Workload Identity Federation providers that each admit `navigator-web` only for their own audience. It projects one
 token per provider and mounts an `external_account` credential file for each, with no service-account impersonation.

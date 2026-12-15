@@ -435,13 +435,13 @@ fn register_monitor_fixture(
 }
 
 #[tokio::test]
-async fn only_configured_staging_registers_the_backup_workflows() -> anyhow::Result<()> {
+async fn only_switched_on_rows_register_the_backup_workflows() -> anyhow::Result<()> {
     let (executor, _, url) = test_executor("forgejo-startup");
     let postgres = PostgresDb::connect(url.parse()?).await?;
     let slack = Arc::new(crate::notify::CapturingSlackBot::new());
     let settings = BTreeMap::from([
         (ENABLED_ENV, "true"),
-        ("NAVIGATOR_STAGING", "true"),
+        ("NAVIGATOR_STAGING", "false"),
         (OPS_CHANNEL_ENV, "C000FIXTURE"),
         ("NAVIGATOR_FORGEJO_ARCHIVES_BUCKET", "fixture"),
         (
@@ -465,7 +465,7 @@ async fn only_configured_staging_registers_the_backup_workflows() -> anyhow::Res
     };
     assert!(
         Context::from_lookup(postgres.clone(), slack.clone(), true, |key| {
-            lookup("NAVIGATOR_STAGING", key)
+            lookup(ENABLED_ENV, key)
         })?
         .is_none()
     );

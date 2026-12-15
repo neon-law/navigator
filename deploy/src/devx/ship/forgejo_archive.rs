@@ -36,10 +36,6 @@ pub(super) fn render(
     if !workflows::flags::flag_enabled(ENABLED_ENV, coordinate(ENABLED_ENV))? {
         return Ok(());
     }
-    ensure!(
-        coordinate(store::config::NAVIGATOR_STAGING) == Some("true"),
-        "{ENABLED_ENV} is configured for staging only"
-    );
     for key in [
         workflows::notify::OPS_CHANNEL_ENV,
         "NAVIGATOR_FORGEJO_ARCHIVES_BUCKET",
@@ -161,7 +157,7 @@ mod tests {
     fn opted_in() -> BTreeMap<String, String> {
         BTreeMap::from([
             (ENABLED_ENV.into(), "true".into()),
-            (store::config::NAVIGATOR_STAGING.into(), "true".into()),
+            (store::config::NAVIGATOR_STAGING.into(), "false".into()),
             (
                 workflows::notify::OPS_CHANNEL_ENV.into(),
                 "C0000000005".into(),
@@ -267,13 +263,8 @@ mod tests {
     }
 
     #[test]
-    fn opted_in_row_refuses_production_shared_or_partial_identities() {
-        let cases: [(&str, Option<String>, &str); 5] = [
-            (
-                store::config::NAVIGATOR_STAGING,
-                Some("false".into()),
-                "staging only",
-            ),
+    fn opted_in_row_refuses_shared_or_partial_identities() {
+        let cases: [(&str, Option<String>, &str); 4] = [
             (
                 workflows::notify::OPS_CHANNEL_ENV,
                 None,
