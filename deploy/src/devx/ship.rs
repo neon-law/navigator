@@ -6802,6 +6802,30 @@ mod tests {
             assert!(migrate_render
                 .contains("image: registry.example/navigator/neon-server:26.10.15-rc.1"));
             assert!(migrate_render.contains("name: navigator-migrate"));
+
+            // The receipts worker refuses a capture when the live schema holds a relation its
+            // coverage does not name, so the release applies the coverage beside the worker.
+            let admission = render_service_overlay(&rendered, &cfg, "postgres/admission").unwrap();
+            let admission_render = kustomize_build(&admission).expect("admission overlay renders");
+            let coverage = admission_render
+                .split("\n---\n")
+                .filter_map(|document| serde_yaml::from_str::<serde_json::Value>(document).ok())
+                .find(|document| {
+                    document["kind"] == "ConfigMap"
+                        && document["metadata"]["name"] == "navigator-archive-coverage"
+                })
+                .expect("the admission overlay ships the archive coverage ConfigMap");
+            assert_eq!(coverage["metadata"]["namespace"], cfg.namespace.as_str());
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(
+                    coverage["data"]["coverage.json"].as_str().unwrap()
+                )
+                .unwrap(),
+                serde_json::from_str::<serde_json::Value>(include_str!(
+                    "../../../k8s/postgres/archive/coverage.json"
+                ))
+                .unwrap()
+            );
         }
     }
 
