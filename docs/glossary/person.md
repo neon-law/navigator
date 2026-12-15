@@ -50,6 +50,11 @@ default). The events then show on their own calendar without subscribing to each
 full event, since every guest is a firm member on the matter. An event's own guest list still wins (see [Project
 Calendar](project-calendar.md)).
 
+On a simulated-matters deployment the same profile card also offers **Keep demo matters out of my calendar and Slack**
+(`person.simulated_matters_hidden`, off by default). When checked, the Person gets no Project Calendar access, no event
+invitation, and no Project Slack channel membership on that deployment's demo matters. A deployment over real matters
+ignores it.
+
 The table is `person`.
 
 The table is `person_sign_in`.

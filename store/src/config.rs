@@ -140,21 +140,17 @@ pub fn staging_from<F: Fn(&str) -> Option<String>>(get: F) -> Result<bool, Socia
     }
 }
 
-/// Whether a Project's calendar events may name the Firm's people as guests.
-///
-/// Simulated matters are demo data. Their Project Calendars and Slack channels
-/// still work, but no attorney or staff member is ever invited to one of their
-/// events, so a demo never lands on a real person's own calendar.
-/// `NAVIGATOR_SIMULATED_MATTERS=true`, or any value the parser refuses, denies.
+/// Whether this deployment's matters are simulated, read the strict way: only an explicit `false` (or no value) means
+/// real matters. A value the parser refuses counts as simulated, so a typo never treats demo data as real.
 #[must_use]
-pub fn project_calendar_guests_from<F: Fn(&str) -> Option<String>>(get: F) -> bool {
-    sample_matters_from(DeploymentEnvironment::Production, get) == Ok(false)
+pub fn simulated_matters_from<F: Fn(&str) -> Option<String>>(get: F) -> bool {
+    sample_matters_from(DeploymentEnvironment::Production, get) != Ok(false)
 }
 
-/// [`project_calendar_guests_from`] against the process environment.
+/// [`simulated_matters_from`] against the process environment.
 #[must_use]
-pub fn project_calendar_guests() -> bool {
-    project_calendar_guests_from(|key| std::env::var(key).ok())
+pub fn simulated_matters() -> bool {
+    simulated_matters_from(|key| std::env::var(key).ok())
 }
 
 type SocialEgressCheck = dyn Fn() -> Result<(), SocialEgressDenied> + Send + Sync;
@@ -235,8 +231,8 @@ mod tests {
     };
 
     #[test]
-    fn simulated_matters_invite_no_one_to_project_calendar_events() {
-        use super::project_calendar_guests_from;
+    fn only_an_explicit_false_reads_as_real_matters() {
+        use super::simulated_matters_from;
         let with = |value: Option<&'static str>| {
             move |key: &str| {
                 (key == NAVIGATOR_SIMULATED_MATTERS)
@@ -245,11 +241,11 @@ mod tests {
                     .map(str::to_owned)
             }
         };
-        assert!(project_calendar_guests_from(with(None)));
-        assert!(project_calendar_guests_from(with(Some(""))));
-        assert!(project_calendar_guests_from(with(Some("false"))));
-        assert!(!project_calendar_guests_from(with(Some("true"))));
-        assert!(!project_calendar_guests_from(with(Some("yes"))));
+        assert!(!simulated_matters_from(with(None)));
+        assert!(!simulated_matters_from(with(Some(""))));
+        assert!(!simulated_matters_from(with(Some("false"))));
+        assert!(simulated_matters_from(with(Some("true"))));
+        assert!(simulated_matters_from(with(Some("yes"))));
     }
 
     #[test]

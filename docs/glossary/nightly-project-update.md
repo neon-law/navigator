@@ -64,9 +64,10 @@ describe the children, including work not yet implemented.
 
 `membership` — create or adopt the **internal** Slack channel (`navigator-<code>`, or `staging-<code>` on a simulated
 deployment) with the owning Firm's Slack bot. Invite the Lawyer [DRI](directly-responsible-individual-dri.md) and the
-other Firm-side Project participants, and remove channel members the Project no longer names. Removal waits until every
-assigned email resolves in Slack, so a lookup gap never empties a channel. Prefer recorded Slack identities. The
-reconciliation targets the internal channel.
+other Firm-side Project participants, and remove channel members the Project no longer names. On a simulated-matters
+deployment, a participant whose profile keeps demo matters out (`person.simulated_matters_hidden`) is not a member.
+Removal waits until every assigned email resolves in Slack, so a lookup gap never empties a channel. Prefer recorded
+Slack identities. The reconciliation targets the internal channel.
 
 `slack` — upsert the internal channel's one canvas: synopsis, Client DRI emails, Lawyer DRIs, portal
 `/app/projects/{code}/portal/`, and basic handles (code, status, repository URL when recorded). A later run edits the

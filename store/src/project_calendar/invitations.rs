@@ -7,15 +7,10 @@ use cloud::calendar::ProjectGuestPolicy;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// The Project's guest policy. A simulated-matters deployment invites no one, so the next reconcile also removes
-/// any guest Navigator invited earlier.
 pub async fn invitation_policy(
     db: &PostgresDb,
     project: &Project,
 ) -> Result<ProjectGuestPolicy, ProjectCalendarError> {
-    if !crate::config::project_calendar_guests() {
-        return Ok(ProjectGuestPolicy::default());
-    }
     let invite_participants =
         sqlx::query_scalar("SELECT calendar_invite_participants FROM project WHERE id = $1")
             .bind(project.id)
@@ -151,4 +146,20 @@ pub async fn open_calendar_matters(
     .fetch_all(db.pool())
     .await
     .map_err(sync_db)
+}
+
+/// The person's own choice, from their profile. Honored only on a simulated-matters deployment, where it removes
+/// their Project Calendar access, event invitations, and Project Slack channel membership on the next reconcile.
+pub async fn set_simulated_matters_hidden(
+    db: &PostgresDb,
+    person_id: Uuid,
+    hidden: bool,
+) -> Result<(), ProjectCalendarError> {
+    sqlx::query("UPDATE person SET simulated_matters_hidden = $2 WHERE id = $1")
+        .bind(person_id)
+        .bind(hidden)
+        .execute(db.pool())
+        .await
+        .map_err(sync_db)?;
+    Ok(())
 }
