@@ -164,6 +164,7 @@ jobs:
               [ -z "${path}" ] && continue
               case "${path}" in
                   Cargo.toml|Cargo.lock|.github/workflows/*|.github/actions/*/action.yml) ;;
+                  docs/examples/sample-portal-publish.yml) ;; # The release pin sweep updates this caller.
                   *)
                       echo "::error::release PR #${NUMBER} touches ${path}, which ops cut-release never writes — refusing to auto-merge"
                       exit 1
