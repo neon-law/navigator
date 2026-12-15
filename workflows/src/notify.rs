@@ -1199,6 +1199,7 @@ pub struct CapturingSlackBot {
     canvas_writes: Arc<Mutex<Vec<CanvasWrite>>>,
     descriptions: Arc<Mutex<std::collections::HashMap<String, String>>>,
     updates: Arc<Mutex<Vec<(String, String, String)>>>,
+    members: std::collections::HashMap<String, String>,
     canvas_error: Option<String>,
 }
 
@@ -1213,6 +1214,14 @@ impl CapturingSlackBot {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A bot whose workspace has a member `id` with this `email`.
+    #[must_use]
+    pub fn with_member(mut self, email: &str, id: &str) -> Self {
+        self.members
+            .insert(email.to_ascii_lowercase(), id.to_string());
+        self
     }
 
     /// A bot whose canvas calls all fail with Slack error `code`, such as a
@@ -1336,8 +1345,8 @@ impl SlackBot for CapturingSlackBot {
         Ok(false)
     }
 
-    async fn user_id_by_email(&self, _email: &str) -> Result<Option<String>, SlackBotError> {
-        Ok(None)
+    async fn user_id_by_email(&self, email: &str) -> Result<Option<String>, SlackBotError> {
+        Ok(self.members.get(&email.to_ascii_lowercase()).cloned())
     }
 
     async fn channel_member_ids(&self, _channel_id: &str) -> Result<Vec<String>, SlackBotError> {

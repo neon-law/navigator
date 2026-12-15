@@ -633,6 +633,7 @@ erDiagram
         uuid conformed_document_id
         string court
         string efsp
+        string envelope
         int fee_amount_cents
         uuid fee_bank_account_id
         uuid fee_cost_id
@@ -641,12 +642,14 @@ erDiagram
         uuid fee_matched_by
         uuid fee_receipt_document_id
         string fee_source_reference
+        string filed_at
         string filed_on
         uuid id
         datetime inserted_at
         boolean needs_entered_order
         string note
         uuid project_id
+        string service_status
         string status
         uuid submitted_document_id
         string transaction_id
@@ -2232,6 +2235,7 @@ erDiagram
         uuid owner_person_id
         uuid project_id
         string replay_key
+        uuid satisfied_by_efiling_id
         string source
         uuid source_document_id
         string status
@@ -3094,6 +3098,7 @@ erDiagram
     project_deadlines }o--|| project_deadline_events : references
     project_deadlines }o--|| project_deadline_reminders : references
     asset }o--|| project_deadlines : references
+    efiling_transactions }o--|| project_deadlines : references
     person }o--|| project_deadlines : references
     project }o--|| project_deadlines : references
     firm }o--|| project_envelope : references

@@ -246,6 +246,7 @@ impl From<LiveDeadline> for store::project_deadlines::Deadline {
             updated_at: row.updated_at,
             calendar_sequence: row.calendar_sequence,
             calendar_review_pending: row.calendar_review_pending.unwrap_or(false),
+            satisfied_by_efiling_id: None,
         }
     }
 }

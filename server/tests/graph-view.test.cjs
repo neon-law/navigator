@@ -60,16 +60,26 @@ test("the browser finishes mounting a graph that contains an observation", {
       action: "witness",
     }],
   };
-  const scripts = new Set([
-    "/public/js/graph-view.js",
+  const { createHash } = require("node:crypto");
+  const fallbackPaths = [
     "/public/vendor/graphology/graphology.umd.min.js",
     "/public/vendor/sigma/sigma.min.js",
-  ]);
+  ];
+  const libraries = await Promise.all(fallbackPaths.map(async (local) => {
+    const bytes = await fs.readFile(path.join(__dirname, "..", local));
+    return {
+      url: "/unavailable" + local,
+      local,
+      integrity: "sha384-" + createHash("sha384").update(bytes).digest("base64"),
+    };
+  }));
+  const manifest = JSON.stringify(libraries).replaceAll('"', "&quot;");
+  const scripts = new Set(["/public/js/graph-view.js", ...fallbackPaths]);
   const server = http.createServer(async (request, response) => {
     if (request.url === "/") {
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       response.end('<!doctype html><div class="graph-view" data-endpoint="/fixture" ' +
-        'style="position:relative;width:420px;height:240px">' +
+        `data-scripts="${manifest}" style="position:relative;width:420px;height:240px">` +
         '<p class="graph-view__status">Loading graph...</p></div>' +
         '<script src="/public/js/graph-view.js"></script>');
     } else if (request.url === "/fixture") {

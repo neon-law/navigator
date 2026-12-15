@@ -142,7 +142,7 @@ pub fn PendingHandoffs(rows: Vec<HandoffRow>) -> Element {
                         " · Responsible role: {row.responsible_role}"
                         if let Some(author) = &row.author { " · By {author}" }
                         " · Updated "
-                        crate::components::UtcTime { at: row.updated_at.clone() }
+                        crate::components::LocalTime { at: row.updated_at.clone() }
                     }
                     if let Some(body) = &row.body { p { "{body}" } }
                     if let Some(due) = &row.due_on { p { "Due {due}" } }
@@ -163,7 +163,7 @@ pub fn PendingHandoffs(rows: Vec<HandoffRow>) -> Element {
                         for row in rows.iter().filter(|row| row.state == "resolved") {
                             li {
                                 "{row.title} · Resolved "
-                                crate::components::UtcTime { at: row.updated_at.clone() }
+                                crate::components::LocalTime { at: row.updated_at.clone() }
                                 if let Some((label, href)) = row.sources.first() {
                                     " "
                                     a { href: "{href}", "{label}" }

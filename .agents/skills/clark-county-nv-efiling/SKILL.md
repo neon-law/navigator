@@ -69,11 +69,15 @@ entered, use the verified court copy for any **Notice of Entry** the lawyer must
 
 ## 3. The values
 
-- **Filing Type**: `EFileAndServe`. `EFile` dockets without serving, which falsifies a certificate of service. `Serve`
-  serves without docketing.
-- **Filing Code**: Search the code's short form. Family codes end in `(FAM)`. Confirmed in the portal: `Notice of
-  Appearance - NOA (FAM)` and `Notice of Entry of Order - NEOJ (FAM)`. If the short form is not found, search the long
-  name and pick the closest family code.
+Every lead PDF is its own filing entry in the envelope, in the order the lawyer wants them docketed: the motion before
+its exhibits appendix, the opposition before the countermotion it carries. Each entry takes these values.
+
+- **Filing Code**: Set it first. Search the code's short form; family codes end in `(FAM)`. Confirmed in the portal:
+  `Notice of Appearance - NOA (FAM)`, `Notice of Entry of Order - NEOJ (FAM)`, `NCFN`, and `RPLY`. Read the long name
+  the portal shows against the document's title before you keep a code. If the short form is not found, search the long
+  name and ask the lawyer to choose between close family codes.
+- **Filing Type**: **eFile and Serve**, on every entry, chosen after the code. **eFile** dockets without serving, which
+  falsifies a certificate of service. **Serve** serves without docketing.
 - **Filing Description**: The document's full title, as captioned.
 - **Filing on Behalf of**: The party the lawyer represents.
 - **Lead Document**: The PDF. Security: the public default, unless the document is sealed or confidential by rule.
@@ -82,8 +86,9 @@ entered, use the verified court copy for any **Notice of Entry** the lawyer must
 - **Payment Account / Filing Attorney**: The lawyer's saved account; the lawyer as Filing Attorney.
 
 A family-division notice (NOA, NEOJ) carries a $0.00 court fee plus a $3.50 e-file fee (October and November 2026); the
-Fees panel shows the real figure before Submit. The card is held, and charged only on acceptance. Party Responsible for
-Fees is the client party; the saved firm card is the Payment Account.
+Fees panel shows the real figure before Submit. The envelope carries one fee and one receipt however many leads it
+holds. The card is authorized at Submit and charged on acceptance. Party Responsible for Fees is the client party; the
+saved firm card is the Payment Account.
 
 ## 4. Drive the browser, attorney in the loop
 
@@ -93,112 +98,116 @@ getting the browser and for what to do when the tools are missing.
 1. Open a **new tab** at the portal. If it shows a sign-in page, hand the tab to the lawyer and wait. Never type a
    password, a code, or payment details. The portal often lands straight on the Filer Dashboard because the lawyer's
    session is still live.
-2. **File Into Existing Case** → pick the **Location** first (the case-number box appears only after it), then search
-   the case number → confirm the caption → **Actions** → **File Into Case**. The Location list is a custom widget, not a
-   `<select>`: open it, type a unique word ("Domestic") to filter it to one row, then click that row. Clicking a row in
-   the unfiltered list has selected the row below it, so zoom and confirm the label before searching.
-3. Fill the Filings panel from §3. **Filing on Behalf of** opens a party list on click. The Lead Document input takes
-   a direct file upload, but the upload tool reads only session-readable paths: copy the PDF from `~/Downloads` into the
-   session scratchpad first, and check the sha256 matches. Security defaults to "Public Filed Document". **Save
-   Changes**. **Set Filing Code before Filing Type, then re-read Filing Type.** On 2026-11-18 Filing Type was set to
-   EFileAndServe first and silently fell back to the default `EFile` when the code was chosen; the envelope filed
-   without serving. A served envelope shows a **Service Contacts** panel after Save Changes, and Summary lists the
-   contacts. No Service Contacts panel means it will not serve: stop and fix the type. If it already went out as EFile,
-   send a second envelope with Filing Type `Serve` (code becomes "Service Only", $0.00) carrying the same PDF.
-4. Confirm the service contacts are checked; do not add or remove a contact without asking.
-5. In Fees, select the saved account and the Filing Attorney only. **Save Changes**.
-6. Click **Summary**, screenshot it, and show the lawyer: case, code, description, document and page count, service
-   contacts, fee.
-7. **Stop there.** The lawyer clicks **Submit** personally. Submit files a court paper, serves opposing counsel, and
-   charges a card; the agent never clicks it, nor **Pay**, **Resubmit**, **Cancel Envelope**, or anything on an account,
-   payment, or contact settings page. **Save as Draft** is allowed when the lawyer wants to stop midway.
+2. **Case Search**: pick the **Location** first (the case-number box appears only after it), then search the case
+   number and confirm the caption. The Location list is a custom widget, not a `<select>`: open it, type a unique word
+   ("Domestic") to filter it to one row, then click that row. Zoom and confirm the label before searching.
+3. On the case, choose **File Into Case**.
+4. Add one filing entry per lead PDF, in docket order. For each entry: set the **Filing Code**, then select **eFile and
+   Serve**, then fill the rest from §3. **Filing on Behalf of** opens a party list on click. The Lead Document input
+   takes a direct file upload, but the upload tool reads only session-readable paths: copy the PDF from `~/Downloads`
+   into the session scratchpad first, and check the sha256 matches. **Save Changes**, then re-read the saved entry.
+   Choosing a code after the type has reset the type to **eFile**; a served entry shows a **Service Contacts** panel
+   after Save Changes. No Service Contacts panel means the entry will not serve: stop and fix the type.
+5. Confirm the service contacts are checked on every entry; do not add or remove a contact without asking.
+6. In Fees, select the saved account and the Filing Attorney only. **Save Changes**.
+7. Click **Summary**, screenshot it, and show the lawyer: the case, then for every entry its code, type (**eFile and
+   Serve**), description, document and page count, and service contacts, then the envelope's fees.
+8. **Stop there.** The signing lawyer clicks **Submit** personally. Submit files a court paper, serves opposing counsel,
+   and charges a card; the agent never clicks it, nor **Pay**, **Resubmit**, **Cancel Envelope**, or anything on an
+   account, payment, or contact settings page. **Save as Draft** is allowed when the lawyer wants to stop midway.
 
-If a screen label differs from these, follow the screen and update this skill.
+If an entry already went out as **eFile**, send a second envelope with Filing Type **Serve** (code becomes "Service
+Only", $0.00) carrying the same PDF. If a screen label differs from these, follow the screen and update this skill.
 
 ## 5. After Submit
 
-Tyler sends three emails from the `efilingmail.tylertech.cloud` domain, each carrying the envelope number in its subject
-(search Gmail for `from:efilingmail.tylertech.cloud <envelope-number>`):
+Use the Gmail MCP connector as the only mailbox path: search, reading, attachments, labels, and archive. Any email the
+matter needs stays an unsent draft for counsel. Navigator holds the matter records.
 
-- **Notification of Service**, about a minute after Submit: filing code, the service contacts, and a 30-day link to
-  the served document.
-- **Filing Submitted**, about a minute after Submit: court, submitted time, filing type and code, filed-by, page count,
-  and **Fee Details**: the total and a link to the envelope receipt,
-  `https://nevada.tylertech.cloud/OfsWeb/FileAndServeModule/Envelope/ViewPrintableEnvelope?Id=<envelope>`. It says the
-  card is only held until acceptance.
-- **Filing Accepted / Filing Returned**, minutes (auto-review) to days later: accepted time, clerk comments, and the
-  file-stamped copy's link (548 days). See §7 to download it.
+eFileNV writes from the `efilingmail.tylertech.cloud` domain. Every notice carries the envelope number in its subject
+(search Gmail for `from:efilingmail.tylertech.cloud <envelope-number>`). An envelope with two leads gets a notice per
+lead, so expect these per envelope:
 
-Until acceptance the envelope reads **Submitting** and every eService row reads **Not Sent**; that is normal, not a
-failure.
+- **Filing Submitted**, about a minute after Submit: court, submitted time, filed-by, and **Fee Details**: the total
+  and a link to the printable envelope receipt,
+  `https://nevada.tylertech.cloud/OfsWeb/FileAndServeModule/Envelope/ViewPrintableEnvelope?Id=<envelope>`.
+- **Notification of Service**, one per lead: filing code, the service contacts, and a 30-day link to the served
+  document. This is the lead's service status, not its acceptance.
+- **Filing Accepted** or **Filing Returned**, one per lead, minutes to days later: the court-local filed time, clerk
+  comments, and the file-stamped copy's link (548 days). One lead can be accepted while another is returned or still
+  under review.
 
-**The receipt** is the envelope's printable page, the link in Filing Submitted. It shows the fees, Transaction Id, Order
-Id (`0<envelope>-0`), and Transaction Response (`Authorized` while held). Tyler emails no separate receipt. To keep a
-PDF of it, open the page in the lawyer's signed-in browser, clone `#page` without the elements the live page hides
-(their computed `display` is `none`; otherwise the portal's help panels print on page 1), keep only the
-`tylertech.cloud` stylesheet links, save that as HTML, and render it with headless Chrome. Read the PDF before filing
-it. File the receipt in the matter's Costs folder:
+Until a lead is accepted, the envelope reads **Submitting** and its eService rows read **Not Sent**; that is normal.
+
+**The receipt** is the printable envelope page. It shows the fees, the payment Transaction Id, Order Id
+(`0<envelope>-0`), and Transaction Response (`Authorized` while held). The payment Transaction Id is not the envelope
+number and not a lead. To keep a PDF of it, open the page in the lawyer's signed-in browser, clone `#page` without the
+elements the live page hides (their computed `display` is `none`), keep only the `tylertech.cloud` stylesheet links,
+save that as HTML, and render it with headless Chrome. Read the PDF, then file it once per envelope in Costs:
 
 ```bash
 navigator site document upload --host <host> --project <code> --kind receipt --visibility internal \
   --folder "Costs" --slug "YYYY.MM.DD_efiling-receipt-envelope-<envelope>.pdf" \
-  --description "eFileNV envelope <envelope> receipt: <filing code>, e-file fee \$<amount>, transaction <id>" \
+  --description "eFileNV envelope <envelope> receipt: e-file fee \$<amount>, authorized" \
   --file <receipt.pdf>
 ```
 
-Check the pointer's sha256 against the PDF, then commit the pointer. Every matter expense (court and e-file fees,
-depositions, transcripts, certified mail, process service) gets a receipt this way.
+Receipts and submission evidence stay internal. Check the pointer's sha256 against the PDF, then commit the pointer.
 
-From the matter repository:
+Retain each notice privately through Gmail MCP and the approved local EML handoff, then record it from the matter
+repository. Each lead is its own row under the shared envelope:
 
 ```bash
-navigator mail save <gmail-url-of-Filing-Accepted>
 navigator project efiling record "mail/<YYYY.MM.DD_subject>.eml" \
-  --efsp eFileNV --court "Eighth Judicial District Court" --case-number <case-number> \
-  --filed-on <YYYY-MM-DD> --host <host>
+  --efsp eFileNV --court "Eighth Judicial District Court" --case-number <case-number> --host <host>
 ```
 
-As of navigator 26.11.10, `efiling record` refuses a Tyler Filing Accepted email with "the email names no e-filing
-transaction id": it does not read Tyler's "Envelope Number". When that happens, keep the saved `.eml` files, say so, and
-do not retry with invented flags.
+- A notice that names the lead's **Filing ID** records that lead. When it names only the envelope, pass `--lead
+  <filing id>` from the portal's envelope view. Never use the envelope number or the payment Transaction Id as a lead.
+- **Filing Submitted** with no lead records the envelope. Pass `--fee-receipt <receipt asset id>` on it once a lead is
+  accepted; the fee belongs to the envelope, and a replay keeps the one observation.
+- **Notification of Service** marks that lead served without changing its acceptance.
+- **Filing Accepted** records the lead's court-local filed time. **Filing Returned** records the clerk's reason and
+  leaves every other lead as it was. A returned lead is not a filing: correct, resubmit, and keep its Deadline open.
+- Recording the same notice again changes nothing.
 
-If the stamped PDF was downloaded by hand (§7), file it with `navigator project efiling pair --transaction
-<envelope-number> <stamped.pdf> …`. `pair` refuses with "transaction names no submitted version" unless the submitted
-draft was uploaded to Navigator first; pass `--submitted <asset id>` if it was, and otherwise use the plain upload in
-§7. Then complete or move the Deadline the filing satisfied with `navigator project deadline complete`.
+Settle the fee only after the card charge posts: `navigator project efiling settle-fee --envelope <envelope> --account
+<id> --transaction <id> --confirm`. A retry returns the same Project Cost.
 
-**Archive the emails last.** Once all three are saved with `navigator mail save` (and the filing is recorded, or the gap
-reported), archive each thread by removing its `INBOX` label: the Gmail connector's `unlabel_thread` with `labelIds:
-["INBOX"]`. Archive only; never trash or delete. Do not archive a Filing Returned until it is fixed and resubmitted.
-Confirm with a Gmail search such as `from:efilingmail.tylertech.cloud <envelope-number> in:inbox`, which should return
-nothing.
-
-A **Filing Returned** is not a filing. Read the clerk's comment, correct, resubmit, and keep the deadline open.
+**Archive the emails last.** Once every notice is recorded (or the gap reported), archive each thread by removing its
+`INBOX` label: the Gmail connector's `unlabel_thread` with `labelIds: ["INBOX"]`. Archive only; never trash or delete.
+Do not archive a Filing Returned until it is fixed and resubmitted. Confirm with a Gmail search such as
+`from:efilingmail.tylertech.cloud <envelope-number> in:inbox`, which should return nothing.
 
 ## 6. Timing
 
 The portal is open around the clock. A filing submitted on a weekend or a court holiday is generally file-stamped the
 next court day; check NEFCR and the court's holiday list when a deadline is close.
 
-## 7. Pull down a file-stamped copy already on the docket
+## 7. File the stamped copy and close the loop
 
-Use this when a filing was accepted but the matter does not hold its stamped copy yet. To check, compare `blobs/Docket
-Filings/` with the Tyler and court emails.
+Use this for every accepted lead, and for a filing already on the docket whose stamped copy the matter does not hold.
 
-1. **Find the link in Gmail.** Run `from:efilingmail.tylertech.cloud "Filing Accepted" <case-number>`, or search
-   `"notice of entry"`, `"<filing code>"`, or the envelope number. Read the thread with `get_thread` and `messageFormat:
-   FULL_CONTENT`. The plain-text body drops the href. The **File Stamped Copy** row's "Download Document" link has the
-   form `https://nevada.tylertech.cloud/ViewDocuments.aspx?FID=<guid>` and is good for 548 days after acceptance. For
-   the other side's filings, the **Notification of Service** email holds a 30-day link to the served copy. An order
-   chambers enters arrives from the `clarkcountycourts.us` domain ("Proposed Order Accepted").
-2. **Open the link in a new tab of the lawyer's signed-in Chrome.** On 2026-11-18 it downloaded the PDF straight to
-   `~/Downloads` under the lead document's filename. It asked for no email, and the tab showed no page, so a screenshot
-   fails. Run `ls -lt ~/Downloads | head` instead. If the page does ask for the filer's email, that is personal data
-   entered into a form, so ask the lawyer first.
-3. **Check it is the stamped copy.** `pdftotext -l 1 <pdf> - | head` must begin with `Electronically Filed`, the
-   date and time, and the Clerk of the Court. `pdfinfo` must show the page count from the Filing Accepted email. Record
-   `shasum -a 256`.
-4. **File it in Navigator** on a topic branch cut from `origin/main`:
+1. **Find the link in Gmail.** Run `from:efilingmail.tylertech.cloud "Filing Accepted" <case-number>`, or search the
+   envelope number or the filing code. Read the thread with `get_thread` and `messageFormat: FULL_CONTENT`; the
+   plain-text body drops the href. The **File Stamped Copy** row's "Download Document" link has the form
+   `https://nevada.tylertech.cloud/ViewDocuments.aspx?FID=<guid>`. For the other side's filings, the **Notification of
+   Service** email holds a 30-day link to the served copy. An order chambers enters arrives from the
+   `clarkcountycourts.us` domain ("Proposed Order Accepted").
+2. **Download it.** Open the link in a new tab of the lawyer's signed-in Chrome; it saves to `~/Downloads` under the
+   lead document's filename. Run `ls -lt ~/Downloads | head`. If the page asks for the filer's email or will not
+   download in the agent's tab, hand it to the lawyer: they download the stamped copy and say where it is.
+3. **Verify it is the court's copy.** `pdftotext -l 1 <pdf> - | head` must begin with `Electronically Filed`, the date
+   and time, and the Clerk of the Court. `pdfinfo` must show the page count from the Filing Accepted email, and the case
+   number must match. Record `shasum -a 256`. Only this verified court copy may be shared with the client.
+4. **File it against its lead.** When the submitted revision is in Navigator, pair the stamped copy with the lead:
+
+   ```bash
+   navigator project efiling pair <stamped.pdf> --envelope <envelope> --lead <filing id> \
+     --filed-on <YYYY-MM-DD> --submitted <asset id> --case-number <case-number> --host <host>
+   ```
+
+   Otherwise upload it directly on a topic branch cut from `origin/main`:
 
    ```bash
    navigator site document upload --host <host> --project <code> --kind filing --folder "Docket Filings" \
@@ -207,11 +216,19 @@ Filings/` with the Tyler and court emails.
      --file <stamped.pdf>
    ```
 
-   Date the slug with the file-stamp date, drop `-final` from the name, and use `--kind filing`. The default visibility,
-   `internal`, is correct. Check that the pointer's sha256 matches the PDF. Upload from `~/Downloads`, or delete any
-   staging copy under `documents/` afterwards, because `navigator project sync` re-uploads a stray file it finds there.
-5. Gate the change, then commit, push, and open the PR as the matter's `push-changes` skill says. Complete the
-   Deadline the filing satisfied, if it is still open.
+   Date the slug with the file-stamp date and drop `-final` from the name. Check that the pointer's sha256 matches the
+   PDF. Upload from `~/Downloads`, or delete any staging copy under `documents/` afterwards, because `navigator project
+   sync` re-uploads a stray file it finds there.
+5. **Link the docket row.** Find the existing Docket Entry with `navigator project docket list` and attach the stamped
+   copy with `navigator project docket link-document`. If the court has not numbered the entry, leave it pending; never
+   invent a docket number.
+6. **Check what the client sees.** As the assigned client's view, confirm the stamped copy appears once in Documents and
+   in the Timeline. Receipts, notices, and submitted drafts must not appear.
+7. **Complete the Deadline.** Complete the filing Deadline the lead satisfied, naming the lead, even before the due
+   date: `navigator project deadline complete <deadline id> --filing <lead transaction id>`. Add `--confirm` for a
+   court-order or contract Deadline. One accepted lead can complete more than one Deadline, such as an opposition and
+   its countermotion.
+8. Gate the change, then commit, push, and open the PR as the matter's `push-changes` skill says.
 
 For the full docket, including entries the Firm was never served with, read the court's public portal (§8).
 
@@ -270,7 +287,7 @@ Commissioner's motion-procedure guide. All read 2026-12-11.
 - **Order shortening time** — when an order shortening time is granted, the motion must also be **personally
   served** (motion-procedure guide, <http://www.clarkcountycourts.us/res/discovery/Discovery_Forms/MotionProc.PDF>).
 - **Stipulations and proposed orders** — the family-division stipulation-and-order route runs under EDCR 5.704/5.706
-  and AO 22-07 (section 1 of this skill covers the filing codes).
+  and AO 22-07 (section 3 of this skill covers the filing codes).
 - **Fee motions** — filed on the DCRR fee-waiver form set the Probate and family divisions publish
   (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
 

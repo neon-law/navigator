@@ -414,7 +414,7 @@ async fn prepared_practice_brands_have_responsive_pages_and_a_working_mobile_men
                         continue;
                     }
                     viewport::set_viewport(&c, width, height).await;
-                    for path in ["/", "/services", "/ppp"] {
+                    for path in ["/", "/ppp"] {
                         c.goto(&format!("{origin}{path}"))
                             .await
                             .expect("practice page");
@@ -6067,39 +6067,80 @@ async fn public_marketing_pages_have_no_horizontal_overflow_on_mobile() {
 /// Find a public form by its court code, then inspect its template frontmatter.
 #[tokio::test]
 async fn public_template_search_combines_with_kind_and_opens_the_preview() {
-    let Some(c) = new_client_or_skip().await else {
+    let state = portal::test_support::app_state(
+        store::application_store::ApplicationStore::uninitialized(),
+    )
+    .await;
+    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("public catalog listener");
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let preview = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .await
+            .expect("serve public catalog");
+    });
+    let Some(c) = features::webdriver::new_client_for_fixture_or_skip(&origin).await else {
+        preview.abort();
         return;
     };
-    c.goto(&format!("{}/notations", base_url())).await.unwrap();
+    c.issue_cmd(viewport::Cdp {
+        command: "Emulation.setScriptExecutionDisabled",
+        params: serde_json::json!({"value": true}),
+    })
+    .await
+    .expect("disable JavaScript");
+    c.goto(&format!("{origin}/notations")).await.unwrap();
     let search = c
         .wait()
-        .for_element(Locator::Css(".template-search:not([hidden]) input"))
+        .for_element(Locator::Css(".template-search input[type='search']"))
         .await
         .expect("catalog search is available");
     search.send_keys("CIV-SC-50").await.unwrap();
-    wait_for_text(&c, "1 template", Duration::from_secs(5)).await;
+    c.find(Locator::Css(".template-search button[type='submit']"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    c.wait()
+        .for_element(Locator::XPath(
+            "//p[@role='status' and normalize-space()='1 template']",
+        ))
+        .await
+        .expect("one search result");
+    assert!(c
+        .current_url()
+        .await
+        .unwrap()
+        .query_pairs()
+        .any(|(key, value)| { key == "q" && value == "CIV-SC-50" }));
 
-    c.find(Locator::Css("label[for='kind-filter-onboarding']"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
-    wait_for_text(&c, "No matching templates.", Duration::from_secs(5)).await;
-    c.find(Locator::Css("label[for='kind-filter-filing']"))
-        .await
-        .unwrap()
-        .click()
-        .await
-        .unwrap();
     c.find(Locator::Css(
-        "#template-results li:not([hidden]) a[href='/notations/ny-civ-sc50-statement-of-claim']",
+        "a.template-filter__pill[href$='kind=onboarding']",
     ))
     .await
-    .expect("matching filing")
+    .unwrap()
     .click()
     .await
     .unwrap();
+    wait_for_text(&c, "No matching templates.", Duration::from_secs(5)).await;
+    c.find(Locator::Css("a.template-filter__pill[href$='kind=filing']"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    c.wait()
+        .for_element(Locator::Css(
+            "#template-results a[href='/notations/ny-civ-sc50-statement-of-claim']",
+        ))
+        .await
+        .expect("matching filing")
+        .click()
+        .await
+        .unwrap();
 
     let frontmatter = c
         .wait()
@@ -6118,6 +6159,7 @@ async fn public_template_search_combines_with_kind_and_opens_the_preview() {
         .unwrap();
     assert!(frontmatter.attr("open").await.unwrap().is_some());
     c.close().await.unwrap();
+    preview.abort();
 }
 
 /// The shared `QuestionStage` chrome (ENG-503) at every width the ENG-853

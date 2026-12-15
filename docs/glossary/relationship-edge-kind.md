@@ -33,5 +33,8 @@ Governance and ownership are not Relationship Edge Kinds. They are [Person–Ent
 `entity_role` tie (`HAS_ROLE` in the graph), spelled as single nouns: `manager`, `owner`, `member`, `officer`,
 `trustee`, and `beneficiary`.
 
-The store accepts `kind` as open text today and writes only `adverse_to` and `related_party` (see
-[`store::relationships`](../../store/src/relationships.rs)). Refusing a kind outside this list is the target design.
+[`model::relationship_kinds`](../../model/src/relationship_kinds.rs) holds this list as `RelationshipKind` and the role
+nouns as `PersonEntityRole`; a unit test fails when either enum and its glossary list differ. Its parsers read a retired
+spelling into its kind and leave any other value unmapped for review. The store accepts `kind` as open text today and
+writes only `adverse_to` and `related_party` (see [`store::relationships`](../../store/src/relationships.rs)). Refusing
+a kind outside this list is the target design.

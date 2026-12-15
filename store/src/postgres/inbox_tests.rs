@@ -152,6 +152,341 @@ async fn personal_inbox_sharing_is_scoped_and_revocable() {
     .await;
 }
 
+/// Two teammates in one Firm and a lawyer in a second Firm, around one
+/// personal mailbox: every read surface and mutation follows the mailbox
+/// grant, and a receipt tag, a Project suggestion, or Project participation
+/// grants none.
+struct MailboxWorld {
+    mailbox: Uuid,
+    teammate: Uuid,
+    outsider: Uuid,
+    shared: crate::inbox::IngestedInbound,
+    private: crate::inbox::IngestedInbound,
+}
+
+async fn seed_mailbox_world(f: &Fixture) -> MailboxWorld {
+    let teammate = Uuid::new_v4();
+    let outsider = Uuid::new_v4();
+    let other_firm = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO person (id,name,email,role) VALUES
+           ($1,'Teammate','teammate@example.com','lawyer'),
+           ($2,'Outsider','outsider@example.com','lawyer')",
+    )
+    .bind(teammate)
+    .bind(outsider)
+    .execute(f.pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH other AS (
+             INSERT INTO entity (name, entity_type_id, jurisdiction_id)
+             SELECT 'Other Entity', entity_type_id, jurisdiction_id FROM entity WHERE id = $2
+             RETURNING id)
+         INSERT INTO firm (id,name,slug,status,entity_id)
+         SELECT $1,'Other Practice','other-practice','active',id FROM other",
+    )
+    .bind(other_firm)
+    .bind(f.entity)
+    .execute(f.pg.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO person_firm_role (person_id, firm_id, membership, intake_access) VALUES
+           ($1,$4,'lawyer',true), ($2,$4,'lawyer',true), ($3,$5,'lawyer',true), ($6,$4,'admin',true)",
+    )
+    .bind(f.lawyer)
+    .bind(teammate)
+    .bind(outsider)
+    .bind(f.firm)
+    .bind(other_firm)
+    .bind(f.owner)
+    .execute(f.pg.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE person SET email_confirmed = true WHERE id = $1")
+        .bind(f.lawyer)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+    let mailbox = crate::inbox::mailboxes::ensure_personal_mailbox(
+        &f.db,
+        f.lawyer,
+        f.firm,
+        "lawyer@example.com",
+    )
+    .await
+    .unwrap()
+    .id;
+    let mut ingest = Vec::new();
+    for (id, address, subject) in [
+        (
+            "isolation-shared",
+            "first@example.com",
+            "Synthetic shared subject",
+        ),
+        (
+            "isolation-private",
+            "second@example.com",
+            "Synthetic private subject",
+        ),
+    ] {
+        let mut email = inbound(f.firm, channel::EMAIL, "lawyer@example.com", id, address);
+        email.brand_key = Some("neon");
+        email.subject = Some(subject);
+        ingest.push(
+            pg_inbox::ingest_mailbox_on(&f.pg, &f.db, &email, mailbox, None, &[])
+                .await
+                .unwrap(),
+        );
+    }
+    let private = ingest.pop().unwrap();
+    let shared = ingest.pop().unwrap();
+    assert_ne!(shared.conversation_id, private.conversation_id);
+    MailboxWorld {
+        mailbox,
+        teammate,
+        outsider,
+        shared,
+        private,
+    }
+}
+
+/// Whether `actor` reaches `mail` through every Inbox read: the list, the
+/// mailbox-scoped page count, search, Brand filters, the review and process
+/// queues, the direct thread, and the attachment read. Each surface must
+/// agree, so a partial leak fails the assertion that names it.
+async fn assert_reach(
+    f: &Fixture,
+    world: &MailboxWorld,
+    actor: Uuid,
+    (mail, subject): (&crate::inbox::IngestedInbound, &str),
+    expected: bool,
+) {
+    let conversation = mail.conversation_id;
+    let listed = pg_inbox::list_intake_on(&f.pg, &f.db, actor)
+        .await
+        .is_ok_and(|rows| rows.iter().any(|row| row.id == conversation));
+    assert_eq!(listed, expected, "list for {actor}");
+    let page = |filters| pg_inbox::intake_page_on(&f.pg, &f.db, actor, filters, 0, 50);
+    let counted = page(crate::inbox::IntakeFilters {
+        mailbox: Some(world.mailbox),
+        search: Some(subject),
+        ..Default::default()
+    })
+    .await
+    .map_or((0, false), |page| {
+        (
+            page.total,
+            page.rows.iter().any(|row| row.id == conversation),
+        )
+    });
+    assert_eq!(
+        counted,
+        (u64::from(expected), expected),
+        "count for {actor}"
+    );
+    let searched = page(crate::inbox::IntakeFilters {
+        search: Some(subject),
+        ..Default::default()
+    })
+    .await
+    .map_or(0, |page| page.total);
+    assert_eq!(searched, u64::from(expected), "search for {actor}");
+    let unprocessed = crate::inbox::unprocessed_inbox(&f.db, actor)
+        .await
+        .is_ok_and(|rows| rows.iter().any(|row| row.id == mail.message_id));
+    assert_eq!(unprocessed, expected, "process queue for {actor}");
+    let detail = pg_inbox::intake_detail_on(&f.pg, &f.db, actor, conversation).await;
+    assert_eq!(detail.is_ok(), expected, "thread for {actor}");
+    let attachment = pg_inbox::readable_attachment_on(&f.pg, &f.db, actor, mail.message_id).await;
+    assert_eq!(attachment.is_ok(), expected, "attachment for {actor}");
+    let access = crate::inbox::require_mailbox_access(actor, conversation).await;
+    assert_eq!(access.is_ok(), expected, "mailbox access for {actor}");
+    if !expected {
+        assert!(matches!(access, Err(InboxError::NotFound)));
+        assert!(matches!(
+            detail,
+            Err(InboxError::NotFound | InboxError::Denied)
+        ));
+    }
+}
+
+/// A receipt tag, a Project suggestion, and the teammate's participation on
+/// the suggested Project grant no mailbox access.
+async fn tags_and_suggestions_grant_nothing(f: &Fixture, world: &MailboxWorld) {
+    use crate::inbox::work;
+    let private = (&world.private, "Synthetic private subject");
+    work::update_work(
+        f.lawyer,
+        world.private.conversation_id,
+        work::WorkChange::ReceiptTag {
+            tag: "Receipt".into(),
+            enabled: true,
+        },
+    )
+    .await
+    .unwrap();
+    crate::inbox_triage::record(
+        &f.db,
+        &crate::inbox_triage::NewInboxTriage {
+            message_id: world.private.message_id,
+            firm_id: f.firm,
+            suggested_project_id: Some(f.project),
+            project_confidence: Some(0.99),
+            privilege: crate::inbox_triage::PrivilegeLabel::NotPrivileged,
+            privilege_confidence: Some(0.99),
+            rationale: Some("Synthetic suggestion.".into()),
+            model_id: None,
+            prompt_version: crate::inbox_triage::RULES_ONLY_PROMPT.into(),
+            raw_output: None,
+            disposition: crate::inbox_triage::TriageDisposition::Suggested,
+            labeled_example: false,
+        },
+    )
+    .await
+    .unwrap();
+    projects::add_participation(
+        &f.db,
+        f.project,
+        world.teammate,
+        projects::participation_for_role(Role::Lawyer),
+    )
+    .await
+    .unwrap();
+    assert_reach(f, world, world.teammate, private, false).await;
+    let queued = |actor| crate::inbox_triage::list_for_review(&f.db, actor);
+    assert!(queued(f.lawyer)
+        .await
+        .unwrap()
+        .iter()
+        .any(|row| row.conversation_id == world.private.conversation_id));
+    assert!(queued(world.teammate).await.unwrap().is_empty());
+    assert!(work::update_work(
+        world.teammate,
+        world.private.conversation_id,
+        work::WorkChange::Assign {
+            person_id: Some(world.teammate),
+        },
+    )
+    .await
+    .is_err());
+}
+
+#[tokio::test]
+async fn personal_mail_reaches_only_its_owner_and_explicit_grants() {
+    use crate::inbox::{mailboxes, work};
+    let Some(f) = fixture().await else { return };
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let world = seed_mailbox_world(&f).await;
+        let shared = (&world.shared, "Synthetic shared subject");
+        let private = (&world.private, "Synthetic private subject");
+
+        // Owner-only import: the mailbox owner alone reaches the mail. The
+        // teammate, a system Owner in the same Firm, and the other Firm's
+        // lawyer get not-found on every read.
+        for mail in [shared, private] {
+            assert_reach(&f, &world, f.lawyer, mail, true).await;
+            for denied in [world.teammate, f.owner, world.outsider] {
+                assert_reach(&f, &world, denied, mail, false).await;
+            }
+        }
+        assert!(pg_inbox::intake_brands_on(&f.pg, &f.db, world.teammate)
+            .await
+            .unwrap()
+            .is_empty());
+
+        tags_and_suggestions_grant_nothing(&f, &world).await;
+
+        // A one-Conversation share exposes only that Conversation; it can
+        // name no one outside the mailbox's Firm.
+        mailboxes::set_mailbox_grant(
+            f.lawyer,
+            world.mailbox,
+            world.teammate,
+            Some(world.shared.conversation_id),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(mailboxes::set_mailbox_grant(
+            f.lawyer,
+            world.mailbox,
+            world.outsider,
+            Some(world.shared.conversation_id),
+            true,
+        )
+        .await
+        .is_err());
+        assert_reach(&f, &world, world.teammate, shared, true).await;
+        assert_reach(&f, &world, world.teammate, private, false).await;
+        assert_reach(&f, &world, world.outsider, shared, false).await;
+        assert!(mailboxes::mailbox_grants(world.teammate, world.mailbox)
+            .await
+            .is_err());
+        assert_eq!(
+            mailboxes::mailbox_grants(f.lawyer, world.mailbox)
+                .await
+                .unwrap()
+                .iter()
+                .map(|grant| (grant.person_id, grant.conversation_id))
+                .collect::<Vec<_>>(),
+            [(world.teammate, Some(world.shared.conversation_id))]
+        );
+
+        // Revoking the share closes the direct reads by known IDs.
+        mailboxes::set_mailbox_grant(
+            f.lawyer,
+            world.mailbox,
+            world.teammate,
+            Some(world.shared.conversation_id),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_reach(&f, &world, world.teammate, shared, false).await;
+
+        // A whole-mailbox delegation exposes the mailbox, and nothing to
+        // the other Firm.
+        mailboxes::set_mailbox_grant(f.lawyer, world.mailbox, world.teammate, None, true)
+            .await
+            .unwrap();
+        assert!(
+            mailboxes::set_mailbox_grant(f.lawyer, world.mailbox, world.outsider, None, true)
+                .await
+                .is_err()
+        );
+        for mail in [shared, private] {
+            assert_reach(&f, &world, world.teammate, mail, true).await;
+            assert_reach(&f, &world, world.outsider, mail, false).await;
+        }
+
+        // Revoking the delegation closes every read and mutation again.
+        mailboxes::set_mailbox_grant(f.lawyer, world.mailbox, world.teammate, None, false)
+            .await
+            .unwrap();
+        for mail in [shared, private] {
+            assert_reach(&f, &world, world.teammate, mail, false).await;
+            assert_reach(&f, &world, f.lawyer, mail, true).await;
+        }
+        assert!(mailboxes::mailbox_grants(f.lawyer, world.mailbox)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(work::update_work(
+            world.teammate,
+            world.shared.conversation_id,
+            work::WorkChange::ReceiptTag {
+                tag: "Invoice".into(),
+                enabled: true,
+            },
+        )
+        .await
+        .is_err());
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn inbox_copies_and_review_state_follow_the_receiving_mailbox() {
     let Some(f) = fixture().await else { return };

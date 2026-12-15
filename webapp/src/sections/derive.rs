@@ -729,6 +729,7 @@ mod tests {
             updated_at: String::new(),
             calendar_sequence: None,
             calendar_review_pending: false,
+            satisfied_by_efiling_id: None,
             filing: None,
         }
     }
@@ -1079,6 +1080,9 @@ mod tests {
             note: String::new(),
             inserted_at: "2026-03-04T10:00:00Z".to_string(),
             updated_at: String::new(),
+            envelope: None,
+            service_status: "pending".to_string(),
+            filed_at: None,
         };
         let lawyer = receipts(std::slice::from_ref(&tx), &[], false);
         assert_eq!(lawyer[0].submitted, "2026-03-04");

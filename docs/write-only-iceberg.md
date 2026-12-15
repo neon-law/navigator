@@ -165,18 +165,18 @@ navigator release archive-receipt status --host "$HOST" --tag 26.12.9 --rollout-
 every Project is delivered, it requests the post-rollout capture. It reports `"complete": true` only when that receipt
 is verified for a different generation. Rerun the same bump to continue; requests are idempotent.
 
-The release ships the `navigator-archive-receipts` CronJob with the admission overlay. It runs every five minutes and
-handles at most one request per run. The run uses the release's `hudson ops archives receipts-worker`, the same paired
-capture and `verify-sealed` code as the commands above. Each deployment supplies two ConfigMaps:
-
-- `navigator-archive-coverage` holds the reviewed paired coverage as `coverage.json`.
-- `navigator-archive-receipts` holds `settings.json`. It names either `"object_store": {...}` or `"local_root":
-  "/archive"`, plus `"destinations"` and `"source_project_number"`.
+The release ships the `navigator-archive-receipts` CronJob and the `navigator-archive-coverage` ConfigMap with the
+admission overlay, after its migrations. The CronJob runs every five minutes and handles at most one request per run.
+The run uses the release's `hudson ops archives receipts-worker`, the same paired capture and `verify-sealed` code as
+the commands above. The coverage holds the release's reviewed paired coverage as `coverage.json`; the worker refuses a
+capture when the live schema holds a relation the coverage does not name. Each deployment supplies the
+`navigator-archive-receipts` ConfigMap, whose `settings.json` names either `"object_store": {...}` or `"local_root":
+"/archive"`, plus `"destinations"` and `"source_project_number"`.
 
 The worker binds the live Navigator and Forgejo source identities at each run. A local root uses the CronJob's
 persistent `navigator-archive-receipts` claim. It covers tables larger than the object-backed per-object bound. Without
-either ConfigMap, requests stay pending and block their step. A capture or verification failure records a stable code;
-details that could name private storage stay in the worker.
+the settings ConfigMap, requests stay pending and block their step. A capture or verification failure records a stable
+code; details that could name private storage stay in the worker.
 
 To check a saved `verify-sealed` or `verify-cloud` output against the receipt format without contacting anything:
 

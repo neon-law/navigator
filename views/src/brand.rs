@@ -148,7 +148,7 @@ impl NavLink {
 pub const SHOOK_CONSULTATION_URL: &str = "https://calendar.notion.so/meet/nick-shook/or15n4yy7";
 
 const FIRM_NAV: &[NavLink] = &[
-    NavLink::leaf("Services", "/services"),
+    NavLink::leaf("Services", "/#practice"),
     NavLink::leaf("Book Consultation", SHOOK_CONSULTATION_URL),
 ];
 
@@ -857,7 +857,7 @@ pub static DELETE_YOUR_DEBT_BRANDING: Branding = Branding {
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/delete-your-debt/logo.svg",
         social_image: "",
-        nav: &[NavLink::leaf("How it works", "/services"), NavLink::leaf("Talk to PandA Law", "https://www.pandalawfirm.com/contact/")],
+        nav: &[NavLink::leaf("How it works", "/#states"), NavLink::leaf("Talk to PandA Law", "https://www.pandalawfirm.com/contact/")],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
         site_operator: "",
@@ -1074,10 +1074,7 @@ impl BrandKey {
         match self {
             Self::Neon => crate::locales::KNOWN_PAGES,
             Self::Vesta => &["home", "services", "free-resources", "probate"],
-            // Every practice brand publishes the two stems it actually
-            // serves; a missing file is a loader-test failure rather than a
-            // first-request panic.
-            Self::GuiebShook => &["home", "services", "team"],
+            Self::GuiebShook => &["home", "team"],
             Self::Daybridge | Self::DeleteYourData | Self::Abhaya | Self::DeleteYourDebt => {
                 &["home", "services"]
             }
@@ -1086,12 +1083,9 @@ impl BrandKey {
 
     /// Firm marketing paths this key answers on its own hosts.
     ///
-    /// Neon answers its home at `/` and its fee schedule at `/services`;
-    /// `/business` answers a redirect to `/`, and `/disputes` returns 404. DeleteYourData
-    /// answers only the pages it has a catalog for (plus `/contact`, which is
-    /// addresses rather than a YAML stem). Every brand answers `/contact/sent`
-    /// for its lead form and serves its own Posts at `/blog`, the target of
-    /// its footer link; other firm paths 404 on the holding host.
+    /// The retired `/services` redirects are mounted separately. Every brand
+    /// answers `/contact/sent` for its lead form and serves its own Posts at
+    /// `/blog`, the target of its footer link.
     #[must_use]
     pub fn publishes_firm_path(self, path: &str) -> bool {
         if path == VESTA_PROBATE_PATH || is_vesta_plan_path(path) {
@@ -1149,7 +1143,7 @@ impl BrandKey {
             | Self::Vesta
             | Self::Abhaya
             | Self::DeleteYourDebt => {
-                matches!(path, "/" | "/services" | "/contact" | "/testimonials")
+                matches!(path, "/" | "/contact" | "/testimonials")
             }
         }
     }
@@ -2278,7 +2272,8 @@ mod tests {
         assert!(super::release_brand_hosts()
             .iter()
             .any(|(brand, _)| *brand == key));
-        assert!(key.publishes_firm_path("/services"));
+        assert!(key.publishes_firm_path("/contact"));
+        assert!(!key.publishes_firm_path("/services"));
         assert!(!key.publishes_firm_path("/business"));
     }
 

@@ -2395,7 +2395,7 @@ fn canonical_document(base: &str) -> Value {
                 "schema": { "$ref": "#/components/schemas/SeedReport" }
               } } },
               "401": { "description": "No authenticated session" },
-              "403": { "description": "Authenticated caller is not Lawyer/admin, or a project-scoped session wrote outside its endpoint, model, or project scope (`error: scope_violation`)" },
+              "403": { "description": "Authenticated caller is not Lawyer/admin, or a project-scoped session wrote outside its endpoint, model, or project scope (`error: scope_violation`); a refusal raised by one record carries `record: { position, key }`, its 1-based position in `records` and its key" },
               "422": { "description": "Unsupported model or invalid seed document" }
             }
           }

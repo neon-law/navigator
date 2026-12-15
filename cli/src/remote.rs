@@ -269,6 +269,15 @@ pub struct SeedFailure {
 }
 
 impl SeedFailure {
+    /// Renumber a refused record from the whole document, for a chunk that
+    /// began after `first_record` records.
+    fn counted_from(mut self, first_record: usize) -> Self {
+        if let Some(refused) = self.error.downcast_mut::<SeedRefused>() {
+            refused.count_from(first_record);
+        }
+        self
+    }
+
     /// The error a caller reports, marked [`PartialImport`] when anything —
     /// including `earlier` records from documents before this one — committed.
     #[must_use]
@@ -283,14 +292,57 @@ impl SeedFailure {
 }
 
 /// One `POST /app/api/seed` that did not succeed. `status` is `None` when the
-/// request never got an answer.
+/// request never got an answer. `record` is the seed record a scope refusal
+/// names, so the error says which record to fix.
 #[derive(Debug)]
 struct SeedRefused {
     status: Option<reqwest::StatusCode>,
     message: String,
+    record: Option<RefusedRecord>,
+}
+
+/// The `record` of a `403 scope_violation` answer: its 1-based position in
+/// the document the request carried, its key, and the server's reason.
+#[derive(Debug, Deserialize)]
+struct RefusedRecord {
+    position: usize,
+    key: String,
+    #[serde(skip)]
+    reason: String,
 }
 
 impl SeedRefused {
+    /// The refusal a deployment answered with. A scope refusal that names a
+    /// record reads `record <position> (<key>): <reason>`; anything else
+    /// carries the first line of the body.
+    fn answered(model: &str, status: reqwest::StatusCode, body: &str) -> Self {
+        let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+        let record = parsed.as_ref().and_then(|value| {
+            let mut record =
+                serde_json::from_value::<RefusedRecord>(value.get("record")?.clone()).ok()?;
+            record.reason = value["message"].as_str().unwrap_or_default().to_string();
+            Some(record)
+        });
+        let message = if record.is_some() {
+            format!("seed {model} failed: {status}")
+        } else {
+            format!("seed {model} failed: {status}: {}", first_line(body))
+        };
+        Self {
+            status: Some(status),
+            message,
+            record,
+        }
+    }
+
+    /// Count a named record's position from the whole document, for a chunk
+    /// that began after `first_record` records.
+    fn count_from(&mut self, first_record: usize) {
+        if let Some(record) = &mut self.record {
+            record.position += first_record;
+        }
+    }
+
     /// A gateway or server error, or no answer at all: the write may still
     /// have landed, so the chunk is worth re-checking.
     fn may_have_committed(&self) -> bool {
@@ -300,7 +352,14 @@ impl SeedRefused {
 
 impl std::fmt::Display for SeedRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        match &self.record {
+            Some(record) => write!(
+                f,
+                "{}: record {} ({}): {}",
+                self.message, record.position, record.key, record.reason
+            ),
+            None => f.write_str(&self.message),
+        }
     }
 }
 
@@ -322,7 +381,7 @@ pub async fn import_records(
         let (chunk_counts, _) =
             send_chunk(&session, model, &yaml, chunk.len(), SeedOptions::default())
                 .await
-                .map_err(|failure| failure.into_error(committed))?;
+                .map_err(|failure| failure.counted_from(committed).into_error(committed))?;
         committed += chunk.len();
         counts.add(chunk_counts);
     }
@@ -379,6 +438,7 @@ async fn post_seed(
                     committed,
                     error: failure.error,
                 }
+                .counted_from(committed)
             })?;
         println!("{body}");
         committed += chunk.len();
@@ -566,15 +626,15 @@ async fn send_seed(
             anyhow::Error::new(SeedRefused {
                 status: None,
                 message: format!("POST /app/api/seed: {error}"),
+                record: None,
             })
         })?;
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(anyhow::Error::new(SeedRefused {
-            status: Some(status),
-            message: format!("seed {model} failed: {status}: {}", first_line(&body)),
-        }));
+        return Err(anyhow::Error::new(SeedRefused::answered(
+            model, status, &body,
+        )));
     }
     Ok(body)
 }
@@ -14723,10 +14783,42 @@ mod tests {
         let refused = |status: Option<u16>| super::SeedRefused {
             status: status.map(|code| reqwest::StatusCode::from_u16(code).unwrap()),
             message: String::new(),
+            record: None,
         };
         assert!(refused(None).may_have_committed());
         assert!(refused(Some(503)).may_have_committed());
         assert!(!refused(Some(422)).may_have_committed());
+    }
+
+    /// A scope refusal names the record that failed, counted from the whole
+    /// document even when it arrived in a later chunk.
+    #[test]
+    fn a_seed_scope_refusal_names_the_record_that_failed() {
+        let body = r#"{"error":"scope_violation","message":"record is linked to a different project than this session's scope","record":{"position":2,"key":"second@example.com"}}"#;
+        let mut refused =
+            super::SeedRefused::answered("person", reqwest::StatusCode::FORBIDDEN, body);
+        assert_eq!(
+            refused.to_string(),
+            "seed person failed: 403 Forbidden: record 2 (second@example.com): record is linked \
+             to a different project than this session's scope"
+        );
+        refused.count_from(50);
+        assert!(
+            refused
+                .to_string()
+                .contains("record 52 (second@example.com)"),
+            "{refused}"
+        );
+
+        let plain = super::SeedRefused::answered(
+            "person",
+            reqwest::StatusCode::UNPROCESSABLE_ENTITY,
+            r#"{"error":"invalid_seed","message":"bad"}"#,
+        );
+        assert_eq!(
+            plain.to_string(),
+            r#"seed person failed: 422 Unprocessable Entity: {"error":"invalid_seed","message":"bad"}"#
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 # The reviewed archive coverage manifest, as the `navigator-archive-coverage`
-# ConfigMap the DBOS Archives schedule in `web` reads.
+# ConfigMap the Archive Receipts worker reads. The admission overlay applies it
+# after migrations on every release.
 #
 # `coverage.json` names every relation of the `navigator` and `forgejo`
 # databases this release creates. The archive refuses a generation when a

@@ -384,6 +384,9 @@ pub(crate) fn columns(name: &str) -> Option<&'static [&'static str]> {
             "submitted_document_id",
             "transaction_id",
             "updated_at",
+            "envelope",
+            "service_status",
+            "filed_at",
         ]),
         "social_oauth_attempt" => Some(&[
             "id",

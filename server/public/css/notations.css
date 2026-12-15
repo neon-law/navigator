@@ -150,18 +150,6 @@
 
 .template-gallery-wrapper { margin-bottom: 2rem; }
 
-/* Visually hidden but still focusable and clickable via its `<label for>` —
-   the standard accessible radio-pill technique. */
-.nav-template-filter__input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
 .template-filter__pill {
   display: inline-block;
   margin: 0 0.5rem 0.5rem 0;
@@ -172,9 +160,9 @@
   color: var(--nav-color-text);
   cursor: pointer;
   font-size: 0.875rem;
-  user-select: none;
+  text-decoration: none;
 }
-.nav-template-filter__input:checked + .template-filter__pill {
+.template-filter__pill[aria-current="page"] {
   /* `--notation-ink` is scoped to `.notations-page` (the hero/bands); the
      gallery renders as its sibling, so this uses the underlying global
      token directly rather than an out-of-scope custom property. */
@@ -182,7 +170,7 @@
   border-color: var(--nav-teal-950);
   color: #fff;
 }
-.nav-template-filter__input:focus-visible + .template-filter__pill {
+.template-filter__pill:focus-visible {
   outline: 3px solid var(--nav-teal-600);
   outline-offset: 2px;
 }
@@ -249,4 +237,5 @@
   color: var(--nav-color-text);
   font: inherit;
 }
-.template-search p { margin-block: .5rem 0; }
+.template-search__controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+.template-search__controls input[type="search"] { flex: 1 1 15rem; min-width: 0; }

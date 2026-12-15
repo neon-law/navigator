@@ -1,3 +1,5 @@
+use crate::relationship_kinds::RelationshipKind;
+
 /// Every reason the schema admits, in the schema's order. The `ASSERT` on
 /// `project_reference.reason` is the engine's copy of this list.
 pub const REASONS: [&str; 14] = [
@@ -157,9 +159,79 @@ pub const CONTACT_FORM_REASONS: [&str; 9] = [
     REASON_ADVERSE_PARTY,
 ];
 
+/// An end of the tie a reference reason asserts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TieEnd {
+    /// The referenced Person or Entity.
+    Referenced,
+    /// The client: the Project's Entity, or its client DRI.
+    Client,
+    /// The party the referenced Person serves, works for, or signs for.
+    Principal,
+}
+
+/// The Relationship Edge a reference reason asserts, read "`from` `kind` `to`".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReasonEdge {
+    /// The edge kind.
+    pub kind: RelationshipKind,
+    /// The edge's source.
+    pub from: TieEnd,
+    /// The edge's target.
+    pub to: TieEnd,
+}
+
+/// The edge a reference `reason` asserts, when the reason alone fixes its kind and direction. A placeholder such as
+/// `counterparty_entity`, and every reason that records the reference alone, has none.
+#[must_use]
+pub fn reason_edge(reason: &str) -> Option<ReasonEdge> {
+    use RelationshipKind::{AdverseTo, AgentOf, Employs};
+    use TieEnd::{Client, Principal, Referenced};
+    let (kind, from, to) = match reason {
+        REASON_ADVERSE_PARTY => (AdverseTo, Client, Referenced),
+        REASON_COUNTERPARTY_OFFICER => (Employs, Principal, Referenced),
+        REASON_REGISTERED_AGENT | REASON_SIGNATORY => (AgentOf, Referenced, Principal),
+        _ => return None,
+    };
+    Some(ReasonEdge { kind, from, to })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_reasons_with_a_known_tie_map_to_an_edge() {
+        use RelationshipKind::{AdverseTo, AgentOf, Employs};
+        use TieEnd::{Client, Principal, Referenced};
+        let edge = |kind, from, to| Some(ReasonEdge { kind, from, to });
+        assert_eq!(
+            reason_edge(REASON_ADVERSE_PARTY),
+            edge(AdverseTo, Client, Referenced)
+        );
+        assert_eq!(
+            reason_edge(REASON_COUNTERPARTY_OFFICER),
+            edge(Employs, Principal, Referenced)
+        );
+        assert_eq!(
+            reason_edge(REASON_REGISTERED_AGENT),
+            edge(AgentOf, Referenced, Principal)
+        );
+        assert_eq!(
+            reason_edge(REASON_SIGNATORY),
+            edge(AgentOf, Referenced, Principal)
+        );
+        let mapped = [
+            REASON_ADVERSE_PARTY,
+            REASON_COUNTERPARTY_OFFICER,
+            REASON_REGISTERED_AGENT,
+            REASON_SIGNATORY,
+        ];
+        for reason in REASONS.iter().filter(|reason| !mapped.contains(reason)) {
+            assert_eq!(reason_edge(reason), None, "{reason}");
+        }
+        assert_eq!(reason_edge("unknown"), None);
+    }
 
     #[test]
     fn every_reason_has_a_label_and_a_side() {

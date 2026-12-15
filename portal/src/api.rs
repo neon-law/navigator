@@ -5407,33 +5407,37 @@ async fn reconcile_seed(
     match outcome {
         Ok(report) => (StatusCode::OK, Json(report)).into_response(),
         Err(error) => {
-            // A scope refusal is distinguishable from an ordinary malformed
-            // or invalid seed document — a 403 the audit trail can tell
-            // apart from a 422, per ENG-344.
-            if error
-                .downcast_ref::<store::seed::ScopeViolation>()
-                .is_some()
-            {
-                (
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": "scope_violation",
-                        "message": error.to_string(),
-                    })),
-                )
-                    .into_response()
-            } else {
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(serde_json::json!({
-                        "error": "invalid_seed",
-                        "message": error.to_string(),
-                    })),
-                )
-                    .into_response()
-            }
+            let (status, body) = seed_refusal(&error);
+            (status, Json(body)).into_response()
         }
     }
+}
+
+/// The answer to a refused seed document. A scope refusal is distinguishable
+/// from an ordinary malformed or invalid document — a 403 the audit trail can
+/// tell apart from a 422, per ENG-344 — and names the record that failed, by
+/// its 1-based position in `records` and its key, when one did.
+fn seed_refusal(error: &anyhow::Error) -> (StatusCode, serde_json::Value) {
+    let Some(violation) = error.downcast_ref::<store::seed::ScopeViolation>() else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            serde_json::json!({
+                "error": "invalid_seed",
+                "message": error.to_string(),
+            }),
+        );
+    };
+    let mut body = serde_json::json!({
+        "error": "scope_violation",
+        "message": violation.to_string(),
+    });
+    if let Some(record) = error.downcast_ref::<store::seed::RefusedRecord>() {
+        body["record"] = serde_json::json!({
+            "position": record.position,
+            "key": record.key,
+        });
+    }
+    (StatusCode::FORBIDDEN, body)
 }
 
 fn seed_project_scope(
@@ -14314,6 +14318,33 @@ mod tests {
 
     use std::collections::BTreeSet;
     use uuid::Uuid;
+
+    #[test]
+    fn a_seed_scope_refusal_names_the_record_that_failed() {
+        let error = anyhow::Error::new(store::seed::ScopeViolation::CrossProject).context(
+            store::seed::RefusedRecord {
+                position: 2,
+                key: "second@example.com".into(),
+            },
+        );
+        let (status, body) = super::seed_refusal(&error);
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"], "scope_violation");
+        assert_eq!(
+            body["message"],
+            store::seed::ScopeViolation::CrossProject.to_string()
+        );
+        assert_eq!(body["record"]["position"], 2);
+        assert_eq!(body["record"]["key"], "second@example.com");
+
+        let (status, body) =
+            super::seed_refusal(&anyhow::Error::new(store::seed::ScopeViolation::DryRunOnly));
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.get("record").is_none(), "{body}");
+        let (status, body) = super::seed_refusal(&anyhow::anyhow!("malformed"));
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"], "invalid_seed");
+    }
 
     #[test]
     fn deadline_inventory_fails_closed_across_firms_and_legacy_rows() {

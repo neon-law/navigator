@@ -74,8 +74,7 @@ Guieb & Shook (`guieb-shook/`):
 
 | File | Page |
 | --- | --- |
-| `neon/locales/en/guieb-shook/home.yaml` | `/` — the firm's homepage |
-| `neon/locales/en/guieb-shook/services.yaml` | `/services` — published on that host |
+| `home.yaml` | Homepage and practice descriptions at `/#practice` |
 
 Daybridge Divorce (`daybridge/`):
 
@@ -304,7 +303,5 @@ Recording a DeleteYourData removal request does not promise compliance or preven
 
 See [`gate.md`](gate.md) for `Y002` and [`gitops.md`](gitops.md) for the conditional rust job.
 
-Neon's `/services` brand cards resolve their registered logos through the shared asset resolver. The directory lists
-every house brand except Neon Law and Guieb & Shook, and those cards carry no practice-area pills. Website design uses
-descriptive labels without decorative zero-padded numbering; see
-[website-style](../.agents/skills/website-style/SKILL.md).
+Abhaya lists immigration pathways and fees on its homepage. DeleteYourDebt lists the states it serves and the meeting
+options on its homepage. Both hosts redirect `/services` to `/`.

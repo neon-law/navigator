@@ -25,6 +25,10 @@ pub(crate) struct RecordEfilingRequest {
     needs_entered_order: Option<bool>,
     note: Option<String>,
     fee_receipt_document_id: Option<Uuid>,
+    envelope: Option<String>,
+    #[serde(default)]
+    served: bool,
+    filed_at: Option<String>,
 }
 
 async fn require_participant(
@@ -105,6 +109,9 @@ pub(crate) async fn record_efiling(
             conformed_document_id: input.conformed_document_id,
             needs_entered_order: input.needs_entered_order,
             note: input.note,
+            envelope: input.envelope,
+            served: input.served,
+            filed_at: input.filed_at,
         },
         input.fee_receipt_document_id,
     )

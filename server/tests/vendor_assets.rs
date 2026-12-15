@@ -13,8 +13,9 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use base64::Engine;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -26,6 +27,7 @@ struct Asset {
     version: String,
     name: String,
     served_path: String,
+    upstream_url: String,
     sha256: String,
 }
 
@@ -242,6 +244,21 @@ fn every_graph_renderer_asset_is_pinned() {
     let public = public_dir();
     let raw = std::fs::read_to_string(public.join("VENDOR.toml")).expect("read VENDOR.toml");
     let manifest: Manifest = toml::from_str(&raw).expect("parse VENDOR.toml");
+    for script in webapp::browser_assets::GRAPH_SCRIPTS {
+        let path = script
+            .local
+            .strip_prefix("/public/")
+            .expect("local graph script");
+        let entry = manifest
+            .asset
+            .iter()
+            .find(|asset| asset.served_path == path)
+            .expect("graph script provenance");
+        assert_eq!(entry.upstream_url, script.url);
+        let bytes = std::fs::read(public.join(path)).expect("local graph script bytes");
+        let digest = base64::engine::general_purpose::STANDARD.encode(Sha384::digest(bytes));
+        assert_eq!(format!("sha384-{digest}"), script.integrity);
+    }
     for dir in ["vendor/sigma", "vendor/graphology"] {
         for entry in std::fs::read_dir(public.join(dir))
             .unwrap_or_else(|e| panic!("read graph renderer directory {dir}: {e}"))
@@ -1011,7 +1028,7 @@ fn scheme_surface(scheme: &views::brand_presentation::PaletteScheme, dark: bool)
         })
 }
 
-/// `/services` prints each package's badge on a primary-tinted panel, and the
+/// The services band prints each package badge on a primary-tinted panel, and the
 /// tint is what decides whether the badge is readable.
 ///
 /// A brand's 500 stop is sized to clear 4.5:1 against a *plain* surface, with

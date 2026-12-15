@@ -625,19 +625,6 @@ jobs:
             dockerfile: images/Containerfile.neon
             alias: navigator-web
             runner: blacksmith-8vcpu-ubuntu-2404
-          #
-          # `ci_cache_scope` is deliberately absent from the `neon-server` leg
-          # above, and that absence is what keeps this matrix off the Actions
-          # cache quota. The key names the scope a leg exports for
-          # `publish-service` to read back, and `publish-service` gives
-          # `neon-server` no scope on purpose: the `stub public assets for KIND
-          # public-host images` step rewrites `server/public` and
-          # `.dockerignore`, and `COPY server server` sits above `RUN cargo
-          # build`, so the two jobs feed the builder stage different inputs and
-          # a lookup could only miss. An export nothing reads is pure quota, and
-          # `neon-server` is the expensive one — measured at 3.78 GB of
-          # `mode=max` blobs in run 32487939326, 38% of the whole 10 GB
-          # repository quota on its own.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 90
@@ -651,10 +638,15 @@ jobs:
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "build ${{ matrix.image }}"
           step: "install rust toolchain"
-      # `web/public/img/` is gitignored and excluded from normal Docker
-      # builds, so the ephemeral KIND image gets generated placeholders at
-      # the same paths after the real public GCS origin has been verified.
-      # Production still serves images from GCS at runtime.
+      # `server/public/img/` is gitignored and excluded from normal Docker
+      # builds, so the KIND image gets generated placeholders at the same paths
+      # after the real public GCS origin has been verified. Production still
+      # serves images from GCS at runtime.
+      #
+      # The placeholders are written OUTSIDE the build context and layered onto
+      # the release image after it is built (`layer the KIND placeholder
+      # assets`), so the compile reads exactly the inputs a release does and
+      # `publish-service` can push the very image KIND tested.
       #
       # This covers both public-host tags the KIND browser gate serves,
       # because they are now one image: `navigator-web` is an alias tag of the
@@ -707,92 +699,102 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           set -euo pipefail
-          cargo run -p hudson --quiet -- ops assets stub-referenced --out server/public
-          grep -vxF -e 'server/public/img/' \
-            -e 'server/public/fonts/gorp-serif/*.woff2' \
-            .dockerignore > /tmp/navigator-dockerignore
-          mv /tmp/navigator-dockerignore .dockerignore
+          cargo run -p hudson --quiet -- ops assets stub-referenced --out "${RUNNER_TEMP}/kind-public-stubs"
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
           webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "build ${{ matrix.image }}"
-          step: "build and load (ephemeral CI tag)"
-      # The native release compile and the web bundle both run in this step.
-      - name: build and load (ephemeral CI tag)
+          step: "derive the build time"
+      # `BUILD_TIME` is the commit's own time, not the clock's, so the image
+      # this job builds is the one `publish-service` pushes with nothing to
+      # restamp: `/version` reports the same three fields KIND read.
+      - name: derive the build time
+        timeout-minutes: 90
+        id: build-time
+        run: echo "value=$(git show -s --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "build ${{ matrix.image }}"
+          step: "build and load the release image"
+      # THE RELEASE IMAGE. This is the image `publish-service` pushes to
+      # Artifact Registry after KIND passes — it never compiles a second time.
+      # Every input a release needs is here: the release tag, the commit, the
+      # commit time, amd64.
+      #
+      # No layer cache is exported. `mode=max` over this Rust builder stage is
+      # the whole `target` directory (3.78 GB in run 32487939326), and the 10 GB
+      # Actions cache quota it would spend is shared with `ci.yml`'s Rust
+      # dependency cache. This job also holds no registry credential, because
+      # its `if:` admits `kind-ci/**` branch pushes that no review gates.
+      - name: build and load the release image
         timeout-minutes: 120
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          # Load into the runner's local docker rather than push to a registry:
-          # the per-commit CI image is saved to a tarball and handed to
-          # `integration` as a workflow artifact, so it never leaves the run.
+          platforms: linux/amd64
+          # Load into the runner's local docker rather than push: the image
+          # reaches `integration` and `publish-service` as workflow artifacts.
           load: true
-          tags: ${{ matrix.image }}:ci-${{ github.sha }}
-          # Bind ephemeral exact-image acceptance to this same source commit.
+          tags: ${{ matrix.image }}:release-${{ github.sha }}
           build-args: |
-            ${{ matrix.image == 'neon-server' && format('RELEASE_TAG={0}', needs.release-version.outputs.tag) || '' }}
-            ${{ matrix.image == 'neon-server' && format('GIT_SHA={0}', github.sha) || '' }}
-          # EXPORT ONLY WHAT `publish-service` READS BACK. `matrix.ci_cache_scope`
-          # is set on exactly the legs whose scope `publish-service` lists as a
-          # second `cache-from`, so this export is compiled once per release
-          # rather than once here and again there. Where the key is absent — the
-          # `neon-server` leg — both lines resolve empty and this leg touches the
-          # Actions cache not at all.
-          #
-          # THE ABSENT LEG IS THE WHOLE POINT. `mode=max` exports every
-          # intermediate stage, which for a Rust builder stage is the entire
-          # `target` directory, and the 10 GB Actions cache quota is shared with
-          # every other cache in the repository. Measured from run 32487939326 by
-          # joining each leg's exported layer digests against the cache listing:
-          #
-          #   neon-server                   3.78 GB   read by nothing
-          #   navigator-workflows-service   1.81 GB   read by publish-service
-          #
-          # Exporting both service caches left no room for `ci.yml`'s ~1.7 GB Rust
-          # dependency cache: it uploaded successfully at the end of a `main` run
-          # and was evicted before the next PR could restore it, so the gate
-          # logged `No cache found.` every time. Dropping the one export with no
-          # reader is what buys that back, and it costs nothing — `publish-service`
-          # cannot use it, and this job's own `cache-from` could only hit it when
-          # nothing under `server/` changed since the previous release.
-          #
-          # This job stays on the Actions cache rather than moving to Artifact
-          # Registry alongside `publish-service`: it holds no registry
-          # credentials (no `id-token: write`, no WIF step — see this job's
-          # `permissions`, which inherit the workflow's bare `contents: read`)
-          # and must not gain any, because its `if:` also admits `kind-ci/**`
-          # branch pushes, which no review gates. Reading and writing the
-          # Actions cache needs only the runner's own token.
-          cache-from: ${{ matrix.ci_cache_scope != '' && format('type=gha,scope={0}', matrix.ci_cache_scope) || '' }}
-          # ignore-error: the image is already loaded before the cache export
-          # runs, so a `not_found` from the GHA cache backend (a known
-          # intermittent failure on `mode=max` exports) must never fail an
-          # otherwise-successful build. A missed export only makes the next
-          # build colder.
-          cache-to: ${{ matrix.ci_cache_scope != '' && format('type=gha,mode=max,scope={0},ignore-error=true', matrix.ci_cache_scope) || '' }}
+            RELEASE_TAG=${{ needs.release-version.outputs.tag }}
+            GIT_SHA=${{ github.sha }}
+            BUILD_TIME=${{ steps.build-time.outputs.value }}
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        if: matrix.image == 'neon-server'
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "build ${{ matrix.image }}"
+          step: "layer the KIND placeholder assets"
+      # The KIND image is the release image plus ONE layer of placeholder
+      # bytes, so the browser gate exercises the exact layers `publish-service`
+      # pushes. `docker commit` keeps the release image's user, entrypoint, and
+      # environment. The layer check proves the release image is an unaltered
+      # prefix of what KIND runs.
+      - name: layer the KIND placeholder assets
+        timeout-minutes: 90
+        if: matrix.image == 'neon-server'
+        run: |
+          set -euo pipefail
+          release="${{ matrix.image }}:release-${{ github.sha }}"
+          kind="${{ matrix.image }}:ci-${{ github.sha }}"
+          container="$(docker create "${release}")"
+          docker cp "${RUNNER_TEMP}/kind-public-stubs/." "${container}:/app/public/"
+          docker commit "${container}" "${kind}" >/dev/null
+          docker rm "${container}" >/dev/null
+          release_layers="$(docker inspect --format '{{json .RootFS.Layers}}' "${release}" | jq -c '.')"
+          kind_layers="$(docker inspect --format '{{json .RootFS.Layers}}' "${kind}" | jq -c '.')"
+          jq -e --argjson r "${release_layers}" --argjson k "${kind_layers}" -n \
+            '($k | length) == ($r | length) + 1 and $k[:($r | length)] == $r' >/dev/null
+          echo "KIND image = release image + 1 placeholder layer"
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
           webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "build ${{ matrix.image }}"
-          step: "save image tarball"
-      # The alias is a `docker tag` over the image this leg just built, not a
-      # second build. `integration` loads one tar per image name and retags it
-      # to `:dev`, so both names keep arriving in exactly the shape its
-      # `for img in ...` loop already expects.
+          step: "save image tarballs"
+      # The alias is a `docker tag` over the KIND image, not a second build.
+      # `integration` loads one tar per image name and retags it to `:dev`, so
+      # both names keep arriving in exactly the shape its `for img in ...` loop
+      # already expects.
       #
       # In one step rather than three, because `build` is a narrated job:
       # `cli/tests/deploy_slack_progress.rs` requires a #navigator post
-      # immediately before every named step, and the alias work does not need
-      # three lines in Slack to say what one says.
-      - name: save image tarball
+      # immediately before every named step.
+      - name: save image tarballs
         timeout-minutes: 90
         run: |
           set -euo pipefail
+          docker save "${{ matrix.image }}:release-${{ github.sha }}" -o "/tmp/release-${{ matrix.image }}.tar"
           docker save "${{ matrix.image }}:ci-${{ github.sha }}" -o "/tmp/${{ matrix.image }}.tar"
           alias_image="${{ matrix.alias }}"
           if [ -n "${alias_image}" ]; then
@@ -832,6 +834,24 @@ jobs:
           name: ci-image-${{ matrix.alias }}
           path: /tmp/${{ matrix.alias }}.tar
           retention-days: 1
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "build ${{ matrix.image }}"
+          step: "upload release image artifact"
+      # What `publish-service` pushes. Seven days rather than one, so a re-run
+      # of a failed publish the next day still finds the image KIND tested
+      # instead of having to rebuild and re-prove it.
+      - name: upload release image artifact
+        timeout-minutes: 90
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-image-${{ matrix.image }}
+          path: /tmp/release-${{ matrix.image }}.tar
+          retention-days: 7
+          if-no-files-found: error
 
   # The lean CLI reads the checked-in glossary without a database fixture.
   # Keep this smoke test on a free public GitHub runner.
@@ -1117,76 +1137,77 @@ jobs:
     # Tag only. A `kind-ci/**` branch run stops after integration — it
     # must never push branch-tagged images to the registry.
     if: needs.release-version.outputs.publishable == 'true'
-    # Per-image runner, same as `build`: every leg is on Blacksmith.
+    # PUSH WHAT KIND TESTED; COMPILE NOTHING. `build` saved the release image
+    # as the `release-image-*` artifact and layered the KIND placeholders on a
+    # copy of it, so the bytes this job pushes are the exact layers the browser
+    # gate ran. This job used to rebuild the same Containerfile from cold on an
+    # 8-vCPU runner (66 and 81 minutes in runs 49237031408 and 49190285058) and
+    # push an image no test had run. A load and a push need no large runner.
     runs-on: ${{ matrix.runner }}
     # `contents: read` to check out, `id-token: write` to federate into the
-    # publisher service account that pushes. No other scope is needed.
+    # publisher service account that pushes, `packages: write` for the GHCR
+    # mirror. No other scope is needed.
     permissions:
       contents: read
       id-token: write
       packages: write
-    # Cold image build + registry push; cap it so a stuck registry/build can't
-    # hang the release indefinitely.
-    #
-    # 90 and not 45, matching `build`. The 45 assumed a warm rebuild reading the
-    # `build` stage's cache, and the `neon-server` leg is the one leg that can
-    # never be warm — it carries no `ci_cache_scope` on purpose (see its matrix
-    # note), so it compiles the whole workspace cold every release. That made 45
-    # a ration rather than a wedge detector. The four releases before
-    # 26.8.30-rc.1 landed at 44m35s, 42m49s, 44m56s, and 44m12s — one of them
-    # four seconds inside the cap — and then run 33256595378 took 45m23s and was
-    # killed 37 seconds into the alias step BELOW, after the build had already
-    # succeeded and pushed. So `navigator-web:26.8.30-rc.1` was never created,
-    # `navigator-web:latest` kept resolving to the previous release's manifest,
-    # and the `test "${src}" = "${dst}"` guard that exists to catch exactly that
-    # never got to run.
-    #
-    # A cap this leg finishes inside by seconds detects nothing. Give it the
-    # same room `build` has and let the runner below make it fast.
-    timeout-minutes: 150
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The three per-brand host images (#864 / #974). The binary is the
-          # site: `neon-server` runs `/app/neon`, so a deployment
-          # cannot be pointed at another legal entity's face by configuration.
-          # Each isolated deployment selects its matching brand image;
-          # every deployment pulls its own.
-          # `navigator-web` is an alias tag for this same site brand
-          # image: the deployed GKE manifests still pull `navigator-web` (see
+          # The site image (#864 / #974). The binary is the site:
+          # `neon-server` runs `/app/neon`, so a deployment cannot be pointed at
+          # another legal entity's face by configuration.
+          #
+          # `navigator-web` is an alias tag for this same image: the deployed
+          # GKE manifests still pull `navigator-web` (see
           # `k8s/base/web/web.yaml`), and they flip to `neon-server` with #796's
-          # ship targets. It was its own matrix leg building the identical
-          # Containerfile, which bought a byte-identical image for a second
-          # 21-minute large-runner bill every night. `alias` instead points the
-          # extra repository at the manifest this leg just pushed, so the two
-          # tags are identical by construction rather than by coincidence.
-          #
-          # Match the CI image build's memory capacity for the same full
-          # application release compilation.
+          # ship targets. `alias` points the extra repository at the manifest
+          # this leg just pushed, so the two tags are identical by construction.
           - image: neon-server
-            dockerfile: images/Containerfile.neon
             alias: navigator-web
-            runner: blacksmith-8vcpu-ubuntu-2404
-          # `ci_cache_scope` names the `build`-stage Actions cache this leg may
-          # additionally read, so a tag run compiles these crates once instead
-          # of twice. Set it only where the two jobs feed the builder stage
-          # byte-identical inputs: same image name, same context, and nothing
-          # release-specific above `RUN cargo build`. That holds for these two —
-          # `RELEASE_TAG` is declared in the *runtime* stage
-          # (`Containerfile.workflows-service:114`), so it does not reach the
-          # builder's cache key.
-          #
-          # The two public-host legs deliberately have no scope. `build` runs a
-          # stub-assets step that rewrites `server/public` and `.dockerignore`,
-          # and `COPY server server` sits above `RUN cargo build`, so their
-          # builder inputs genuinely differ and a lookup could only miss.
-          # Sharing those needs `server/public` moved below the compile.
+            runner: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 90
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         timeout-minutes: 90
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-service ${{ matrix.image }}"
+          step: "download the tested image"
+      - name: download the tested image
+        timeout-minutes: 30
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-image-${{ matrix.image }}
+          path: /tmp/release-image
+      - uses: ./.github/actions/slack-progress
+        timeout-minutes: 90
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          tag: "${{ needs.release-version.outputs.tag }}"
+          stage: "publish-service ${{ matrix.image }}"
+          step: "load the tested image"
+      # Refuse an image that does not name this release and this commit. The
+      # artifact comes from this run's `build`, so a mismatch means the wiring
+      # broke, and pushing it would ship the wrong `/version`.
+      - name: load the tested image
+        timeout-minutes: 30
+        env:
+          LOCAL_IMAGE: ${{ matrix.image }}:release-${{ github.sha }}
+          RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker load -i "/tmp/release-image/release-${{ matrix.image }}.tar"
+          image_env="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "${LOCAL_IMAGE}")"
+          grep -qxF "NAVIGATOR_RELEASE_TAG=${RELEASE_TAG}" <<<"${image_env}"
+          grep -qxF "NAVIGATOR_GIT_SHA=${GITHUB_SHA}" <<<"${image_env}"
+          echo "loaded ${LOCAL_IMAGE} for ${RELEASE_TAG} at ${GITHUB_SHA}"
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
@@ -1201,11 +1222,13 @@ jobs:
       # NUMBER, so it is a secret only for want of a better home: it names no
       # credential. Unset, the exchange fails the job loudly, so this is not a
       # toggle — a missing value stops the release rather than skipping a push.
+      #
+      # Minted after the download and load, right before the push it serves.
       - name: authenticate to Artifact Registry
         timeout-minutes: 90
         id: gcp
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        with:
+        with: &publish_service_auth_inputs
           workload_identity_provider: ${{ secrets.NAVIGATOR_PUBLISHER_WIF_PROVIDER }}
           service_account: ${{ secrets.NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT }}
           token_format: access_token
@@ -1240,235 +1263,36 @@ jobs:
           webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "publish-service ${{ matrix.image }}"
-          step: "compose registry list"
-      # `metadata-action` fans every tag across every image named here, so ONE
-      # `build and push` writes the whole list from a single build — a second
-      # push step would mean a second 21-minute large-runner compile for
-      # identical layers.
-      #
-      # The list is composed in bash rather than inline because it is a
-      # heredoc-delimited multi-line output: an inline expression emitting a
-      # stray blank line would hand `metadata-action` an empty image name, and a
-      # `kind-ci/**` run never reaches this step, so it would first fail on a
-      # live release.
-      #
+          step: "push the tested image"
       # The push is UNCONDITIONAL and carries no toggle. The repository is
       # private and every image in it is deleted seven days after push by the
       # repository's cleanup policy, so a tag older than a week cannot be
       # pulled. A registry the release depends on must not be switchable by a
       # repository variable a cleared setting could quietly empty, so
       # `cli/tests/license_of_record.rs` asserts no condition guards it.
-      - name: compose registry list
-        timeout-minutes: 90
-        id: imgs
-        run: |
-          set -euo pipefail
-          {
-            printf 'list<<__IMAGES_EOF__\n'
-            printf '%s\n' "${{ steps.img.outputs.name }}"
-            printf '__IMAGES_EOF__\n'
-          } >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "publish-service ${{ matrix.image }}"
-          step: "image metadata"
-      - name: image metadata
-        timeout-minutes: 90
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
-        with:
-          images: ${{ steps.imgs.outputs.list }}
-          # This `latest` is PUBLISHED, not consumed: a convenience pointer we
-          # offer on our own images, never a dependency we run from (prod rolls
-          # dated tags via `ops ship`). Exempt from the consumed-mutable-tag
-          # guard — see docs/gitops.md § "Pin every consumed image, binary, and
-          # action".
-          tags: |
-            type=raw,value=latest
-            type=raw,value=${{ needs.release-version.outputs.tag }}
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "publish-service ${{ matrix.image }}"
-          step: "compose build-args"
-      # Stamp the release into every image. RELEASE_TAG is the registry tag
-      # derived above; `telemetry::init` reads it as `service.version` so the worker and
-      # the trigger CronJobs self-report their release in logs/traces — the
-      # headless counterpart to web's `GET /version`. The web image additionally
-      # gets GIT_SHA/BUILD_TIME for the `/version` commit fields (only its
-      # Containerfile declares those ARGs).
-      - name: compose build-args
-        timeout-minutes: 90
-        id: ba
-        run: |
-          {
-            printf 'args<<__BUILD_ARGS_EOF__\n'
-            printf 'RELEASE_TAG=%s\n' "${{ needs.release-version.outputs.tag }}"
-            case "${{ matrix.image }}" in
-              neon-server|neon-server)
-                printf 'GIT_SHA=%s\n' "${{ github.sha }}"
-                printf 'BUILD_TIME=%s\n' "$(git show -s --format=%cI HEAD)"
-                ;;
-            esac
-            printf '__BUILD_ARGS_EOF__\n'
-          } >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "publish-service ${{ matrix.image }}"
-          step: "compose cache sources"
-      # Compose `cache-from` here rather than inline, for the same reason
-      # `compose build-args` above exists: the value is conditional, and a
-      # `kind-ci/**` run cannot exercise it — `publish-service` is gated on a
-      # tag ref, so an inline expression that emitted a stray blank entry
-      # would first fail on a live release. Building the list in bash keeps
-      # the empty case impossible instead of merely unlikely.
-      - name: compose cache sources
-        timeout-minutes: 90
-        id: cf
-        run: |
-          set -euo pipefail
-          {
-            printf 'sources<<__CACHE_FROM_EOF__\n'
-            printf 'type=registry,ref=%s:buildcache\n' "${{ steps.img.outputs.name }}"
-            if [ -n "${{ matrix.ci_cache_scope }}" ]; then
-              printf 'type=gha,scope=%s\n' "${{ matrix.ci_cache_scope }}"
-            fi
-            printf '__CACHE_FROM_EOF__\n'
-          } >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "publish-service ${{ matrix.image }}"
-          step: "build"
-      # Compile without pushing. A cold `neon-server` build outlives the
-      # registry token (the registry's seven-day cleanup also deletes
-      # `:buildcache`), and `build and push` pushes inside the step that
-      # compiles, so the push would ride a token minted over an hour before.
-      # This builder keeps every layer, so `build and push` below replays
-      # them from its local cache and only pushes.
-      - name: build
-        timeout-minutes: 120
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: linux/amd64
-          build-args: ${{ steps.ba.outputs.args }}
-          push: false
-          cache-from: ${{ steps.cf.outputs.sources }}
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "publish-service ${{ matrix.image }}"
-          step: "refresh the registry token"
-      # The access token minted before the build lives one hour, and a cold
-      # build can outlast it (26.10.21-rc.1's neon-server build ran 62 minutes
-      # and `cosign sign` got UNAUTHORIZED; 26.10.27's ran 68 and the push
-      # itself got 401). `build` above compiles without the registry, so mint
-      # a fresh token here, after it, and log in again: the push, its cache
-      # export, signing, mirroring, and the alias tag all ride this one.
-      - name: refresh the registry token
-        timeout-minutes: 90
-        id: gcp-refresh
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        with: &publish_service_refresh_inputs
-          workload_identity_provider: ${{ secrets.NAVIGATOR_PUBLISHER_WIF_PROVIDER }}
-          service_account: ${{ secrets.NAVIGATOR_PUBLISHER_SERVICE_ACCOUNT }}
-          token_format: access_token
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "publish-service ${{ matrix.image }}"
-          step: "log in to the image registry again"
-      - name: log in to the image registry again
-        timeout-minutes: 90
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ${{ secrets.NAVIGATOR_REGISTRY_HOST }}
-          username: oauth2accesstoken
-          password: ${{ steps.gcp-refresh.outputs.access_token }}
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "publish-service ${{ matrix.image }}"
-          step: "build and push"
-      - name: build and push
-        timeout-minutes: 90
+      #
+      # `latest` is PUBLISHED, not consumed: a convenience pointer we offer on
+      # our own images, never a dependency we run from (prod rolls dated tags
+      # via `ops ship`). Exempt from the consumed-mutable-tag guard — see
+      # docs/gitops.md § "Pin every consumed image, binary, and action".
+      - name: push the tested image
+        timeout-minutes: 30
         id: build-push
         continue-on-error: true
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with: &publish_service_push_inputs
-          context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: linux/amd64
-          build-args: ${{ steps.ba.outputs.args }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          # Cache into the image registry, NOT the GitHub Actions cache.
-          #
-          # `type=gha` writes to a 10 GB per-repository quota that is shared
-          # with every other cache in this repo, and `mode=max` on eleven
-          # images fills it: 66 of 68 live entries were `buildkit-blob-*` at
-          # 9.51 GB, including single blobs of 5.3 GB and 2.64 GB. What that
-          # evicted was `ci.yml`'s Rust dependency cache — which runs on EVERY
-          # PR push, uploaded 2.19 GB at the end of each run, and was never
-          # restored once (zero `v0-rust-*` entries existed). The release
-          # pipeline was starving the PR gate.
-          #
-          # A registry-backed cache has no quota and no LRU eviction, and is
-          # not scoped per-branch the way the Actions cache is, so consecutive
-          # releases genuinely read each other's layers. `image-manifest` +
-          # `oci-mediatypes` make the cache a standard OCI object that the
-          # registry stores like any other; without them Artifact Registry rejects
-          # buildkit's native cache manifest type.
-          #
-          # `:buildcache` is a WRITTEN tag, not a consumed one — no deployment
-          # ever pulls it, and `ops ship` rolls dated tags. It is a sibling of
-          # the published `latest` under the same exemption.
-          #
-          # The second `cache-from` reads the Actions cache the `build` job
-          # exported earlier in THIS run, which is what stops a tag run
-          # compiling the same crates twice. That does not reopen the quota
-          # incident above: the 9.51 GB came from `cache-to: type=gha,mode=max`
-          # — an export. A `cache-from` only issues lookups, creates no cache
-          # entry, and consumes no quota, so `cache-to` below stays
-          # registry-only.
-          #
-          # Reading it needs no credential and no WIF: the Actions cache is
-          # reachable from any job in the run through the runner's own token.
-          # `build` therefore keeps holding no registry credential, which
-          # matters because it also runs on `kind-ci/**` branch pushes.
-          #
-          # Ordering is safe by the needs graph — publish-service needs
-          # integration needs build — so the export is long finished. If it
-          # silently failed under its own `ignore-error`, this lookup misses
-          # and the registry cache above still serves the build.
-          cache-from: ${{ steps.cf.outputs.sources }}
-          # ignore-error: the release tag exists before this export, so a
-          # registry hiccup on the `mode=max` export must not fail the publish
-          # after the release image is already in the registry. This is
-          # the leg that failed run 29929842056 (navigator-web amd64) purely at
-          # cache export, image already pushed.
-          cache-to: type=registry,ref=${{ steps.img.outputs.name }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true
-      # Retry on the same builder with a fresh token, including after a
-      # slow registry operation or an ambiguous upload result.
+        env: &publish_service_push_env
+          LOCAL_IMAGE: ${{ matrix.image }}:release-${{ github.sha }}
+          IMAGE_REF: ${{ steps.img.outputs.name }}
+          RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
+        run: &publish_service_push_script |
+          set -euo pipefail
+          for tag in "${RELEASE_TAG}" latest; do
+              docker tag "${LOCAL_IMAGE}" "${IMAGE_REF}:${tag}"
+              docker push "${IMAGE_REF}:${tag}"
+          done
+          digest="$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "${IMAGE_REF}:${RELEASE_TAG}" \
+              | grep -F "${IMAGE_REF}@" | head -n 1 | cut -d@ -f2)"
+          test -n "${digest}"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         if: ${{ steps.build-push.outcome == 'failure' }}
@@ -1477,11 +1301,13 @@ jobs:
           tag: "${{ needs.release-version.outputs.tag }}"
           stage: "publish-service ${{ matrix.image }}"
           step: "refresh the registry token for retry"
+      # Retry on a fresh token, including after a slow registry operation or an
+      # ambiguous upload result. Layers already pushed are skipped.
       - name: refresh the registry token for retry
         if: ${{ steps.build-push.outcome == 'failure' }}
         id: gcp-retry
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
-        with: *publish_service_refresh_inputs
+        with: *publish_service_auth_inputs
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         if: ${{ steps.build-push.outcome == 'failure' }}
@@ -1507,10 +1333,10 @@ jobs:
           step: "retry image push"
       - name: retry image push
         if: ${{ steps.build-push.outcome == 'failure' }}
-        timeout-minutes: 90
+        timeout-minutes: 30
         id: retry-push
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with: *publish_service_push_inputs
+        env: *publish_service_push_env
+        run: *publish_service_push_script
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
@@ -1582,9 +1408,11 @@ jobs:
       # than compiling the same Containerfile a second time under a second
       # name. `imagetools create` copies the existing manifest between
       # repositories registry-side — no runner build, no pull, no push of
-      # layers — so the alias is the same digest by construction. Both tags
-      # this leg published (`latest` and the release tag) are re-pointed, which
-      # is what a consumer of `navigator-web` reads.
+      # layers. `--prefer-index=false` keeps the pushed single manifest as it
+      # is; without it `imagetools create` wraps that manifest in a new index
+      # with its own digest. Both tags this leg published (`latest` and the
+      # release tag) are re-pointed, which is what a consumer of
+      # `navigator-web` reads.
       #
       # This runs only on the leg that declares an alias; every other leg
       # skips it.
@@ -1595,7 +1423,7 @@ jobs:
           set -euo pipefail
           registry="${NAVIGATOR_IMAGE_REGISTRY}"
           for tag in latest "${{ needs.release-version.outputs.tag }}"; do
-              docker buildx imagetools create \
+              docker buildx imagetools create --prefer-index=false \
                   --tag "${registry}/${{ matrix.alias }}:${tag}" \
                   "${registry}/${{ matrix.image }}:${tag}"
           done

@@ -21,6 +21,38 @@ async fn public_app_with_store(store: ApplicationStore) -> axum::Router {
 }
 
 #[tokio::test]
+async fn notations_search_and_kind_filter_render_in_the_http_response() {
+    let app = public_app().await;
+    let get = |path| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", "www.neonlaw.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    for (path, expected) in [
+        ("/notations?q=CIV-SC-50&kind=filing", true),
+        ("/notations?q=CIV-SC-50&kind=onboarding", false),
+    ] {
+        let response = get(path).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let bytes = axum::body::to_bytes(response.into_body(), 600_000)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        assert!(html.contains(r#"action="/notations""#));
+        assert!(html.contains(r#"value="CIV-SC-50""#));
+        assert_eq!(
+            html.contains(r#"href="/notations/ny-civ-sc50-statement-of-claim""#),
+            expected
+        );
+        assert_eq!(html.contains("No matching templates."), !expected);
+    }
+}
+
+#[tokio::test]
 async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped() {
     let app = public_app().await;
     let get = |host, path| {
@@ -236,8 +268,36 @@ async fn practice_pages_link_to_vesta_and_abhaya() {
         get("www.neonlaw.com", "/probate").await.unwrap().status(),
         404
     );
+}
 
-    let abhaya = get("www.abhayaimmigration.com", "/services").await.unwrap();
+#[tokio::test]
+async fn retired_services_redirects_to_the_brand_homepage() {
+    let app = public_app().await;
+    let get = |host, path| {
+        app.clone().oneshot(
+            Request::builder()
+                .uri(path)
+                .header("host", host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    for (host, destination) in [
+        ("www.neonlaw.com", "/"),
+        ("www.guiebshook.com", "/#practice"),
+        ("www.abhayaimmigration.com", "/"),
+        ("www.deleteyourdebt.com", "/"),
+    ] {
+        let response = get(host, "/services").await.unwrap();
+        assert_eq!(response.status(), 301, "{host}");
+        assert_eq!(response.headers()["location"], destination);
+    }
+    let search = get("www.abhayaimmigration.com", "/services?q=employment")
+        .await
+        .unwrap();
+    assert_eq!(search.status(), 301);
+    assert_eq!(search.headers()["location"], "/?q=employment");
+    let abhaya = get("www.abhayaimmigration.com", "/").await.unwrap();
     assert_eq!(abhaya.status(), 200);
     let bytes = axum::body::to_bytes(abhaya.into_body(), 600_000)
         .await

@@ -6,7 +6,7 @@ use serde::Serialize;
 use sqlx::{postgres::PgRow, FromRow, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use super::{EfilingError, EfilingTransaction, STATUS_ACCEPTED};
+use super::{EfilingError, EfilingTransaction};
 use crate::{postgres::PostgresDb, project_costs as costs};
 
 /// A filing fee remains pending until it points to a confirmed Project Cost.
@@ -107,13 +107,24 @@ async fn receipt(
     Ok(receipt)
 }
 
+/// The envelope is accepted when it, or any lead filing it carried, is.
+const ACCEPTED_ENVELOPE: &str = "EXISTS(SELECT 1 FROM efiling_transactions l
+    WHERE l.project_id = t.project_id AND l.status = 'accepted'
+      AND (l.id = t.id OR l.envelope = t.transaction_id))";
+
 /// Record one immutable receipt/amount observation under the Project lock.
 pub(super) async fn observe(
     tx: &mut Transaction<'_, Postgres>,
     filing: &EfilingTransaction,
     receipt_id: Uuid,
 ) -> Result<FeeObservation, EfilingError> {
-    if filing.status != STATUS_ACCEPTED {
+    let accepted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {ACCEPTED_ENVELOPE} FROM efiling_transactions t WHERE t.id = $1"
+    )))
+    .bind(filing.id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !accepted {
         return Err(invalid("a fee observation requires an accepted envelope"));
     }
     let receipt = receipt(tx, filing.project_id, receipt_id, &filing.transaction_id).await?;
@@ -153,7 +164,7 @@ pub struct SettledCharge {
 
 struct FilingFee {
     id: Uuid,
-    status: String,
+    accepted: bool,
     fee_receipt_document_id: Uuid,
     fee_amount_cents: i64,
     fee_currency: String,
@@ -166,7 +177,7 @@ impl FromRow<'_, PgRow> for FilingFee {
     fn from_row(row: &PgRow) -> Result<Self, sqlx::Error> {
         Ok(Self {
             id: row.try_get("id")?,
-            status: row.try_get("status")?,
+            accepted: row.try_get("accepted")?,
             fee_receipt_document_id: row.try_get("fee_receipt_document_id")?,
             fee_amount_cents: row.try_get("fee_amount_cents")?,
             fee_currency: row.try_get("fee_currency")?,
@@ -182,19 +193,19 @@ async fn find_fee<'e>(
     project_id: Uuid,
     envelope: &str,
 ) -> Result<FilingFee, EfilingError> {
-    let filing: FilingFee = sqlx::query_as(
-        "SELECT id, status, fee_receipt_document_id, fee_amount_cents, fee_currency,
-                fee_cost_id, fee_source_reference, fee_bank_account_id
-         FROM efiling_transactions
+    let filing: FilingFee = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT id, {ACCEPTED_ENVELOPE} AS accepted, fee_receipt_document_id, fee_amount_cents,
+                fee_currency, fee_cost_id, fee_source_reference, fee_bank_account_id
+         FROM efiling_transactions t
          WHERE project_id=$1 AND transaction_id=$2 AND fee_receipt_document_id IS NOT NULL",
-    )
+    )))
     .bind(project_id)
     .bind(envelope)
     .fetch_optional(executor)
     .await?
     .ok_or_else(|| invalid("record the private fee receipt on the accepted envelope first"))?;
 
-    if filing.status != STATUS_ACCEPTED {
+    if !filing.accepted {
         return Err(invalid("a fee settlement requires an accepted envelope"));
     }
     Ok(filing)
