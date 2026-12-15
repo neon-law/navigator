@@ -102,10 +102,7 @@ mod tests {
     };
 
     fn test_readiness() -> DbosReadiness {
-        DbosReadiness {
-            is_running: Arc::new(|| true),
-            system_database_url: None,
-        }
+        DbosReadiness::default()
     }
 
     #[tokio::test]

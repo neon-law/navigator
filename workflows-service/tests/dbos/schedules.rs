@@ -34,11 +34,18 @@ async fn blocked_start_times_out_and_graceful_shutdown_recovers_the_same_slot_on
     let executor = Executor::launch(&settings, Arc::new(CapturingNotifier::new()))
         .await
         .expect("launch executor with its real schedule task");
+    let probe = executor.probe();
+    assert!(probe.is_running());
     wait_for_start_lock(db.store().pool()).await;
+    tokio::time::timeout(Duration::from_secs(2), probe.ping_system_database())
+        .await
+        .expect("the read-only probe does not wait for a schedule start")
+        .expect("the executor's system database responds");
 
     tokio::time::timeout(Duration::from_secs(10), executor.shutdown())
         .await
         .expect("executor shutdown waited for PostgreSQL-blocked schedule start");
+    assert!(!probe.is_running());
     lock.rollback()
         .await
         .expect("release the synthetic PostgreSQL lock");

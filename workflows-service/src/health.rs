@@ -1,5 +1,6 @@
 //! Liveness and PostgreSQL readiness for the DBOS executor.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,20 +12,24 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
+use tokio::{sync::watch, time::Instant};
+use workflows::dbos_engine::ExecutorProbe;
 
-/// Upper bound for one readiness system-database probe. The route must answer
-/// inside kubelet's probe timeout even while a system database hangs.
 const READY_DB_TIMEOUT: Duration = Duration::from_secs(2);
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Readiness inputs for the DBOS executor behind [`readyz`], built in `main`
-/// from the live executor's probe handle.
-#[derive(Clone)]
+/// Most recent system-database probe, shared by both readiness endpoints.
+#[derive(Clone, Copy)]
+pub struct DbosHealth {
+    /// A content-free executor or database status.
+    pub status: &'static str,
+    /// Time spent on the sampled check, in milliseconds.
+    pub latency_ms: u128,
+}
+
+#[derive(Clone, Default)]
 pub struct DbosReadiness {
-    /// Live running-check: true while the executor is launched and no
-    /// shutdown is in flight.
-    pub is_running: Arc<dyn Fn() -> bool + Send + Sync>,
-    /// The executor's system database URL, when the executor has one.
-    pub system_database_url: Option<Arc<str>>,
+    snapshot: Option<watch::Receiver<DbosHealth>>,
 }
 
 /// Listener for the DBOS ingress and its health probes.
@@ -57,7 +62,7 @@ async fn readyz(State(dbos): State<Option<Arc<DbosReadiness>>>) -> axum::respons
     let Some(readiness) = dbos.as_deref() else {
         return readiness_response(StatusCode::OK, "disabled");
     };
-    let dbos = readiness.status().await;
+    let dbos = readiness.status().status;
     let status = if dbos == "ok" {
         StatusCode::OK
     } else {
@@ -67,104 +72,74 @@ async fn readyz(State(dbos): State<Option<Arc<DbosReadiness>>>) -> axum::respons
 }
 
 impl DbosReadiness {
-    /// Check the executor and its system database. Returns a content-free status.
-    pub async fn status(&self) -> &'static str {
-        if !(self.is_running)() {
-            return "stopped";
-        }
-        let Some(url) = self.system_database_url.as_deref() else {
-            return "system-database-unconfigured";
+    /// Start one sampler per executor. HTTP probes only read its snapshot.
+    #[must_use]
+    pub fn monitor(probe: ExecutorProbe) -> Self {
+        let sample = move || {
+            let probe = probe.clone();
+            async move {
+                if !probe.is_running() {
+                    return "stopped";
+                }
+                match tokio::time::timeout(READY_DB_TIMEOUT, probe.ping_system_database()).await {
+                    Ok(Ok(())) => "ok",
+                    Ok(Err(_)) => "system-database-unreachable",
+                    Err(_) => "system-database-timeout",
+                }
+            }
         };
-        match tokio::time::timeout(READY_DB_TIMEOUT, system_database_ping(url)).await {
-            Ok(Ok(())) => "ok",
-            Ok(Err(reason)) => {
-                tracing::error!(%reason, "readiness probe: system database unreachable");
-                "system-database-unreachable"
+        Self::monitor_samples(sample)
+    }
+
+    fn monitor_samples<F>(mut sample: impl FnMut() -> F + Send + 'static) -> Self
+    where
+        F: Future<Output = &'static str> + Send + 'static,
+    {
+        let (updates, snapshot) = watch::channel(DbosHealth {
+            status: "starting",
+            latency_ms: 0,
+        });
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(SAMPLE_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    () = updates.closed() => break,
+                    _ = interval.tick() => {}
+                }
+                let start = Instant::now();
+                let status = sample().await;
+                let latency_ms = start.elapsed().as_millis();
+                let previous = updates
+                    .send_replace(DbosHealth { status, latency_ms })
+                    .status;
+                if status != "ok" && matches!(previous, "starting" | "ok") {
+                    tracing::warn!(dependency = "dbos", status, %latency_ms, "readyz: degraded");
+                } else if status == "ok" && !matches!(previous, "starting" | "ok") {
+                    tracing::info!(dependency = "dbos", %latency_ms, "readyz: recovered");
+                }
             }
-            Err(_) => {
-                tracing::error!("readiness probe: system database ping timed out");
-                "system-database-unreachable"
-            }
+        });
+        Self {
+            snapshot: Some(snapshot),
         }
+    }
+
+    /// Read the latest sample without reaching the system database.
+    #[must_use]
+    pub fn status(&self) -> DbosHealth {
+        self.snapshot.as_ref().map_or(
+            DbosHealth {
+                status: "system-database-unconfigured",
+                latency_ms: 0,
+            },
+            |snapshot| *snapshot.borrow(),
+        )
     }
 }
 
 fn readiness_response(status: StatusCode, dbos: &str) -> axum::response::Response {
     (status, Json(json!({ "dbos": dbos }))).into_response()
-}
-
-/// Probe the executor's system database with one cheap connection: opening
-/// the pool's first connection IS the probe (the executor's own pools use
-/// the same `PgConnectOptions` plus its session settings; this one only
-/// answers "is the system database there"). The error classifies the failure
-/// stage for the log; the route is unsigned, so the response never echoes
-/// detail.
-async fn system_database_ping(url: &str) -> Result<(), SystemDatabasePingError> {
-    let options: sqlx::postgres::PgConnectOptions =
-        url.parse().map_err(|_| SystemDatabasePingError::Parse)?;
-    sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(READY_DB_TIMEOUT)
-        .connect_with(options)
-        .await
-        .map_err(|error| SystemDatabasePingError::Connect(classify_connect(&error)))?;
-    Ok(())
-}
-
-/// Where the system-database probe failed, carrying only what is safe to
-/// log. Driver detail that may embed the connection URL (configuration
-/// errors) collapses to the variant name; no variant ever holds the URL or
-/// its credentials.
-#[derive(Debug)]
-enum SystemDatabasePingError {
-    /// The configured URL did not parse as connection options.
-    Parse,
-    /// The server was unreachable, refused the connection, or rejected the
-    /// login.
-    Connect(ConnectFailure),
-}
-
-impl std::fmt::Display for SystemDatabasePingError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Parse => f.write_str("connection URL did not parse"),
-            Self::Connect(failure) => write!(f, "connect failed: {failure}"),
-        }
-    }
-}
-
-/// The connect-stage failure's safe detail.
-#[derive(Debug)]
-enum ConnectFailure {
-    /// Transport-level: connection refused, timeouts, DNS.
-    Io(String),
-    /// The PostgreSQL server answered with an error, e.g. a rejected login.
-    Database(String),
-    /// TLS negotiation failed.
-    Tls(String),
-    /// Pool/configuration failures, whose text may embed the connection
-    /// URL — logged as the variant name only.
-    Other(&'static str),
-}
-
-impl std::fmt::Display for ConnectFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(detail) => write!(f, "transport: {detail}"),
-            Self::Database(detail) => write!(f, "server rejected the connection: {detail}"),
-            Self::Tls(detail) => write!(f, "tls: {detail}"),
-            Self::Other(stage) => f.write_str(stage),
-        }
-    }
-}
-
-fn classify_connect(error: &sqlx::Error) -> ConnectFailure {
-    match error {
-        sqlx::Error::Io(io) => ConnectFailure::Io(io.to_string()),
-        sqlx::Error::Database(database) => ConnectFailure::Database(database.to_string()),
-        sqlx::Error::Tls(detail) => ConnectFailure::Tls(detail.to_string()),
-        _ => ConnectFailure::Other("connection failed (configuration or pool)"),
-    }
 }
 
 /// Resolve the probe's listen address from `WORKFLOWS_SERVICE_HEALTH_LISTEN`,
@@ -182,7 +157,11 @@ pub fn health_listen_addr(get: impl Fn(&str) -> Option<String>) -> anyhow::Resul
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use tokio::sync::watch;
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
@@ -235,10 +214,13 @@ mod tests {
             .expect("unsigned readiness request builds")
     }
 
-    fn readiness_with(is_running: bool, system_database_url: Option<&str>) -> DbosReadiness {
+    fn readiness_with(status: &'static str) -> DbosReadiness {
+        let (_, snapshot) = watch::channel(super::DbosHealth {
+            status,
+            latency_ms: 0,
+        });
         DbosReadiness {
-            is_running: Arc::new(move || is_running),
-            system_database_url: system_database_url.map(Arc::from),
+            snapshot: Some(snapshot),
         }
     }
 
@@ -253,7 +235,7 @@ mod tests {
 
     #[tokio::test]
     async fn readyz_fails_when_the_executor_is_stopped() {
-        let readiness = readiness_with(false, Some("postgres://127.0.0.1:1/dbos_probe"));
+        let readiness = readiness_with("stopped");
         let response = readiness_router(Some(readiness))
             .oneshot(readiness_request())
             .await
@@ -263,9 +245,7 @@ mod tests {
 
     #[tokio::test]
     async fn readyz_fails_when_the_system_database_is_unreachable() {
-        // Loopback port 1 refuses instantly, so the probe takes the
-        // unreachable path without a database dependency.
-        let readiness = readiness_with(true, Some("postgres://127.0.0.1:1/dbos_probe"));
+        let readiness = readiness_with("system-database-unreachable");
         let response = readiness_router(Some(readiness))
             .oneshot(readiness_request())
             .await
@@ -274,8 +254,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn readyz_fails_without_a_configured_system_database_url() {
-        let readiness = readiness_with(true, None);
+    async fn readyz_fails_without_a_configured_system_database() {
+        let readiness = DbosReadiness::default();
         let response = readiness_router(Some(readiness))
             .oneshot(readiness_request())
             .await
@@ -300,22 +280,26 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
-    #[test]
-    fn connect_failure_classification_never_echoes_the_url() {
-        // Configuration errors carry the raw connect options (and therefore
-        // the URL with its credentials); their classification must collapse
-        // to the variant name.
-        let leaking =
-            sqlx::Error::Configuration("postgres://user:secret@host/db".to_owned().into());
-        let classified = super::SystemDatabasePingError::Connect(super::classify_connect(&leaking));
-        let rendered = classified.to_string();
-        assert!(!rendered.contains("postgres://"), "{rendered}");
-        assert!(!rendered.contains("secret"), "{rendered}");
-        // A transport failure keeps its safe detail: operators can tell a
-        // refused connection from a rejected login.
-        let refused = super::SystemDatabasePingError::Connect(super::ConnectFailure::Io(
-            "Connection refused (os error 111)".to_owned(),
-        ));
-        assert!(refused.to_string().contains("Connection refused"));
+    #[tokio::test]
+    async fn readiness_requests_share_a_single_database_sample() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let readiness = DbosReadiness::monitor_samples({
+            let calls = calls.clone();
+            move || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                std::future::ready("ok")
+            }
+        });
+        let mut first = readiness.snapshot.as_ref().unwrap().clone();
+        first
+            .wait_for(|health| health.status == "ok")
+            .await
+            .unwrap();
+        let router = readiness_router(Some(readiness));
+        for _ in 0..10 {
+            let response = router.clone().oneshot(readiness_request()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }

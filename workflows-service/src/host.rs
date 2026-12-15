@@ -788,11 +788,7 @@ async fn run_host(
     {
         manual.builtin = dbos_executor.manual_schedules();
     }
-    let probe = dbos_executor.probe();
-    let dbos_readiness = crate::health::DbosReadiness {
-        system_database_url: probe.system_database_url().map(Arc::from),
-        is_running: Arc::new(move || probe.is_running()),
-    };
+    let dbos_readiness = crate::health::DbosReadiness::monitor(dbos_executor.probe());
     let stop = dbos::CancellationToken::new();
     let mut health = serve_health_listener(
         health_listener,

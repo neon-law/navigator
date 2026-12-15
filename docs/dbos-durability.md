@@ -62,7 +62,9 @@ inside that window. A keyed write lands once.
 ## Lifecycle in web
 
 The web process starts DBOS and refuses readiness if the executor cannot start. The application drains in-flight HTTP
-requests before it stops the embedded executor.
+requests before it stops the embedded executor. The executor samples its system database through its existing pool once
+a minute. Both readiness endpoints read that sample. The sampler logs once per outage and once on recovery. The six-hour
+Heartbeat continues to prove workflow execution.
 
 Configure `NAVIGATOR_POSTGRES_DBOS_PASSWORD` in the PostgreSQL secrets and apply the `navigator-postgres-dbos` Secret.
 The release roles step converges the dedicated login and schema before the web rollout. Give the application and

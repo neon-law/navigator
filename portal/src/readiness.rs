@@ -6,7 +6,7 @@ use axum::{extract::Extension, http::StatusCode, response::IntoResponse};
 use store::application_store::ApplicationStore;
 use store::postgres::PostgresError;
 use tokio::{sync::watch, time::Instant};
-use workflows_service::health::DbosReadiness;
+use workflows_service::health::{DbosHealth, DbosReadiness};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
 const POSTGRES_TIMEOUT: Duration = Duration::from_secs(3);
@@ -74,6 +74,11 @@ fn repo_storage() -> Measurement {
             if repos::RepoStore::from_env().is_ok() {
                 "ok"
             } else {
+                tracing::warn!(
+                    dependency = "git repo storage",
+                    status = "unconfigured",
+                    "readyz: degraded"
+                );
                 "unconfigured"
             }
         });
@@ -90,7 +95,7 @@ fn reset_repo_storage() {
 
 async fn sample(
     postgres: impl Future<Output = Result<(), PostgresError>>,
-    dbos: impl Future<Output = &'static str>,
+    dbos: DbosHealth,
 ) -> DependencyHealth {
     let postgres = Measurement::measure(async {
         match tokio::time::timeout(POSTGRES_TIMEOUT, postgres).await {
@@ -101,8 +106,13 @@ async fn sample(
             Err(_) => "timeout",
         }
     });
-    let (postgres, dbos) = tokio::join!(postgres, Measurement::measure(dbos));
-    DependencyHealth { postgres, dbos }
+    DependencyHealth {
+        postgres: postgres.await,
+        dbos: Measurement {
+            status: dbos.status,
+            latency_ms: dbos.latency_ms,
+        },
+    }
 }
 
 pub(super) fn monitor(application_store: ApplicationStore, dbos: DbosReadiness) -> Snapshot {
@@ -120,9 +130,10 @@ pub(super) fn monitor(application_store: ApplicationStore, dbos: DbosReadiness) 
                 dbos.status(),
             ))
             .await;
-            health.postgres.log_failure("postgres");
-            health.dbos.log_failure("dbos");
-            updates.send_replace(Some(health));
+            let previous = updates.send_replace(Some(health));
+            if previous.is_none_or(|previous| previous.postgres.status == "ok") {
+                health.postgres.log_failure("postgres");
+            }
         }
     });
     snapshot
@@ -134,7 +145,6 @@ pub(super) async fn readyz(snapshot: Option<Extension<Snapshot>>) -> impl IntoRe
     let storage = repo_storage();
     let mut failures = Vec::new();
     let status = if let Some(failure) = storage.degradation("git repo storage") {
-        storage.log_failure("git repo storage");
         failures.push(failure);
         StatusCode::SERVICE_UNAVAILABLE
     } else {
@@ -177,6 +187,13 @@ mod tests {
         (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
+    fn dbos_health(status: &'static str) -> DbosHealth {
+        DbosHealth {
+            status,
+            latency_ms: 0,
+        }
+    }
+
     #[tokio::test]
     async fn postgres_failures_have_content_free_statuses() {
         for (error, status) in [
@@ -184,7 +201,7 @@ mod tests {
             (PostgresError::History, "history unavailable"),
             (PostgresError::Connection, "unavailable"),
         ] {
-            let health = sample(async { Err(error) }, async { "ok" }).await;
+            let health = sample(async { Err(error) }, dbos_health("ok")).await;
             assert_eq!(health.postgres.status, status);
         }
     }
@@ -221,7 +238,7 @@ mod tests {
                     tokio::time::sleep(Duration::from_secs(6)).await;
                     Ok(())
                 },
-                async { "ok" },
+                dbos_health("ok"),
             )
             .await;
             updates.send_replace(Some(health));
@@ -231,9 +248,9 @@ mod tests {
         let during_query = probe(&app).await;
         let updates = sampling.await.unwrap();
         let after_timeout = probe(&app).await;
-        updates.send_replace(Some(sample(async { Ok(()) }, async { "stopped" }).await));
+        updates.send_replace(Some(sample(async { Ok(()) }, dbos_health("stopped")).await));
         let dbos_stopped = probe(&app).await;
-        updates.send_replace(Some(sample(async { Ok(()) }, async { "ok" }).await));
+        updates.send_replace(Some(sample(async { Ok(()) }, dbos_health("ok")).await));
         let recovered = probe(&app).await;
 
         match previous {
