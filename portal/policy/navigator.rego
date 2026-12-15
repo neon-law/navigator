@@ -595,7 +595,7 @@ route_allow if {
     input.path[1] == "api"
     input.path[2] == "projects"
     input.path[4] == "tasks"
-    input.path[6] in {"assign", "transition"}
+    input.path[6] in {"assign", "transition", "resolution", "blocker"}
     count(input.path) == 7
     input.method == "POST"
     is_lawyer(input.session)

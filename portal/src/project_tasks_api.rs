@@ -37,6 +37,7 @@ fn error(
         | tasks::ProjectTaskError::Transition { .. }
         | tasks::ProjectTaskError::AssigneeNotParticipant => StatusCode::UNPROCESSABLE_ENTITY,
         tasks::ProjectTaskError::NotFound => StatusCode::NOT_FOUND,
+        tasks::ProjectTaskError::EvidenceOutsideProject => StatusCode::FORBIDDEN,
         tasks::ProjectTaskError::Postgres(_) => StatusCode::SERVICE_UNAVAILABLE,
         tasks::ProjectTaskError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -248,11 +249,20 @@ pub(crate) async fn show(
         Ok(pg) => pg,
         Err(response) => return Ok(response),
     };
-    match tasks::find_by_id(&pg, task_id).await {
-        Ok(row) if row.project_id == project_id => Ok(Json(row).into_response()),
-        Ok(_) => Err(ApiError::NotFound),
-        Err(e) => Ok(error(&e, "show", project_id, Some(task_id))),
-    }
+    let row = match tasks::find_by_id(&pg, task_id).await {
+        Ok(row) if row.project_id == project_id => row,
+        Ok(_) => return Err(ApiError::NotFound),
+        Err(e) => return Ok(error(&e, "show", project_id, Some(task_id))),
+    };
+    // The detail read carries the Task's history, so a corrected or withdrawn Resolution stays visible.
+    let history = match tasks::list_events(&pg, task_id).await {
+        Ok(events) => events,
+        Err(e) => return Ok(error(&e, "show", project_id, Some(task_id))),
+    };
+    let mut value = serde_json::to_value(&row).map_err(|error| ApiError::Db(error.to_string()))?;
+    value["history"] =
+        serde_json::to_value(history).map_err(|error| ApiError::Db(error.to_string()))?;
+    Ok(Json(value).into_response())
 }
 
 /// Edit the supplied Task details.
@@ -360,6 +370,9 @@ pub(crate) async fn assign(
 #[serde(deny_unknown_fields)]
 pub(crate) struct TransitionInput {
     state: String,
+    /// Why the Task is done and the same-Project evidence for it; only with `state: "done"`.
+    #[serde(default)]
+    resolution: Option<tasks::ResolutionInput>,
 }
 
 /// The stored word is the wire word: the task store's vocabulary is
@@ -405,12 +418,71 @@ pub(crate) async fn transition(
         return Ok(refused(StatusCode::UNPROCESSABLE_ENTITY));
     };
     Ok(
-        match tasks::transition(&pg, task_id, actor_id, next).await {
+        match tasks::transition_with_resolution(
+            &pg,
+            task_id,
+            actor_id,
+            next,
+            input.resolution.as_ref(),
+        )
+        .await
+        {
             Ok(row) => {
                 crate::deadlines_api::mirror_soon(project_id);
                 Json(row).into_response()
             }
             Err(e) => error(&e, "transition", project_id, Some(task_id)),
+        },
+    )
+}
+
+/// `POST /app/api/projects/{id}/tasks/{task_id}/resolution` — correct a done Task's Resolution. The Task's history
+/// keeps the Resolution this one replaces.
+pub(crate) async fn resolution(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, task_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<tasks::ResolutionInput>,
+) -> Result<Response, ApiError> {
+    let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
+    ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
+    let pg = match postgres("resolution", project_id, Some(task_id)).await {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    Ok(
+        match tasks::record_resolution(&pg, project_id, task_id, actor_id, &input).await {
+            Ok(row) => Json(row).into_response(),
+            Err(e) => error(&e, "resolution", project_id, Some(task_id)),
+        },
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BlockerRequest {
+    /// `null` clears the note.
+    blocker: Option<tasks::BlockerInput>,
+}
+
+/// `POST /app/api/projects/{id}/tasks/{task_id}/blocker` — record or clear what blocks an open Task and the next
+/// action. The state and due date stay as they are.
+pub(crate) async fn blocker(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project_id, task_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<BlockerRequest>,
+) -> Result<Response, ApiError> {
+    let actor_id = session.person_id.ok_or(ApiError::Forbidden)?;
+    ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
+    let pg = match postgres("blocker", project_id, Some(task_id)).await {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    Ok(
+        match tasks::set_blocker(&pg, project_id, task_id, actor_id, input.blocker.as_ref()).await {
+            Ok(row) => Json(row).into_response(),
+            Err(e) => error(&e, "blocker", project_id, Some(task_id)),
         },
     )
 }

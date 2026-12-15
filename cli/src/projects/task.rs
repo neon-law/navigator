@@ -73,11 +73,76 @@ pub enum TaskCmd {
         /// Task UUID from the list.
         id: Uuid,
     },
-    /// Move a Task from in progress to done.
+    /// Move a Task from in progress to done, optionally with its Resolution.
     Complete {
         /// Task UUID from the list.
         id: Uuid,
+        #[command(flatten)]
+        resolution: ResolutionOpts,
     },
+    /// Correct the Resolution of a done Task. The Task history keeps the one it replaces.
+    Resolve {
+        /// Task UUID from the list.
+        id: Uuid,
+        #[command(flatten)]
+        resolution: ResolutionOpts,
+    },
+    /// Record or clear what blocks an open Task and the next action, leaving its state and due date alone.
+    Block {
+        /// Task UUID from the list.
+        id: Uuid,
+        /// What still blocks the Task.
+        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
+        note: Option<String>,
+        /// The next step that clears the blocker.
+        #[arg(long, requires = "note")]
+        next_action: Option<String>,
+        /// Clear the current blocker note.
+        #[arg(long)]
+        clear: bool,
+    },
+}
+
+/// A Task's Resolution: why it is done and the records on the same Project that show it.
+#[derive(Args, Default)]
+pub struct ResolutionOpts {
+    /// How the Task came to be done.
+    #[arg(long, value_parser = ["completed", "already_done", "superseded", "no_action_needed"])]
+    outcome: Option<String>,
+    /// A short explanation of the outcome.
+    #[arg(long, requires = "outcome")]
+    explanation: Option<String>,
+    /// Evidence on the same Project as KIND:UUID, where KIND is document, notation, deadline, or communication.
+    /// Repeat for each record.
+    #[arg(long, requires = "outcome", value_parser = parse_evidence)]
+    evidence: Vec<Value>,
+}
+
+impl ResolutionOpts {
+    fn field(self) -> Result<Option<Value>> {
+        let Some(outcome) = self.outcome else {
+            return Ok(None);
+        };
+        let Some(explanation) = self.explanation else {
+            bail!("--outcome needs --explanation");
+        };
+        Ok(Some(
+            json!({"outcome": outcome, "explanation": explanation, "evidence": self.evidence}),
+        ))
+    }
+}
+
+fn parse_evidence(raw: &str) -> Result<Value, String> {
+    let (kind, id) = raw
+        .split_once(':')
+        .ok_or_else(|| "use KIND:UUID".to_string())?;
+    if !["document", "notation", "deadline", "communication"].contains(&kind) {
+        return Err(format!(
+            "unknown evidence kind `{kind}`; use document, notation, deadline, or communication"
+        ));
+    }
+    let id: Uuid = id.parse().map_err(|_| format!("`{id}` is not a UUID"))?;
+    Ok(json!({"kind": kind, "id": id}))
 }
 
 #[derive(Args, Default)]
@@ -203,10 +268,33 @@ impl TaskCmd {
                 format!("tasks/{id}/transition"),
                 Some(json!({"state": "in_progress"})),
             ),
-            Self::Complete { id } => (
+            Self::Complete { id, resolution } => {
+                let mut body = json!({"state": "done"});
+                if let Some(resolution) = resolution.field()? {
+                    body["resolution"] = resolution;
+                }
+                (Method::POST, format!("tasks/{id}/transition"), Some(body))
+            }
+            Self::Resolve { id, resolution } => (
                 Method::POST,
-                format!("tasks/{id}/transition"),
-                Some(json!({"state": "done"})),
+                format!("tasks/{id}/resolution"),
+                Some(
+                    resolution
+                        .field()?
+                        .context("give the corrected Resolution with --outcome")?,
+                ),
+            ),
+            Self::Block {
+                id,
+                note,
+                next_action,
+                ..
+            } => (
+                Method::POST,
+                format!("tasks/{id}/blocker"),
+                Some(
+                    json!({"blocker": note.map(|note| json!({"note": note, "next_action": next_action}))}),
+                ),
             ),
         })
     }
@@ -434,6 +522,175 @@ mod tests {
     fn parse(args: &[&str]) -> Result<super::TaskCmd, clap::Error> {
         Harness::try_parse_from(std::iter::once("task").chain(args.iter().copied()))
             .map(|harness| harness.task)
+    }
+
+    #[test]
+    fn complete_sends_a_resolution_only_when_one_is_given() {
+        let id = uuid::Uuid::nil().to_string();
+        let (_, path, body) = parse(&["complete", &id]).unwrap().request().unwrap();
+        assert_eq!(path, format!("tasks/{id}/transition"));
+        assert_eq!(body, Some(json!({"state": "done"})));
+        let document = uuid::Uuid::max();
+        let (_, _, body) = parse(&[
+            "complete",
+            &id,
+            "--outcome",
+            "completed",
+            "--explanation",
+            "Filed and stamped.",
+            "--evidence",
+            &format!("document:{document}"),
+        ])
+        .unwrap()
+        .request()
+        .unwrap();
+        assert_eq!(
+            body.unwrap()["resolution"],
+            json!({"outcome": "completed", "explanation": "Filed and stamped.",
+                "evidence": [{"kind": "document", "id": document}]})
+        );
+        assert!(parse(&["complete", &id, "--outcome", "completed"])
+            .unwrap()
+            .request()
+            .is_err());
+        assert!(parse(&["complete", &id, "--outcome", "finished"]).is_err());
+        assert!(parse(&[
+            "complete",
+            &id,
+            "--outcome",
+            "completed",
+            "--evidence",
+            "folder:x"
+        ])
+        .is_err());
+        assert!(parse(&[
+            "complete",
+            &id,
+            "--outcome",
+            "completed",
+            "--evidence",
+            "document"
+        ])
+        .is_err());
+        assert!(parse(&[
+            "complete",
+            &id,
+            "--outcome",
+            "completed",
+            "--evidence",
+            "document:x"
+        ])
+        .is_err());
+        let (_, path, body) = parse(&[
+            "block",
+            &id,
+            "--note",
+            "Awaiting signature",
+            "--next-action",
+            "Send the packet",
+        ])
+        .unwrap()
+        .request()
+        .unwrap();
+        assert_eq!(path, format!("tasks/{id}/blocker"));
+        assert_eq!(
+            body,
+            Some(
+                json!({"blocker": {"note": "Awaiting signature", "next_action": "Send the packet"}})
+            )
+        );
+        let (_, _, body) = parse(&["block", &id, "--clear"])
+            .unwrap()
+            .request()
+            .unwrap();
+        assert_eq!(body, Some(json!({"blocker": null})));
+        assert!(parse(&["resolve", &id]).unwrap().request().is_err());
+    }
+
+    #[test]
+    fn each_verb_sends_its_method_path_and_body() {
+        use reqwest::Method;
+        let id = uuid::Uuid::nil().to_string();
+        let person = uuid::Uuid::max();
+        let request = |args: &[&str]| parse(args).unwrap().request().unwrap();
+        let notation = uuid::Uuid::max();
+        assert_eq!(
+            request(&[
+                "resolve",
+                &id,
+                "--outcome",
+                "superseded",
+                "--explanation",
+                "Replaced by the amended motion.",
+                "--evidence",
+                &format!("notation:{notation}"),
+            ]),
+            (
+                Method::POST,
+                format!("tasks/{id}/resolution"),
+                Some(
+                    json!({"outcome": "superseded", "explanation": "Replaced by the amended motion.",
+                    "evidence": [{"kind": "notation", "id": notation}]})
+                )
+            )
+        );
+        assert_eq!(
+            request(&["block", &id, "--note", "Court closed"]).2,
+            Some(json!({"blocker": {"note": "Court closed", "next_action": null}}))
+        );
+        assert!(parse(&["block", &id, "--next-action", "Call"]).is_err());
+        assert!(parse(&["block", &id]).is_err());
+        assert_eq!(
+            request(&["start", &id]),
+            (
+                Method::POST,
+                format!("tasks/{id}/transition"),
+                Some(json!({"state": "in_progress"}))
+            )
+        );
+        assert_eq!(
+            request(&["assign", &id, "--assignee", &person.to_string()]).2,
+            Some(json!({"assignee_id": person}))
+        );
+        assert_eq!(
+            request(&["assign", &id, "--clear"]).2,
+            Some(json!({"assignee_id": null}))
+        );
+        assert_eq!(
+            request(&[
+                "update",
+                &id,
+                "--title",
+                "Serve",
+                "--clear-body",
+                "--due-on",
+                "2027-01-04"
+            ]),
+            (
+                Method::PATCH,
+                format!("tasks/{id}"),
+                Some(json!({"title": "Serve", "body": "", "due_on": "2027-01-04"}))
+            )
+        );
+        assert!(parse(&["update", &id]).is_err());
+        assert_eq!(
+            request(&["create", "--title", "Serve", "--due-on", "2027-01-04"]),
+            (
+                Method::POST,
+                "tasks".to_string(),
+                Some(
+                    json!({"title": "Serve", "due_on": "2027-01-04", "body": null, "assignee_id": null})
+                )
+            )
+        );
+        assert_eq!(
+            request(&["show", &id]),
+            (Method::GET, format!("tasks/{id}"), None)
+        );
+        assert_eq!(
+            request(&["delete", &id]),
+            (Method::DELETE, format!("tasks/{id}"), None)
+        );
     }
 
     #[test]

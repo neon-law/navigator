@@ -3602,21 +3602,29 @@ test_anonymous_denied_the_task_collection_door if {
 test_lawyer_can_assign_and_transition_a_task if {
 	authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "assign"], "method": "POST", "session": lawyer_session}
 	authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "transition"], "method": "POST", "session": lawyer_session}
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "resolution"], "method": "POST", "session": lawyer_session}
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "blocker"], "method": "POST", "session": lawyer_session}
 }
 
 test_clerk_denied_task_commands if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "assign"], "method": "POST", "session": clerk_session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "transition"], "method": "POST", "session": clerk_session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "resolution"], "method": "POST", "session": clerk_session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "blocker"], "method": "POST", "session": clerk_session}
 }
 
 test_client_denied_task_commands if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "assign"], "method": "POST", "session": client_session}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "transition"], "method": "POST", "session": client_session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "resolution"], "method": "POST", "session": client_session}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "blocker"], "method": "POST", "session": client_session}
 }
 
 test_anonymous_denied_task_commands if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "assign"], "method": "POST", "session": null}
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "transition"], "method": "POST", "session": null}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "resolution"], "method": "POST", "session": null}
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "tasks", "t1", "blocker"], "method": "POST", "session": null}
 }
 
 test_task_doors_are_shape_bound if {

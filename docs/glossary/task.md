@@ -14,7 +14,10 @@ work lists.
 **CLI.** Run `navigator project task list` from a Project checkout, or supply `--project` with the Project code or UUID.
 Create work with `navigator project task create --title "Draft motion" --due-on 2026-12-03`. To work with an existing
 Task, pass its UUID to `task show`, `task update`, or `task delete`. Use `task assign`, `task start`, and `task
-complete` for assignment and progress. The commands use the signed-in Navigator site and print JSON.
+complete` for assignment and progress. Add `--outcome`, `--explanation`, and one `--evidence KIND:UUID` per record to
+`task complete` to record a Resolution, and use `task resolve` with the same flags to correct one. Use `task block
+--note "..." --next-action "..."` to record a blocker, and `task block --clear` to remove it. The commands use the
+signed-in Navigator site and print JSON.
 
 **Filing.** A Task that prepares a paper for the court may carry a `filing` record, the same one a
 [Deadline](deadline.md) carries: `efiling_system`, `filing_code`, and `court_skill`. The
@@ -24,9 +27,22 @@ update`; `--clear-filing` removes the record.
 
 **State.** A done Task keeps its row. The state moves one step at a time from `todo` to `in_progress` to `done`. The one
 step back is the check-off Undo: for five minutes, the person who marked a Task done may return it to the state it left,
-audited as a `state_changed` [Task Event](task-event.md). After that, create a new Task if work returns. **Assignment is
-participant-only.** `assignee_id` names a [Person](person.md) who already holds a participation row on the same Project.
-Both the store and its foreign key enforce participation.
+audited as a `state_changed` [Task Event](task-event.md). After that, create a new Task if work returns.
+
+**Resolution.** A done Task may carry a `resolution`: an outcome (`completed`, `already_done`, `superseded`, or
+`no_action_needed`), a short explanation, links to evidence, and who recorded it and when. Each evidence link names a
+Document, Notation, Deadline, or Communication on the same Project. Navigator refuses evidence from any other Project.
+The state change and its Resolution are saved in one audited write. A correction replaces the current Resolution and
+records a `resolution_recorded` Task Event. An Undo clears it from the Task. In both cases, the Task Events keep every
+earlier Resolution. Tasks completed without a Resolution keep working.
+
+**Blocker.** An open Task may carry a `blocker`: what still stands in the way and, optionally, the next action. Saving
+or clearing a blocker leaves the state and due date unchanged and records a `blocker_noted` Task Event. When a Task
+reaches done, Navigator clears its blocker. Task detail and list reads return both fields, and the detail read includes
+the Task's history.
+
+**Assignment is participant-only.** `assignee_id` names a [Person](person.md) who already holds a participation row on
+the same Project. Both the store and its foreign key enforce participation.
 
 **Edits and deletion.** Update a Task's title, details, or due date as the work changes. Deleting a Task removes it from
 the portal, agenda, and handoffs. Navigator retains the row and audit trail. Creation, editing, assignment, workflow
