@@ -147,3 +147,19 @@ pub async fn open_calendar_matters(
     .await
     .map_err(sync_db)
 }
+
+/// The person's own choice, from their profile. Honored only on a simulated-matters deployment, where it removes
+/// their Project Calendar access, event invitations, and Project Slack channel membership on the next reconcile.
+pub async fn set_simulated_matters_hidden(
+    db: &PostgresDb,
+    person_id: Uuid,
+    hidden: bool,
+) -> Result<(), ProjectCalendarError> {
+    sqlx::query("UPDATE person SET simulated_matters_hidden = $2 WHERE id = $1")
+        .bind(person_id)
+        .bind(hidden)
+        .execute(db.pool())
+        .await
+        .map_err(sync_db)?;
+    Ok(())
+}

@@ -141,6 +141,19 @@ pub fn staging_from<F: Fn(&str) -> Option<String>>(get: F) -> Result<bool, Socia
     }
 }
 
+/// Whether this deployment's matters are simulated, read the strict way: only an explicit `false` (or no value) means
+/// real matters. A value the parser refuses counts as simulated, so a typo never treats demo data as real.
+#[must_use]
+pub fn simulated_matters_from<F: Fn(&str) -> Option<String>>(get: F) -> bool {
+    sample_matters_from(DeploymentEnvironment::Production, get) != Ok(false)
+}
+
+/// [`simulated_matters_from`] against the process environment.
+#[must_use]
+pub fn simulated_matters() -> bool {
+    simulated_matters_from(|key| std::env::var(key).ok())
+}
+
 type SocialEgressCheck = dyn Fn() -> Result<(), SocialEgressDenied> + Send + Sync;
 
 /// The send-time [`social_egress_from`] decision.
@@ -217,6 +230,24 @@ mod tests {
         sample_matters_from, DeploymentEnvironment, DeploymentEnvironmentError, SampleMattersError,
         NAVIGATOR_ENVIRONMENT, NAVIGATOR_SIMULATED_MATTERS,
     };
+
+    #[test]
+    fn only_an_explicit_false_reads_as_real_matters() {
+        use super::simulated_matters_from;
+        let with = |value: Option<&'static str>| {
+            move |key: &str| {
+                (key == NAVIGATOR_SIMULATED_MATTERS)
+                    .then_some(value)
+                    .flatten()
+                    .map(str::to_owned)
+            }
+        };
+        assert!(!simulated_matters_from(with(None)));
+        assert!(!simulated_matters_from(with(Some(""))));
+        assert!(!simulated_matters_from(with(Some("false"))));
+        assert!(simulated_matters_from(with(Some("true"))));
+        assert!(simulated_matters_from(with(Some("yes"))));
+    }
 
     #[test]
     fn explicit_staging_denies_social_writes_without_changing_sample_matters() {

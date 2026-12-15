@@ -44,6 +44,22 @@ pub(crate) async fn save(
     {
         return back_to_profile("unavailable");
     }
+    // Only a simulated-matters site shows the demo choice, so only there does the form carry it.
+    let demo = if store::config::simulated_matters() {
+        let hidden = form.get("hide_demo").is_some_and(|value| value == "on");
+        let was = store::persons::simulated_matters_hidden(person_id)
+            .await
+            .unwrap_or(false);
+        if store::project_calendar::set_simulated_matters_hidden(&pg, person_id, hidden)
+            .await
+            .is_err()
+        {
+            return back_to_profile("unavailable");
+        }
+        (hidden != was).then_some(if hidden { "demo_hidden" } else { "demo_shown" })
+    } else {
+        None
+    };
     match store::project_calendar::open_calendar_matters(&pg, person_id).await {
         Ok(matters) if !matters.is_empty() => {
             tokio::spawn(refresh(state, matters));
@@ -53,7 +69,7 @@ pub(crate) async fn save(
             tracing::warn!(%error, %person_id, "listing matters to refresh after an invitation change");
         }
     }
-    back_to_profile(if enabled { "on" } else { "off" })
+    back_to_profile(demo.unwrap_or(if enabled { "on" } else { "off" }))
 }
 
 /// Re-render each matter's deadlines and re-sync its other events' guests.

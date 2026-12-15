@@ -16,7 +16,7 @@
 mod invitations;
 pub use invitations::{
     invitation_candidates, invitation_policy, matter_invites, open_calendar_matters,
-    set_guest_override, set_invite_participants, set_matter_invites,
+    set_guest_override, set_invite_participants, set_matter_invites, set_simulated_matters_hidden,
 };
 mod retirement;
 pub use retirement::confirm_archived_calendars;
@@ -530,7 +530,18 @@ async fn ensure_direct_reader_grant(
     Ok(())
 }
 
-type RosterRow = (Uuid, String, bool, String, String, bool, Option<String>);
+/// Person, participation, Lawyer DRI, role, email, confirmed, Firm membership, and whether the person keeps this
+/// simulated-matters deployment's demo matters off their own calendar.
+type RosterRow = (
+    Uuid,
+    String,
+    bool,
+    String,
+    String,
+    bool,
+    Option<String>,
+    bool,
+);
 type Roster = (BTreeMap<Uuid, String>, Vec<ParticipantSync>);
 
 /// The scoped roster for direct reader grants also receives Deadline invitations.
@@ -557,8 +568,9 @@ async fn load_rosters(
     db: &crate::postgres::PostgresDb,
     projects: &[Uuid],
 ) -> Result<BTreeMap<Uuid, Vec<RosterRow>>, ProjectCalendarError> {
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, bool, String, String, bool, Option<String>)>(
-        "SELECT r.project_id, p.id, r.participation, r.is_lawyer_dri, p.role, p.email, p.email_confirmed, f.membership
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, String, bool, String, String, bool, Option<String>, bool)>(
+        "SELECT r.project_id, p.id, r.participation, r.is_lawyer_dri, p.role, p.email, p.email_confirmed, f.membership,
+                p.simulated_matters_hidden AND $3
          FROM person_project_role r JOIN person p ON p.id = r.person_id
          JOIN project pr ON pr.id = r.project_id
          LEFT JOIN person_firm_role f ON f.person_id = p.id AND f.firm_id = pr.firm_id
@@ -567,11 +579,12 @@ async fn load_rosters(
     )
     .bind(projects)
     .bind(projects::PARTICIPATION_CLIENT_SIDE)
+    .bind(crate::config::simulated_matters())
     .fetch_all(db.pool())
     .await
     .map_err(sync_db)?;
     let mut rosters = BTreeMap::<_, Vec<_>>::new();
-    for (project, person, participation, dri, role, email, confirmed, membership) in rows {
+    for (project, person, participation, dri, role, email, confirmed, membership, hidden) in rows {
         rosters.entry(project).or_default().push((
             person,
             participation,
@@ -580,6 +593,7 @@ async fn load_rosters(
             email,
             confirmed,
             membership,
+            hidden,
         ));
     }
     Ok(rosters)
@@ -672,7 +686,9 @@ fn eligible_roster(
     let mut report = Vec::new();
     let mut has_lawyer_dri = false;
     let mut clerks = Vec::new();
-    for (person_id, participation, is_lawyer_dri, role, email, confirmed, membership) in rows {
+    for (person_id, participation, is_lawyer_dri, role, email, confirmed, membership, hidden) in
+        rows
+    {
         let role = Role::parse(&role).ok_or_else(|| sync_db("unknown persisted Person role"))?;
         let expected = match role {
             Role::Clerk => crate::firms::FirmMembership::Clerk,
@@ -686,7 +702,9 @@ fn eligible_roster(
         let booking_promotion = purpose == CalendarPurpose::Booking
             && participation == "lawyer"
             && matches!(role, Role::Admin | Role::Owner);
-        let gap = if participation != projects::participation_for_role(role) && !booking_promotion {
+        let gap = if hidden {
+            Some("simulated_matters_hidden")
+        } else if participation != projects::participation_for_role(role) && !booking_promotion {
             Some("project_role_mismatch")
         } else if membership.as_deref() != Some(expected.as_str()) {
             Some("not_a_firm_member")
@@ -843,6 +861,34 @@ mod tests {
     use crate::persons::{self, NewPerson, Role};
     use crate::projects::{self, UpdateProjectCommand};
     use crate::test_support::seed_calendar_project;
+
+    #[test]
+    fn a_person_hiding_demo_matters_gets_no_calendar_access_or_invitation() {
+        let row = |hidden: bool| {
+            (
+                uuid::Uuid::new_v4(),
+                "lawyer".to_owned(),
+                true,
+                "lawyer".to_owned(),
+                "lawyer@firm.test".to_owned(),
+                true,
+                Some("lawyer".to_owned()),
+                hidden,
+            )
+        };
+        let shown = row(false);
+        let hidden = row(true);
+        let (desired, report) = super::eligible_roster(
+            vec![shown.clone(), hidden.clone()],
+            "owner@firm.test",
+            super::CalendarPurpose::Access,
+        )
+        .unwrap();
+        assert!(desired.contains_key(&shown.0));
+        assert!(!desired.contains_key(&hidden.0));
+        let gap = report.iter().find(|row| row.person_id == hidden.0).unwrap();
+        assert_eq!(gap.access, "simulated_matters_hidden");
+    }
 
     #[tokio::test]
     async fn replay_keeps_each_calendar_event_revision_once() {

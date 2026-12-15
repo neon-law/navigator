@@ -897,6 +897,7 @@ async fn membership_target_for(
     project: Project,
 ) -> Result<ProjectSlackMembershipTarget, ProjectStoreError> {
     let participations = participations_for_project(application_store, project.id).await?;
+    let simulated = crate::config::simulated_matters();
     let mut emails = std::collections::BTreeSet::new();
     let mut slack_ids = std::collections::BTreeSet::new();
     for row in participations
@@ -908,6 +909,9 @@ async fn membership_target_for(
             continue;
         };
         if person.role == crate::persons::Role::Client {
+            continue;
+        }
+        if simulated && crate::persons::simulated_matters_hidden(person.id).await? {
             continue;
         }
         if let Some(identity) = crate::external_identities::find_by_person_and_system(

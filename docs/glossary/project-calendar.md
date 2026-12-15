@@ -51,6 +51,12 @@ invitations Navigator manages and preserves retained guests' responses, calendar
 External invitations require lawyer review. Busy events on the shared calendar contribute to availability in either
 mode.
 
+On a simulated-matters deployment (`NAVIGATOR_SIMULATED_MATTERS=true`, the persistent staging row), Project Calendars
+and their invitations work as they do in production. A firm member who does not want demo matters on their own calendar
+checks **Keep demo matters out of my calendar and Slack** on their profile once. The membership job then revokes their
+reader grant, so the calendar leaves their calendar list and every client that syncs it, and invites them to no event.
+`eligible_roster` reports them as `simulated_matters_hidden`. A deployment over real matters ignores the setting.
+
 When an assignment ends, the job revokes its reader grant and any event access it marked for that participant. It
 refuses automatic sharing on calendars with public or domain-wide access. An hourly [event
 backup](project-calendar-event-backup.md) preserves event revisions for the Firm.

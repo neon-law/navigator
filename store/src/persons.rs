@@ -113,6 +113,21 @@ pub(crate) fn postgres_authority(
     })
 }
 
+/// Whether the person keeps a simulated-matters deployment's demo matters out of their own Slack and calendar.
+///
+/// # Errors
+/// Returns a database error if the person cannot be read.
+pub async fn simulated_matters_hidden(id: Uuid) -> Result<bool, PersonError> {
+    let pg = postgres_authority().await?;
+    let hidden: Option<bool> =
+        sqlx::query_scalar("SELECT simulated_matters_hidden FROM person WHERE id = $1")
+            .bind(id)
+            .fetch_optional(pg.pool())
+            .await
+            .map_err(|error| PersonError::Postgres(error.to_string()))?;
+    Ok(hidden.unwrap_or(false))
+}
+
 /// The person currently holding `email_lower`, or `None` when the mailbox
 /// is free.
 ///

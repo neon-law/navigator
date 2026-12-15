@@ -77,6 +77,10 @@ pub struct ProfileQuery {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct CalendarInvitesCard {
     pub every_event: bool,
+    /// `Some` only on a simulated-matters deployment: whether the person keeps its demo matters out of their own
+    /// calendar and Slack.
+    #[serde(default)]
+    pub demo_matters_hidden: Option<bool>,
     pub notice: Option<String>,
 }
 
@@ -86,6 +90,8 @@ fn calendar_invites_notice(code: &str) -> Option<&'static str> {
     match code {
         "on" => Some("Saved. Events on your matters will arrive as invitations; your matters are updating now."),
         "off" => Some("Saved. You will no longer get invitations unless a matter or an event invites you."),
+        "demo_hidden" => Some("Saved. Demo matters are leaving your calendar now and your Slack by the next nightly update."),
+        "demo_shown" => Some("Saved. Demo matters you work will return to your calendar and Slack."),
         "unavailable" => Some("Your choice could not be saved right now. Try again later."),
         _ => None,
     }
@@ -482,8 +488,18 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
                 .unwrap_or(false),
             Err(_) => false,
         };
+        let demo_matters_hidden = if store::config::simulated_matters() {
+            Some(
+                store::persons::simulated_matters_hidden(person_id)
+                    .await
+                    .unwrap_or(false),
+            )
+        } else {
+            None
+        };
         Some(CalendarInvitesCard {
             every_event,
+            demo_matters_hidden,
             notice: query
                 .calendar_invites
                 .as_deref()
@@ -730,6 +746,28 @@ fn signature_card(card: &SignatureCard, csrf_token: &str) -> Element {
 
 /// The person's own invitation choice for every event on their matters.
 fn calendar_invites_card(card: &CalendarInvitesCard, csrf_token: &str) -> Element {
+    let mut fields = vec![
+        Field::checkbox(
+            "Invite me to every event on my matters",
+            "invites",
+            "on",
+            card.every_event,
+        )
+        .id("profile-calendar-invites")
+        .help("Applies to every matter you work, including new ones. A matter’s or an event’s own invitation choice still applies."),
+    ];
+    if let Some(hidden) = card.demo_matters_hidden {
+        fields.push(
+            Field::checkbox(
+                "Keep demo matters out of my calendar and Slack",
+                "hide_demo",
+                "on",
+                hidden,
+            )
+            .id("profile-hide-demo-matters")
+            .help("This site holds demo matters. When checked, their matter calendars leave your own calendar list, you get no invitations to their events, and you leave their Slack channels."),
+        );
+    }
     rsx! {
         section { id: "calendar-invites",
             h2 { "Calendar invitations" }
@@ -747,16 +785,7 @@ fn calendar_invites_card(card: &CalendarInvitesCard, csrf_token: &str) -> Elemen
                 submit_label: "Save".to_string(),
                 heading: Heading::H2,
                 csrf_token: Some(csrf_token.to_string()),
-                fields: vec![
-                    Field::checkbox(
-                        "Invite me to every event on my matters",
-                        "invites",
-                        "on",
-                        card.every_event,
-                    )
-                    .id("profile-calendar-invites")
-                    .help("Applies to every matter you work, including new ones. A matter’s or an event’s own invitation choice still applies."),
-                ],
+                fields,
             }
         }
     }
@@ -901,9 +930,32 @@ mod tests {
     fn calendar_invites_on_app() -> Element {
         let card = CalendarInvitesCard {
             every_event: true,
+            demo_matters_hidden: None,
             notice: calendar_invites_notice("on").map(str::to_string),
         };
         calendar_invites_card(&card, "csrf-token")
+    }
+
+    fn demo_matters_hidden_app() -> Element {
+        let card = CalendarInvitesCard {
+            every_event: false,
+            demo_matters_hidden: Some(true),
+            notice: calendar_invites_notice("demo_hidden").map(str::to_string),
+        };
+        calendar_invites_card(&card, "csrf-token")
+    }
+
+    #[test]
+    fn only_a_demo_site_offers_to_keep_demo_matters_out() {
+        let demo = ssr(demo_matters_hidden_app);
+        assert!(demo.contains(r#"name="hide_demo""#), "{demo}");
+        assert!(demo.contains("leave your own calendar list"), "{demo}");
+        assert!(
+            demo.contains("Demo matters are leaving your calendar"),
+            "{demo}"
+        );
+        let real = ssr(calendar_invites_on_app);
+        assert!(!real.contains("hide_demo"), "{real}");
     }
 
     fn calendar_invites_off_app() -> Element {
