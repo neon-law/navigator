@@ -1,17 +1,16 @@
-//! Guard: nothing `web` serves may pull a subresource from a CDN.
+//! Guard static assets and first-party scripts against undeclared CDN loads.
 //!
 //! Every CSS/JS/font/image the lawyer's or applicant's browser loads must
 //! come from our own same-origin `/public` mount (axum `ServeDir`), never an
 //! unpinned third party. The runtime backstop is the CSP (`script-src 'self'`
 //! in `portal::csp_value`; the Dioxus render route carries its own per-response
 //! policy, which nonces the hydration scripts and admits the deployment asset
-//! origin for passive images and the licensed webfonts only — code never comes
-//! from off origin), but a blocked request still means a broken page —
-//! this test catches the offending byte at build time, before it ships.
+//! origin for passive images and licensed webfonts). The graph is the only
+//! viewer that admits CDN scripts, by exact integrity hash on its routes.
+//! A blocked request can still break a page, so we check static assets here.
 //!
 //! Companion to `vendor_assets.rs`: that one proves the vendored blobs match
-//! their pinned hashes; this one proves nothing we serve reaches *off* origin
-//! to load code or styling in the first place. Provenance comments and the
+//! their pinned hashes, including the graph's same-origin fallbacks. Provenance comments and the
 //! `VENDOR.toml` `upstream_url` records (where a blob was *downloaded* from,
 //! once, by a human) are not runtime loads and are out of scope.
 
@@ -150,6 +149,7 @@ const FIRST_PARTY_JS: &[&str] = &[
     "js/avatar-upload.js",
     "js/project-code-live-validate.js",
     "js/astrocartography-island.js",
+    "js/graph-view.js",
     "swagger-ui/init.js",
 ];
 

@@ -13,10 +13,9 @@ its site.
   hydration bundle and drives an authenticated, hydrated one.
 - **`webapp::components` is a leaf.** No router, no session, no application state, no data access, no brand colour.
 - **Semantic tokens only.** A component emits a class name; the token module decides what `--nav-*` it resolves to.
-- **Rust only.** No Node toolchain, no CDN, no Bootstrap, no HTMX, no Alpine. The design system has one exception, and
-  it is not part of the component tree: a public page on a production deployment loads the analytics script from its
-  vendor's origin, injected by the render middleware and admitted by a route-scoped CSP. Nothing a component renders may
-  reach off-origin.
+- **Rust components.** Use HTML and CSS for behavior the browser supplies, with Dioxus WebAssembly for richer
+  interactions. Production analytics use a route-scoped CSP. The relationship graph can load its two pinned renderer
+  libraries from a CDN and falls back to the same bytes locally.
 
 ```bash
 cargo run -p hudson -- dev worktree-env up --path "$PWD"
@@ -211,6 +210,7 @@ CI's four `cargo test (workspace, shard N/4)` jobs split the whole suite, and sh
   can still walk a keyset with `page[size]`, `page[after]`, and `page[before]`. `page[offset]` is the alternative and
   cannot be combined with a cursor. The People directory (`GET /app/api/people`, `/app/admin/people`) and the `/design`
   demo are the reference implementations.
-- **No CDN, ever.** Every asset is same-origin. Swagger UI (`/app/api`) stays vendored rather than rewritten;
-  `server/tests/no_cdn_assets.rs` is the build-time backstop.
+- **Same-origin assets by default.** The relationship graph uses versioned URLs and integrity hashes from
+  [the browser asset catalog](../webapp/src/browser_assets.rs). Only graph routes admit those hashes. Swagger UI
+  (`/app/api`) stays vendored.
 - **No rich-text editor.** Long-form input is a plain `<textarea>`.

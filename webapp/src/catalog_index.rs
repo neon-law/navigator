@@ -74,11 +74,49 @@ pub struct CatalogIndexContent {
 #[derive(Clone, Default)]
 pub struct InjectedCatalogIndex(pub CatalogIndexContent);
 
+const MAX_SEARCH_LEN: usize = 128;
+const NOTATIONS_PATH: &str = "/notations";
+
+/// The GET controls for the Notations gallery.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
+pub struct CatalogSearch {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    kind: String,
+}
+
+impl CatalogSearch {
+    fn href(&self, kind: &str) -> String {
+        use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+        let mut fields = Vec::new();
+        if !self.q.is_empty() {
+            fields.push(format!(
+                "q={}",
+                utf8_percent_encode(&self.q, NON_ALPHANUMERIC)
+            ));
+        }
+        if !kind.is_empty() {
+            fields.push(format!(
+                "kind={}",
+                utf8_percent_encode(kind, NON_ALPHANUMERIC)
+            ));
+        }
+        if fields.is_empty() {
+            NOTATIONS_PATH.to_string()
+        } else {
+            format!("{NOTATIONS_PATH}?{}", fields.join("&"))
+        }
+    }
+}
+
 /// Everything the page renders.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct CatalogIndexView {
     pub chrome: PublicChrome,
     pub content: CatalogIndexContent,
+    #[serde(default)]
+    pub search: CatalogSearch,
     #[serde(default)]
     pub testimonials: Vec<TestimonialCard>,
 }
@@ -110,9 +148,17 @@ pub async fn catalog_index_view() -> Result<CatalogIndexView, ServerFnError> {
     } else {
         Vec::new()
     };
+    let mut search =
+        dioxus_fullstack_core::FullstackContext::extract::<axum::extract::Query<CatalogSearch>, _>(
+        )
+        .await
+        .map(|axum::extract::Query(search)| search)
+        .unwrap_or_default();
+    search.q = search.q.trim().chars().take(MAX_SEARCH_LEN).collect();
     Ok(CatalogIndexView {
         chrome: crate::public_chrome::firm_public_chrome_from_context().await,
         content,
+        search,
         testimonials,
     })
 }
@@ -129,6 +175,7 @@ pub fn CatalogIndexEntry() -> Element {
         CatalogIndexPage {
             chrome: view.chrome,
             content: view.content,
+            search: view.search,
             testimonials: view.testimonials,
         }
     }
@@ -140,6 +187,7 @@ pub fn CatalogIndexEntry() -> Element {
 pub fn CatalogIndexPage(
     chrome: PublicChrome,
     content: CatalogIndexContent,
+    #[props(default)] search: CatalogSearch,
     #[props(default)] testimonials: Vec<TestimonialCard>,
 ) -> Element {
     let header = rsx! {
@@ -199,7 +247,7 @@ pub fn CatalogIndexPage(
                 }
             } else {
                 if is_gallery {
-                    TemplateGallery { materials: content.materials.clone() }
+                    TemplateGallery { materials: content.materials.clone(), search }
                 } else {
                     CatalogMaterialList { materials: content.materials.clone() }
                 }
@@ -282,75 +330,84 @@ fn distinct_kinds(materials: &[CatalogMaterial]) -> Vec<(String, String, usize)>
     kinds
 }
 
-/// The kind-filter pills' CSS, generated per bundled kind rather than
-/// shipped as a static rule so a new bundled template's kind filters for
-/// free. Checking a kind's pill hides every gallery card whose `data-kind`
-/// does not match it, and hides a category section left with no visible
-/// card. The "All" pill needs no rule: it is the default state every other
-/// rule only overrides while its own pill is checked.
-fn kind_filter_style(kinds: &[(String, String, usize)]) -> String {
-    use std::fmt::Write;
-    let mut css = String::new();
-    for (kind, _, _) in kinds {
-        let _ = writeln!(
-            css,
-            "#kind-filter-{kind}:checked ~ .template-gallery [data-kind]:not([data-kind=\"{kind}\"]) {{ display: none; }}"
-        );
-        let _ = writeln!(
-            css,
-            "#kind-filter-{kind}:checked ~ .template-gallery .template-gallery__group:not(:has([data-kind=\"{kind}\"])) {{ display: none; }}"
-        );
-    }
-    css
+fn search_terms(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|term| !term.is_empty())
 }
 
-/// The template gallery (LAW-53): a grid of preview cards grouped by
-/// category, with a kind facet above it. Renders only for a catalog whose
-/// materials carry a `kind` (today, `/notations` alone) — `CatalogMaterialList`
-/// still serves a catalog with none.
+/// Search and kind filtering use the same URL and render the selected
+/// templates on the server.
 #[component]
-fn TemplateGallery(materials: Vec<CatalogMaterial>) -> Element {
+fn TemplateGallery(materials: Vec<CatalogMaterial>, search: CatalogSearch) -> Element {
     let kinds = distinct_kinds(&materials);
-    let groups = group_by_category(&materials);
+    let selected_kind = kinds
+        .iter()
+        .find(|(kind, _, _)| kind == &search.kind)
+        .map_or("", |(kind, _, _)| kind.as_str());
     let total = materials.len();
-    let style = kind_filter_style(&kinds);
+    let query = search.q.to_lowercase();
+    let terms: Vec<_> = search_terms(&query).collect();
+    let matches: Vec<_> = materials
+        .into_iter()
+        .filter(|material| {
+            if !selected_kind.is_empty() && material.kind != selected_kind {
+                return false;
+            }
+            if terms.is_empty() {
+                return true;
+            }
+            let text = format!(
+                "{} {} {} {} {}",
+                material.title,
+                material.eyebrow,
+                material.summary,
+                material.href,
+                material.kind_label,
+            )
+            .to_lowercase();
+            terms.iter().all(|term| text.contains(*term))
+        })
+        .collect();
+    let groups = group_by_category(&matches);
+    let count = matches.len();
     rsx! {
-        document::Script { src: "/public/js/template-search.js", defer: true }
-        div { class: "template-search", hidden: true,
+        form { class: "template-search", role: "search", method: "get", action: NOTATIONS_PATH,
             label { r#for: "template-search", "Search templates" }
-            input {
-                id: "template-search",
-                class: "nav-template-search__input",
-                r#type: "search",
-                placeholder: "Title, form code, jurisdiction, or description",
-                "aria-controls": "template-results",
-            }
-            p { id: "template-search-status", role: "status" }
-        }
-        style { "{style}" }
-        div {
-            class: "template-gallery-wrapper",
-            role: "radiogroup",
-            "aria-label": "Filter templates by kind",
-            input {
-                r#type: "radio",
-                name: "kind-filter",
-                id: "kind-filter-all",
-                class: "nav-template-filter__input",
-                checked: true,
-            }
-            label { r#for: "kind-filter-all", class: "template-filter__pill", "All ({total})" }
-            for (kind, label, count) in kinds.iter() {
+            div { class: "template-search__controls",
                 input {
-                    r#type: "radio",
-                    name: "kind-filter",
-                    id: "kind-filter-{kind}",
-                    class: "nav-template-filter__input",
+                    id: "template-search",
+                    class: "nav-template-search__input",
+                    r#type: "search",
+                    name: "q",
+                    value: "{search.q}",
+                    maxlength: "{MAX_SEARCH_LEN}",
+                    placeholder: "Title, form code, jurisdiction, or description",
+                    "aria-controls": "template-results",
                 }
-                label {
-                    r#for: "kind-filter-{kind}",
-                    class: "template-filter__pill",
-                    "{label} ({count})"
+                if !selected_kind.is_empty() {
+                    input { r#type: "hidden", name: "kind", value: "{selected_kind}" }
+                }
+                button { r#type: "submit", class: "nav-btn nav-btn--primary", "Search" }
+            }
+        }
+        div { class: "template-gallery-wrapper",
+            nav { "aria-label": "Filter templates by kind",
+                a { class: "template-filter__pill", href: search.href(""),
+                    "aria-current": selected_kind.is_empty().then_some("page"),
+                    "All ({total})"
+                }
+                for (kind, label, count) in kinds.iter() {
+                    a { class: "template-filter__pill", href: search.href(kind),
+                        "aria-current": (selected_kind == kind.as_str()).then_some("page"),
+                        "{label} ({count})"
+                    }
+                }
+            }
+            p { role: "status",
+                match count {
+                    0 => rsx! { "No matching templates." },
+                    1 => rsx! { "1 template" },
+                    _ => rsx! { "{count} templates" },
                 }
             }
             div { class: "template-gallery", id: "template-results",
@@ -366,7 +423,6 @@ fn TemplateGallery(materials: Vec<CatalogMaterial>) -> Element {
                                     class: "template-card",
                                     key: "{material.href}",
                                     "data-kind": "{material.kind}",
-                                    "data-template-search": "{material.title} {material.eyebrow} {material.summary} {material.href} {material.kind_label}",
                                     a { class: "template-card__link", href: "{material.href}",
                                         div { class: "template-card__body",
                                             p { class: "catalog-eyebrow", "{material.eyebrow}" }
@@ -627,19 +683,28 @@ mod tests {
     }
 
     #[test]
-    fn kind_filter_style_hides_non_matching_cards_and_emptied_groups() {
-        let css = kind_filter_style(&distinct_kinds(&kind_tagged_materials()));
-        assert!(css.contains("#kind-filter-onboarding:checked"), "{css}");
-        assert!(
-            css.contains(r#"[data-kind]:not([data-kind="onboarding"])"#),
-            "{css}"
-        );
-        assert!(
-            css.contains(":not(:has([data-kind=\"onboarding\"]))"),
-            "{css}"
-        );
-        // "All" needs no generated rule — it is the unfiltered default state.
-        assert!(!css.contains("kind-filter-all"), "{css}");
+    fn the_template_gallery_renders_search_results_and_get_navigation() {
+        fn app() -> Element {
+            rsx! {
+                CatalogIndexPage {
+                    chrome: PublicChrome::default(),
+                    content: notations_content_with_kind_facets(),
+                    search: CatalogSearch { q: "NEVADA llc".into(), ..Default::default() },
+                }
+            }
+        }
+        let out = ssr(app);
+        for marker in [
+            r#"method="get""#,
+            r#"action="/notations""#,
+            r#"name="q""#,
+            r#"value="NEVADA llc""#,
+            r#"href="/notations/nevada-llc-formation""#,
+            "1 template",
+        ] {
+            assert!(out.contains(marker), "{marker}: {out}");
+        }
+        assert!(!out.contains(r#"href="/notations/nevada-engagement-letter""#));
     }
 
     fn notations_content_with_kind_facets() -> CatalogIndexContent {
@@ -666,13 +731,13 @@ mod tests {
             }
         }
         let out = ssr(app);
-        assert!(out.contains(r#"id="kind-filter-all""#), "all pill: {out}");
+        assert!(out.contains(r#"aria-current="page""#), "all pill: {out}");
         assert!(
-            out.contains(r#"id="kind-filter-onboarding""#),
+            out.contains(r#"href="/notations?kind=onboarding""#),
             "onboarding pill: {out}"
         );
         assert!(
-            out.contains(r#"for="kind-filter-onboarding""#),
+            out.contains("Onboarding (1)"),
             "onboarding pill label: {out}"
         );
     }

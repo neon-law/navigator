@@ -2480,6 +2480,40 @@ pub const LAWYER_GRAPH_PATH: &str = "/app/people/{id}/graph";
 /// endpoint the island fetches.
 pub const FIRM_GRAPH_PATH: &str = "/app/lawyer/firms/{id}/graph";
 
+/// Authorize the two exact library payloads on the graph routes using the
+/// same integrity values the browser loader sets on the external scripts.
+async fn graph_asset_policy(req: Request, next: Next) -> Response {
+    let mut response = next.run(req).await;
+    let Some(policy) = response
+        .headers_mut()
+        .get_mut(header::CONTENT_SECURITY_POLICY)
+    else {
+        return response;
+    };
+    let Some((before, scripts)) = policy
+        .to_str()
+        .ok()
+        .and_then(|value| value.split_once("; script-src "))
+    else {
+        return response;
+    };
+    let Some((allowed, after)) = scripts.split_once(';') else {
+        return response;
+    };
+    let mut updated = format!("{before}; script-src {allowed}");
+    for script in &webapp::browser_assets::GRAPH_SCRIPTS {
+        updated.push_str(" '");
+        updated.push_str(script.integrity);
+        updated.push('\'');
+    }
+    updated.push(';');
+    updated.push_str(after);
+    if let Ok(value) = HeaderValue::from_str(&updated) {
+        *policy = value;
+    }
+    response
+}
+
 /// The three relationship-graph pages (project, lawyer, firm), rendered
 /// through Dioxus with a first-party Sigma.js island. Read-only: the pages
 /// carry no forms, so no CSRF layer is needed. Every route rides the same
@@ -2511,7 +2545,8 @@ pub fn graph_views_router(
                 .layer(from_fn(inject_viewer_role))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
-                .layer(from_fn(dioxus_document_head)),
+                .layer(from_fn(dioxus_document_head))
+                .layer(from_fn(graph_asset_policy)),
         )
         .with_state(fullstack_state(
             ServeConfig::new().context_providers(context.clone()),
@@ -2525,7 +2560,8 @@ pub fn graph_views_router(
                 .layer(from_fn(inject_viewer_role))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
-                .layer(from_fn(dioxus_document_head)),
+                .layer(from_fn(dioxus_document_head))
+                .layer(from_fn(graph_asset_policy)),
         )
         .with_state(fullstack_state(
             ServeConfig::new().context_providers(context.clone()),
@@ -2539,7 +2575,8 @@ pub fn graph_views_router(
                 .layer(from_fn(inject_person_id))
                 .layer(from_fn(inject_csrf_token))
                 .layer(from_fn(inject_app_brand_mark))
-                .layer(from_fn(dioxus_document_head)),
+                .layer(from_fn(dioxus_document_head))
+                .layer(from_fn(graph_asset_policy)),
         )
         .with_state(fullstack_state(
             ServeConfig::new().context_providers(context),
@@ -3610,8 +3647,8 @@ pub fn template_card(
     }
 }
 
-/// One marketing page built from the shared band vocabulary — `/lawyers`,
-/// `/legal-aid`, `/personal`, and `/services`.
+/// One marketing page built from the shared band vocabulary — `/lawyers`
+/// and `/legal-aid`.
 ///
 /// One router serves them all: they differ only in the copy the caller
 /// resolves, which is what keeps a further page a data change.
@@ -3671,12 +3708,6 @@ pub const FIRM_RETIRED_PERSONAL_PATH: &str = "/personal";
 /// Fragments never reach the server, so a per-section map is not expressible
 /// here: `/personal#included` arrives as `/personal` like every other link.
 pub const FIRM_RETIRED_PERSONAL_TARGET: &str = "https://www.deleteyourdata.com/";
-
-/// The firm's Legal Services page: the published flat-fee catalog of one-time
-/// consumer legal work — a will, a trust, a name change, a formation — each
-/// with the fee the firm charges for it printed on the page. A single page,
-/// not a `/services/*` catalog.
-pub const FIRM_SERVICES_PATH: &str = "/services";
 
 /// One category index — [`WORKSHOP_INDEX_PATH`], [`PRESENTATION_INDEX_PATH`],
 /// or [`NOTATIONS_INDEX_PATH`].
@@ -6385,6 +6416,42 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn graph_policy_admits_only_the_pinned_cdn_payloads() {
+        let app = Router::new().route(
+            "/graph",
+            get(|| async {
+                (
+                    [(
+                        header::CONTENT_SECURITY_POLICY,
+                        "default-src 'self'; script-src 'self'; form-action 'self'",
+                    )],
+                    "graph",
+                )
+            })
+            .layer(from_fn(graph_asset_policy)),
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/graph")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        let hashes = webapp::browser_assets::GRAPH_SCRIPTS
+            .map(|script| format!("'{}'", script.integrity))
+            .join(" ");
+        assert_eq!(
+            policy,
+            format!("default-src 'self'; script-src 'self' {hashes}; form-action 'self'")
+        );
+    }
+
     #[test]
     fn clax_widens_connect_src_only_never_script_src() {
         let nonce = "n";
@@ -6861,125 +6928,6 @@ mod tests {
             html.find("@font-face").unwrap() < html.find("</head>").unwrap(),
             "the faces belong inside the head: {html}",
         );
-    }
-
-    /// A `/services` page whose individual-services band is the searchable
-    /// one, built here rather than pulled from the brand crate: `neon`
-    /// depends on `portal`, so this crate cannot read its catalog.
-    fn services_page() -> webapp::marketing_page::PageContent {
-        webapp::marketing_page::PageContent {
-            head_title: "Plans & services".to_string(),
-            meta_description: "The firm's individual services.".to_string(),
-            title: "Plans & services".to_string(),
-            tagline: "Choose the help you need.".to_string(),
-            bands: vec![webapp::marketing_page::Band::Services(Box::new(
-                webapp::services_search::ServicesBand {
-                    anchor: "fees".to_string(),
-                    overline: "Individual services".to_string(),
-                    heading: "What we can help with".to_string(),
-                    search_label: "Search individual services".to_string(),
-                    submit_label: "Search".to_string(),
-                    services: vec![webapp::services_search::Service {
-                        id: "llc-file".to_string(),
-                        item: "1101".to_string(),
-                        name: "Start a company".to_string(),
-                        blurb: "A lawyer files the papers.".to_string(),
-                        category: "Start a business".to_string(),
-                        includes: vec!["Prepare the papers".to_string()],
-                        fee: Some("$50".to_string()),
-                        period: "per form".to_string(),
-                        ..webapp::services_search::Service::default()
-                    }],
-                    ..webapp::services_search::ServicesBand::default()
-                },
-            ))],
-            ..webapp::marketing_page::PageContent::default()
-        }
-    }
-
-    /// `/services` is the public site's first hydrated route, so it has to
-    /// carry the same per-response nonce policy `DIOXUS_DEMO_PATH` does.
-    ///
-    /// The route already reaches [`dioxus_document_head`] through
-    /// [`marketing_page_router`], which is why this is a guard rather than a
-    /// change: without it, a later refactor of the marketing router could drop
-    /// the layer and the page would keep rendering — readable, filtering only
-    /// on a form submission, with nothing failing. The search would simply
-    /// stop being live, silently.
-    #[tokio::test]
-    async fn the_services_route_carries_the_hydration_nonce_policy() {
-        let router = marketing_page_router(
-            FIRM_SERVICES_PATH,
-            services_page(),
-            crate::SessionStore::new("test-marketing-csrf"),
-            false,
-        )
-        .layer(tower_cookies::CookieManagerLayer::new());
-
-        let resp = router
-            .oneshot(
-                Request::builder()
-                    .uri(FIRM_SERVICES_PATH)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let csp = resp
-            .headers()
-            .get(header::CONTENT_SECURITY_POLICY)
-            .expect("the render carries a policy")
-            .to_str()
-            .unwrap()
-            .to_string();
-        let bytes = axum::body::to_bytes(resp.into_body(), MAX_RENDER_BYTES)
-            .await
-            .unwrap();
-        let html = String::from_utf8(bytes.to_vec()).unwrap();
-
-        // The policy is the demo route's, nonce and all.
-        let nonce = csp
-            .split("'nonce-")
-            .nth(1)
-            .and_then(|rest| rest.split('\'').next())
-            .expect("the policy carries a nonce")
-            .to_string();
-        assert!(!nonce.is_empty());
-        assert_eq!(
-            csp,
-            csp_with_nonce(&nonce, crate::asset_csp_origin(), false, false, false, None)
-        );
-        assert!(
-            csp.contains("script-src 'self' 'nonce-") && csp.contains("'wasm-unsafe-eval'"),
-            "hydration needs the nonce and wasm: {csp}"
-        );
-        // A nonce is only stronger than `'unsafe-inline'` if the blanket
-        // allowance is actually absent — from `script-src` specifically.
-        // `style-src` carries it and always has; reading the whole policy for
-        // the token would fail on that unrelated directive.
-        let script_src = csp
-            .split("; ")
-            .find(|directive| directive.starts_with("script-src "))
-            .expect("the policy declares script-src");
-        assert!(
-            !script_src.contains("'unsafe-inline'"),
-            "the policy must never admit blanket inline script: {script_src}"
-        );
-        // Every inline script Dioxus emitted is tagged, so hydration runs.
-        assert_eq!(
-            html.matches("<script>").count(),
-            0,
-            "an untagged inline script would be blocked: {html}"
-        );
-        // The GET form submits same-origin, which `form-action` must allow.
-        assert!(csp.contains("form-action 'self'"), "{csp}");
-        assert!(
-            html.contains(r#"action="/services""#) && html.contains(r#"method="get""#),
-            "the no-JS search path is a same-origin GET: {html}"
-        );
-        // And the band itself is server-rendered, readable before hydration.
-        assert!(html.contains("Start a company"), "{html}");
     }
 
     /// `/team` is the static directory; people data comes from the catalog.

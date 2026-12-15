@@ -70,6 +70,7 @@ pub mod entity_types;
 // the SSR renderer, `axum`'s response type, and the `views` brand seam — none of
 // which the wasm client build links. Gated like `public_chrome`'s constructors,
 // which they call.
+pub mod browser_assets;
 pub mod catalog_certificate_sent;
 pub mod catalog_display;
 pub mod catalog_index;

@@ -1,5 +1,5 @@
 // Mount the relationship-graph views (project, lawyer, firm) with the
-// vendored Sigma.js renderer and Graphology core.
+// pinned Sigma.js renderer and Graphology core.
 //
 // The graph pages render `.graph-view[data-endpoint]` mounts whose data
 // attributes name everything this script may touch: the endpoint URL (with
@@ -8,8 +8,8 @@
 // the viewer's tier may open (`{id}` is the placeholder). The island fetches
 // the endpoint JSON same-origin — the `/app/api/graph/*` handlers keep the
 // depth cap and tenancy — lays the neighborhood out, and draws it. Everything
-// stays same-origin, so the page's `script-src 'self'` and `connect-src`
-// (via `default-src 'self'`) need nothing new.
+// about the graph stays same-origin. The page supplies integrity-checked
+// library URLs and byte-identical same-origin fallbacks.
 //
 // Pure helpers (colors, edge styling, graph building, layout) are exported
 // under `module.exports` when the file is loaded by Node, so the workspace's
@@ -201,29 +201,20 @@
     return graph;
   }
 
-  function loadScript(src) {
+  function loadScript(src, integrity, external) {
     return new Promise(function (resolve, reject) {
-      var existing = document.querySelector('script[src="' + src + '"]');
-      if (existing) {
-        if (existing.dataset.loaded) return resolve();
-        existing.addEventListener("load", function () {
-          resolve();
-        });
-        existing.addEventListener("error", function () {
-          reject(new Error("failed to load " + src));
-        });
-        return;
-      }
       var script = document.createElement("script");
-      script.src = src;
-      script.defer = true;
-      script.addEventListener("load", function () {
-        script.dataset.loaded = "1";
-        resolve();
-      });
+      script.integrity = integrity;
+      if (external) {
+        script.crossOrigin = "anonymous";
+        script.referrerPolicy = "no-referrer";
+      }
+      script.addEventListener("load", resolve, { once: true });
       script.addEventListener("error", function () {
+        script.remove();
         reject(new Error("failed to load " + src));
-      });
+      }, { once: true });
+      script.src = src;
       document.head.appendChild(script);
     });
   }
@@ -412,10 +403,17 @@
 
   async function mountAll(mounts) {
     if (!mounts.length) return;
+    mounts.forEach(function (mount) { setStatus(mount, "Loading graph…"); });
     var Sigma, Graph;
     try {
-      await loadScript("/public/vendor/graphology/graphology.umd.min.js");
-      await loadScript("/public/vendor/sigma/sigma.min.js");
+      var scripts = JSON.parse(mounts[0].dataset.scripts);
+      for (var script of scripts) {
+        try {
+          await loadScript(script.url, script.integrity, true);
+        } catch (error) {
+          await loadScript(script.local, script.integrity, false);
+        }
+      }
       Graph = window.graphology;
       Sigma = window.Sigma;
       if (!Graph || !Sigma) throw new Error("graph libraries did not load");
