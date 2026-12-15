@@ -501,6 +501,7 @@ async fn case_rows(
                 conformed_document_id: None,
                 needs_entered_order: None,
                 note: Some((*note).to_string()),
+                ..Default::default()
             },
         )
         .await?;

@@ -277,3 +277,149 @@ async fn bank_import_and_settlement_competing_across_projects_post_at_most_one_c
             .unwrap();
     assert_eq!(count, 1);
 }
+
+fn lead(project_id: Uuid, filing: &str, status: &str) -> EfilingReport {
+    EfilingReport {
+        project_id,
+        transaction_id: crate::efiling_transactions::lead_transaction_id(ENVELOPE, filing).unwrap(),
+        status: status.into(),
+        envelope: Some(ENVELOPE.into()),
+        ..Default::default()
+    }
+}
+
+fn envelope_submitted(project_id: Uuid) -> EfilingReport {
+    EfilingReport {
+        project_id,
+        transaction_id: ENVELOPE.into(),
+        status: "submitted".into(),
+        envelope: Some(ENVELOPE.into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn two_leads_keep_their_own_outcomes_and_the_envelope_records_none() {
+    let Some((pg, matter, _)) = fixture().await else {
+        return;
+    };
+    let project = matter.project_id;
+    let submitted = envelope_submitted(project);
+    record_postgres_with_fee(&pg, &submitted, None)
+        .await
+        .unwrap();
+    for refused in [
+        EfilingReport {
+            status: "accepted".into(),
+            ..submitted.clone()
+        },
+        EfilingReport {
+            served: true,
+            ..submitted.clone()
+        },
+    ] {
+        assert!(record_postgres_with_fee(&pg, &refused, None).await.is_err());
+    }
+    let served = EfilingReport {
+        served: true,
+        ..lead(project, "F-1", "submitted")
+    };
+    let served = record_postgres_with_fee(&pg, &served, None)
+        .await
+        .unwrap()
+        .filing;
+    assert_eq!(
+        (served.status.as_str(), served.service_status.as_str()),
+        ("submitted", "served")
+    );
+    let accepted_report = EfilingReport {
+        filed_on: Some("2026-12-10".into()),
+        filed_at: Some("12/10/2026 4:58 PM PST".into()),
+        ..lead(project, "F-1", "accepted")
+    };
+    let accepted = record_postgres_with_fee(&pg, &accepted_report, None)
+        .await
+        .unwrap()
+        .filing;
+    assert_eq!(
+        (
+            accepted.service_status.as_str(),
+            accepted.filed_at.as_deref()
+        ),
+        ("served", Some("12/10/2026 4:58 PM PST"))
+    );
+    let returned = EfilingReport {
+        note: Some("synthetic clerk return".into()),
+        ..lead(project, "F-2", "rejected")
+    };
+    let returned = record_postgres_with_fee(&pg, &returned, None)
+        .await
+        .unwrap()
+        .filing;
+    assert_eq!(
+        (returned.status.as_str(), returned.service_status.as_str()),
+        ("rejected", "pending")
+    );
+    let moved = EfilingReport {
+        envelope: Some("SYNTHETIC-ENVELOPE-2".into()),
+        ..accepted_report.clone()
+    };
+    assert!(record_postgres_with_fee(&pg, &moved, None).await.is_err());
+    let replay = record_postgres_with_fee(&pg, &accepted_report, None)
+        .await
+        .unwrap()
+        .filing;
+    assert_eq!(
+        (replay.id, replay.status, replay.filed_at),
+        (accepted.id, accepted.status, accepted.filed_at)
+    );
+}
+
+#[tokio::test]
+async fn an_envelope_fee_waits_for_an_accepted_lead_and_settles_once() {
+    let Some((pg, matter, _)) = fixture().await else {
+        return;
+    };
+    let project = matter.project_id;
+    let submitted = envelope_submitted(project);
+    record_postgres_with_fee(&pg, &submitted, None)
+        .await
+        .unwrap();
+    let receipt = receipt_document(&pg, project, ENVELOPE, "internal").await;
+    assert!(record_postgres_with_fee(&pg, &submitted, Some(receipt))
+        .await
+        .is_err());
+    record_postgres_with_fee(&pg, &lead(project, "F-2", "rejected"), None)
+        .await
+        .unwrap();
+    let accepted = lead(project, "F-1", "accepted");
+    for _ in 0..2 {
+        let recorded = record_postgres_with_fee(&pg, &accepted, Some(receipt))
+            .await
+            .unwrap();
+        assert_eq!(recorded.fee.unwrap().amount_cents, 1225);
+    }
+    let charge = settled_charge();
+    let first = settle(&pg, project, matter.lawyer, ENVELOPE, &charge)
+        .await
+        .unwrap();
+    assert_eq!(
+        settle(&pg, project, matter.lawyer, ENVELOPE, &charge)
+            .await
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        costs::list_for_project(&pg, project).await.unwrap().len(),
+        1
+    );
+    let fee_rows: Vec<String> = sqlx::query_scalar(
+        "SELECT transaction_id FROM efiling_transactions
+         WHERE project_id=$1 AND fee_receipt_document_id IS NOT NULL",
+    )
+    .bind(project)
+    .fetch_all(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(fee_rows, vec![ENVELOPE.to_owned()]);
+}

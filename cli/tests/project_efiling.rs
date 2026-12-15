@@ -168,8 +168,10 @@ async fn an_acceptance_email_files_its_conformed_copy_and_links_it() {
             "case_number": "26EXCV00042",
             "submitted_document_id": submitted_arg,
             "filed_on": "2026-10-05",
+            "filed_at": "10/05/2026 4:59 PM",
             "accepted_on": "2026-10-06",
             "conformed_document_id": conformed.to_string(),
+            "served": false,
         })]
     );
     harness.server.verify().await;
