@@ -106,8 +106,17 @@ RUN cargo install cargo-chef --version 0.1.78 --locked
 # Every rustc below runs through the heavy-crate lock, so Cargo compiles at full
 # parallelism while `portal` and the final links compile alone. Set after the
 # tool installs above, which need no lock.
+#
+# The native compile and the wasm bundle run in parallel stages, so the lock file
+# lives in one BuildKit cache mount that every compiling RUN shares
+# (`--mount=type=cache,id=navigator-rustc-heavy-lock,…,sharing=shared`): both
+# stages then take the same lock, and `portal` still compiles alone on the whole
+# builder. The directory exists here too, so a RUN without the mount still finds
+# a lock to take.
 COPY scripts/rustc-heavy-lock.sh /usr/local/bin/rustc-heavy-lock
-ENV RUSTC_WRAPPER=/usr/local/bin/rustc-heavy-lock
+RUN mkdir -p /rustc-heavy-lock
+ENV RUSTC_WRAPPER=/usr/local/bin/rustc-heavy-lock \
+    RUSTC_HEAVY_LOCK=/rustc-heavy-lock/rustc-heavy.lock
 
 FROM build-tools AS workspace
 COPY Cargo.toml Cargo.lock ./
@@ -182,8 +191,18 @@ RUN cargo chef prepare --recipe-path /tmp/cargo-recipe.json
 # Keep native dependencies in a registry-cacheable layer keyed by the recipe.
 # Both native builds use the same toolchain, directory, profile, and target.
 FROM build-tools AS native-dependencies
+# Sixteen codegen units for the native release build, as the CLI release
+# archives already use. With the workspace's `codegen-units = 1`, `portal`
+# (184k lines) was one indivisible LLVM module: it compiled for 11 minutes, and
+# the `neon` link — thin LTO over that module — took 30 more on one core
+# (trial run 49422648433, 43 of the build's 64 minutes). Thin LTO stays on.
+# Scoped to these native stages so the wasm bundle, whose download size every
+# visitor pays, keeps the workspace profile. `builder` inherits it, so the
+# dependencies cooked here are the ones it reuses.
+ENV CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 COPY --from=workspace /tmp/cargo-recipe.json /tmp/cargo-recipe.json
-RUN cargo chef cook --locked --release --target "$(cat /tmp/rust-target)" \
+RUN --mount=type=cache,id=navigator-rustc-heavy-lock,target=/rustc-heavy-lock,sharing=shared \
+    cargo chef cook --locked --release --target "$(cat /tmp/rust-target)" \
       --recipe-path /tmp/cargo-recipe.json -p neon --bin neon -p store --bin navigator-migrate \
       -p repos --examples
 
@@ -199,11 +218,22 @@ COPY --from=workspace /src/ /src/
 #
 # Full parallelism: `rustc-heavy-lock` compiles `portal` and the binaries alone,
 # which is what two Cargo jobs could not do (release run 48753093195).
-RUN cargo build --locked --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
+RUN --mount=type=cache,id=navigator-rustc-heavy-lock,target=/rustc-heavy-lock,sharing=shared \
+    cargo build --locked --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
       -p repos --example runtime_smoke \
     && cp "target/$(cat /tmp/rust-target)/release/neon" /usr/local/bin/neon \
     && cp "target/$(cat /tmp/rust-target)/release/navigator-migrate" /usr/local/bin/navigator-migrate \
     && cp "target/$(cat /tmp/rust-target)/release/examples/runtime_smoke" /usr/local/bin/repo-runtime-smoke
+
+# ---------- Dioxus wasm client bundle (parallel with `builder`) ----------
+#
+# Nothing here reads the native build's output, so this is its own stage off
+# the staged workspace, and BuildKit runs it beside `builder` instead of after
+# it: the bundle took 12 minutes at the end of the native compile (trial run
+# 49422648433). Both stages share the heavy-crate lock through the cache mount
+# described at `RUSTC_HEAVY_LOCK`, so the two compiles never stack their peaks.
+FROM build-tools AS webapp-bundle
+COPY --from=workspace /src/ /src/
 
 # Build the Dioxus wasm client bundle and stage it where the runtime image
 # serves it (`/app/public/dioxus`). The `neon` binary reads `DIOXUS_PUBLIC_PATH`,
@@ -229,7 +259,7 @@ RUN cargo build --locked --release --target "$(cat /tmp/rust-target)" -p neon --
 # wasm-opt failure, so a future dx that reopens this must fail HERE, loudly,
 # instead of quietly doubling what every visitor downloads.
 # Serialize the fullstack client and server compilers to bound peak memory.
-RUN NO_DOWNLOADS=1 dx build --package webapp --platform web --release --debug-symbols false \
+RUN --mount=type=cache,id=navigator-rustc-heavy-lock,target=/rustc-heavy-lock,sharing=shared NO_DOWNLOADS=1 dx build --package webapp --platform web --release --debug-symbols false \
     --force-sequential true \
     && mkdir -p /dioxus-bundle \
     && cp -r target/dx/webapp/release/web/public/. /dioxus-bundle/ \
@@ -264,9 +294,9 @@ WORKDIR /app
 COPY --from=builder /usr/local/bin/neon /app/neon
 COPY --from=builder /usr/local/bin/navigator-migrate /app/navigator-migrate
 COPY --from=builder /src/server/public  /app/public
-# The Dioxus client bundle (issue #641), built in the builder stage. `neon`
+# The Dioxus client bundle (issue #641), built in the `webapp-bundle` stage. `neon`
 # serves it from `/app/public/dioxus` to hydrate the `/dioxus-demo` page.
-COPY --from=builder /dioxus-bundle   /app/public/dioxus
+COPY --from=webapp-bundle /dioxus-bundle /app/public/dioxus
 COPY --from=builder /src/server/content /app/content
 # The Guieb & Shook website, served as the firm approved it (portal/src/guieb_shook_site.rs). Its videos are not in
 # the image; they are read from the public assets bucket.
