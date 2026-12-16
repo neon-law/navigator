@@ -7937,32 +7937,30 @@ mod tests {
 
     #[test]
     fn forgejo_boundary_is_opt_in_and_does_not_restrict_brand_backends() {
-        for configured_policy in [None, Some("synthetic-forge-egress")] {
-            let manifests = rendered_manifests(|key| match key {
-                FORGEJO_ARMOR_POLICY => configured_policy.map(str::to_owned),
-                FORGEJO_EGRESS_IPS => Some("192.0.2.1,192.0.2.2/32".to_owned()),
-                _ => env_getter(FULL_ENV)(key),
-            });
-            let backend = manifest_doc(&manifests, "BackendConfig", "navigator-forgejo");
-            assert_eq!(
-                backend["spec"]["securityPolicy"]["name"].as_str(),
-                Some(configured_policy.unwrap_or_default())
-            );
-            let ingress = manifest_doc(&manifests, "Ingress", "navigator-web-gke");
-            let host =
-                url::Url::parse(&env_getter(FULL_ENV)("NAVIGATOR_FORGEJO_ROOT_URL").unwrap())
-                    .unwrap();
-            assert_eq!(
-                ingress_routes(&ingress, host.host_str().unwrap()),
-                vec![("/*".to_owned(), "navigator-forgejo".to_owned(), 3000)]
-            );
-            assert!(ingress_routes(
-                &ingress,
-                &env_getter(FULL_ENV)("NAVIGATOR_PUBLIC_HOST").unwrap()
-            )
-            .iter()
-            .all(|(_, backend, _)| backend == "navigator-web"));
+        let baseline = rendered_manifests(env_getter(FULL_ENV));
+        let policy = "synthetic-forge-egress";
+        let restricted = rendered_manifests(|key| match key {
+            FORGEJO_ARMOR_POLICY => Some(policy.to_owned()),
+            FORGEJO_EGRESS_IPS => Some("192.0.2.1,192.0.2.2/32".to_owned()),
+            _ => env_getter(FULL_ENV)(key),
+        });
+
+        for (manifests, expected_policy) in [(&baseline, ""), (&restricted, policy)] {
+            let backend = manifest_doc(manifests, "BackendConfig", "navigator-forgejo");
+            assert_eq!(backend["spec"]["securityPolicy"]["name"], expected_policy);
         }
+
+        let ingress = manifest_doc(&restricted, "Ingress", "navigator-web-gke");
+        assert_eq!(
+            ingress,
+            manifest_doc(&baseline, "Ingress", "navigator-web-gke")
+        );
+        let host =
+            url::Url::parse(&env_getter(FULL_ENV)("NAVIGATOR_FORGEJO_ROOT_URL").unwrap()).unwrap();
+        assert_eq!(
+            ingress_routes(&ingress, host.host_str().unwrap()),
+            vec![("/*".to_owned(), "navigator-forgejo".to_owned(), 3000)]
+        );
     }
 
     #[test]
