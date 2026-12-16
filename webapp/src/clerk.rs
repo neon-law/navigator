@@ -58,6 +58,9 @@ pub struct ClerkProjectsView {
 pub struct ClerkProjectDetailView {
     #[serde(default)]
     pub court_date_review: bool,
+    /// The court-date queue, loaded only for the court-date review view.
+    #[serde(default)]
+    pub court_dates: Vec<crate::court_date_review::CourtDateRow>,
     /// The matter's page strip from its synced `pages:`, clerk lens.
     #[serde(default)]
     pub page_tabs: Vec<crate::sections::page::PageTab>,
@@ -208,6 +211,7 @@ async fn get_clerk_project_data() -> Result<ClerkProjectDetailView, ServerFnErro
         commit_not_found();
         Ok(ClerkProjectDetailView {
             court_date_review: false,
+            court_dates: Vec::new(),
             page_tabs: Vec::new(),
             tokens_href: tokens_href.clone(),
             firm_name: firm_name.clone(),
@@ -269,6 +273,15 @@ async fn get_clerk_project_data() -> Result<ClerkProjectDetailView, ServerFnErro
     .await
     .is_ok_and(|axum::extract::Query(query)| query.review.as_deref() == Some("court-dates"));
     Ok(ClerkProjectDetailView {
+        court_dates: crate::court_date_review::load_rows(
+            &application_store,
+            store::persons::Role::Clerk,
+            Some(person_id),
+            project.id,
+            court_date_review,
+        )
+        .await
+        .map_err(server_error)?,
         court_date_review,
         page_tabs,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
@@ -431,6 +444,7 @@ fn clerk_detail_body(view: &ClerkProjectDetailView) -> Element {
                     if view.court_date_review {
                         crate::court_date_review::CourtDateReview {
                             project_id: project.id.clone(), project_code: project.code.clone(), csrf: view.csrf_token.clone(), supervised: true,
+                            rows: view.court_dates.clone(),
                         }
                     } else {
                         crate::project_resources::ProjectResourcesPanel { view: view.resources.clone() }

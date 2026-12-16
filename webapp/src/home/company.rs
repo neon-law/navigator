@@ -133,10 +133,8 @@ pub(super) fn CompanyHome(
                     }
                     if lead_capture_enabled {
                         a {
-                            class: "nav-btn nav-btn--secondary home-lead-modal__trigger",
+                            class: "nav-btn nav-btn--secondary",
                             href: "/contact",
-                            "aria-haspopup": "dialog",
-                            "data-lead-modal-trigger": "true",
                             "Get in touch"
                         }
                     }

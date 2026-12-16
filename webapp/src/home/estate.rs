@@ -67,7 +67,6 @@ pub(super) fn EstateHome(
     rsx! {
         div {
             class: "vesta-home fm-page--practice",
-            "data-lead-modal-links": "true",
             section { class: "vesta-hero", "aria-labelledby": "vesta-title",
                 div {
                     p { class: "vesta-byline", "{content.tagline} {estate.operator_name}" }
@@ -223,7 +222,6 @@ fn EstateActions(contact_href: String, contact_label: String, booking_label: Str
             a {
                 class: "nav-btn nav-btn--primary",
                 href: "{contact_href}",
-                "data-lead-modal-trigger": "true",
                 "{contact_label}"
             }
             a { class: "nav-btn nav-btn--secondary", href: "/consultation", "{booking_label}" }

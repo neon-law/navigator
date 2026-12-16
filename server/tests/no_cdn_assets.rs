@@ -135,35 +135,106 @@ fn served_css_imports_nothing_from_an_external_origin() {
     }
 }
 
-/// Hand-authored first-party scripts — the ones we control. Vendored minified
-/// bundles (Bootstrap, HTMX, Alpine, the Swagger UI bundles) are locked by
-/// `vendor_assets.rs` / their own provenance and may legitimately carry `http`
-/// namespace URIs inside string literals, so they are not line-scanned here.
-const FIRST_PARTY_JS: &[&str] = &[
-    "js/document-review.js",
-    "js/court-date-review.js",
-    "js/citation-highlight.js",
-    "js/collage-lightbox.js",
-    "js/workshop-progress.js",
-    "js/upload-progress.js",
-    "js/avatar-upload.js",
-    "js/project-code-live-validate.js",
-    "js/astrocartography-island.js",
-    "js/graph-view.js",
-    "swagger-ui/init.js",
+/// Every handwritten script the site still serves, as a path under
+/// `server/` (`public/` is the `/public` mount; `sites/` holds the static
+/// brand sites). Vendored bundles are pinned by `public/VENDOR.toml` instead
+/// and are not listed. Essential journeys work with scripts disabled, so a
+/// script here is an enhancement awaiting migration to links, forms, server
+/// output, or optional Dioxus WebAssembly. Delete its entry with the file; add
+/// none.
+const HANDWRITTEN_SCRIPTS: &[&str] = &[
+    "public/js/astrocartography-island.js",
+    "public/js/billing-redesign.js",
+    "public/js/catalog-display.js",
+    "public/js/citation-highlight.js",
+    "public/js/clax-feedback.js",
+    "public/js/court-date-review.js",
+    "public/js/graph-view.js",
+    "public/js/guieb-shook-website.js",
+    "public/js/harvard-outline-narrate.js",
+    "public/js/keyboard-shortcuts.js",
+    "public/js/mermaid-viewer.js",
+    "public/js/navigator-redesign.js",
+    "public/js/pdf-viewer.js",
+    "public/js/plausible.js",
+    "public/swagger-ui/init.js",
+    "sites/guieb-shook/assets/js/plausible.js",
 ];
 
+const SCRIPT_EXTENSIONS: &[&str] = &["js", "mjs", "cjs"];
+
+#[derive(serde::Deserialize)]
+struct VendorManifest {
+    asset: Vec<VendorAsset>,
+}
+
+#[derive(serde::Deserialize)]
+struct VendorAsset {
+    served_path: String,
+}
+
+/// Scripts served from `server/public` and `server/sites` that
+/// `VENDOR.toml` does not pin, as sorted paths relative to `server/`.
+fn served_handwritten_scripts() -> Vec<String> {
+    let server = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(public_dir().join("VENDOR.toml")).expect("VENDOR.toml");
+    let manifest: VendorManifest = toml::from_str(&manifest).expect("parse VENDOR.toml");
+    let vendored: Vec<String> = manifest
+        .asset
+        .into_iter()
+        .map(|asset| format!("public/{}", asset.served_path))
+        .collect();
+    let mut files = Vec::new();
+    collect(&public_dir(), SCRIPT_EXTENSIONS, &mut files);
+    collect(&server.join("sites"), SCRIPT_EXTENSIONS, &mut files);
+    let mut scripts: Vec<String> = files
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&server)
+                .expect("under server/")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .filter(|path| !vendored.contains(path))
+        .collect();
+    scripts.sort();
+    scripts
+}
+
 #[test]
-fn first_party_scripts_name_no_cdn_host() {
-    let public = public_dir();
-    for rel in FIRST_PARTY_JS {
-        let path = public.join(rel);
+fn no_handwritten_script_is_served_outside_the_migration_inventory() {
+    let served = served_handwritten_scripts();
+    let unlisted: Vec<&String> = served
+        .iter()
+        .filter(|path| !HANDWRITTEN_SCRIPTS.contains(&path.as_str()))
+        .collect();
+    assert!(
+        unlisted.is_empty(),
+        "new handwritten site scripts {unlisted:?}: build the behavior with links, \
+         forms, or server output, and use optional Dioxus WebAssembly for any \
+         enhancement, or pin a third-party bundle in public/VENDOR.toml",
+    );
+    let retired: Vec<&&str> = HANDWRITTEN_SCRIPTS
+        .iter()
+        .filter(|path| !served.iter().any(|served| served == *path))
+        .collect();
+    assert!(
+        retired.is_empty(),
+        "inventory entries {retired:?} name scripts that are gone; delete the entries",
+    );
+}
+
+#[test]
+fn handwritten_scripts_name_no_cdn_host() {
+    let server = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    for rel in HANDWRITTEN_SCRIPTS {
+        let path = server.join(rel);
         let js = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         for host in CDN_HOSTS {
             assert!(
                 !js.contains(host),
-                "{rel}: first-party script references CDN host `{host}` — \
+                "{rel}: handwritten script references CDN host `{host}` — \
                  load the asset from the same-origin /public mount instead.",
             );
         }

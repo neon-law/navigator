@@ -1,9 +1,7 @@
 //! The self-service `/app/profile` page — every authenticated tier, Client
 //! included, updates their own avatar here through the native `POST
-//! /app/avatar` multipart form. `avatar-upload.js` replays that submit as
-//! `fetch` so the page stays put and the `/app/me/avatar` preview updates
-//! in place; without JavaScript the form still posts and the handler
-//! redirects back here. The upload is a sibling of `/app/profile`, not a
+//! /app/avatar` multipart form, and the handler redirects back here with the
+//! new preview. The upload is a sibling of `/app/profile`, not a
 //! nested child: a nested `/app/profile/avatar` action resolves in the
 //! browser as `/app/avatar` (the last path segment is replaced). No tier
 //! gate at all: unlike the admin-only `/app/admin/people/{id}/avatar`, the
@@ -71,6 +69,9 @@ pub struct ProfileQuery {
     pub calendar_invites: Option<String>,
     #[serde(default)]
     pub top_up: Option<String>,
+    /// `updated` after the avatar form's redirect back here.
+    #[serde(default)]
+    pub avatar: Option<String>,
 }
 
 /// The calendar invitation card: whether the person gets invitations to every event on their matters.
@@ -269,6 +270,13 @@ pub struct ProfileFields {
     /// Public availability applies only to firm-tier avatars. This derives
     /// from the current `person.role`, not a potentially stale session role.
     pub avatar_is_public: bool,
+    /// Names the stored avatar in the preview's address, so a new upload is
+    /// never shown from the browser's cache. `None` while the initials stand in.
+    #[serde(default)]
+    pub avatar_version: Option<String>,
+    /// The avatar form's redirect landed here after a save.
+    #[serde(default)]
+    pub avatar_updated: bool,
     /// The SSH key card, for a Firm-tier viewer only.
     #[serde(default)]
     pub ssh_keys: Option<SshKeysCard>,
@@ -517,23 +525,36 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
     let (ssh_keys, signature) = if firm_tier {
         (
             Some(load_ssh_keys(person_id, query.clone()).await),
-            Some(load_signature(&application_store, person_id, query).await),
+            Some(load_signature(&application_store, person_id, query.clone()).await),
         )
     } else {
         (None, None)
     };
-
     Ok(profile(Some(ProfileFields {
         name: person.name,
         email: person.email,
         csrf_token,
         avatar_is_public: firm_tier,
+        avatar_version: avatar_version(person.profile_image_url.as_deref()),
+        avatar_updated: query.avatar.as_deref() == Some("updated"),
         ssh_keys,
         signature,
         birth_details,
         calendar_invites,
         workspace_credit,
     })))
+}
+
+/// A token that changes with the stored avatar, so a replaced photo is fetched
+/// anew instead of served from the browser's cache.
+#[cfg(feature = "server")]
+fn avatar_version(stored: Option<&str>) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    stored.map(|stored| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        stored.hash(&mut hasher);
+        format!("{:x}", hasher.finish())
+    })
 }
 
 /// Load the profile page: every authenticated tier reaches this — there is no
@@ -557,7 +578,18 @@ pub fn Profile() -> Element {
 /// The avatar preview and self-service upload form, a sibling `FormCard` to
 /// the read-only contact card below it — the two need different `enctype`s,
 /// and `FormCard` only supports one per `<form>`.
-fn avatar_upload_card(csrf_token: &str, avatar_is_public: bool, role: ViewerRole) -> Element {
+fn avatar_upload_card(fields: &ProfileFields, role: ViewerRole) -> Element {
+    let csrf_token = fields.csrf_token.as_str();
+    let avatar_is_public = fields.avatar_is_public;
+    let route = if role == ViewerRole::Client {
+        "/portal/me/avatar"
+    } else {
+        "/app/me/avatar"
+    };
+    let preview = fields.avatar_version.as_ref().map_or_else(
+        || route.to_string(),
+        |version| format!("{route}?v={version}"),
+    );
     let help = if avatar_is_public {
         "PNG or JPEG, up to 5 MB and 1024 × 1024 pixels. Replaces any existing avatar."
     } else {
@@ -568,15 +600,14 @@ fn avatar_upload_card(csrf_token: &str, avatar_is_public: bool, role: ViewerRole
             h2 { "Avatar" }
             img {
                 class: "person-avatar__preview",
-                src: if role == ViewerRole::Client { "/portal/me/avatar" } else { "/app/me/avatar" },
+                src: "{preview}",
                 alt: "Your profile photo",
                 width: "96",
                 height: "96",
             }
-            // In-place upload: `avatar-upload.js` finds this form via
-            // `#profile-avatar` and `#profile-avatar-file`, posts the same
-            // multipart body as a `fetch`, and cache-busts `/app/me/avatar`.
-            document::Script { src: "/public/js/avatar-upload.js", defer: true }
+            if fields.avatar_updated {
+                p { class: "nav-muted", role: "status", "Avatar updated." }
+            }
             if avatar_is_public {
                 p { class: "form-help", "Your avatar will be publicly available." }
             }
@@ -879,7 +910,7 @@ fn render_profile(resource: &Resource<Result<ProfileView, ServerFnError>>) -> El
                     if let Some(card) = fields.birth_details.as_ref() {
                         {birth_details_card(card, &fields.csrf_token, view.role)}
                     }
-                    {avatar_upload_card(&fields.csrf_token, fields.avatar_is_public, view.role)}
+                    {avatar_upload_card(fields, view.role)}
                     {contact_card(fields)}
                     if let Some(card) = &fields.workspace_credit {
                         {workspace_credit_card(card, &fields.csrf_token)}
@@ -919,6 +950,8 @@ mod tests {
             email: "libra@example.com".to_string(),
             csrf_token: "csrf-token".to_string(),
             avatar_is_public: false,
+            avatar_version: None,
+            avatar_updated: false,
             ssh_keys: None,
             signature: None,
             birth_details: None,
@@ -1070,11 +1103,15 @@ mod tests {
     }
 
     fn avatar_app() -> Element {
-        avatar_upload_card("csrf-token", true, ViewerRole::Lawyer)
+        let fields = ProfileFields {
+            avatar_is_public: true,
+            ..sample_fields()
+        };
+        avatar_upload_card(&fields, ViewerRole::Lawyer)
     }
 
     fn private_avatar_app() -> Element {
-        avatar_upload_card("csrf-token", false, ViewerRole::Lawyer)
+        avatar_upload_card(&sample_fields(), ViewerRole::Lawyer)
     }
 
     fn contact_app() -> Element {

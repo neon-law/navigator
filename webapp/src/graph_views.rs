@@ -9,7 +9,9 @@
 //! first-party island (`/public/js/graph-view.js`, vendored Sigma.js +
 //! Graphology) fetches the endpoint JSON in the browser and draws it, so the
 //! server's depth cap and tenancy checks stay the only boundary: the island
-//! never sees a URL the handler did not already gate.
+//! never sees a URL the handler did not already gate. The project page also
+//! lists its relationships as server-rendered rows from the same store read,
+//! so the graph reads with scripts off or the drawing's assets unavailable.
 //!
 //! The server functions re-check the tier with [`crate::admin_listing::require_lawyer`]
 //! — the same defense-in-depth shape as the other gated pages — and the
@@ -72,6 +74,49 @@ pub struct GraphPageView {
     pub href_firm: Option<String>,
     #[serde(default)]
     pub href_entity: Option<String>,
+    /// The project view's relationships as readable rows, from the same
+    /// depth-capped, tenancy-checked read the endpoint serves. `None` on
+    /// the views that render the drawing alone.
+    #[serde(default)]
+    pub relationships: Option<Vec<GraphRelationship>>,
+}
+
+/// One edge of the server-rendered relationship list.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct GraphRelationship {
+    pub source: String,
+    pub relation: String,
+    pub target: String,
+    pub adverse: bool,
+}
+
+/// Name the edges of a read graph view by their endpoints. Server-only.
+#[cfg(feature = "server")]
+fn relationships(view: &store::postgres_graph_views::GraphView) -> Vec<GraphRelationship> {
+    let name = |id: &str| {
+        view.nodes.iter().find(|node| node.id == id).map_or_else(
+            || id.to_string(),
+            |node| {
+                let name = node.name.as_deref().unwrap_or(&node.label);
+                format!("{name} ({})", node.kind)
+            },
+        )
+    };
+    view.edges
+        .iter()
+        .map(|edge| GraphRelationship {
+            source: name(&edge.source),
+            relation: edge
+                .role
+                .as_deref()
+                .or(edge.kind.as_deref())
+                .unwrap_or(&edge.edge_type)
+                .replace('_', " ")
+                .to_lowercase(),
+            target: name(&edge.target),
+            adverse: edge.kind.as_deref() == Some("adverse"),
+        })
+        .collect()
 }
 
 /// The graph page's `?depth=` query. Lenient like the matter surface's
@@ -157,6 +202,7 @@ fn not_found_view() -> GraphPageView {
         href_person: None,
         href_firm: None,
         href_entity: None,
+        relationships: None,
     }
 }
 
@@ -230,8 +276,15 @@ pub async fn get_project_graph_page() -> Result<GraphPageView, ServerFnError> {
         return Ok(not_found_view());
     }
 
+    let pg = store::postgres::PostgresDb::from_env()
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
+    let graph = store::postgres_graph_views::project_view(&pg, project.id, depth)
+        .await
+        .map_err(|e| ServerFnError::new(e.to_string()))?;
     let (href_person, href_firm, href_entity) = href_templates(frame.role);
     Ok(GraphPageView {
+        relationships: Some(relationships(&graph)),
         role: frame.role,
         heading: project.name,
         back_text: "← Back to the matter".to_string(),
@@ -290,6 +343,7 @@ pub async fn get_lawyer_graph_page() -> Result<GraphPageView, ServerFnError> {
         href_person,
         href_firm,
         href_entity,
+        relationships: None,
     })
 }
 
@@ -319,6 +373,7 @@ pub async fn get_firm_graph_page() -> Result<GraphPageView, ServerFnError> {
         href_person,
         href_firm,
         href_entity,
+        relationships: None,
     })
 }
 
@@ -391,6 +446,7 @@ pub fn GraphPageShell(view: GraphPageView) -> Element {
         href_person,
         href_firm,
         href_entity,
+        relationships,
     } = view;
 
     rsx! {
@@ -417,8 +473,33 @@ pub fn GraphPageShell(view: GraphPageView) -> Element {
                 "aria_label": "Relationship graph",
                 p { class: "muted graph-view__status", role: "status", hidden: true }
             }
+            if let Some(relationships) = relationships {
+                RelationshipList { relationships }
+            }
             document::Script { src: GRAPH_VIEW_SCRIPT_HREF, defer: true }
         }
+        }
+    }
+}
+
+/// The relationships as readable rows: the graph without the drawing.
+#[component]
+pub fn RelationshipList(relationships: Vec<GraphRelationship>) -> Element {
+    rsx! {
+        section { class: "graph-relationships", "aria-labelledby": "graph-relationships",
+            h2 { id: "graph-relationships", "Relationships" }
+            if relationships.is_empty() {
+                p { class: "muted", "No relationships are recorded at this depth." }
+            }
+            ul {
+                for edge in relationships {
+                    li {
+                        "{edge.source} — "
+                        if edge.adverse { strong { "{edge.relation}" } } else { "{edge.relation}" }
+                        " — {edge.target}"
+                    }
+                }
+            }
         }
     }
 }
@@ -531,6 +612,7 @@ mod tests {
             href_person,
             href_firm,
             href_entity,
+            relationships: None,
         }
     }
 
@@ -630,6 +712,12 @@ mod tests {
             href_person: None,
             href_firm: None,
             href_entity: Some("/app/admin/entities/{id}/edit".to_string()),
+            relationships: Some(vec![GraphRelationship {
+                source: "Ada Client (person)".to_string(),
+                relation: "adverse".to_string(),
+                target: "Prine Holdings (entity)".to_string(),
+                adverse: true,
+            }]),
         }
     }
 
@@ -671,6 +759,12 @@ mod tests {
         );
         assert!(html.contains("graph-legend"), "{html}");
         assert!(html.contains("graph-depth"), "{html}");
+        assert!(
+            html.contains(
+                "Ada Client (person) — <strong>adverse</strong> — Prine Holdings (entity)"
+            ),
+            "the relationships read without the drawing: {html}"
+        );
     }
 
     #[test]

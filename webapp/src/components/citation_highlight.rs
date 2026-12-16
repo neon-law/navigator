@@ -1,8 +1,10 @@
-//! A record citation with a cropped passage and the original highlighted source page.
+//! A record citation: the original source page with its cited passages marked,
+//! drawn entirely on the server — the marks are positioned boxes over the page
+//! image, and the page image itself is the full-page link.
 use dioxus::prelude::*;
 
 /// Coordinates are fractions of the original page, measured from its top left.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CitationRect {
     pub x: f64,
     pub y: f64,
@@ -10,7 +12,23 @@ pub struct CitationRect {
     pub height: f64,
 }
 
-/// Load the same progressive enhancement for server-rendered citations and dynamic review queues.
+impl CitationRect {
+    /// A mark must lie on the page and have area.
+    fn on_page(&self) -> bool {
+        [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|v| v.is_finite())
+            && self.x >= 0.0
+            && self.y >= 0.0
+            && self.width > 0.0
+            && self.height > 0.0
+            && self.x + self.width <= 1.000_001
+            && self.y + self.height <= 1.000_001
+    }
+}
+
+/// The court-date workbench builds its evidence crops in the browser with the
+/// `<nav-citation-highlight>` enhancement; its decisions stay native forms.
 pub(crate) fn citation_highlight_assets() -> Element {
     rsx! {
         document::Stylesheet { href: "/public/css/citation-highlight.css" }
@@ -28,19 +46,30 @@ pub fn CitationHighlight(
     #[props(default)] forgejo_url: Option<String>,
     #[props(default)] forgejo_title: Option<String>,
 ) -> Element {
-    let forgejo_title = forgejo_title.filter(|_| forgejo_url.is_some());
-    let regions = serde_json::to_string(&rects).unwrap_or_default();
+    let title = format!("{label}, page {page}");
+    let marked = page > 0 && !rects.is_empty() && rects.iter().all(CitationRect::on_page);
+    let forgejo_title = forgejo_title.unwrap_or_else(|| title.clone());
     rsx! {
-        {citation_highlight_assets()}
-        nav-citation-highlight {
-            "data-label": "{label}",
-            "data-page": "{page}",
-            "data-src": "{image_url}",
-            "data-rects": "{regions}",
-            "data-forgejo": forgejo_url,
-            "data-forgejo-title": forgejo_title,
-            // The citation remains readable until the interactive crop is available.
-            p { "{label}, page {page}" }
+        document::Stylesheet { href: "/public/css/citation-highlight.css" }
+        figure { class: "nav-citation-highlight",
+            figcaption { class: "nav-citation-highlight__heading", "{title}" }
+            if marked {
+                a { class: "nav-citation-highlight__page", href: "{image_url}",
+                    "aria-label": "Open original page image: {title}",
+                    img { src: "{image_url}", alt: "Original page with highlighted passages: {title}", loading: "lazy" }
+                    for rect in rects.iter() {
+                        span {
+                            class: "nav-citation-highlight__mark",
+                            style: "left:{rect.x * 100.0}%;top:{rect.y * 100.0}%;width:{rect.width * 100.0}%;height:{rect.height * 100.0}%",
+                        }
+                    }
+                }
+            } else {
+                p { "A verified page and highlight are required." }
+            }
+            if let Some(forgejo_url) = forgejo_url {
+                a { class: "nav-link", href: "{forgejo_url}", title: "{forgejo_title}", "Open in Forgejo" }
+            }
         }
     }
 }
@@ -49,19 +78,57 @@ pub fn CitationHighlight(
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_citation_is_readable_before_javascript_loads() {
-        let mut dom = VirtualDom::new(|| {
-            rsx! {
-                CitationHighlight {
-                    label: "Service certificate", page: 2, image_url: "/sample/page-2.png",
-                    rects: vec![CitationRect { x: 0.1, y: 0.2, width: 0.3, height: 0.04 }],
-                }
-            }
-        });
+    fn render(rects: Vec<CitationRect>) -> String {
+        let mut dom = VirtualDom::new_with_props(
+            CitationHighlight,
+            CitationHighlightProps {
+                label: "Service certificate".into(),
+                page: 2,
+                image_url: "/sample/page-2.png".into(),
+                rects,
+                forgejo_url: None,
+                forgejo_title: None,
+            },
+        );
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
-        assert!(html.contains(">Service certificate, page 2</p>"), "{html}");
-        assert!(!html.contains("data-forgejo"), "{html}");
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn the_marked_page_is_server_rendered() {
+        let html = render(vec![CitationRect {
+            x: 0.125,
+            y: 0.25,
+            width: 0.5,
+            height: 0.0625,
+        }]);
+        assert!(
+            html.contains("Service certificate, page 2</figcaption>"),
+            "{html}"
+        );
+        assert!(html.contains(r#"href="/sample/page-2.png""#), "{html}");
+        assert!(
+            html.contains("left:12.5%;top:25%;width:50%;height:6.25%"),
+            "{html}"
+        );
+        assert!(
+            !html.contains("Forgejo") && !html.contains("<script"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_mark_off_the_page_withholds_the_page() {
+        let html = render(vec![CitationRect {
+            x: 0.9,
+            y: 0.2,
+            width: 0.3,
+            height: 0.04,
+        }]);
+        assert!(
+            html.contains("A verified page and highlight are required."),
+            "{html}"
+        );
+        assert!(!html.contains("<img"), "{html}");
     }
 }

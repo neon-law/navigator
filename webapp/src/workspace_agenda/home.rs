@@ -648,8 +648,8 @@ pub(super) fn home(view: &Agenda, mode: &str, everyone: bool, range: u64, kind: 
             }
             div { class: "actions",
                 {seg("home-mode", "mode", &[("focused", "Focused"), ("detailed", "Detailed")], carry.mode, &carry)}
-                button { class: "btn primary", r#type: "button", "data-pop": "new-deadline-menu", "aria-haspopup": "menu", {ic("plus")} "New deadline" }
-                template { id: "new-deadline-menu",
+                button { class: "btn primary", r#type: "button", "data-pop": "new-deadline-menu", "popovertarget": "new-deadline-menu", "aria-haspopup": "menu", {ic("plus")} "New deadline" }
+                div { id: "new-deadline-menu", class: "pop-source", "popover": "manual",
                     for m in &view.matter_rows { a { class: "mi", href: "/app/projects/{m.code}/deadlines", "{m.name}" } }
                 }
             }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use axum::extract::{DefaultBodyLimit, Extension, FromRef, Multipart, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -1022,16 +1022,16 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             "/portal/projects/{project_code}/documents/{doc_id}/request-deletion",
             post(crate::expunge_request_route::client_request),
         )
-        // Comment-only client review surface. The page
-        // renders through Dioxus (`dioxus_app::review_router`); the comment
-        // `GET`/`POST` (the custom element's data API) stay here.
+        // Comment-only client review surface. The page renders through
+        // Dioxus (`dioxus_app::review_router`); its native comment form posts
+        // here and redirects back to the thread (PRG).
         .route(
             &format!("{prefix}/{{project_code}}/review/{{doc_id}}/comments"),
-            get(crate::review::list_comments).post(crate::review::create_comment),
+            post(crate::review::create_comment),
         )
         .route(
             "/portal/projects/{project_code}/review/{doc_id}/comments",
-            get(crate::review::list_comments).post(crate::review::create_comment),
+            post(crate::review::create_comment),
         )
         // The matter's single privileged conversation log — document
         // comments, email (both directions), and portal messages interleaved
@@ -2415,14 +2415,11 @@ fn initials_avatar_response(name: &str) -> Response {
 /// never a person id supplied in the request. The row's role selects the
 /// public firm-tier lane or the private client lane.
 ///
-/// A classic form navigation receives `303` back to `/app/profile`. The
-/// in-place script on that page sends `X-Requested-With: XMLHttpRequest`
-/// and receives `204` so the browser can stay on the profile page.
+/// The form navigation receives `303` back to the profile page.
 async fn profile_avatar_upload(
     State(s): State<AdminState>,
     cookies: tower_cookies::Cookies,
     session: Option<Extension<SessionData>>,
-    headers: HeaderMap,
     mut multipart: Multipart,
 ) -> Response {
     let Some(Extension(session_data)) = session else {
@@ -2456,7 +2453,7 @@ async fn profile_avatar_upload(
         }
     }
     match persist_person_avatar(&s, &person, &content_type, &bytes).await {
-        Ok(()) => profile_avatar_upload_accepted(&headers, session_data.role),
+        Ok(()) => profile_avatar_upload_accepted(session_data.role),
         Err(response) => response,
     }
 }
@@ -2467,7 +2464,6 @@ async fn profile_avatar_upload(
 async fn profile_avatar_clear(
     State(s): State<AdminState>,
     session: Option<Extension<SessionData>>,
-    headers: HeaderMap,
 ) -> Response {
     let Some(Extension(session_data)) = session else {
         return StatusCode::FORBIDDEN.into_response();
@@ -2484,28 +2480,19 @@ async fn profile_avatar_clear(
         }
     };
     match clear_person_avatar(&s, &person).await {
-        Ok(()) => profile_avatar_upload_accepted(&headers, session_data.role),
+        Ok(()) => profile_avatar_upload_accepted(session_data.role),
         Err(response) => response,
     }
 }
 
-/// `204` when the profile page's in-place script posted the upload, so the
-/// browser stays on `/app/profile`; `303` for a native form navigation.
-fn profile_avatar_upload_accepted(headers: &HeaderMap, role: store::persons::Role) -> Response {
-    let inplace = headers
-        .get("x-requested-with")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("XMLHttpRequest"));
-    if inplace {
-        StatusCode::NO_CONTENT.into_response()
+/// `303` back to the caller's profile page, which says the avatar was updated.
+fn profile_avatar_upload_accepted(role: store::persons::Role) -> Response {
+    let profile = if role == store::persons::Role::Client {
+        "/portal/profile"
     } else {
-        Redirect::to(if role == store::persons::Role::Client {
-            "/portal/profile"
-        } else {
-            webapp::profile::PROFILE_PATH
-        })
-        .into_response()
-    }
+        webapp::profile::PROFILE_PATH
+    };
+    Redirect::to(&format!("{profile}?avatar=updated")).into_response()
 }
 
 /// `GET /app/people/{id}/avatar` — stream another person's avatar, gated by

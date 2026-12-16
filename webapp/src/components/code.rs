@@ -13,18 +13,12 @@
 //! against `syntect`'s bundled syntax set; an unrecognised or empty one
 //! renders as plain, uncoloured (but still readable) text.
 //!
-//! Every block, highlighted or plain, carries a copy button. The button is
-//! inert markup: `script-src` forbids an inline handler, and
-//! [`COPY_CODE_SCRIPT_HREF`] (deduped per page) performs the copy. Markdown
-//! that never passes through this component emits the same button from
-//! `views::components::code::with_copy_button`, and the document middleware
-//! loads the script when that hook is present.
+//! Every block, highlighted or plain, is a focusable `<pre>` inside the same
+//! `.nav-code` frame Markdown gets from
+//! `views::components::code::with_code_frame`. The source is ordinary
+//! selectable text; a reader copies it the way they copy any text.
 
 use dioxus::prelude::*;
-
-/// Same-origin script that copies the source of a `[data-copy-code]` button's
-/// block. Dioxus dedupes `document::Script` by this `src`.
-pub const COPY_CODE_SCRIPT_HREF: &str = "/public/js/copy-code.js";
 
 /// Highlight `code` as `lang` into an inline-styled `<pre><code>`,
 /// server-side. The body runs only on the server (`syntect` does not compile
@@ -38,30 +32,11 @@ pub async fn highlight_code(code: String, lang: String) -> Result<String, Server
     Ok(views::components::code::highlight(&code, &lang))
 }
 
-/// The copy control shared by [`CodeBlock`] and [`PlainCodeBlock`].
-///
-/// The visible label and the accessible name match
-/// `views::components::code::COPY_BUTTON_OPEN`, so a block built in `rsx!` and
-/// a block built as HTML offer the same control.
-#[component]
-fn CopyCodeButton() -> Element {
-    rsx! {
-        document::Script { src: COPY_CODE_SCRIPT_HREF, defer: true }
-        button {
-            class: "nav-code__copy",
-            r#type: "button",
-            "data-copy-code": "true",
-            "aria-label": "Copy code",
-            "Copy"
-        }
-    }
-}
-
 /// A code block, syntax-highlighted server-side. `lang` defaults to `rust`.
 /// The highlighted HTML resolves during SSR and is rendered as inner HTML
 /// (syntect's token text is already HTML-escaped). Before the highlight
 /// resolves — or if it fails — the plain, escaped source is shown, so the
-/// code is always readable. Either way the block has a copy button.
+/// code is always readable.
 #[component]
 pub fn CodeBlock(code: String, #[props(default = "rust".to_string())] lang: String) -> Element {
     let fallback = code.clone();
@@ -74,11 +49,7 @@ pub fn CodeBlock(code: String, #[props(default = "rust".to_string())] lang: Stri
     };
     rsx! {
         div { class: "nav-code",
-            CopyCodeButton {}
             if let Some(html) = highlighted {
-                // The highlight is a `<pre><code>`, not a wrapper. Putting it
-                // on this div would replace the button: `dangerous_inner_html`
-                // is the element's entire content.
                 div { class: "nav-code__source", dangerous_inner_html: "{html}" }
             } else {
                 pre { tabindex: "0", code { "{fallback}" } }
@@ -87,7 +58,7 @@ pub fn CodeBlock(code: String, #[props(default = "rust".to_string())] lang: Stri
     }
 }
 
-/// A code block that stays plain text, with the same copy button as [`CodeBlock`].
+/// A code block that stays plain text, in the same frame as [`CodeBlock`].
 ///
 /// Used where colouring the source would be the wrong reading: a shell command
 /// a reader pastes as-is, a notation specimen, a template's verbatim frontmatter.
@@ -96,7 +67,6 @@ pub fn CodeBlock(code: String, #[props(default = "rust".to_string())] lang: Stri
 pub(crate) fn PlainCodeBlock(code: String, #[props(default)] class: String) -> Element {
     rsx! {
         div { class: "nav-code",
-            CopyCodeButton {}
             if class.is_empty() {
                 pre { tabindex: "0", code { "{code}" } }
             } else {
@@ -117,32 +87,21 @@ mod tests {
     }
 
     #[test]
-    fn a_code_block_renders_a_copy_button_beside_the_source() {
+    fn a_code_block_renders_selectable_source_with_no_copy_script() {
         fn app() -> Element {
             rsx! { CodeBlock { code: "let x = 1;".to_string() } }
         }
         let out = ssr(app);
         assert!(out.contains("nav-code"), "wrapper: {out}");
-        assert!(out.contains("data-copy-code=\"true\""), "copy hook: {out}");
-        assert!(
-            out.contains("aria-label=\"Copy code\""),
-            "accessible name: {out}"
-        );
-        assert!(out.contains(">Copy<"), "visible label: {out}");
         assert!(
             out.contains("let") && out.contains('1'),
             "source is readable: {out}"
         );
-        assert!(!out.contains("onclick"), "no inline handler: {out}");
-        assert_eq!(
-            out.matches("data-copy-code").count(),
-            1,
-            "one button: {out}"
-        );
+        assert!(!out.contains("<button"), "no script-only control: {out}");
     }
 
     #[test]
-    fn a_plain_block_keeps_its_host_class_and_the_copy_button() {
+    fn a_plain_block_keeps_its_host_class() {
         fn app() -> Element {
             rsx! {
                 PlainCodeBlock {
@@ -156,7 +115,6 @@ mod tests {
             out.contains("class=\"fm-package__command\""),
             "host class stays on the pre: {out}"
         );
-        assert!(out.contains("data-copy-code=\"true\""), "copy hook: {out}");
         assert!(
             out.contains("brew install navigator"),
             "command text: {out}"
@@ -201,29 +159,6 @@ mod tests {
         assert!(
             out.contains("tabindex=\"0\""),
             "fallback pre carries a tabindex: {out}"
-        );
-    }
-
-    /// The script the button depends on is the file we ship, and it copies
-    /// through the same hook the markup emits.
-    #[test]
-    fn the_copy_script_uses_the_button_hook_and_the_clipboard() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../server/public/js/copy-code.js");
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
-        assert!(
-            source.contains("[data-copy-code]"),
-            "script must listen for the button hook"
-        );
-        assert!(
-            source.contains("navigator.clipboard.writeText"),
-            "script must use the clipboard API"
-        );
-        assert!(!source.contains("eval("), "no eval: {source}");
-        assert!(
-            !source.contains("onclick"),
-            "the behavior stays out of inline handlers"
         );
     }
 }

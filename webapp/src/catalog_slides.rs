@@ -1,16 +1,11 @@
 //! `/{category}/{slug}/slides` — the light-table grid of
 //! every slide in a material, migrated to Dioxus SSR (#956 Phase 4).
 //!
-//! Almost everything dynamic here is client-side and deliberately so. Progress
-//! lives in `localStorage` and is never sent anywhere: `workshop-progress.js`
-//! reads the `data-workshop-progress` hooks and reveals the certificate form
-//! once every slide has been seen. That gate is **a courtesy, not an access
-//! control** — completion is client-trusted by design, because the
-//! alternative is telemetry on how someone reads.
-//!
-//! The `PageLayout` loaded that script on every render; a Dioxus page
-//! loads only what it names, so [`CatalogSlidesPage`] hoists it explicitly.
-//! Without it the certificate form stays hidden forever.
+//! Every slide is an ordinary link to its step, and the certificate request
+//! is an ordinary form beneath them. Navigator records nothing about which
+//! slides a reader opened, so the form is always offered: completion is the
+//! reader's own word, because the alternative is telemetry on how someone
+//! reads.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -19,10 +14,6 @@ use crate::catalog_slide_body::CatalogSlideBody;
 use crate::components::{Field, PublicShell, CATALOG_STYLESHEET_HREF};
 use crate::home::PracticeLink;
 use crate::public_chrome::{PublicChrome, PublicFooter, PublicHeader};
-
-/// The first-party script that paints slide-seen state and reveals the
-/// certificate gate.
-pub const WORKSHOP_PROGRESS_SCRIPT_HREF: &str = "/public/js/workshop-progress.js";
 
 /// One slide's thumbnail in the grid.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
@@ -47,14 +38,9 @@ pub struct SlideChapter {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct LightTableContent {
     pub workshop_title: String,
-    /// The material slug, the key `workshop-progress.js` stores progress under.
-    pub slug: String,
     /// Back to the material hub.
     pub material_href: String,
     pub chapters: Vec<SlideChapter>,
-    /// Total slide count — the certificate gate unlocks once this many slides
-    /// have been seen.
-    pub total: usize,
     /// Where the certificate form posts.
     pub certificate_action: String,
     /// Double-submit CSRF token for the certificate form. Minted per request.
@@ -130,15 +116,8 @@ pub fn CatalogSlidesPage(
         document::Title { "{chrome.brand_name} | {content.workshop_title} | Slides" }
         document::Meta { name: "description", content: "Every slide in the workshop, at a glance." }
         document::Stylesheet { href: CATALOG_STYLESHEET_HREF }
-        // Without this nothing on the page is ever checked, the count stays at
-        // zero, and the certificate gate never opens.
-        document::Script { src: WORKSHOP_PROGRESS_SCRIPT_HREF, defer: true }
         PublicShell { header, footer,
-            article {
-                class: "workshop-lighttable",
-                "data-workshop-progress": "lighttable",
-                "data-workshop-slug": "{content.slug}",
-                "data-total": "{content.total}",
+            article { class: "workshop-lighttable",
                 nav { "aria-label": "Back to workshop",
                     a { href: "{content.material_href}", "← {content.workshop_title}" }
                 }
@@ -146,7 +125,7 @@ pub fn CatalogSlidesPage(
                     h1 { "{content.workshop_title}" }
                 }
                 p { class: "catalog-empty",
-                    "Open any slide to read it. View them all to unlock your certificate."
+                    "Open any slide to read it. When you have finished, request your certificate below."
                 }
                 div { class: "lighttable-chapters",
                     for chapter in content.chapters.iter() {
@@ -156,7 +135,7 @@ pub fn CatalogSlidesPage(
                         }
                     }
                 }
-                CertificateGate {
+                CertificateForm {
                     action: content.certificate_action.clone(),
                     csrf_token: content.csrf_token.clone(),
                 }
@@ -169,9 +148,7 @@ pub fn CatalogSlidesPage(
 #[component]
 fn LightTableChapter(chapter: SlideChapter, practices: Vec<PracticeLink>) -> Element {
     rsx! {
-        section {
-            class: "workshop-chapter",
-            "data-workshop-chapter": "{chapter.title}",
+        section { class: "workshop-chapter",
             header { class: "workshop-chapter__header",
                 span { class: "catalog-badge", "{chapter.number}" }
                 div {
@@ -181,9 +158,7 @@ fn LightTableChapter(chapter: SlideChapter, practices: Vec<PracticeLink>) -> Ele
             }
             div { class: "lighttable-grid",
                 for slide in chapter.slides.iter() {
-                    div {
-                        class: "slide-thumb",
-                        "data-slide": "{slide.number}",
+                    div { class: "slide-thumb",
                         // The shrunk slide face is decoration; the readable
                         // label is the caption below it.
                         div {
@@ -209,20 +184,12 @@ fn LightTableChapter(chapter: SlideChapter, practices: Vec<PracticeLink>) -> Ele
     }
 }
 
-/// The certificate request form, hidden until `workshop-progress.js` sees that
-/// every slide has been opened.
-///
-/// Completion is client-trusted on purpose — the alternative is telemetry on
-/// how someone reads — so this gate is a courtesy, not an access control, and
-/// the server does not re-check it.
+/// The certificate request form, a native POST.
 #[component]
-fn CertificateGate(action: String, csrf_token: String) -> Element {
+fn CertificateForm(action: String, csrf_token: String) -> Element {
     rsx! {
-        section {
-            class: "workshop-certificate",
-            "data-cert-gate": true,
-            hidden: true,
-            h2 { "You finished — claim your certificate" }
+        section { class: "workshop-certificate",
+            h2 { "Finished? Claim your certificate" }
             p {
                 "Enter your name and email and Neon Law will send a PDF certificate of completion."
             }
@@ -266,7 +233,6 @@ mod tests {
     fn table() -> LightTableContent {
         LightTableContent {
             workshop_title: "Using Neon Law Navigator".to_string(),
-            slug: "use-the-navigator".to_string(),
             material_href: "/workshops/use-the-navigator".to_string(),
             chapters: vec![SlideChapter {
                 number: 1,
@@ -286,7 +252,6 @@ mod tests {
                     },
                 ],
             }],
-            total: 2,
             certificate_action: "/workshops/use-the-navigator/certificate".to_string(),
             csrf_token: "tok-123".to_string(),
         }
@@ -299,25 +264,6 @@ mod tests {
             }
         }
         ssr(app)
-    }
-
-    #[test]
-    fn every_hook_workshop_progress_js_reads_is_present() {
-        // This page is inert without the script, and the script finds
-        // everything by these attributes. A rename here is a silent regression:
-        // the page still renders, no progress is counted, and the certificate
-        // never unlocks.
-        let out = html();
-        for hook in [
-            r#"data-workshop-progress="lighttable""#,
-            r#"data-workshop-slug="use-the-navigator""#,
-            r#"data-total="2""#,
-            "data-cert-gate",
-            r#"data-slide="1""#,
-            r#"data-workshop-chapter="Intro""#,
-        ] {
-            assert!(out.contains(hook), "missing hook {hook}: {out}");
-        }
     }
 
     #[test]
@@ -350,11 +296,11 @@ mod tests {
     }
 
     #[test]
-    fn the_certificate_gate_starts_hidden_and_carries_its_csrf_token() {
+    fn the_certificate_form_is_offered_without_scripts_and_carries_its_csrf_token() {
         let out = html();
         assert!(
-            out.contains("workshop-certificate") && out.contains("hidden"),
-            "the gate renders hidden: {out}"
+            out.contains(r#"<section class="workshop-certificate">"#),
+            "the form is visible, not hidden behind a script: {out}"
         );
         // The field is named `csrf_token`, not `_csrf` — the POST handler reads
         // that spelling, so renaming it breaks the submit.
@@ -377,11 +323,11 @@ mod tests {
     }
 
     /// The certificate is the firm's artifact. `workflows::email::certificate`
-    /// renders it under the firm brand and asserts the same absence, so a gate
+    /// renders it under the firm brand and asserts the same absence, so a form
     /// promising a certificate from the retired nonprofit would name a sender
     /// the email it produces never claims.
     #[test]
-    fn the_gate_names_no_retired_organization_as_the_sender() {
+    fn the_form_names_no_retired_organization_as_the_sender() {
         let out = html();
         assert!(
             !out.contains("Foundation"),
@@ -389,7 +335,7 @@ mod tests {
         );
         assert!(
             out.contains("Neon Law will send a PDF certificate of completion"),
-            "the firm is the sender the gate names: {out}"
+            "the firm is the sender the form names: {out}"
         );
     }
 }

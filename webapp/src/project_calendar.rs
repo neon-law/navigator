@@ -205,6 +205,112 @@ fn CalendarSortLink(
     }
 }
 
+/// The Project Calendar's events for the next 30 days, read on the server
+/// through the same authorized read as `POST /app/api/calendars/events`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScheduledEvents {
+    Listed(Vec<ScheduledEvent>),
+    /// The calendar is recorded but could not be read.
+    Unavailable,
+}
+
+/// One Project Calendar event as the matter's Calendar tab shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledEvent {
+    /// The event's own start, as Google Calendar returned it.
+    pub datetime: String,
+    pub when: String,
+    pub summary: String,
+}
+
+/// The server-side Project Calendar read. `portal` supplies it as a request
+/// extension, because only `portal` holds the Firm's calendar credentials.
+/// `None` means the reader may not see this Project's calendar, or it has none.
+#[cfg(feature = "server")]
+pub struct ScheduledEventsReader {
+    #[allow(clippy::type_complexity)]
+    pub read: Box<
+        dyn Fn(
+                Option<uuid::Uuid>,
+                store::persons::Role,
+                String,
+            ) -> std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Option<Result<Vec<cloud::ProjectCalendarEvent>, ()>>,
+                        > + Send,
+                >,
+            > + Send
+            + Sync,
+    >,
+}
+
+/// Shape the events the reader returned for display, in the event's own zone.
+#[cfg(feature = "server")]
+#[must_use]
+pub fn scheduled_events(read: Result<Vec<cloud::ProjectCalendarEvent>, ()>) -> ScheduledEvents {
+    let Ok(events) = read else {
+        return ScheduledEvents::Unavailable;
+    };
+    ScheduledEvents::Listed(
+        events
+            .into_iter()
+            .filter_map(|event| {
+                let (datetime, when) = match (event.start.date_time, event.start.date) {
+                    (Some(at), _) => {
+                        let when = chrono::DateTime::parse_from_rfc3339(&at).map_or_else(
+                            |_| at.clone(),
+                            |parsed| {
+                                parsed
+                                    .format("%a, %b %-d, %Y, %-I:%M %p (UTC%:z)")
+                                    .to_string()
+                            },
+                        );
+                        (at, when)
+                    }
+                    (None, Some(day)) => {
+                        let when = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").map_or_else(
+                            |_| day.clone(),
+                            |d| d.format("%a, %b %-d, %Y").to_string(),
+                        );
+                        (day, when)
+                    }
+                    (None, None) => return None,
+                };
+                Some(ScheduledEvent {
+                    datetime,
+                    when,
+                    summary: event.summary.unwrap_or_else(|| "Calendar event".into()),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The Calendar tab's list of Project Calendar events, rendered on the server.
+#[component]
+pub fn ScheduledEventsList(events: ScheduledEvents, calendar_url: Option<String>) -> Element {
+    rsx! {
+        section { class: "lawyer-detail__section", "aria-labelledby": "scheduled-events-heading",
+            h2 { id: "scheduled-events-heading", "Scheduled events · next 30 days" }
+            if let Some(url) = calendar_url {
+                a { class: "nav-link", href: "{url}", "Open Google Calendar" }
+            }
+            match events {
+                ScheduledEvents::Unavailable => rsx! { p { role: "status", "Scheduled events are unavailable." } },
+                ScheduledEvents::Listed(list) if list.is_empty() => rsx! { p { "No scheduled events in the next 30 days." } },
+                ScheduledEvents::Listed(list) => rsx! {
+                    ul {
+                        for event in list {
+                            li { time { datetime: "{event.datetime}", "{event.when}" } " · {event.summary}" }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,8 +1,46 @@
 //! The Project lawyer's proposed court dates and their exact source pages.
+//!
+//! The queue is server-rendered: every proposal, its sources, and, for a
+//! lawyer who may decide, native Confirm and Return forms posting to the
+//! Project's court-date-proposals endpoint with the CSRF token. The
+//! `<court-date-review>` script is an optional workbench (keyboard movement,
+//! evidence crops) that replaces the server-rendered detail when it loads.
 use crate::components::citation_highlight::citation_highlight_assets;
 use crate::components::{StatusCell, StatusStrip};
 use crate::keyboard::{court_date_shortcuts, PageShortcuts};
 use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// One proposal's source, as the server-rendered queue shows it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct CourtDateSource {
+    pub role: String,
+    /// The filed record's name or the Authority's citation, when known.
+    pub label: String,
+    /// The original page, when this viewer may open it.
+    pub href: Option<String>,
+    /// A filed clerk email's exact excerpt.
+    pub excerpt: Option<String>,
+}
+
+/// One proposal in the server-rendered queue.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
+pub struct CourtDateRow {
+    pub id: String,
+    pub revision: i64,
+    /// `pending`, `returned`, `approved`, or `published`.
+    pub status: String,
+    pub kind: String,
+    pub title: String,
+    pub when: String,
+    /// Why a returned proposal came back.
+    pub reason: Option<String>,
+    /// Why a proposal cannot be confirmed as it stands.
+    pub problem: Option<String>,
+    /// A court setting is confirmed only as the operative setting.
+    pub court_setting: bool,
+    pub sources: Vec<CourtDateSource>,
+}
 
 #[component]
 pub fn CourtDateReview(
@@ -10,26 +48,34 @@ pub fn CourtDateReview(
     project_code: String,
     csrf: String,
     #[props(default)] supervised: bool,
+    #[props(default)] rows: Vec<CourtDateRow>,
 ) -> Element {
+    let endpoint = format!("/app/api/projects/{project_id}/court-date-proposals");
+    let pending = rows.iter().filter(|row| row.status == "pending").count();
     rsx! {
         {citation_highlight_assets()}
         document::Stylesheet { href: "/public/css/court-date-review.css" }
         document::Script { src: "/public/js/court-date-review.js", defer: true }
         PageShortcuts { shortcuts: court_date_shortcuts(supervised) }
         court-date-review {
-            "data-endpoint": "/app/api/projects/{project_id}/court-date-proposals",
+            "data-endpoint": "{endpoint}",
             "data-csrf": "{csrf}",
             "data-project-code": "{project_code}",
             "data-supervised": "{supervised}",
             header { class: "court-review__heading",
                 h2 { "Court date review" }
-                StatusStrip { cells: vec![StatusCell::new("Pending", "—")] }
+                StatusStrip { cells: vec![StatusCell::new("Pending", pending.to_string())] }
             }
             div { "data-queue-views": "true", class: "court-review__actions" }
             div { class: "court-review__grid",
                 nav { "aria-label": "Proposed dates", "data-queue": "true" }
                 section { "aria-label": "Selected proposal", "data-detail": "true",
-                    p { "Loading proposals…" }
+                    if rows.is_empty() {
+                        p { "No court dates to review." }
+                    }
+                    for row in rows {
+                        CourtDateProposal { row, endpoint: endpoint.clone(), csrf: csrf.clone(), decide: !supervised }
+                    }
                 }
             }
             p { "data-message": "true", role: "status", aria_live: "polite" }
@@ -40,28 +86,257 @@ pub fn CourtDateReview(
                 span { kbd { "?" } " Shortcuts" }
             }
             dialog { "aria-label": "Court date review", "data-review-dialog": "true" }
-            noscript { "Enable JavaScript to review evidence and confirm a court date." }
         }
     }
+}
+
+/// One proposal with its sources and, while it is pending, the decisions.
+#[component]
+fn CourtDateProposal(row: CourtDateRow, endpoint: String, csrf: String, decide: bool) -> Element {
+    let action = format!("{endpoint}/{}", row.id);
+    let confirm = if row.court_setting {
+        "Confirm operative hearing setting"
+    } else {
+        "Confirm date"
+    };
+    rsx! {
+        article { class: "court-review__proposal", id: "proposal-{row.id}",
+            small { "{row.kind} · {row.status}" }
+            h3 { class: "court-review__date", "{row.when}" }
+            p { "{row.title}" }
+            if let Some(reason) = &row.reason {
+                h4 { "Returned for correction" }
+                p { "{reason}" }
+            }
+            for source in row.sources.iter() {
+                section { class: "court-review__source",
+                    h4 { "{source.role}" }
+                    if !source.label.is_empty() { p { "{source.label}" } }
+                    if let Some(excerpt) = &source.excerpt { blockquote { "{excerpt}" } }
+                    if let Some(href) = &source.href {
+                        a { class: "nav-link", href: "{href}", "Open the original page" }
+                    } else if source.excerpt.is_none() {
+                        p { class: "nav-muted", "Source available to the reviewing lawyer." }
+                    }
+                }
+            }
+            if let Some(problem) = &row.problem { p { "{problem}" } }
+            if decide && row.status == "pending" {
+                form { class: "court-review__actions", method: "post", action: "{action}/confirm",
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                    input { r#type: "hidden", name: "revision", value: "{row.revision}" }
+                    if row.court_setting {
+                        label {
+                            input { class: "nav-checkbox", r#type: "checkbox", name: "operative_setting", value: "true", required: true }
+                            " The setting is operative: service and origin are verified."
+                        }
+                    }
+                    button { r#type: "submit", class: "nav-btn nav-btn--primary", "{confirm}" }
+                    small { class: "court-review__calendar-note nav-muted",
+                        "Confirmed dates appear on the matter’s shared calendar after the next sync."
+                    }
+                }
+                form { class: "court-review__actions", method: "post", action: "{action}/return",
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                    input { r#type: "hidden", name: "revision", value: "{row.revision}" }
+                    label { r#for: "return-{row.id}", "What needs correction?" }
+                    textarea { class: "nav-input", id: "return-{row.id}", name: "reason", required: true }
+                    button { r#type: "submit", class: "nav-btn nav-btn--secondary", "Return for correction" }
+                }
+            }
+        }
+    }
+}
+
+/// Load the Project's court-date queue when the review view is `shown` and
+/// the viewer may review it; otherwise none. The same scope and source
+/// visibility as `GET /app/api/projects/{id}/court-date-proposals`.
+///
+/// # Errors
+///
+/// A participation, proposal, or source read failed.
+#[cfg(feature = "server")]
+pub async fn load_rows(
+    application_store: &store::application_store::ApplicationStore,
+    role: store::persons::Role,
+    person: Option<uuid::Uuid>,
+    project: uuid::Uuid,
+    shown: bool,
+) -> Result<Vec<CourtDateRow>, String> {
+    use store::deadline_proposals as proposals;
+    let Some(person) = person.filter(|_| shown) else {
+        return Ok(Vec::new());
+    };
+    if !proposals::may_review(application_store, role, person, project).await? {
+        return Ok(Vec::new());
+    }
+    let lawyer = role.is_lawyer_tier();
+    let pg = store::postgres::PostgresDb::application()
+        .await
+        .map_err(|e| e.to_string())?;
+    let rows = proposals::list(&pg, project)
+        .await
+        .map_err(|e| e.to_string())?;
+    let labels = proposals::source_labels(&pg, project, &rows, lawyer)
+        .await
+        .map_err(|e| e.to_string())?;
+    let available = proposals::available_evidence(&pg, project, lawyer)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|proposal| row(proposal, project, lawyer, &labels, &available))
+        .collect())
+}
+
+#[cfg(feature = "server")]
+fn row(
+    proposal: &store::deadline_proposals::Proposal,
+    project: uuid::Uuid,
+    lawyer: bool,
+    labels: &store::deadline_proposals::SourceLabels,
+    available: &std::collections::HashMap<(uuid::Uuid, i64, usize), bool>,
+) -> CourtDateRow {
+    use model::deadline_proposals::{Kind, Role, Status};
+    let draft = &proposal.draft;
+    let sources = draft
+        .evidence
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            let role = match source.role {
+                Role::SignedOrder => "Signed order",
+                Role::Trigger => "Trigger",
+                Role::Authority => "Governing authority",
+                Role::HearingNotice => "Filed hearing notice",
+                Role::ProofOfService => "Proof of service",
+                Role::CourtCalendar => "Court calendar",
+                Role::ClerkConfirmation => "Clerk confirmation",
+            };
+            if source.role.requires_lawyer() && !lawyer {
+                return CourtDateSource {
+                    role: role.into(),
+                    ..CourtDateSource::default()
+                };
+            }
+            let label = labels
+                .get(&(
+                    source.role == Role::Authority,
+                    source.id,
+                    source.sha256_hex.clone(),
+                ))
+                .cloned()
+                .unwrap_or_default();
+            let href = (source.role != Role::ClerkConfirmation
+                && available.contains_key(&(proposal.id, proposal.revision, index)))
+            .then(|| {
+                format!(
+                    "/app/api/projects/{project}/court-date-proposals/{}/evidence/{index}?revision={}",
+                    proposal.id, proposal.revision
+                )
+            });
+            CourtDateSource {
+                role: role.into(),
+                label,
+                href,
+                excerpt: source.excerpt.clone(),
+            }
+        })
+        .collect();
+    CourtDateRow {
+        id: proposal.id.to_string(),
+        revision: proposal.revision,
+        status: match proposal.status {
+            Status::Pending => "pending",
+            Status::Returned => "returned",
+            Status::Approved => "approved",
+            Status::Published => "published",
+        }
+        .into(),
+        kind: match draft.kind {
+            Kind::CourtSetting => "Court setting",
+            Kind::Reported => "Unverified hearing date",
+            Kind::SignedOrder => "Express date",
+            Kind::Calculated => "Calculated date",
+        }
+        .into(),
+        title: draft.title.clone(),
+        when: when(draft),
+        reason: proposal.reason.clone(),
+        problem: draft.reviewed_due().err().map(str::to_owned),
+        court_setting: draft.kind == Kind::CourtSetting,
+        sources,
+    }
+}
+
+/// The proposed date in the proposal's own timezone.
+#[cfg(feature = "server")]
+fn when(draft: &store::deadline_proposals::Draft) -> String {
+    let zone = draft.timezone;
+    let at = match (draft.due_on, draft.due_at) {
+        (Some(day), _) => {
+            let cutoff = draft
+                .cutoff
+                .map(|cutoff| format!(" · Cutoff {}", cutoff.format("%-I:%M %p")))
+                .unwrap_or_default();
+            format!("{} · All day{cutoff}", day.format("%B %-d, %Y"))
+        }
+        (None, Some(at)) => at
+            .with_timezone(&zone)
+            .format("%B %-d, %Y · %-I:%M %p")
+            .to_string(),
+        (None, None) => "Date unavailable".into(),
+    };
+    let location = draft
+        .hearing
+        .as_ref()
+        .and_then(|hearing| hearing.location.as_deref())
+        .map(|location| format!(" · {location}"))
+        .unwrap_or_default();
+    format!("{at} · {zone}{location}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn court_review_renders_the_project_endpoint_scoped_shortcuts_and_inert_dialog() {
+    fn render(supervised: bool, rows: Vec<CourtDateRow>) -> String {
         let mut dom = VirtualDom::new_with_props(
             CourtDateReview,
             CourtDateReviewProps {
                 project_id: "synthetic-project".into(),
                 project_code: "sample-litigation".into(),
                 csrf: "test-token".into(),
-                supervised: false,
+                supervised,
+                rows,
             },
         );
         dom.rebuild_in_place();
-        let html = dioxus_ssr::render(&dom);
+        dioxus_ssr::render(&dom)
+    }
+
+    fn setting() -> CourtDateRow {
+        CourtDateRow {
+            id: "proposal-1".into(),
+            revision: 3,
+            status: "pending".into(),
+            kind: "Court setting".into(),
+            title: "Hearing on the motion".into(),
+            when: "March 4, 2030 · 9:00 AM · America/Los_Angeles".into(),
+            court_setting: true,
+            sources: vec![CourtDateSource {
+                role: "Filed hearing notice".into(),
+                label: "notice.pdf".into(),
+                href: Some("/app/api/projects/synthetic-project/court-date-proposals/proposal-1/evidence/0?revision=3".into()),
+                excerpt: None,
+            }],
+            ..CourtDateRow::default()
+        }
+    }
+
+    #[test]
+    fn court_review_renders_the_project_endpoint_scoped_shortcuts_and_inert_dialog() {
+        let html = render(false, Vec::new());
         for expected in [
             "/app/api/projects/synthetic-project/court-date-proposals",
             "test-token",
@@ -70,8 +345,36 @@ mod tests {
             "nav-status-strip",
             "Mod+Enter",
             "data-review-dialog",
+            "No court dates to review.",
         ] {
             assert!(html.contains(expected), "{html}");
         }
+    }
+
+    #[test]
+    fn a_pending_proposal_carries_native_decisions_on_its_revision() {
+        let html = render(false, vec![setting()]);
+        for expected in [
+            r#"action="/app/api/projects/synthetic-project/court-date-proposals/proposal-1/confirm""#,
+            r#"action="/app/api/projects/synthetic-project/court-date-proposals/proposal-1/return""#,
+            r#"name="revision" value="3""#,
+            r#"name="operative_setting""#,
+            r#"name="_csrf" value="test-token""#,
+            "Confirm operative hearing setting",
+            "notice.pdf",
+            "evidence/0?revision=3",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_supervised_queue_shows_the_proposal_without_decisions() {
+        let html = render(true, vec![setting()]);
+        assert!(html.contains("Hearing on the motion"), "{html}");
+        assert!(
+            !html.contains("/confirm") && !html.contains("/return"),
+            "{html}"
+        );
     }
 }

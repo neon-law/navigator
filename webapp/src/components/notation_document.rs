@@ -20,10 +20,9 @@
 //!   link to it beside each one so a reader can take the address. The ids
 //!   are in the markup whether the document is open or closed.
 //!
-//! The content needs no JavaScript: `<details>` opens and closes natively,
-//! and every link is a plain fragment anchor. One small progressive
-//! enhancement, [`NOTATION_ANCHOR_SCRIPT_HREF`], opens the disclosure a deep
-//! link lands inside in browsers that do not do so natively.
+//! The document needs no JavaScript: `<details>` opens and closes natively,
+//! every link is a plain fragment anchor, and every page renders the
+//! disclosure open, so a shared link lands on its provision.
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -32,10 +31,6 @@ use super::{Badge, BadgeTone, Empty};
 
 /// The stylesheet the document is styled by, shared with the narration stage.
 pub const NOTATION_DOCUMENT_STYLESHEET_HREF: &str = "/public/css/harvard-outline.css";
-
-/// Opens every ancestor `<details>` of `location.hash` on load and on
-/// `hashchange`.
-pub const NOTATION_ANCHOR_SCRIPT_HREF: &str = "/public/js/notation-anchor.js";
 
 /// A notation ready to render.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default, Debug)]
@@ -196,7 +191,6 @@ pub fn NotationDocument(
     };
     rsx! {
         document::Stylesheet { href: NOTATION_DOCUMENT_STYLESHEET_HREF }
-        document::Script { src: NOTATION_ANCHOR_SCRIPT_HREF, defer: true }
         details { class: "notation-document", id: "{id}", open,
             summary { class: "notation-document__summary",
                 span { class: "notation-document__title", "{document.title}" }
@@ -565,24 +559,6 @@ mod tests {
         );
         assert!(html.contains("person__defendant.name"), "{html}");
         assert!(html.contains("(open term"), "{html}");
-    }
-
-    /// The deep-link script is hoisted by the component, so every page that
-    /// renders a Notation gets it, and it opens ancestors on load and on
-    /// `hashchange`. No JS test runner exists in the workspace; the browser
-    /// behaviour is checked by hand (see the PR) against this source.
-    #[test]
-    fn the_component_hoists_the_deep_link_script() {
-        let src = include_str!("notation_document.rs");
-        assert!(
-            src.contains("document::Script { src: NOTATION_ANCHOR_SCRIPT_HREF, defer: true }"),
-            "the component must hoist the deep-link script"
-        );
-        let js = include_str!("../../../server/public/js/notation-anchor.js");
-        assert!(js.contains("addEventListener(\"hashchange\""), "{js}");
-        assert!(js.contains("node.tagName === \"DETAILS\""), "{js}");
-        assert!(js.contains("node.open = true"), "{js}");
-        assert!(js.contains("parentElement"), "{js}");
     }
 
     #[test]

@@ -2079,7 +2079,11 @@ pub fn bootstrap_with_forgejo_oidc(
         state.sessions.clone(),
         state.policy.clone(),
         state.auth.clone(),
-    );
+    )
+    .route_layer(axum::middleware::from_fn_with_state(
+        secure_cookies(&state),
+        dioxus_app::remember_home_view,
+    ));
     let calendar_providers = state.integration_providers.clone();
     let calendar_store = state.application_store.clone();
     let calendar_reader: webapp::workspace_agenda::CalendarProvider = Arc::new(move |project_id| {
@@ -2319,7 +2323,10 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     )
-    .layer(axum::Extension(invoice_pdf_lookup.clone()));
+    .layer(axum::Extension(invoice_pdf_lookup.clone()))
+    .layer(axum::Extension(Arc::new(
+        crate::attorney_calendars_api::scheduled_events_reader(api_state.clone()),
+    )));
     // The lawyer project forms render through Dioxus: matter-open at
     // `/app/projects/new` (with its two inline "New entity" / "New client"
     // creates), the descriptive edit at `/app/projects/{project_code}/edit`, and
@@ -2363,9 +2370,8 @@ pub fn bootstrap_with_forgejo_oidc(
     )
     .layer(axum::Extension(invoice_pdf_lookup));
     // #641 Phase 3: the comment-only client document-review page renders through
-    // Dioxus at /app/projects/{project_code}/review/{doc_id}; the comment data API
-    // (`…/comments` GET/POST, driven by the document-review custom element)
-    // stays on the Axum data API.
+    // Dioxus at /app/projects/{project_code}/review/{doc_id}; its native comment
+    // form posts to the Axum `…/comments` route.
     let dioxus_review = dioxus_app::review_router(
         state.application_store.clone(),
         state.sessions.clone(),
@@ -3756,10 +3762,8 @@ pub(crate) fn light_table_content(
         .collect();
     webapp::catalog_slides::LightTableContent {
         workshop_title: m.title.clone(),
-        slug: m.slug.clone(),
         material_href: format!("{base}/{}", m.slug),
         chapters,
-        total: m.sections.len(),
         certificate_action: format!("{base}/{}/certificate", m.slug),
         csrf_token,
     }
@@ -3805,7 +3809,6 @@ pub(crate) fn step_content(
 
     Some(webapp::catalog_step::StepContent {
         workshop_title: m.title.clone(),
-        slug: m.slug.clone(),
         title: section.title.clone(),
         body_html: section.body_html.clone(),
         notes_html: section.notes_html.clone(),

@@ -477,6 +477,10 @@ a.code:hover { background: var(--accent-soft); color: var(--accent-ink); }
   padding: 6px; min-width: 220px; animation: rise2 .12s ease-out;
 }
 @keyframes rise2 { from { transform: translateY(-4px); opacity: 0; } }
+/* Each menu is a native popover its trigger opens without the script, placed by the browser. The script anchors it. */
+.pop-source[popover] { color: inherit; background: var(--surface); border: 1px solid var(--rule); border-radius: 11px; box-shadow: var(--shadow-2); padding: 6px; min-width: 220px; }
+.pop-source[popover] a { display: flex; padding: 8px 10px; }
+.popover[popover] { inset: auto; margin: 0; }
 .popover a, .popover button.mi { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 7px; font-size: 13.5px; border: 0; background: transparent; width: 100%; text-align: left; }
 .popover a:hover, .popover button.mi:hover { background: var(--hover); }
 .popover .mi svg { width: 16px; height: 16px; color: var(--ink-3); }

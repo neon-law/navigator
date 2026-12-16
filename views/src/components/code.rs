@@ -180,7 +180,7 @@ pub fn highlight(code: &str, lang: &str) -> String {
 /// scrollable region with no other focusable content fails axe's
 /// `scrollable-region-focusable` WCAG A/AA rule unless it is itself reachable
 /// by keyboard. A no-op if the tag already carries a `tabindex` (`highlight`'s
-/// own output does, by the time [`decorate_copy_buttons`] sees it).
+/// own output does, by the time [`frame_code_blocks`] sees it).
 fn ensure_pre_focusable(pre_html: &str) -> String {
     if pre_html.contains("tabindex") {
         return pre_html.to_string();
@@ -219,29 +219,21 @@ pub fn code_block(code: &str) -> String {
     highlight(code, "rust")
 }
 
-/// The control a reader uses to copy one code block.
-///
-/// Shared by the Dioxus `CodeBlock` / `PlainCodeBlock` components and by
-/// [`with_copy_button`]. The hook is `data-copy-code`; `/public/js/copy-code.js`
-/// listens for it. The button carries no inline handler — `script-src` forbids
-/// those — and its accessible name is "Copy code".
-pub const COPY_BUTTON_OPEN: &str = "<button type=\"button\" class=\"nav-code__copy\" data-copy-code=\"true\" aria-label=\"Copy code\">Copy</button>";
-
-/// Wrap one `<pre>…</pre>` so the block can be copied in one click.
+/// Frame one `<pre>…</pre>` in the `.nav-code` block the theme styles.
 #[must_use]
-pub fn with_copy_button(pre_html: &str) -> String {
-    format!("<div class=\"nav-code\">{COPY_BUTTON_OPEN}{pre_html}</div>")
+pub fn with_code_frame(pre_html: &str) -> String {
+    format!("<div class=\"nav-code\">{pre_html}</div>")
 }
 
 /// Wrap every `<pre>` that is not already inside `.nav-code`.
 ///
 /// Inline `<code>` is left alone. A second pass is a no-op, so a highlighter
-/// that already called [`with_copy_button`] and a later HTML pass can both run.
+/// that already called [`with_code_frame`] and a later HTML pass can both run.
 #[must_use]
-pub fn decorate_copy_buttons(html: &str) -> String {
+pub fn frame_code_blocks(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
-    // `true` while the open element is the copy-button wrapper. A `<pre>`
-    // nested in one already has its button.
+    // `true` while the open element is the code frame. A `<pre>` nested in
+    // one is already framed.
     let mut inside_nav_code: Vec<bool> = Vec::new();
     let mut rest = html;
     while !rest.is_empty() {
@@ -258,7 +250,7 @@ pub fn decorate_copy_buttons(html: &str) -> String {
                 break;
             };
             let end = end + "</pre>".len();
-            out.push_str(&with_copy_button(&ensure_pre_focusable(&rest[..end])));
+            out.push_str(&with_code_frame(&ensure_pre_focusable(&rest[..end])));
             rest = &rest[end..];
             continue;
         }
@@ -484,31 +476,21 @@ pub fn open(name: &str) -> Result<Matter, Error> {
     }
 
     #[test]
-    fn a_highlighted_block_can_be_copied_and_decorating_twice_does_not_nest() {
-        let once = super::decorate_copy_buttons(&highlight("let x = 1;", "rust"));
-        let button = once.find("data-copy-code").expect("copy hook");
-        let pre = once.find("<pre").expect("pre");
-        assert!(
-            button < pre,
-            "the button sits beside the source, not inside it: {once}"
-        );
+    fn framing_twice_does_not_nest() {
+        let once = super::frame_code_blocks(&highlight("let x = 1;", "rust"));
         assert!(
             once.contains("let") && once.contains('1'),
-            "source survives wrapping: {once}"
+            "source survives framing: {once}"
         );
-        assert!(!once.contains("onclick"), "no inline handler: {once}");
-        let twice = super::decorate_copy_buttons(&once);
-        assert_eq!(
-            twice.matches("data-copy-code").count(),
-            1,
-            "a second pass must not nest another button: {twice}"
-        );
+        assert!(!once.contains("<button"), "no script-only control: {once}");
+        let twice = super::frame_code_blocks(&once);
+        assert_eq!(twice, once, "a second pass is a no-op");
     }
 
     #[test]
     fn decorating_leaves_inline_code_and_prose_untouched() {
         let html = "<p>Call <code>highlight</code> from the server.</p>";
-        assert_eq!(super::decorate_copy_buttons(html), html);
+        assert_eq!(super::frame_code_blocks(html), html);
     }
 
     #[test]
@@ -546,23 +528,23 @@ pub fn open(name: &str) -> Result<Matter, Error> {
 
     /// A fenced block that never goes through [`highlight`] — the workshop and
     /// marketing prose paths deliberately skip colouring — still gets a
-    /// tabindex from [`decorate_copy_buttons`] when it wraps the copy button.
+    /// tabindex from [`frame_code_blocks`] when it frames the block.
     #[test]
     fn decorating_an_unhighlighted_pre_makes_it_keyboard_focusable() {
         let html = "<pre><code>brew install navigator</code></pre>";
-        let out = super::decorate_copy_buttons(html);
+        let out = super::frame_code_blocks(html);
         assert!(
             out.contains("<pre tabindex=\"0\""),
             "decorated pre carries a tabindex: {out}"
         );
     }
 
-    /// [`decorate_copy_buttons`] must not add a second `tabindex` to a block
+    /// [`frame_code_blocks`] must not add a second `tabindex` to a block
     /// that already highlighted through [`highlight`].
     #[test]
     fn decorating_an_already_focusable_pre_does_not_duplicate_the_tabindex() {
         let html = highlight("let x = 1;", "rust");
-        let out = super::decorate_copy_buttons(&html);
+        let out = super::frame_code_blocks(&html);
         assert_eq!(
             out.matches("tabindex").count(),
             1,

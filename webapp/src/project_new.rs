@@ -531,10 +531,6 @@ fn setup_step() -> Element {
 fn new_body(view: &ProjectNewView) -> Element {
     rsx! {
         document::Title { "New matter · Navigator" }
-        // First-party, same-origin, so `script-src 'self'` allows it with no nonce. Live-validates the `#code` field's
-        // shape as the lawyer types — the code is the matter URL, so catching a shape mistake before
-        // submit beats learning about it from a redirect.
-        document::Script { src: "/public/js/project-code-live-validate.js", defer: true }
         div { class: "page-head",
             div {
                 h1 { "New matter" }

@@ -58,6 +58,9 @@ pub const APP_ADMIN_HREF: &str = "/app/admin";
 /// end-session endpoint is a separate hop.
 pub const APP_SIGN_OUT_HREF: &str = "/auth/logout";
 
+/// A signed-in person's purchases, an account destination beside Profile.
+pub const PURCHASES_HREF: &str = "/purchases";
+
 /// The lawyer workspace's hearing coverage board.
 pub const HEARINGS_PATH: &str = "/app/lawyer/hearings";
 
@@ -84,6 +87,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
             };
             AppNavLink::new(label, page.path())
         }));
+        destinations.push(AppNavLink::new("Purchases", PURCHASES_HREF));
         destinations.push(AppNavLink::new("Profile", "/portal/profile"));
         destinations.push(AppNavLink::new("Sign out", APP_SIGN_OUT_HREF));
         return destinations;
@@ -143,6 +147,7 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
     if role.is_admin_tier() {
         destinations.push(AppNavLink::new("Admin", APP_ADMIN_HREF));
     }
+    destinations.push(AppNavLink::new("Purchases", PURCHASES_HREF));
     destinations.push(AppNavLink::new("Profile", APP_PROFILE_HREF));
     destinations.push(AppNavLink::new("Sign out", APP_SIGN_OUT_HREF));
     destinations
@@ -176,8 +181,10 @@ pub fn workspace_destinations(role: ViewerRole, firm: Option<uuid::Uuid>) -> Vec
 /// The `/` palette's destinations for a viewer of `role`, in render order.
 ///
 /// The navbar's own list, minus Sign out — leaving is an act, not a search
-/// result — plus Purchases and the admin clause library, which the navbar row
-/// deliberately omits. A client sees only doors their role may open.
+/// result — plus the admin clause library, which the navbar row omits and the
+/// Admin page links. Every row is an ordinary link somewhere, so the palette
+/// is a shortcut, never the only way in. A client sees only doors their role
+/// may open.
 ///
 /// Pure, so the role→palette mapping is unit-tested directly rather than
 /// through rendered pages.
@@ -187,10 +194,6 @@ pub fn palette_destinations(role: ViewerRole) -> Vec<AppNavLink> {
         .into_iter()
         .filter(|link| link.href != APP_SIGN_OUT_HREF)
         .collect();
-    destinations.insert(
-        destinations.len() - 1,
-        AppNavLink::new("Purchases", "/purchases"),
-    );
     if role.is_admin_tier() {
         // The tier-gated rows sit before the personal ones, as the navbar's
         // own order does — Clauses joins Content, not the rows after Profile.
@@ -515,6 +518,7 @@ mod tests {
                 "Inbox",
                 "Contacts",
                 "Documents",
+                "Purchases",
                 "Profile",
                 "Sign out"
             ]
@@ -527,6 +531,7 @@ mod tests {
                 "Chat",
                 "Inbox",
                 "Notations",
+                "Purchases",
                 "Profile",
                 "Sign out"
             ]
@@ -547,6 +552,7 @@ mod tests {
                 "Hearings",
                 "Reports",
                 "Notations",
+                "Purchases",
                 "Profile",
                 "Sign out"
             ]
@@ -660,8 +666,8 @@ mod tests {
         }
     }
 
-    /// The palette carries the navbar's destinations minus Sign out, plus
-    /// Purchases and, for the admin tier, the clause library.
+    /// The palette carries the navbar's destinations minus Sign out, which
+    /// include Purchases, plus the clause library for the admin tier.
     #[test]
     fn the_palette_adds_purchases_and_admin_clauses() {
         let hrefs = |role: ViewerRole| -> Vec<String> {

@@ -1258,7 +1258,7 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
     );
     let body = match surface {
         Surface::Home => rsx! {
-            div { id: "workspace-filters", "data-home-person": view.person.map(|id| id.to_string()),
+            div { id: "workspace-filters",
                 {home::home(view, mode, everyone, range, kind)}
             }
         },
@@ -1268,9 +1268,6 @@ fn agenda_body(view: &Agenda, surface: Surface) -> Element {
     };
     rsx! {
         document::Title { "{surface.label()} · Navigator" }
-        if surface == Surface::Home && view.person.is_some() {
-            document::Script { src: "/public/js/workspace-home.js", defer: true }
-        }
         crate::redesign::Shell {
             destinations,
             active: surface.label(),

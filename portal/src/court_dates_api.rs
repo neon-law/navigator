@@ -2,7 +2,8 @@
 //! can release a reviewed revision for durable publication.
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
 use model::deadline_proposals::{Decision, Draft, Proposal};
 use model::ics::IcsEvent;
@@ -13,7 +14,7 @@ use store::postgres::PostgresDb;
 use store::project_deadlines::Deadline;
 use uuid::Uuid;
 
-use crate::api::{ApiError, ApiState, AuthedSession};
+use crate::api::{ApiError, ApiState, AuthedSession, JsonOrForm};
 use crate::session::{SessionData, SessionSource};
 
 pub(crate) async fn project_reviewer(
@@ -25,22 +26,12 @@ pub(crate) async fn project_reviewer(
         return Err(ApiError::Forbidden);
     }
     let actor = session.person_id.ok_or(ApiError::Forbidden)?;
-    let member = if session.role.is_lawyer_tier() {
-        store::projects::has_firm_participation(&state.application_store, actor, project_id)
-            .await
-            .map_err(|e| ApiError::Db(e.to_string()))?
-    } else if session.role.is_clerk() {
-        store::access::can_see_project_as_clerk(
-            &state.application_store,
-            Some(actor),
-            session.role,
-            project_id,
-        )
-        .await
-        .map_err(ApiError::Db)?
-    } else {
+    if !session.role.is_lawyer_tier() && !session.role.is_clerk() {
         return Err(ApiError::Forbidden);
-    };
+    }
+    let member = proposals::may_review(&state.application_store, session.role, actor, project_id)
+        .await
+        .map_err(ApiError::Db)?;
     if member {
         Ok(actor)
     } else {
@@ -73,12 +64,16 @@ pub(crate) struct Correction {
     draft: model::deadline_proposals::DraftInput,
 }
 
+/// A decision arrives as JSON or as the review page's native form, whose
+/// CSRF field the middleware has already checked.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Revision {
+pub(crate) struct Confirmation {
     revision: i64,
     #[serde(default)]
     operative_setting: bool,
+    #[serde(default, rename = "_csrf")]
+    _csrf: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +81,34 @@ pub(crate) struct Revision {
 pub(crate) struct Return {
     revision: i64,
     reason: String,
+    #[serde(default, rename = "_csrf")]
+    _csrf: Option<String>,
+}
+
+/// Answer a decision: the saved proposal as JSON, or, for the native form,
+/// a redirect back to the Project's court-date review.
+async fn decided(
+    state: &ApiState,
+    headers: &HeaderMap,
+    project: Uuid,
+    proposal: Proposal,
+) -> Result<Response, ApiError> {
+    let form = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/x-www-form-urlencoded"));
+    if !form {
+        return Ok(Json(proposal).into_response());
+    }
+    let code = store::projects::find_by_id(&state.application_store, project)
+        .await
+        .map_err(|e| ApiError::Db(e.to_string()))?
+        .ok_or(ApiError::NotFound)?
+        .code;
+    Ok(Redirect::to(&format!(
+        "/app/projects/{code}/deadlines?review=court-dates"
+    ))
+    .into_response())
 }
 
 fn reviewed_proposal(proposal: &Proposal, can_read_authorities: bool) -> Value {
@@ -379,8 +402,9 @@ pub(crate) async fn confirm(
     State(state): State<ApiState>,
     AuthedSession(session): AuthedSession,
     Path((project, id)): Path<(Uuid, Uuid)>,
-    Json(input): Json<Revision>,
-) -> Result<Json<Proposal>, ApiError> {
+    headers: HeaderMap,
+    JsonOrForm(input): JsonOrForm<Confirmation>,
+) -> Result<Response, ApiError> {
     if !can_confirm(&session) {
         return Err(ApiError::Forbidden);
     }
@@ -404,23 +428,24 @@ pub(crate) async fn confirm(
         }
         crate::deadline_evidence::verify_confirmation(&state, project, &proposal).await?;
     }
-    proposals::decide(&pg, project, id, actor, input.revision, Decision::Confirm)
+    let proposal = proposals::decide(&pg, project, id, actor, input.revision, Decision::Confirm)
         .await
-        .map(Json)
-        .map_err(map_error)
+        .map_err(map_error)?;
+    decided(&state, &headers, project, proposal).await
 }
 
 pub(crate) async fn return_for_correction(
     State(state): State<ApiState>,
     AuthedSession(session): AuthedSession,
     Path((project, id)): Path<(Uuid, Uuid)>,
-    Json(input): Json<Return>,
-) -> Result<Json<Proposal>, ApiError> {
+    headers: HeaderMap,
+    JsonOrForm(input): JsonOrForm<Return>,
+) -> Result<Response, ApiError> {
     if !can_confirm(&session) {
         return Err(ApiError::Forbidden);
     }
     let actor = project_reviewer(&state, &session, project).await?;
-    proposals::decide(
+    let proposal = proposals::decide(
         &database().await?,
         project,
         id,
@@ -431,8 +456,8 @@ pub(crate) async fn return_for_correction(
         },
     )
     .await
-    .map(Json)
-    .map_err(map_error)
+    .map_err(map_error)?;
+    decided(&state, &headers, project, proposal).await
 }
 
 pub(crate) fn map_error(e: proposals::Error) -> ApiError {

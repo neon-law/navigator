@@ -149,3 +149,120 @@ async fn a_browser_assertion_panic_drains_http_and_drops_only_its_fixture() {
     );
     admin.pool().close().await;
 }
+
+fn select_attr(body: &str, css: &str, attr: &str) -> Vec<String> {
+    let document = scraper::Html::parse_document(body);
+    let selector = scraper::Selector::parse(css).unwrap();
+    document
+        .select(&selector)
+        .filter_map(|element| element.value().attr(attr).map(str::to_owned))
+        .collect()
+}
+
+/// A visitor whose browser runs no scripts follows the home page's ordinary
+/// contact link, posts the native lead form with only what the server
+/// rendered, and the inquiry is stored.
+#[tokio::test]
+async fn a_scriptless_visitor_reaches_signup_and_sends_a_public_inquiry() {
+    PracticePreview::run(|preview| {
+        Box::pin(async move {
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            for (brand, origin) in &preview.sites {
+                let home = client
+                    .get(origin)
+                    .send()
+                    .await
+                    .unwrap()
+                    .text()
+                    .await
+                    .unwrap();
+                assert!(
+                    select_attr(&home, "script[src]", "src")
+                        .iter()
+                        .all(|src| !src.starts_with("/public/js/")),
+                    "{brand:?} home loads no handwritten script"
+                );
+                assert!(
+                    select_attr(&home, "dialog", "id").is_empty(),
+                    "{brand:?} home hides nothing behind a dialog"
+                );
+                let links = select_attr(&home, "a[href]", "href");
+                let signup = client
+                    .get(format!("{origin}/auth/signup"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert!(signup.status().is_success(), "{brand:?} signup");
+                assert!(
+                    !select_attr(
+                        &signup.text().await.unwrap(),
+                        "form[action='/auth/signup/age']",
+                        "method"
+                    )
+                    .is_empty(),
+                    "{brand:?} signup is a native form"
+                );
+
+                assert!(
+                    links.iter().any(|href| href == "/contact"),
+                    "{brand:?} home links to its contact form: {links:?}"
+                );
+                let contact = client
+                    .get(format!("{origin}/contact"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert!(contact.status().is_success(), "{brand:?} contact");
+                let cookies: Vec<String> = contact
+                    .headers()
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .filter_map(|value| value.split(';').next().map(str::to_owned))
+                    .collect();
+                let page = contact.text().await.unwrap();
+                let form = "form[action='/leads']";
+                assert_eq!(
+                    select_attr(&page, form, "method"),
+                    ["post"],
+                    "{brand:?} contact is one native POST form"
+                );
+                let mut fields: Vec<(String, String)> =
+                    select_attr(&page, &format!("{form} input[type='hidden']"), "name")
+                        .into_iter()
+                        .zip(select_attr(
+                            &page,
+                            &format!("{form} input[type='hidden']"),
+                            "value",
+                        ))
+                        .collect();
+                let email = format!("scriptless-{}@example.com", brand.as_str());
+                fields.push(("email".into(), email.clone()));
+                fields.push(("website".into(), String::new()));
+                let sent = client
+                    .post(format!("{origin}/leads"))
+                    .header(reqwest::header::COOKIE, cookies.join("; "))
+                    .form(&fields)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    sent.headers()[reqwest::header::LOCATION],
+                    "/contact/sent",
+                    "{brand:?}"
+                );
+                let pg = PostgresDb::application().await.unwrap();
+                let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM lead WHERE email = $1")
+                    .bind(&email)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+                assert_eq!(stored, 1, "{brand:?} stores the scriptless inquiry");
+            }
+        })
+    })
+    .await;
+}

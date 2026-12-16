@@ -4,7 +4,7 @@
 //! after the closing `---` is rendered through pulldown-cmark at
 //! load time so handlers can ship the HTML verbatim.
 
-use pulldown_cmark::{html, Event, Options, Parser, Tag};
+use pulldown_cmark::{html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 // Shared with the workshop/presentation loader so a blog post and a slide
 // resolve an author-written picture identically.
 use views::assets::rewrite_image_src;
@@ -117,11 +117,11 @@ fn unwrap_quotes(s: &str) -> String {
 }
 
 fn render_markdown(src: &str) -> String {
-    views::components::code::decorate_copy_buttons(&render_markdown_html(src))
+    views::components::code::frame_code_blocks(&render_markdown_html(src))
 }
 
 /// The CommonMark rendering of `src` with image sources routed through the
-/// asset seam, before the copy-button decoration. A caller that sanitizes
+/// asset seam, before the code-frame decoration. A caller that sanitizes
 /// author HTML does so here, then decorates.
 pub(crate) fn render_markdown_html(src: &str) -> String {
     let mut opts = Options::empty();
@@ -133,19 +133,53 @@ pub(crate) fn render_markdown_html(src: &str) -> String {
     // resolves to the `/public` mount in dev and the photo CDN bucket
     // (`NAVIGATOR_ASSET_BASE_URL`) in production. Image bytes live in
     // GCS, never in the repo (`/server/public/img/` is gitignored).
-    let parser = Parser::new_ext(src, opts).map(|event| match event {
+    //
+    // An image that is not already inside a link becomes a link to its own
+    // source, so a cropped collage tile opens the full, uncropped photo.
+    let mut link_depth = 0usize;
+    let mut linked_image = false;
+    let parser = Parser::new_ext(src, opts).flat_map(move |event| match event {
+        Event::Start(Tag::Link { .. }) => {
+            link_depth += 1;
+            vec![event]
+        }
+        Event::End(TagEnd::Link) => {
+            link_depth -= 1;
+            vec![event]
+        }
         Event::Start(Tag::Image {
             link_type,
             dest_url,
             title,
             id,
-        }) => Event::Start(Tag::Image {
-            link_type,
-            dest_url: rewrite_image_src(&dest_url).into(),
-            title,
-            id,
-        }),
-        other => other,
+        }) => {
+            let dest_url: CowStr = rewrite_image_src(&dest_url).into();
+            let image = Event::Start(Tag::Image {
+                link_type,
+                dest_url: dest_url.clone(),
+                title,
+                id,
+            });
+            linked_image = link_depth == 0;
+            if linked_image {
+                vec![
+                    Event::Start(Tag::Link {
+                        link_type: LinkType::Inline,
+                        dest_url,
+                        title: CowStr::Borrowed(""),
+                        id: CowStr::Borrowed(""),
+                    }),
+                    image,
+                ]
+            } else {
+                vec![image]
+            }
+        }
+        Event::End(TagEnd::Image) if linked_image => {
+            linked_image = false;
+            vec![event, Event::End(TagEnd::Link)]
+        }
+        other => vec![other],
     });
     let mut out = String::new();
     html::push_html(&mut out, parser);

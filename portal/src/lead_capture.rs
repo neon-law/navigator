@@ -21,6 +21,10 @@ use crate::{password_reset, rate_limit::RateLimit, AppState, SessionStore};
 /// The dedicated double-submit cookie used by every public lead form.
 pub const LEAD_CSRF_COOKIE_NAME: &str = "navigator_lead_csrf";
 
+/// How long a form must have been open before a submission without an hCaptcha
+/// token is accepted: a visitor without scripts cannot solve the challenge.
+const SCRIPTLESS_MIN_DWELL_SECS: i64 = 4;
+
 /// Allow URL-encoded Unicode intake answers alongside the verification token.
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 
@@ -48,6 +52,8 @@ struct LeadForm {
     consent_version: String,
     #[serde(default, rename = "h-captcha-response")]
     hcaptcha_response: String,
+    #[serde(default)]
+    form_started: String,
 }
 
 impl LeadForm {
@@ -98,14 +104,20 @@ pub async fn inject_page_context(
     let csrf_token =
         password_reset::mint_csrf_with(&sessions, secure_cookies, &cookies, LEAD_CSRF_COOKIE_NAME);
     let source_path = req.uri().path().to_string();
+    let hcaptcha_sitekey = crate::hcaptcha::CONFIGURED
+        .as_ref()
+        .map(|keys| keys.sitekey().to_string());
+    let form_started = hcaptcha_sitekey
+        .as_ref()
+        .map(|_| mint_form_started(&sessions, &csrf_token, Utc::now()))
+        .unwrap_or_default();
     req.extensions_mut()
         .insert(webapp::lead_capture::LeadCaptureContext {
-            csrf_token,
             submit_path: is_vesta_plan_path(&source_path).then(|| source_path.clone()),
             source_path,
-            hcaptcha_sitekey: crate::hcaptcha::CONFIGURED
-                .as_ref()
-                .map(|keys| keys.sitekey().to_string()),
+            hcaptcha_sitekey,
+            form_started,
+            csrf_token,
         });
     next.run(req).await
 }
@@ -266,7 +278,7 @@ async fn reject_invalid_submission(
         audit(brand, source_path, "none", "rejected_honeypot");
         return Some(neutral_redirect());
     }
-    if !captcha_passes(state, headers, &form.hcaptcha_response).await {
+    if !captcha_passes(state, headers, form).await {
         return Some(reject(
             "rejected_captcha",
             "Please go back, complete the verification, and send your intake again.",
@@ -290,15 +302,61 @@ async fn reject_invalid_submission(
 }
 
 /// Whether the submission passes hCaptcha. Always true when the deployment
-/// has not configured it.
-async fn captcha_passes(state: &AppState, headers: &axum::http::HeaderMap, token: &str) -> bool {
+/// has not configured it. A submission without a token comes from a browser
+/// that ran no scripts; it passes only with its own form's signed start time,
+/// held open for [`SCRIPTLESS_MIN_DWELL_SECS`] and no longer than the CSRF
+/// token lives.
+async fn captcha_passes(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    form: &LeadForm,
+) -> bool {
     match state.hcaptcha.as_deref() {
+        Some(_) if form.hcaptcha_response.trim().is_empty() => scriptless_dwell_passes(
+            &state.sessions,
+            &form.form_started,
+            &form.csrf_token,
+            Utc::now(),
+        ),
         Some(hcaptcha) => {
             let client_ip = crate::rate_limit::client_ip_from_headers(headers);
-            hcaptcha.verify(token, Some(client_ip)).await
+            hcaptcha
+                .verify(&form.hcaptcha_response, Some(client_ip))
+                .await
         }
         None => true,
     }
+}
+
+fn mint_form_started(
+    sessions: &SessionStore,
+    csrf_token: &str,
+    now: chrono::DateTime<Utc>,
+) -> String {
+    sessions.encode_signed_bytes(format!("{}:{csrf_token}", now.timestamp()).as_bytes())
+}
+
+fn scriptless_dwell_passes(
+    sessions: &SessionStore,
+    form_started: &str,
+    csrf_token: &str,
+    now: chrono::DateTime<Utc>,
+) -> bool {
+    let Some(payload) = sessions
+        .decode_signed_bytes(form_started)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+    else {
+        return false;
+    };
+    let Some((started, bound)) = payload.split_once(':') else {
+        return false;
+    };
+    let Ok(started) = started.parse::<i64>() else {
+        return false;
+    };
+    let held = now.timestamp() - started;
+    bound == csrf_token
+        && (SCRIPTLESS_MIN_DWELL_SECS..=password_reset::TOKEN_TTL_MINUTES * 60).contains(&held)
 }
 
 fn neutral_redirect() -> Response {
@@ -616,6 +674,100 @@ mod tests {
             let leads = store::leads::list(&db).await.unwrap();
             assert_eq!(leads.len(), 1);
             assert_eq!(leads[0].email_lower, "visitor@example.com");
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_scriptless_submission_needs_its_own_form_held_open_for_the_dwell() {
+        let sessions = SessionStore::new(vec![7u8; 32]);
+        let served = Utc::now();
+        let started = mint_form_started(&sessions, "lead-csrf", served);
+        let after = |secs| served + chrono::Duration::seconds(secs);
+
+        assert!(scriptless_dwell_passes(
+            &sessions,
+            &started,
+            "lead-csrf",
+            after(10)
+        ));
+        assert!(!scriptless_dwell_passes(
+            &sessions,
+            &started,
+            "lead-csrf",
+            after(1)
+        ));
+        assert!(!scriptless_dwell_passes(
+            &sessions,
+            &started,
+            "lead-csrf",
+            after(password_reset::TOKEN_TTL_MINUTES * 60 + 1)
+        ));
+        assert!(!scriptless_dwell_passes(
+            &sessions,
+            &started,
+            "other-csrf",
+            after(10)
+        ));
+        assert!(!scriptless_dwell_passes(
+            &sessions,
+            "",
+            "lead-csrf",
+            after(10)
+        ));
+        let forged = format!("{}.{}", &started[..started.len() / 2], "AAAA");
+        assert!(!scriptless_dwell_passes(
+            &sessions,
+            &forged,
+            "lead-csrf",
+            after(10)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_configured_hcaptcha_accepts_a_scriptless_lead_after_the_dwell() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let siteverify = MockServer::start().await;
+            let mut state = crate::test_support::app_state(db.clone()).await;
+            state.hcaptcha = Some(std::sync::Arc::new(crate::hcaptcha::HCaptcha::new(
+                "site",
+                "secret",
+                siteverify.uri(),
+            )));
+            let (app, sessions) = test_app_with_state(state, RateLimit::disabled());
+            let token = "scriptless-csrf";
+            let rushed = mint_form_started(&sessions, token, Utc::now());
+            let held = mint_form_started(
+                &sessions,
+                token,
+                Utc::now() - chrono::Duration::seconds(SCRIPTLESS_MIN_DWELL_SECS + 1),
+            );
+
+            for (email, started) in [("rushed@example.com", rushed), ("held@example.com", held)] {
+                let fields = format!(
+                    "{}&{}",
+                    body(token, email, "", false),
+                    encoded(&[("form_started", &started)])
+                );
+                let response = app
+                    .clone()
+                    .oneshot(request(fields, Some(csrf_cookie(&sessions, token))))
+                    .await
+                    .unwrap();
+                assert_eq!(response.headers()["location"], "/contact/sent", "{email}");
+            }
+            let leads = store::leads::list(&db).await.unwrap();
+            assert_eq!(leads.len(), 1, "only the held form is stored");
+            assert_eq!(leads[0].email_lower, "held@example.com");
+            assert!(
+                siteverify
+                    .received_requests()
+                    .await
+                    .unwrap_or_default()
+                    .is_empty(),
+                "a scriptless submission never reaches siteverify"
+            );
         })
         .await;
     }

@@ -854,11 +854,6 @@
   color: inherit !important;
 }
 
-/* A thumbnail is a miniature of the slide, `inert`, and too small for a
-   control. The copy button belongs on the slide itself. */
-.slide-thumb__preview .nav-code__copy {
-  display: none;
-}
 
 .slide-thumb__caption {
   margin-top: auto;
@@ -880,7 +875,7 @@
   outline: 2px solid currentColor;
 }
 
-/* Revealed by the same script once every slide has been seen. */
+/* The certificate request beneath the light table. */
 .workshop-certificate {
   margin-top: 2rem;
   padding: 1.25rem;

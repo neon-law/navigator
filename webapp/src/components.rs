@@ -98,8 +98,8 @@ pub use citation_highlight::{CitationHighlight, CitationRect};
 pub use cite_check::{
     CiteCheckCitation, CiteCheckPane, CiteCheckSide, CiteCheckStatus, CiteCheckView,
 };
+pub use code::CodeBlock;
 pub(crate) use code::PlainCodeBlock;
-pub use code::{CodeBlock, COPY_CODE_SCRIPT_HREF};
 pub use color_picker::ColorPicker;
 pub use confirm_delete::ConfirmDelete;
 pub use copy_runs::{wire_runs, CopyRun, RunParagraph};
@@ -533,7 +533,7 @@ mod control_contract {
         ("billing_expenses.rs", 11),
         // 15: the Rates page, whose forms only a firm principal sees (Waleed, 2026-12-05).
         ("billing_pages.rs", 15),
-        ("lawyer_dashboard/billing.rs", 10),
+        ("lawyer_dashboard/billing.rs", 9),
         ("matter_redesign.rs", 8),
     ];
 

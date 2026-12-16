@@ -143,19 +143,19 @@ pub fn matter_head(view: &LawyerDetailView, current_page: &str) -> Element {
                             button { class: "btn", r#type: "submit", title: "Start a timer on this matter", {ic("clock")} "Timer" }
                         }
                     }
-                    button { class: "btn primary", r#type: "button", "data-pop": "matter-new", "aria-haspopup": "menu",
+                    button { class: "btn primary", r#type: "button", "data-pop": "matter-new", "popovertarget": "matter-new", "aria-haspopup": "menu",
                         {ic("plus")} "New"
                     }
-                    template { id: "matter-new",
+                    div { id: "matter-new", class: "pop-source", "popover": "manual",
                         a { class: "mi", href: "{MatterTab::Tasks.href(&code)}", "Task" }
                         a { class: "mi", href: "{MatterTab::Documents.href(&code)}", "Upload documents" }
                         a { class: "mi", href: "{MatterTab::Billing.href(&code)}", "Time entry" }
                         a { class: "mi", href: "/app/projects/{code}/notations/new", "Notation" }
                     }
-                    button { class: "icon-btn", r#type: "button", "data-pop": "matter-more", "aria-haspopup": "menu", "aria-label": "More",
+                    button { class: "icon-btn", r#type: "button", "data-pop": "matter-more", "popovertarget": "matter-more", "aria-haspopup": "menu", "aria-label": "More",
                         {ic("more")}
                     }
-                    template { id: "matter-more",
+                    div { id: "matter-more", class: "pop-source", "popover": "manual",
                         a { class: "mi", href: "/app/projects/{code}/edit", "Edit matter" }
                         if view.role.is_lawyer_tier() { a { class: "mi", href: "/app/projects/{code}/graph", "Relationship graph" } }
                         a { class: "mi", href: "/app/projects/{code}/inbox", "Conversation" }

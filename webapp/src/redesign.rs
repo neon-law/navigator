@@ -125,7 +125,7 @@ pub fn ic(name: &str) -> Element {
 const LOGO: &str = r##"<svg viewBox="0 0 32 32" role="img" aria-label="Navigator"><circle cx="16" cy="16" r="15.4" fill="#f1f8f9" stroke="#cfe2e5" stroke-width="0.8"/><g transform="translate(5.2 5.2) scale(0.9)" fill="none" stroke="#007C91" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.25"/><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="m4.93 4.93 2.12 2.12m9.9 9.9 2.12 2.12m0-14.14-2.12 2.12m-9.9 9.9-2.12 2.12"/></g></svg>"##;
 
 /// The prototype's icon and label for each Navigator destination. `None` keeps a destination out of the
-/// sidebar (Profile and Sign out live in the person menu).
+/// sidebar (Purchases, Profile, and Sign out live in the person menu).
 pub(crate) fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
     Some(match label {
         "Home" => ("home", "Home"),
@@ -143,7 +143,7 @@ pub(crate) fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
         "Content" => ("megaphone", "Content"),
         "Firm" => ("building", "Firm"),
         "Admin" => ("shield", "Admin"),
-        "Profile" | "Sign out" => return None,
+        "Purchases" | "Profile" | "Sign out" => return None,
         _ => ("layers", label),
     })
 }
@@ -354,12 +354,12 @@ fn FirmSwitcher(firms: ShellFirms, brand: Option<String>, badge: Option<String>)
         .or(brand)
         .unwrap_or_else(|| "All my Firms".into());
     rsx! {
-        button { class: "workspace", r#type: "button", "data-pop": "ws-menu", "aria-haspopup": "menu",
+        button { class: "workspace", r#type: "button", "data-pop": "ws-menu", "popovertarget": "ws-menu", "aria-haspopup": "menu",
             if let Some(src) = badge { img { class: "ws-badge", src: "{src}", alt: "" } }
             span { "{switcher_name(&firm_name)}" }
             span { class: "chev", "⌄" }
         }
-        template { id: "ws-menu",
+        div { id: "ws-menu", class: "pop-source", "popover": "manual",
             a { class: "mi", href: "{firms.path}", "All my Firms" }
             for (id, name) in &list {
                 a { class: "mi", href: "{firms.path}?firm={id}", "{switcher_name(name)}" }
@@ -457,7 +457,7 @@ pub fn Shell(
                     }
                     FirmLibraryEntry { selected: selected_firm, heading: firm_heading }
                 }
-                button { class: "me", r#type: "button", "data-pop": "me-menu", "aria-haspopup": "menu",
+                button { class: "me", r#type: "button", "data-pop": "me-menu", "popovertarget": "me-menu", "aria-haspopup": "menu",
                     if let Some(p) = &person {
                         if p.photo {
                             img { class: "avatar", src: "/app/me/avatar", alt: "", width: "28", height: "28" }
@@ -471,8 +471,8 @@ pub fn Shell(
                     }
                     span { class: "chev", "⌃" }
                 }
-                // Real links, hidden until the menu opens, so Sign out and Profile are on the page without the script.
-                div { id: "me-menu", class: "pop-source", hidden: true,
+                // A native popover: its button opens Sign out and Profile without the script.
+                div { id: "me-menu", class: "pop-source", "popover": "manual",
                     for link in &account { a { class: "mi", href: "{link.href}", "{link.label}" } }
                 }
             }
@@ -489,21 +489,21 @@ pub fn Shell(
                     div { class: "spacer" }
                     if lawyer {
                     crate::project_billing::TimerControl { place: crate::project_billing::TimerPlace::TopBar }
-                    button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu", "aria-label": "New",
+                    button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "popovertarget": "new-menu", "aria-haspopup": "menu", "aria-label": "New",
                         {ic("plus")} span { class: "new-label", "New" }
                     }
-                    template { id: "new-menu",
+                    div { id: "new-menu", class: "pop-source", "popover": "manual",
                         a { class: "mi", href: "/app/projects/new", "New matter" }
                         a { class: "mi", href: "{deadlines}#deadline-proposals", "Review a proposed deadline or court date" }
                         if let Some(calendar) = find("Calendar") { a { class: "mi", href: "{calendar}#book-meeting", "Book a meeting" } }
                         if let Some(tasks) = find("Tasks") { a { class: "mi", href: "{tasks}#new-task", "Task" } }
                         a { class: "mi", href: "{crate::billing_dashboard::PATH}#quick", "Time entry" }
                     }
-                    button { class: "icon-btn", r#type: "button", "data-pop": "bell-menu", "aria-label": "Reminders",
+                    button { class: "icon-btn", r#type: "button", "data-pop": "bell-menu", "popovertarget": "bell-menu", "aria-label": "Reminders",
                         {ic("bell")}
                         if alerts > 0 { span { class: "dot" } }
                     }
-                    template { id: "bell-menu",
+                    div { id: "bell-menu", class: "pop-source", "popover": "manual",
                         a { class: "mi", href: "{deadlines}{separator}status=overdue", "Overdue deadlines" }
                         a { class: "mi", href: "{deadlines}{separator}status=week", "Due this week" }
                         a { class: "mi", href: "{deadlines}#deadline-proposals", "Deadline Proposals" }
@@ -686,16 +686,27 @@ mod tests {
         );
     }
 
-    /// Sign out is a link on the page itself, not inert `<template>` content, so it works without the menu script.
+    /// Every shell menu is a native popover its button opens, so Sign out, Profile, and New work
+    /// without the menu script; none hides behind inert `<template>` content.
     #[test]
-    fn sign_out_is_a_real_link_in_the_person_menu() {
+    fn shell_menus_open_natively_without_the_script() {
         let html = shell_html(crate::app_chrome::app_destinations(
             crate::people::ViewerRole::Lawyer,
         ));
         let menu = html.split_once(r#"id="me-menu""#).expect("person menu").1;
         let menu = menu.split_once("</div>").expect("menu end").0;
         assert!(menu.contains(r#"href="/auth/logout""#), "{html}");
-        assert!(!html.contains(r#"<template id="me-menu""#), "{html}");
+        assert!(!html.contains("<template"), "{html}");
+        for id in ["ws-menu", "me-menu", "new-menu", "bell-menu"] {
+            assert!(
+                html.contains(&format!(r#"id="{id}" class="pop-source" popover="manual""#)),
+                "{id}: {html}"
+            );
+            assert!(
+                html.contains(&format!(r#"data-pop="{id}" popovertarget="{id}""#)),
+                "{id} trigger: {html}"
+            );
+        }
     }
 
     /// On a phone the top bar hides its button text, so each button carries its name as a label too (WCAG 4.1.2).
@@ -709,7 +720,7 @@ mod tests {
             "{html}"
         );
         assert!(
-            html.contains(r#"data-pop="new-menu" aria-haspopup="menu" aria-label="New""#),
+            html.contains(r#"data-pop="new-menu" popovertarget="new-menu" aria-haspopup="menu" aria-label="New""#),
             "{html}"
         );
     }

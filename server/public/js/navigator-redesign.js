@@ -8,23 +8,21 @@
   const shell = () => document.getElementById("shell");
 
   function closeAll() {
-    if (pop) { pop.remove(); pop = null; }
+    if (pop) { pop.classList.remove("popover"); if (pop.matches(":popover-open")) pop.hidePopover(); pop = null; }
     shell()?.classList.remove("nav-open");
     const o = overlay();
     if (o) o.hidden = true;
     document.querySelectorAll("[data-pop][aria-expanded=true]").forEach((b) => b.setAttribute("aria-expanded", "false"));
   }
 
-  // Same placement as the prototype's popover(): under the anchor, kept on screen.
-  function open(anchor, template) {
+  // Each menu is a native popover its trigger opens without this script; here it opens anchored
+  // like the prototype's popover(): under the anchor, kept on screen.
+  function open(anchor, menu) {
     closeAll();
-    pop = document.createElement("div");
-    pop.className = "popover";
+    pop = menu;
+    pop.classList.add("popover");
     pop.setAttribute("role", "menu");
-    // A <template> holds a menu's links, or a hidden element does where the links must be on the page anyway.
-    if (template.content) pop.appendChild(template.content.cloneNode(true));
-    else template.querySelectorAll(":scope > *").forEach((node) => pop.appendChild(node.cloneNode(true)));
-    document.body.appendChild(pop);
+    pop.showPopover();
     const align = anchor.closest(".sidebar") ? "left" : "right";
     const r = anchor.getBoundingClientRect();
     const w = pop.offsetWidth;
@@ -43,11 +41,12 @@
   document.addEventListener("click", (event) => {
     const trigger = event.target.closest("[data-pop]");
     if (trigger) {
-      const template = document.getElementById(trigger.dataset.pop);
-      if (template) {
+      const menu = document.getElementById(trigger.dataset.pop);
+      if (menu) {
+        // Cancels the native popovertarget toggle; this layer places the menu instead.
         event.preventDefault();
         if (pop && trigger.getAttribute("aria-expanded") === "true") closeAll();
-        else open(trigger, template);
+        else open(trigger, menu);
         return;
       }
     }

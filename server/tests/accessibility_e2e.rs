@@ -1261,12 +1261,12 @@ async fn the_error_pages_pass_axe_wcag_a_and_aa() {
     }
 }
 
-/// The public surface's interactive affordance on the Neon host: the blog
-/// collage's lightbox dialog.
+/// The public shell, and the blog collage on the Neon host: each cropped tile
+/// is a named image inside a link to its full-size source.
 ///
 /// The directory publishes on Guieb & Shook, so this Neon audit skips it.
 #[tokio::test]
-async fn public_navigation_images_and_collage_dialog_are_accessible() {
+async fn public_navigation_images_and_collage_links_are_accessible() {
     let site_base_url = base_url();
     let Some(c) = session_in_scheme(ColorScheme::Light, &site_base_url).await else {
         return;
@@ -1277,51 +1277,29 @@ async fn public_navigation_images_and_collage_dialog_are_accessible() {
     c.goto(&format!("{site_base_url}/blog/thanks-apple"))
         .await
         .unwrap();
-    let trigger = c
+    let link = c
         .wait()
         .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css(
-            ".blog-collage img[role='button'][aria-haspopup='dialog']",
-        ))
+        .for_element(Locator::Css(".blog-collage a[href]"))
         .await
-        .expect("collage image becomes a named keyboard-operable dialog trigger");
+        .expect("a collage tile is a link");
+    let image = link
+        .find(Locator::Css("img"))
+        .await
+        .expect("the link wraps the tile");
     assert!(
-        trigger
-            .attr("aria-label")
+        image
+            .attr("alt")
             .await
             .unwrap()
-            .is_some_and(|label| !label.is_empty()),
-        "collage trigger must have an accessible name"
+            .is_some_and(|alt| !alt.is_empty()),
+        "the tile, and so its link, has an accessible name"
     );
-    c.execute(
-        "const trigger = document.querySelector(arguments[0]); \
-         trigger.focus(); trigger.click(); return document.activeElement === trigger;",
-        vec![serde_json::Value::String(
-            ".blog-collage img[role='button'][aria-haspopup='dialog']".to_string(),
-        )],
-    )
-    .await
-    .expect("open collage dialog");
-    let dialog = c
-        .wait()
-        .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css(
-            ".collage-lightbox[role='dialog'][aria-modal='true']:not([hidden])",
-        ))
-        .await
-        .expect("collage dialog opens from its trigger");
-    dialog
-        .find(Locator::Css("button[aria-label='Close']"))
-        .await
-        .expect("dialog exposes a named close control")
-        .click()
-        .await
-        .unwrap();
-    c.wait()
-        .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css(".collage-lightbox[hidden]"))
-        .await
-        .expect("close control hides the collage dialog");
+    assert_eq!(
+        link.attr("href").await.unwrap(),
+        image.attr("src").await.unwrap(),
+        "the link opens the uncropped photo"
+    );
     c.close().await.unwrap();
 }
 

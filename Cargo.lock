@@ -8045,6 +8045,7 @@ dependencies = [
  "repos",
  "reqwest 0.13.5",
  "rules",
+ "scraper",
  "serde",
  "serde_json",
  "serde_yaml",

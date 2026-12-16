@@ -215,13 +215,3 @@
 .vesta-home .fm-band { border-top: 1px solid var(--vesta-rule); padding-inline: 0; }
 .vesta-home :is(#prices, #ppp, #nevada-trusts, #record) { scroll-margin-top: 6rem; }
 
-html:has(.vesta-home) .home-lead-modal {
-  box-sizing: border-box;
-  width: 100%;
-  max-height: 100dvh;
-  border-inline: 0;
-  border-radius: 0;
-  padding: clamp(1.25rem, 4vw, 3rem);
-}
-html:has(.vesta-home) .home-lead-modal .nav-form-card { width: 100%; max-width: none; }
-html:has(.vesta-home):has(.home-lead-modal[open]) { overflow: hidden; }

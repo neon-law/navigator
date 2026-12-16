@@ -260,10 +260,8 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
         None => html,
     };
 
-    // Markdown code is HTML, not a Dioxus component, so it cannot hoist
-    // `document::Script` itself. A page that already hoisted the script (a
-    // `CodeBlock`) is left alone.
-    let html = attach_copy_code_script(&html);
+    // Markdown is HTML, not a Dioxus component, so it cannot hoist
+    // `document::Script` itself.
     let html = attach_mermaid_script(&html);
 
     let (html, clax_origin) = attach_clax_overlay(html, clax_tag.as_deref());
@@ -485,23 +483,6 @@ fn close_with_script(html: &str, script: &str) -> String {
         Some(at) => format!("{}{script}{}", &html[..at], &html[at..]),
         None => html.to_string(),
     }
-}
-
-/// Load the code-copy script once when the page rendered a copy button.
-///
-/// The button is in the HTML either way. This is what makes a markdown fence
-/// (which is not a Dioxus node) copyable, without shipping the script on a
-/// page that has no code.
-fn attach_copy_code_script(html: &str) -> String {
-    if !html.contains("data-copy-code") || html.contains(webapp::components::COPY_CODE_SCRIPT_HREF)
-    {
-        return html.to_string();
-    }
-    let tag = format!(
-        "<script src=\"{}\" defer></script>",
-        webapp::components::COPY_CODE_SCRIPT_HREF
-    );
-    close_with_script(html, &tag)
 }
 
 /// Load the sandboxed diagram viewer only when Markdown emitted a Mermaid fence.
@@ -907,6 +888,47 @@ async fn inject_pending_client_intake(
     };
     req.extensions_mut()
         .insert(webapp::portal_project_detail::PendingClientIntake(pending));
+    next.run(req).await
+}
+
+/// The cookie that remembers a person's Home view (Focused or Detailed) in this browser.
+pub const HOME_VIEW_COOKIE: &str = "navigator_home_view";
+
+/// Home remembers the last Focused or Detailed choice. An explicit `?mode=` always wins and is remembered; a visit
+/// without one returns to Detailed when that was the last choice.
+pub(crate) async fn remember_home_view(
+    axum::extract::State(secure): axum::extract::State<bool>,
+    cookies: tower_cookies::Cookies,
+    req: Request,
+    next: Next,
+) -> Response {
+    let query = req.uri().query().unwrap_or_default().to_owned();
+    let chosen = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == "mode")
+        .map(|(_, value)| value.into_owned());
+    match chosen.as_deref() {
+        Some(mode @ ("focused" | "detailed")) => {
+            let mut cookie = tower_cookies::Cookie::new(HOME_VIEW_COOKIE, mode.to_owned());
+            cookie.set_http_only(true);
+            cookie.set_secure(secure);
+            cookie.set_same_site(tower_cookies::cookie::SameSite::Lax);
+            cookie.set_path(webapp::workspace_agenda::Surface::Home.path());
+            cookie.set_max_age(tower_cookies::cookie::time::Duration::days(365));
+            cookies.add(cookie);
+        }
+        None if cookies
+            .get(HOME_VIEW_COOKIE)
+            .is_some_and(|cookie| cookie.value() == "detailed") =>
+        {
+            let separator = if query.is_empty() { "" } else { "&" };
+            return axum::response::Redirect::to(&format!(
+                "{}?{query}{separator}mode=detailed",
+                req.uri().path()
+            ))
+            .into_response();
+        }
+        _ => {}
+    }
     next.run(req).await
 }
 
@@ -2349,13 +2371,13 @@ pub fn legal_dioxus_routers(privacy_body: &str, terms_body: &str) -> Vec<Router>
     ]
 }
 
-/// The comment-only client document-review path (#641 Phase 3). The comment `GET`/`POST` stays on the Axum data API used by the custom
-/// element.
+/// The comment-only client document-review path (#641 Phase 3). The native
+/// comment form posts to the Axum `…/comments` route.
 pub const REVIEW_PATH: &str = "/app/projects/{project_code}/review/{doc_id}";
 
 /// The gated Dioxus client document-review page (#641 Phase 3). Client-lens and
-/// read-only-ish (a comment is the only write, via the custom element's own data
-/// API), so it carries person-id scoping + the CSRF token on top of the auth +
+/// read-only-ish (a comment is the only write, through its native form), so it
+/// carries person-id scoping + the CSRF token on top of the auth +
 /// embedded Rego policy gate and nonce CSP.
 pub fn review_router(
     application_store: store::application_store::ApplicationStore,
@@ -6661,32 +6683,6 @@ mod tests {
         assert_eq!(
             attach_mermaid_script("<p>Plain prose</p>"),
             "<p>Plain prose</p>"
-        );
-    }
-
-    #[test]
-    fn a_rendered_code_block_loads_the_copy_script_once() {
-        let html = "<html><body><div class=\"nav-code\"><button data-copy-code=\"true\">Copy</button><pre><code>let x = 1;</code></pre></div></body></html>";
-        let out = attach_copy_code_script(html);
-        assert_eq!(out.matches("/public/js/copy-code.js").count(), 1, "{out}");
-        assert!(
-            out.contains("defer"),
-            "the script does not block parsing: {out}"
-        );
-        let again = attach_copy_code_script(&out);
-        assert_eq!(
-            again.matches("/public/js/copy-code.js").count(),
-            1,
-            "a second pass must not add another tag: {again}"
-        );
-    }
-
-    #[test]
-    fn a_page_without_code_does_not_load_the_copy_script() {
-        let html = "<html><body><p>Hello</p></body></html>";
-        assert!(
-            !attach_copy_code_script(html).contains("copy-code.js"),
-            "a page with no code block must not ship the script"
         );
     }
 

@@ -153,9 +153,7 @@ pub fn CatalogMaterialPage(chrome: PublicChrome, content: MaterialContent) -> El
 #[component]
 fn OutlineChapter(chapter: MaterialChapter) -> Element {
     rsx! {
-        section {
-            class: "workshop-chapter",
-            "data-workshop-chapter": "{chapter.title}",
+        section { class: "workshop-chapter",
             header { class: "workshop-chapter__header",
                 span { class: "catalog-badge", "{chapter.number}" }
                 div {
@@ -257,17 +255,6 @@ mod tests {
             out.matches("workshop-chapter\"").count(),
             2,
             "one section per chapter: {out}"
-        );
-    }
-
-    #[test]
-    fn the_chapter_keeps_its_progress_hook() {
-        // `workshop-progress.js` reads `data-workshop-chapter` to group the
-        // slide-seen state; dropping it silently breaks progress grouping.
-        let out = html();
-        assert!(
-            out.contains(r#"data-workshop-chapter="Intro""#),
-            "chapter hook: {out}"
         );
     }
 

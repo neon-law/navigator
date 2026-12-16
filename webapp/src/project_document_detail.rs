@@ -6,7 +6,9 @@
 //! A read-only page: where the document came from, when it arrived, and what is
 //! stored, plus the Download action. A PDF also renders in place through the
 //! vendored PDF.js (`/public/js/pdf-viewer.js`), drawn page by page onto
-//! canvases in the browser rather than handed to the browser's own plugin.
+//! canvases in the browser: the page's CSP (`object-src 'none'`) and the
+//! link's `attachment` disposition keep the browser's own plugin out. The
+//! preview is optional; without scripts its mount offers the same link.
 //!
 //! Both the viewer and the Download button use a fingerprinted, one-hour link
 //! ([`crate::document_link`]) minted per render, so neither is a fixed URL: the
@@ -289,9 +291,9 @@ pub const PDFJS_WORKER_HREF: &str = "/public/vendor/pdfjs/pdf.worker.min.mjs";
 /// The first-party script that mounts PDF.js onto `[data-pdf-src]`.
 pub const PDF_VIEWER_SCRIPT_HREF: &str = "/public/js/pdf-viewer.js";
 
-/// The in-page PDF viewer: an empty mount the viewer script fills with one
-/// canvas per page. Without JavaScript, or if PDF.js fails, the fallback text
-/// stays and the Download button above still works.
+/// The in-page PDF viewer: a mount the viewer script fills with one canvas per
+/// page. Without JavaScript the mount keeps its link to the PDF; if PDF.js
+/// fails, the Download button above still works.
 fn pdf_viewer(src: &str, filename: &str) -> Element {
     rsx! {
         section { class: "document-viewer",
@@ -302,8 +304,8 @@ fn pdf_viewer(src: &str, filename: &str) -> Element {
     }
 }
 
-/// The empty mount `pdf-viewer.js` fills, reading `src` — always a signed,
-/// expiring download link.
+/// The mount `pdf-viewer.js` fills, reading `src` — always a signed, expiring
+/// download link, which the mount also offers as an ordinary link.
 pub(crate) fn pdf_mount(src: &str, filename: &str) -> Element {
     rsx! {
         div {
@@ -313,7 +315,10 @@ pub(crate) fn pdf_mount(src: &str, filename: &str) -> Element {
             "data-pdf-worker": PDFJS_WORKER_HREF,
             role: "region",
             aria_label: "{filename} preview",
-            p { class: "muted pdf-viewer__status", "Loading preview…" }
+            p { class: "muted pdf-viewer__status",
+                "The preview draws here. "
+                a { href: "{src}", "Open {filename}" }
+            }
         }
     }
 }
@@ -495,6 +500,12 @@ mod tests {
         assert!(html.contains(super::PDFJS_MODULE_HREF), "{html}");
         assert!(html.contains(super::PDFJS_WORKER_HREF), "{html}");
         assert!(html.contains(">Preview<"), "{html}");
+        assert!(
+            html.contains(
+                r#"<a href="/app/projects/X/documents/Y/download?fp=f&#38;expires=1&#38;sig=s">Open "#
+            ),
+            "without scripts the preview offers the PDF itself: {html}"
+        );
     }
 
     #[test]

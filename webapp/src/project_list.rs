@@ -999,6 +999,7 @@ fn matters_body(view: &ProjectListView) -> Element {
             select { class: "field hide-sm", name: "sort", "data-matter-switch": "true", "aria-label": "Sort",
                 for (k, label) in SORTS { option { value: "{k}", selected: view.sort == k, "{label}" } }
             }
+            noscript { button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Apply" } }
         }
         for (category, chips) in label_groups.iter() {
             div { class: "filters", role: "group", "aria-label": "{category}", style: "margin-top:-6px",

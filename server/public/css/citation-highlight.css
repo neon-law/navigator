@@ -1,8 +1,11 @@
+/* The server-rendered marked page, and the court-date workbench's scripted
+ * <nav-citation-highlight> crop and dialog. */
 nav-citation-highlight {
   display: block;
 }
 .nav-citation-highlight__heading {
   margin: 0 0 0.35rem;
+  font-weight: 600;
 }
 .nav-citation-highlight__preview {
   display: block;
@@ -18,7 +21,8 @@ nav-citation-highlight canvas {
   width: 100%;
   height: auto;
 }
-nav-citation-highlight a {
+nav-citation-highlight a,
+.nav-citation-highlight a {
   display: inline-block;
   margin: 0.35rem 0.75rem 0.35rem 0;
 }
@@ -37,9 +41,30 @@ nav-citation-highlight dialog::backdrop {
 nav-citation-highlight dialog canvas {
   margin: 0.65rem 0;
 }
-nav-citation-highlight :focus-visible {
+nav-citation-highlight :focus-visible,
+.nav-citation-highlight :focus-visible {
   outline: 3px solid var(--nav-color-primary);
   outline-offset: 2px;
+}
+
+.nav-citation-highlight {
+  margin: 0;
+}
+.nav-citation-highlight__page {
+  position: relative;
+  display: block;
+  border: 1px solid var(--nav-color-border);
+  background: var(--nav-color-surface, white);
+}
+.nav-citation-highlight__page img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.nav-citation-highlight__mark {
+  position: absolute;
+  background: rgba(251, 206, 24, 0.32);
+  outline: 1px solid #946b00;
 }
 
 .nav-cite-check--illustrated {
