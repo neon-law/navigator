@@ -4901,23 +4901,42 @@ jobs:
     }
 
     #[test]
-    fn save_work_is_defined_in_the_canonical_contract() {
-        let contract = AGENT_CONTRACT_BASE
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        // The phrase is defined, beside the push workflow, with the same rigor:
-        // a signed change on current main, a ready PR, merge verification, and
-        // a refreshed checkout.
-        assert!(contract.contains("\"Save work\" means"));
-        assert!(contract.contains("ready pull request"));
-        assert!(contract.contains("auto-merge is armed"));
-        assert!(contract.contains("confirmed merge"));
-        assert!(contract.contains("update this checkout"));
-        assert!(contract.contains("merge commit"));
-        // The noun is stated too: what saving persists and what it does not.
-        assert!(contract.contains("Saving persists"));
-        assert!(contract.contains("does not persist"));
+    fn scaffold_and_sync_share_the_push_and_save_delivery_rule() {
+        let root = tempfile::tempdir().unwrap();
+        emit_scaffold(
+            root.path(),
+            "matter-one",
+            "staging.neonlaw.com",
+            "lawyer@example.com",
+            "client@example.com",
+        )
+        .unwrap();
+
+        let contract = root.path().join("AGENTS.md");
+        let skill = root.path().join(".agents/skills/push-changes/SKILL.md");
+        let read_delivery_instructions = || {
+            [&contract, &skill].map(|path| {
+                fs::read_to_string(path)
+                    .unwrap()
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase()
+            })
+        };
+        let fresh = read_delivery_instructions();
+        for path in [&contract, &skill] {
+            fs::write(path, "# Older delivery instructions\n").unwrap();
+        }
+        repair_skills(root.path()).unwrap();
+        assert_eq!(read_delivery_instructions(), fresh);
+
+        for instructions in fresh {
+            assert!(instructions
+                .contains(r#""push changes", "push this", "ship it", "land it", and "save work""#));
+            assert!(instructions.contains("merge commit"));
+            assert!(instructions.contains("deployment"));
+        }
     }
 
     #[test]

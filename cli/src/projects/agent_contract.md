@@ -81,16 +81,13 @@ the gap in the private matter handoff.
 * "Pull changes" means rebase onto refreshed `origin/main` from a clean tree. Commit work in progress; never stash,
   merge `origin/main`, or force-push `main`. Follow `.agents/skills/pull-changes/SKILL.md` for conflict handling,
   validation, and `--force-with-lease`. A host-side sync tool is allowed only when the sandbox blocks rebase; report it.
-* "Push changes", "push this", "ship it", and "land it" mean review the signed Jujutsu change and run the Project gate.
-  Run `navigator jj push` and verify the exact merge commit's deployment. Record actual time manually. The Project's
-  Tasks and private Slack channel carry the follow-up, and the Time entries dashboard can use the Project's Git history
-  to fill the entry form. Follow `.agents/skills/push-changes/SKILL.md`.
-* "Save work" means a signed Jujutsu change rebased onto the latest `origin/main`, the Navigator gate green, and a
-  ready pull request against `main`; "save this" and "save it" mean the same. Verify squash auto-merge is armed
-  (`autoMergeRequest` non-null or the pull request is already merged), follow the required checks through confirmed
-  merge, update this checkout, and report the pull request and merge commit. Saving persists committed history and what
-  the merge publishes; it does not persist uncommitted files, git-ignored folders, or anything outside Git. Follow
-  `.agents/skills/push-changes/SKILL.md`.
+* "Push changes", "push this", "ship it", "land it", and "save work" request the same delivery. "Save this" and "save
+  it" also start it. Follow `.agents/skills/push-changes/SKILL.md`. Rebase the signed Jujutsu change onto current
+  `origin/main`, run the Project gate, and run `navigator jj push`. Follow the required checks, confirm the merge, and
+  verify successful deployment of the exact merge commit. Reconcile any configured mirror, update this checkout, and
+  report the review, merge commit, and deployment. Saving persists committed history and files published by the merge.
+  Preserve needed uncommitted and ignored files before cleanup. Record actual time manually. Use the Project's Tasks and
+  private Slack channel for follow-up, and its Git history to fill the Time entries form.
 * The required check is `ci`, which runs `navigator project gate`.
 * The forge enforces branch and merge settings; client-visibility decisions remain part of human review. A pre-commit
   hook is a convenience only.
