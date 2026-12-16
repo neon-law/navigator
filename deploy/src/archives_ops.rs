@@ -345,11 +345,9 @@ async fn freshness(max_age_hours: i64) -> Result<ExitCode> {
         "production"
     };
     let pg = store::postgres::PostgresDb::application().await?;
-    let cutoff = store::archive_receipts::latest_scheduled_cutoff(&pg, environment).await?;
     let now = chrono::Utc::now();
-    let fresh = cutoff.is_some_and(|cutoff| {
-        cutoff <= now && now - cutoff <= chrono::Duration::hours(max_age_hours)
-    });
+    let cutoff = store::archive_receipts::latest_scheduled_cutoff(&pg, environment, now).await?;
+    let fresh = cutoff.is_some_and(|cutoff| now - cutoff <= chrono::Duration::hours(max_age_hours));
     println!(
         "{}",
         serde_json::json!({
@@ -692,9 +690,12 @@ mod tests {
             assert_eq!(freshness().await, ExitCode::FAILURE);
 
             let now = chrono::Utc::now();
-            for (slot_age, forgejo_age, expected) in
-                [(36, 24, ExitCode::FAILURE), (24, 2, ExitCode::SUCCESS)]
-            {
+            // One future source must not be hidden by the other source's older cutoff.
+            for (slot_age, forgejo_age, expected) in [
+                (60, -1, ExitCode::FAILURE),
+                (36, 24, ExitCode::FAILURE),
+                (24, 2, ExitCode::SUCCESS),
+            ] {
                 let slot = now - chrono::Duration::hours(slot_age);
                 receipts::request_scheduled(&pg, environment, "26.12.13", slot)
                     .await

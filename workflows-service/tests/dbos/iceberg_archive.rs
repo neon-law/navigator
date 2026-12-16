@@ -86,17 +86,26 @@ async fn a_verified_generation_is_dispatched_once_across_scheduler_restarts() {
             .is_empty()
     );
 
+    let before_capture = now - chrono::Duration::seconds(1);
+    assert!(
+        archive_receipts::latest_scheduled_cutoff(&pg, "staging", before_capture)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
-        archive_receipts::latest_scheduled_cutoff(&pg, "staging")
+        archive_receipts::latest_scheduled_cutoff(&pg, "staging", now)
             .await
             .unwrap()
             .map(|cutoff| cutoff.timestamp_micros()),
         Some(now.timestamp_micros()),
     );
-    assert!(archive_receipts::latest_scheduled_cutoff(&pg, "production")
-        .await
-        .unwrap()
-        .is_none());
+    assert!(
+        archive_receipts::latest_scheduled_cutoff(&pg, "production", now)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let bot = CapturingSlackBot::new();
     let held = Arc::new(HeldSlackResponse {

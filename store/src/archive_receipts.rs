@@ -351,16 +351,19 @@ pub async fn finish_slack_delivery(
 }
 
 /// The oldest database cutoff of the newest verified scheduled pair.
-/// Rollout receipts do not hide a stopped scheduled capture lane.
+/// Rollout receipts and pairs with a future source cutoff are excluded.
 pub async fn latest_scheduled_cutoff(
     pg: &PostgresDb,
     environment: &str,
+    as_of: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, ReceiptError> {
     Ok(sqlx::query_scalar(
         "SELECT max(least(navigator_cutoff_at, forgejo_cutoff_at)) FROM archive_receipt \
-         WHERE environment = $1 AND phase = 'scheduled' AND state = 'verified'",
+         WHERE environment = $1 AND phase = 'scheduled' AND state = 'verified' \
+         AND navigator_cutoff_at <= $2 AND forgejo_cutoff_at <= $2",
     )
     .bind(environment)
+    .bind(as_of)
     .fetch_one(pg.pool())
     .await?)
 }
