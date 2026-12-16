@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   gate:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.12.16-rc.3
+    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.12.16
   publish:
     needs: gate
-    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.12.16-rc.3
+    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.12.16
