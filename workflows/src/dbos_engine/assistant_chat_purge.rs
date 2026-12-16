@@ -133,7 +133,7 @@ mod tests {
             .unwrap();
         }
 
-        super::super::launch_with_native_schedules(&runtime, false, Some(&workflow))
+        super::super::launch_with_native_schedules(&runtime, false, Some(&workflow), None)
             .await
             .unwrap();
         let chats: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM assistant_chat")
@@ -155,9 +155,10 @@ mod tests {
             .unwrap();
         let restarted = DBOS::new(settings);
         let workflow = register(&restarted, pg.clone()).unwrap();
-        let error = super::super::launch_with_native_schedules(&restarted, false, Some(&workflow))
-            .await
-            .unwrap_err();
+        let error =
+            super::super::launch_with_native_schedules(&restarted, false, Some(&workflow), None)
+                .await
+                .unwrap_err();
         assert!(error.to_string().contains("Assistant Chat startup purge"));
         fixture.close().await.unwrap();
     }

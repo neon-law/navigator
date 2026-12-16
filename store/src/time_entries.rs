@@ -1193,6 +1193,60 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn daily_time_review_preserves_the_cutoff_and_scopes_the_total() {
+            use crate::time_review::{capture, for_attorney};
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let input = entry(seed.attorney, 36, true);
+            let day = input.performed_on;
+            let saved = create(&pg, seed.project_id, seed.attorney, &input)
+                .await
+                .unwrap();
+            let projects = [seed.project_id];
+            assert_eq!(
+                for_attorney(&pg, day, seed.attorney, &projects)
+                    .await
+                    .unwrap(),
+                None
+            );
+
+            let cutoff = saved.inserted_at;
+            let late = create(
+                &pg,
+                seed.project_id,
+                seed.attorney,
+                &entry(seed.attorney, 24, false),
+            )
+            .await
+            .unwrap();
+            assert!(late.inserted_at > cutoff);
+            capture(&pg, day, cutoff).await.unwrap();
+            capture(&pg, day, cutoff + chrono::TimeDelta::hours(1))
+                .await
+                .unwrap();
+
+            assert_eq!(
+                for_attorney(&pg, day, seed.attorney, &projects)
+                    .await
+                    .unwrap(),
+                Some(36)
+            );
+            assert_eq!(
+                for_attorney(&pg, day, seed.outsider, &projects)
+                    .await
+                    .unwrap(),
+                Some(0)
+            );
+            assert_eq!(
+                for_attorney(&pg, day, seed.attorney, &[]).await.unwrap(),
+                Some(0)
+            );
+        }
+
+        #[tokio::test]
         async fn daily_billing_limits_entries_and_timekeepers_to_the_scoped_projects() {
             use super::super::{for_project_day, project_timekeepers};
             let Some((options, database)) = fresh_schema().await else {

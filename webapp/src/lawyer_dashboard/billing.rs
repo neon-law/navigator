@@ -99,6 +99,7 @@ pub struct TimeEntriesView {
     attorneys: Vec<(Uuid, String)>,
     matters: Vec<EntryMatter>,
     rows: Vec<Row>,
+    review: Option<(chrono::NaiveDate, i64)>,
     history: Option<CommitHistory>,
     timer: Option<String>,
     csrf: String,
@@ -161,6 +162,15 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
         .await
         .map_err(server_error)?;
     let ids: Vec<_> = projects.iter().map(|p| p.id).collect();
+    let review_day = filters.day.unwrap_or_else(|| {
+        chrono::Utc::now()
+            .with_timezone(&store::time_review::TIME_ZONE)
+            .date_naive()
+    });
+    let review = store::time_review::for_attorney(&pg, review_day, actor, &ids)
+        .await
+        .map_err(server_error)?
+        .map(|minutes| (review_day, minutes));
     let admin_firms = store::firms::admin_firm_ids(&db, actor)
         .await
         .map_err(server_error)?;
@@ -305,6 +315,7 @@ pub async fn get_time_entries() -> Result<TimeEntriesView, ServerFnError> {
             })
             .collect(),
         rows,
+        review,
         history,
         timer,
         csrf: csrf.0,
@@ -488,12 +499,16 @@ fn time_body(view: &TimeEntriesView) -> Element {
             .person
             .as_ref()
             .map_or_else(|| "You".into(), |p| p.name.clone()),
-        day: view.today,
+        day: f
+            .day
+            .or(view.review.map(|(day, _)| day))
+            .unwrap_or(view.today),
         row_ids: view.row_ids.clone(),
         matters: view.matters.clone(),
         return_to: PATH.into(),
     };
     let can_add = !view.matters.is_empty();
+    let review = view.review.map(|(day, minutes)| (short(day), minutes));
     let hidden = |except: &str| -> Vec<(&'static str, String)> {
         let mut out = vec![
             ("who", view.who.clone()),
@@ -533,6 +548,17 @@ fn time_body(view: &TimeEntriesView) -> Element {
                         div { class: "actions",
                             button { class: "btn", r#type: "button", "data-export-csv": "true", "Export CSV" }
                             if can_add { button { class: "btn primary hide-sm", r#type: "button", "data-new-entry": "true", "+ New time entry" } }
+                        }
+                    }
+                    if let Some((label, minutes)) = &review {
+                        section { class: "card", style: "margin-bottom:14px", "aria-label": "Daily time review",
+                            div { class: "card-body",
+                                strong { "Daily time review · {label}" }
+                                p { "{minutes} minutes recorded by 5 p.m. Eastern." }
+                                if can_add {
+                                    button { class: "nav-btn nav-btn--primary", r#type: "button", "data-new-entry": "true", "Add more time" }
+                                }
+                            }
                         }
                     }
                     if let Some(error) = &f.error { div { class: "card", role: "alert", style: "margin-bottom:14px", div { class: "card-body", style: "color:var(--red)", "{error}" } } }
@@ -687,11 +713,21 @@ mod tests {
                 priceable: false,
             }],
             rows,
+            review: None,
             history: None,
             timer: None,
             csrf: "t".into(),
             row_ids: vec![Uuid::nil(); 11],
         }
+    }
+
+    #[test]
+    fn daily_time_review_shows_the_recorded_minutes_and_add_action() {
+        let mut view = view(Vec::new());
+        view.review = Some((view.today, 54));
+        let html = dioxus_ssr::render_element(time_body(&view));
+        assert!(html.contains("54 minutes recorded by 5 p.m. Eastern."));
+        assert!(html.contains("Add more time"));
     }
 
     #[test]

@@ -535,6 +535,20 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "daily_time_review",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
+        "name": "daily_time_review_total",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "database_origin",
         "kind": "table",
         "accessible": true
