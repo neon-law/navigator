@@ -1677,7 +1677,57 @@ async fn daily_billing_groups_interleaved_project_entries_after_saving() {
             (next_day, 6, 42000, true)
         ]
     );
+    assert_project_time_drawer(&c, &first.code).await;
     c.close().await.unwrap();
+}
+
+async fn assert_project_time_drawer(c: &Client, code: &str) {
+    c.goto(&format!("{}/app/projects/{code}/billing", base_url()))
+        .await
+        .unwrap();
+    let release = c
+        .find(Locator::Css(".sidebar .nav > a:last-child"))
+        .await
+        .unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        release.text().await.unwrap(),
+        format!("Navigator {version}")
+    );
+    assert_eq!(
+        release.attr("href").await.unwrap().unwrap(),
+        format!("https://github.com/neon-law/navigator/releases/tag/{version}")
+    );
+
+    let row = ".matter-time-entry--editable";
+    let entry = c.find(Locator::Css(row)).await.unwrap();
+    assert_eq!(entry.css_value("cursor").await.unwrap(), "pointer");
+    let trigger = entry
+        .find(Locator::Css("button[command='show-modal']"))
+        .await
+        .unwrap();
+    trigger.click().await.unwrap();
+    let drawer = c
+        .find(Locator::Css(".matter-time-entry-dialog[open]"))
+        .await
+        .unwrap();
+    assert_eq!(drawer.css_value("right").await.unwrap(), "0px");
+    let description = drawer
+        .find(Locator::Css("textarea[name='description']"))
+        .await
+        .unwrap();
+    assert_eq!(
+        description.prop("value").await.unwrap().as_deref(),
+        Some("Reviewed the draft")
+    );
+    drawer
+        .find(Locator::Css("button[command='close']"))
+        .await
+        .unwrap()
+        .click()
+        .await
+        .unwrap();
+    assert!(drawer.attr("open").await.unwrap().is_none());
 }
 
 /// Record one entry in Time entries' Single drawer, then open that day's entries.

@@ -121,23 +121,7 @@ pub fn edit_drawer(csrf: &str, return_to: &str) -> Element {
             form { class: "drawer-body", id: "edit-form", method: "post", action: "", autocomplete: "off",
                 input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                 input { r#type: "hidden", name: "return_to", value: "{return_to}", "data-return-here": "true" }
-                div { class: "row-2",
-                    div { label { class: "lbl", r#for: "e-day", "Date" } input { class: "field", r#type: "date", id: "e-day", name: "performed_on", required: true } }
-                    div { label { class: "lbl", r#for: "e-act", "Activity" } input { class: "field", id: "e-act", name: "activity", list: "activity-list", placeholder: "Pick or type your own", maxlength: 40 } }
-                }
-                div { label { class: "lbl", r#for: "e-desc", "Description" }
-                    textarea { class: "field", id: "e-desc", name: "description", maxlength: 2000, required: true }
-                }
-                div { label { class: "lbl", r#for: "e-hours", "Time (hours)" }
-                    input { class: "field num", id: "e-hours", name: "hours", inputmode: "decimal", style: "max-width:160px", required: true, maxlength: 32 }
-                    div { class: "help", "Tenths of an hour (6 minutes). Type 1.2, 1:15 or 75m; partial tenths round up." }
-                }
-                label { class: "toggle",
-                    input { r#type: "checkbox", id: "e-bill", name: "billable" }
-                    span { class: "track" }
-                    "Billable"
-                }
-                div { class: "help", "The entry keeps the rate it was saved at. Its history keeps the earlier version, and once it is on an invoice it can no longer be edited or deleted." }
+                {crate::components::time_entry_edit_fields("e", None)}
             }
             div { class: "drawer-foot",
                 button { class: "btn danger", id: "e-delete", r#type: "submit", form: "edit-form", formnovalidate: true, "data-delete-entry": "true", "Delete entry" }
@@ -246,6 +230,10 @@ pub fn new_entry_button() -> Element {
     }
 }
 
+pub(crate) fn activity_datalist(id: &str) -> Element {
+    rsx! { datalist { id, for a in ACTIVITIES { option { value: a } } } }
+}
+
 /// The new-entry drawers: Single (`openDrawer`) and Multiple (`openBulk`).
 #[allow(
     clippy::too_many_lines,
@@ -268,7 +256,7 @@ pub fn drawers(form: &EntryForm) -> Element {
     };
     let action = crate::billing_dashboard::PATH;
     rsx! {
-        datalist { id: "activity-list", for a in ACTIVITIES { option { value: a } } }
+        {activity_datalist("activity-list")}
         div { class: "drawer", id: "entry-single", role: "dialog", "aria-modal": "true", "aria-label": "New time entry", hidden: true,
             div { class: "drawer-head",
                 span { class: "avatar", "{initials}" }

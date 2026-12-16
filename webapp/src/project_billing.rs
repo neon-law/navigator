@@ -154,6 +154,9 @@ pub struct TimeEntryRow {
     /// Whole minutes of work, 1..=1440.
     pub minutes: i32,
     pub description: String,
+    pub activity: Option<String>,
+    #[serde(default)]
+    pub editable: bool,
     pub billable: bool,
     /// The entry's priced amount, server-formatted from the snapshotted rate
     /// and minutes. Non-billable work renders unpriced (a dash), never $0.
@@ -978,6 +981,7 @@ pub fn BillingTab(
     #[props(default)]
     expense: Option<crate::billing_expenses::ExpenseForm>,
 ) -> Element {
+    let can_edit_time = entries.iter().any(|row| row.editable);
     let plan_linked = legal_plan.is_some();
     let linked_claims: std::collections::HashMap<_, _> = claims
         .iter()
@@ -1183,15 +1187,33 @@ pub fn BillingTab(
                         ],
                     }
                 }
-                if let Some(form) = entry.as_ref() {
+                if entry.is_some() || can_edit_time {
                     document::Stylesheet { href: crate::billing_entry::STYLESHEET_HREF }
-                    document::Script { src: crate::billing_entry::SCRIPT_SRC, defer: true }
+                    if entry.is_some() {
+                        document::Script { src: crate::billing_entry::SCRIPT_SRC, defer: true }
+                    }
                     div { class: "billing-app matter-time-entry", "data-today": "{today}",
-                        div { class: "matter-time-entry__bar",
-                            {crate::billing_entry::new_entry_button()}
-                            span { class: "muted", "In tenths of an hour, the same entry as Billing" }
+                        if let Some(form) = entry.as_ref() {
+                            div { class: "matter-time-entry__bar",
+                                {crate::billing_entry::new_entry_button()}
+                                span { class: "muted", "In tenths of an hour, the same entry as Billing" }
+                            }
+                            {crate::billing_entry::drawers(form)}
                         }
-                        {crate::billing_entry::drawers(form)}
+                        if can_edit_time {
+                            {crate::billing_entry::activity_datalist(crate::components::PROJECT_EDIT_ACTIVITY_LIST)}
+                        }
+                        for row in entries.iter().filter(|row| row.editable) {
+                            {
+                                crate::components::project_edit_drawer(
+                                    &format!("entry-edit-{}", row.id),
+                                    &csrf,
+                                    &format!("/app/projects/{code}/{}", section.segment()),
+                                    entry.as_ref().and_then(|form| form.matters.first()).map(|matter| matter.name.as_str()),
+                                    row,
+                                )
+                            }
+                        }
                     }
                 }
                 if entries.is_empty() {
@@ -1215,10 +1237,20 @@ pub fn BillingTab(
                             }
                             tbody {
                                 for row in entries.iter() {
-                                    tr {
+                                    tr { key: "{row.id}",
+                                        class: row.editable.then_some("matter-time-entry--editable"),
                                         td { class: "nowrap", "{display_date(&row.performed_on)}" }
                                         td { "{row.attorney}" }
-                                        td { "{row.description}"
+                                        td {
+                                            if row.editable {
+                                                button { class: "nav-row-open matter-time-entry__edit", r#type: "button",
+                                                    "aria-haspopup": "dialog", "aria-controls": "entry-edit-{row.id}",
+                                                    "command": "show-modal", "commandfor": "entry-edit-{row.id}",
+                                                    "{row.description}"
+                                                }
+                                            } else {
+                                                "{row.description}"
+                                            }
                                             if let Some(claim_id) = linked_claims.get(&row.id) {
                                                 " " a { href: "#claim-{claim_id}", "Included in plan claim" }
                                             }
@@ -1787,9 +1819,18 @@ fn unbilled_expense_summary(expenses: &[ExpenseRow]) -> Element {
 pub(crate) async fn read_billing(
     application_store: &store::application_store::ApplicationStore,
     pg: &store::postgres::PostgresDb,
-    project_id: uuid::Uuid,
+    project: &store::projects::Project,
     viewer_person_id: Option<uuid::Uuid>,
+    viewer: store::access::MatterViewer,
+    role: store::persons::Role,
 ) -> Result<BillingReads, ServerFnError> {
+    let project_id = project.id;
+    let firm_admin = match viewer_person_id.filter(|_| project.firm_id.is_some()) {
+        Some(person_id) => store::firms::admin_firm_ids(application_store, person_id)
+            .await
+            .is_ok_and(|firms| store::access::reviews_as_firm_admin(project, &firms)),
+        None => false,
+    };
     let entries = store::time_entries::list_for_project(pg, project_id)
         .await
         .map_err(crate::lawyer_project_detail::server_error)?;
@@ -1826,6 +1867,16 @@ pub(crate) async fn read_billing(
                 performed_on: row.performed_on.to_string(),
                 minutes: row.minutes,
                 description: row.description.clone(),
+                activity: row.activity.clone(),
+                editable: matches!(
+                    row.billing_status,
+                    store::time_entries::BillingStatus::Unbilled
+                ) && viewer_person_id.is_some_and(|person_id| {
+                    firm_admin
+                        || (viewer.is_firm_side()
+                            && (person_id == row.attorney_id
+                                || role == store::persons::Role::Owner))
+                }),
                 billable: row.billable,
                 amount,
                 source: row.source.as_str().to_string(),
@@ -1896,14 +1947,10 @@ pub(crate) async fn read_billing(
         .map_err(crate::lawyer_project_detail::server_error)?
         .map(crate::portal_project_detail::format_usd);
 
-    let project = store::projects::find_by_id(application_store, project_id)
-        .await
-        .ok()
-        .flatten();
     let card = store::attorney_rates::matter_rates(pg, project_id, today)
         .await
         .map_err(crate::lawyer_project_detail::server_error)?;
-    let principal = match (viewer_person_id, project.as_ref().and_then(|p| p.firm_id)) {
+    let principal = match (viewer_person_id, project.firm_id) {
         (Some(viewer), Some(firm_id)) => store::firm_principals::principal_firm_ids(viewer)
             .await
             .map_err(crate::lawyer_project_detail::server_error)?
@@ -1915,7 +1962,7 @@ pub(crate) async fn read_billing(
             .iter()
             .any(|row| row.is_lawyer_dri && Some(row.person_id) == viewer_person_id);
     let team = card.into_iter().map(team_rate_row).collect();
-    let repository_url = project.and_then(|project| project.repository_url);
+    let repository_url = project.repository_url.as_deref();
     let annotations = pending
         .into_iter()
         .map(|row| AnnotationRow {
@@ -1923,9 +1970,7 @@ pub(crate) async fn read_billing(
             minutes: row.tenths * 6,
             id: row.id.to_string(),
             change_id: row.change_id,
-            change_url: repository_url
-                .as_deref()
-                .and_then(|url| commit_url(url, &row.commit_id)),
+            change_url: repository_url.and_then(|url| commit_url(url, &row.commit_id)),
             attorney: names
                 .get(&row.attorney_id)
                 .cloned()
@@ -2740,7 +2785,9 @@ mod tests {
                 attorney: "A. Rivera".to_string(),
                 performed_on: "2026-11-03".to_string(),
                 minutes: 90,
-                description: "Drafted the motion to compel".to_string(),
+                description: "Drafted the motion to compel & compared <draft>".to_string(),
+                activity: Some("Drafting".into()),
+                editable: true,
                 billable: true,
                 amount: Some("$375.00".to_string()),
                 source: "timer".to_string(),
@@ -2752,6 +2799,8 @@ mod tests {
                 performed_on: "2026-11-02".to_string(),
                 minutes: 30,
                 description: "Client call".to_string(),
+                activity: None,
+                editable: false,
                 billable: false,
                 amount: None,
                 source: "manual".to_string(),
@@ -2772,6 +2821,22 @@ mod tests {
         // Non-billable work renders unpriced, not $0.
         assert!(html.contains("Written off"), "missing [Written off]");
         assert!(html.contains("—"), "missing [—]");
+        assert!(html.contains(r#"command="show-modal" commandfor="entry-edit-e1""#));
+        assert!(!html.contains("entry-edit-e2"));
+        assert!(html.contains(r#"action="/app/portal/time-entries/e1""#));
+        assert!(html.contains(r#"name="return_to" value="/app/projects/acme/billing""#));
+        let (_, drawer) = html
+            .split_once(r#"id="entry-edit-e1-form""#)
+            .expect("time entry edit form");
+        let (edit_form, footer) = drawer.split_once("</form>").expect("closed edit form");
+        assert!(!edit_form.contains("/time-entries/e1/delete"));
+        assert!(footer.contains(r#"action="/app/portal/time-entries/e1/delete""#));
+        let activity = html
+            .split('<')
+            .find(|tag| tag.starts_with("input ") && tag.contains(r#"id="entry-edit-e1-act""#))
+            .expect("activity input");
+        assert!(activity.contains(r#"value="Drafting""#));
+        assert!(html.contains(">Drafted the motion to compel &amp; compared &lt;draft></textarea>"));
         assert!(html.contains("Timer"), "missing [Timer]");
         assert!(html.contains("Manual"), "missing [Manual]");
         assert!(
@@ -2790,6 +2855,8 @@ mod tests {
             performed_on: "2026-11-03".to_string(),
             minutes: 90,
             description: "Drafted the motion to compel".to_string(),
+            activity: None,
+            editable: true,
             billable: true,
             amount: Some("$375.00".to_string()),
             source: "timer".to_string(),
