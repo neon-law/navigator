@@ -15,7 +15,8 @@ read from the records that hold it, so it turns complete as soon as those record
 
 The lawyer's Projects list shows both checks beside each closed matter, with what still holds billing open in the
 billing check's hover text. `navigator project status` prints them, and `navigator project close` warns about any that
-are not complete before it closes the matter. The checks warn; they never block a close, because a withdrawal or a
-declined pitch can close with either open.
+are not complete. Before routine completion, Navigator requires an ARAG or LegalEASE claim decision and confirmed net
+receipts covering any approved amount. A payment reversal restores the unpaid balance. Withdrawals and declined pitches
+can close with either check open.
 
 - Vocabulary: [`store::closeout_checks`](../../store/src/closeout_checks.rs)

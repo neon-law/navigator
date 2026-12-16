@@ -3837,7 +3837,9 @@ fn canonical_document(base: &str) -> Value {
                precede matter-open. Without one, an existing close stamp is preserved. Re-applying \
                the same transition and effective time is idempotent; supplying a different valid \
                effective time corrects the retention start. `archived` is terminal — every transition off it, other than a repeated \
-               archive, is refused as `400`. Archiving is final closeout: it is refused as `409` with every blocker named \
+               archive, is refused as `400`. Routine completion requires settled ARAG and LegalEASE claims. \
+               A payment conflict returns `legal_plan_payment_pending` and names claims and balances to Firm-side \
+               Project participants. Archiving is final closeout: it is refused as `409` with every blocker named \
                until the matter is closed, a committed recovery generation was cut after the close with no document \
                changed since, and every required handoff is acknowledged. Authorization: the caller's `persons.role` must be \
                `lawyer` or `admin`; anonymous, `client`, and non-lawyer `clerk` callers are rejected \
@@ -3869,7 +3871,7 @@ fn canonical_document(base: &str) -> Value {
               "404": { "description": "No matter with that id", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } },
-              "409": { "description": "Archiving is not ready; the body names every blocker", "content": { "application/json": {
+              "409": { "description": "Routine closeout has an unsettled Legal Plan Claim, or archiving has outstanding blockers", "content": { "application/json": {
                 "schema": { "$ref": "#/components/schemas/ApiError" }
               } } }
             }
