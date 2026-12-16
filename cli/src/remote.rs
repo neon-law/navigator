@@ -21,12 +21,13 @@
 //! | `navigator site import` | `POST /app/api/seed` (optional `POST /auth/ci/seed-token`) |
 
 use std::net::ToSocketAddrs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
 use comfy_table::{presets::UTF8_FULL, ContentArrangement, Table};
+use model::document_pointers::{DocumentPointer, Folder};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -3786,6 +3787,26 @@ pub async fn reslug_with_local(
         if let Some(bytes) = moved.bytes {
             println!("moved {bytes}");
         }
+        if let Some(pointer) = moved.updated_pointer {
+            let update = async {
+                let current = client
+                    .list_revisions(target)
+                    .await?
+                    .revisions
+                    .into_iter()
+                    .find(|revision| revision.operative)
+                    .context("the moved document has no operative revision")?;
+                client
+                    .set_folder(
+                        current.asset_id,
+                        pointer.folder.as_ref().map(Folder::as_str),
+                    )
+                    .await
+            };
+            update.await.context(
+                "slug and checkout moved; run navigator project sync before committing the pointer to reconcile the live folder",
+            )?;
+        }
     }
     Ok(moved_live)
 }
@@ -3795,6 +3816,8 @@ pub async fn reslug_with_local(
 struct CheckoutMove {
     pointer: String,
     bytes: Option<String>,
+    /// The changed Pointer, including a folder override cleared to the default.
+    updated_pointer: Option<DocumentPointer>,
 }
 
 /// The local key under `dir` for `slug` — its Blob is `blobs/<key>.yaml` and
@@ -3826,21 +3849,54 @@ fn bytes_relative(key: &str) -> String {
         .replace('\\', "/")
 }
 
-/// The root-relative bytes for a local key described by the pointer at
-/// `pointer`: inside the matter folder it names (LAW-189), or at the key
-/// itself when the pointer cannot be read.
-fn laid_out_bytes_relative(dir: &Path, key: &str, pointer: &str) -> String {
-    match crate::document_sync::read_pointer(&dir.join(pointer)) {
-        Ok(Some(pointer)) => {
-            let relative = if let Some(path) = pointer.checkout_path.as_deref() {
-                PathBuf::from(path)
-            } else {
-                crate::document_layout::bytes_relative(Path::new(key), &pointer.matter_folder())
-            };
-            bytes_relative(&relative.to_string_lossy())
-        }
-        _ => bytes_relative(key),
+struct CheckoutPlacement {
+    source: String,
+    target: String,
+    pointer_update: Option<DocumentPointer>,
+}
+
+/// Resolve both byte paths from the same Pointer. A folder in the new slug
+/// takes precedence over the old placement; a provider path is independent
+/// of the slug.
+fn checkout_move_placement(dir: &Path, source: &str, target: &str) -> Result<CheckoutPlacement> {
+    use crate::document_layout::{
+        document_path, folder_of, is_sibling, recorded_folder, MAIL_DIRECTORY,
+    };
+
+    let pointer = crate::document_sync::read_pointer(&dir.join(blob_relative(source)))
+        .ok()
+        .flatten();
+    let Some(mut pointer) = pointer else {
+        return Ok(CheckoutPlacement {
+            source: bytes_relative(source),
+            target: bytes_relative(target),
+            pointer_update: None,
+        });
+    };
+    let source_path = document_path(Path::new(""), Path::new(source), &pointer);
+    let from = if dir.join(&source_path).is_file() {
+        source_path.to_string_lossy().into_owned()
+    } else {
+        bytes_relative(source)
+    };
+
+    let target_slug = Path::new(target);
+    let old_folder = pointer.folder.clone();
+    if pointer.checkout_path.is_none() && target_slug.components().count() > 1 {
+        pointer.folder = if is_sibling(target_slug) || target_slug.starts_with(MAIL_DIRECTORY) {
+            None
+        } else {
+            let folder = folder_of(target_slug)
+                .with_context(|| format!("the new slug {target} does not name a matter folder"))?;
+            recorded_folder(&pointer.kind, folder)
+        };
     }
+    let destination = document_path(Path::new(""), target_slug, &pointer);
+    Ok(CheckoutPlacement {
+        source: from,
+        target: destination.to_string_lossy().into_owned(),
+        pointer_update: (pointer.folder != old_folder).then_some(pointer),
+    })
 }
 
 /// A case-insensitive checkout can resolve the new spelling to the source entry.
@@ -3901,11 +3957,13 @@ fn validate_local_pointer_move(dir: &Path, previous: &str, new_slug: &str) -> Re
     else {
         return Ok(());
     };
-    let target_bytes = laid_out_bytes_relative(dir, new_slug, &blob_relative(&source));
-    let source_bytes = laid_out_bytes_relative(dir, &source, &blob_relative(&source));
+    let placement = checkout_move_placement(dir, &source, new_slug)?;
     let source_blob = blob_relative(&source);
     let target_blob = blob_relative(new_slug);
-    for (from, to) in [(source_blob, target_blob), (source_bytes, target_bytes)] {
+    for (from, to) in [
+        (source_blob, target_blob),
+        (placement.source, placement.target),
+    ] {
         if from != to && occupied_move_target(&dir.join(from), &dir.join(&to))? {
             return Err(anyhow!(
                 "{to} already exists in the checkout; no live or local move was made"
@@ -3939,15 +3997,11 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
              leave {source} in place and run `navigator project gate --check`"
         ));
     }
-    // The bytes sit in their matter folder, or at the key itself before
-    // `project sync` moved them there; they move into the folder.
-    let laid_out = laid_out_bytes_relative(dir, &source_key, &source);
-    let source_bytes_relative = if dir.join(&laid_out).is_file() {
-        laid_out
-    } else {
-        bytes_relative(&source_key)
-    };
-    let target_bytes_relative = laid_out_bytes_relative(dir, new_slug, &source);
+    let CheckoutPlacement {
+        source: source_bytes_relative,
+        target: target_bytes_relative,
+        pointer_update,
+    } = checkout_move_placement(dir, &source_key, new_slug)?;
     let target_bytes = dir.join(&target_bytes_relative);
     let source_bytes = dir.join(&source_bytes_relative);
     let same_placement = source_bytes_relative == target_bytes_relative;
@@ -3957,9 +4011,18 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
              leave {source} in place and run `navigator project gate --check`"
         ));
     }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
+    let parent = target.parent().context("target pointer has no parent")?;
+    std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    let rewritten = pointer_update
+        .as_ref()
+        .map(|pointer| -> Result<_> {
+            use std::io::Write;
+
+            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            file.write_all(pointer.to_yaml()?.as_bytes())?;
+            Ok(file)
+        })
+        .transpose()?;
     let moved_bytes = source_bytes.is_file() && !same_placement;
     if moved_bytes {
         if let Some(parent) = target_bytes.parent() {
@@ -3969,7 +4032,7 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
         rename_local_file(&source_bytes, &target_bytes)
             .with_context(|| format!("move {source_bytes_relative} to {target_bytes_relative}"))?;
     }
-    if let Err(error) = rename_local_file(&dir.join(&source), &target)
+    if let Err(error) = rename_checkout_pointer(&dir.join(&source), &target, rewritten)
         .with_context(|| format!("move {source} to {target_relative}"))
     {
         if moved_bytes {
@@ -3985,7 +4048,24 @@ fn move_local_pointer(dir: &Path, previous: &str, new_slug: &str) -> Result<Opti
     Ok(Some(CheckoutMove {
         pointer: target_relative,
         bytes: moved_bytes.then_some(target_bytes_relative),
+        updated_pointer: pointer_update,
     }))
+}
+
+/// Move the pointer file and publish the prepared folder edit. A failed
+/// publish leaves the original file available to move back.
+fn rename_checkout_pointer(
+    source: &Path,
+    target: &Path,
+    rewritten: Option<tempfile::NamedTempFile>,
+) -> Result<()> {
+    rename_local_file(source, target)?;
+    if let Some(Err(error)) = rewritten.map(|file| file.persist(target)) {
+        rename_local_file(target, source)
+            .with_context(|| format!("restore the pointer after folder update failed: {error}"))?;
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// `navigator site document repair <asset_id> --project <code>`
@@ -12667,6 +12747,167 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn reslug_moves_a_document_and_pointer_into_the_targets_folder() {
+        let server = MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let previous_id = Uuid::now_v7();
+        let asset_id = Uuid::now_v7();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let previous = "Drafts/note.pdf";
+        let target = "Filed Records/archive/note.pdf";
+        let bytes = b"synthetic document bytes";
+        let pointer = serde_json::json!({
+            "kind": "memo", "visibility": "internal", "folder": "Drafts",
+            "previous_version": previous_id,
+            "current_version": {
+                "version": 2, "asset_id": asset_id, "created_at": "2026-01-01T00:00:00Z",
+                "sha256": model::documents::sha256_hex(bytes), "size_bytes": bytes.len(),
+            },
+        });
+        std::fs::create_dir_all(root.join("documents/Drafts")).unwrap();
+        std::fs::create_dir_all(root.join("blobs/Drafts")).unwrap();
+        let old_pointer = root.join(format!("blobs/{previous}.yaml"));
+        let old_bytes = root.join(format!("documents/{previous}"));
+        std::fs::write(&old_pointer, serde_yaml::to_string(&pointer).unwrap()).unwrap();
+        std::fs::write(&old_bytes, bytes).unwrap();
+
+        std::fs::write(root.join(".gitignore"), "/documents/\n").unwrap();
+        for args in [
+            &["init", "--quiet"][..],
+            &["add", "blobs", ".gitignore"],
+            &["commit", "--quiet", "-m", "add synthetic pointer"],
+        ] {
+            assert!(std::process::Command::new("git")
+                .current_dir(root)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let documents = format!("/app/api/projects/{project_id}/documents");
+        let endpoint = format!("{documents}/{previous_id}");
+        for dry_run in [true, false] {
+            Mock::given(method("PATCH"))
+                .and(path(endpoint.clone()))
+                .and(body_json(serde_json::json!({
+                    "slug": target, "reslug": true, "dry_run": dry_run,
+                })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "slug": target, "previous_slug": previous, "dry_run": dry_run,
+                })))
+                .expect(if dry_run { 3 } else { 1 })
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path(format!("{documents}/revisions")))
+            .and(query_param("slug", target))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "kind": "memo",
+                "revisions": [{
+                    "version": 2, "asset_id": asset_id, "filename": "note.pdf", "operative": true,
+                    "created_at": "2026-01-01T00:00:00Z", "size_bytes": bytes.len(),
+                    "sha256": model::documents::sha256_hex(bytes),
+                }],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let folder_patch = || {
+            Mock::given(method("PATCH"))
+                .and(path(format!("{documents}/{asset_id}")))
+                .and(body_json(serde_json::json!({"folder": "Filed Records"})))
+        };
+        folder_patch()
+            .respond_with(ResponseTemplate::new(503).set_body_string("folder unavailable"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = DocumentClient::for_check_tests(server.uri(), project_id);
+        let new_bytes = root.join(format!("documents/{target}"));
+        std::fs::create_dir_all(new_bytes.parent().unwrap()).unwrap();
+        std::fs::write(&new_bytes, b"occupied").unwrap();
+        let error = reslug_with_local(&client, previous_id, target, root, false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error:#}");
+        assert!(old_pointer.is_file() && old_bytes.is_file());
+        assert_eq!(std::fs::read(&new_bytes).unwrap(), b"occupied");
+        std::fs::remove_file(&new_bytes).unwrap();
+
+        reslug_with_local(&client, previous_id, target, root, true)
+            .await
+            .unwrap();
+        assert!(old_pointer.is_file() && old_bytes.is_file());
+
+        let error = reslug_with_local(&client, previous_id, target, root, false)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("run navigator project sync"),
+            "{error:#}"
+        );
+
+        folder_patch()
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let live = |id, inserted_at| {
+            serde_json::json!({
+                "id": id, "kind": "memo", "visibility": "internal", "folder": "Drafts",
+                "slug": target, "filename": "note.pdf", "inserted_at": inserted_at,
+                "byte_size": bytes.len(), "sha256_hex": model::documents::sha256_hex(bytes),
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path(documents))
+            .respond_with(ResponseTemplate::new(200).set_body_json([
+                live(asset_id, "2026-01-01T00:00:00Z"),
+                live(previous_id, "2025-12-31T00:00:00Z"),
+            ]))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project_id}/service")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        crate::document_sync::reconcile_project(
+            root,
+            &client,
+            crate::document_sync::SyncMode {
+                dry_run: false,
+                approval: crate::document_reconcile::Approval::Yes,
+                yes_delete: false,
+                scope: crate::document_sync::DocumentScope::all(),
+                pull: false,
+                force_open: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let moved = crate::document_sync::read_pointer(&root.join(format!("blobs/{target}.yaml")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.matter_folder().as_str(), "Filed Records");
+        let mut expected = pointer;
+        expected["folder"] = serde_json::json!("Filed Records");
+        assert_eq!(serde_json::to_value(&moved).unwrap(), expected);
+        assert_eq!(std::fs::read(new_bytes).unwrap(), bytes);
+        assert!(!old_pointer.exists() && !old_bytes.exists());
+        assert!(!root.join("documents/Drafts/Filed Records").exists());
+    }
+
+    #[tokio::test]
     async fn an_interrupted_reslug_response_is_resolved_from_the_live_inventory() {
         let server = MockServer::start().await;
         let project_id = Uuid::now_v7();
@@ -14990,7 +15231,9 @@ mod tests {
         // An unreadable pointer lays the bytes out at the key itself.
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(
-            super::laid_out_bytes_relative(dir.path(), "letter.pdf", "blobs/absent.yaml"),
+            super::checkout_move_placement(dir.path(), "letter.pdf", "moved.pdf")
+                .unwrap()
+                .source,
             super::bytes_relative("letter.pdf")
         );
         // With no local pointer there is nothing to refuse.
