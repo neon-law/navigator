@@ -379,6 +379,9 @@ jobs:
       - name: check PostgreSQL rollout recovery
         if: github.event_name == 'pull_request'
         run: bash scripts/tests/check-postgres-image-rollout.sh
+
+      - name: Exercise WAL receiver startup
+        run: bash scripts/tests/check-postgres-wal-receiver.sh
       - name: check the deployment tree
         if: github.event_name == 'pull_request'
         run: >-
