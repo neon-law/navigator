@@ -134,6 +134,7 @@ impl Inventory {
         repositories: Option<&mut Repositories>,
     ) {
         let Some(repositories) = repositories else {
+            tracing::warn!(%firm, %project, "Forgejo backup Project unavailable: Firm inventory unreadable");
             self.unavailable += 1;
             return;
         };
@@ -146,16 +147,22 @@ impl Inventory {
             }),
             None if remote.is_none() => self.unprovisioned += 1,
             None if remote.is_some_and(github_source) => self.github_source += 1,
-            None => self.unavailable += 1,
+            None => {
+                tracing::warn!(%firm, %project, "Forgejo backup Project unavailable: remote is not a repository in the Firm's Forgejo organization");
+                self.unavailable += 1;
+            }
         }
     }
 
-    fn record_other_repositories(&mut self, mut repositories: Repositories) {
+    fn record_other_repositories(&mut self, firm: Uuid, mut repositories: Repositories) {
         if repositories
             .remove(store::firm_library::REPOSITORY)
             .is_some()
         {
             self.firm_library += 1;
+        }
+        for repository in repositories.values() {
+            tracing::warn!(%firm, repository = repository.id, "Forgejo repository matches no Project of its Firm");
         }
         self.unexpected += repositories.len();
     }
@@ -192,11 +199,19 @@ where
     for firm in firms {
         let repositories =
             tokio::time::timeout(Duration::from_secs(120), repositories_for(firm)).await;
-        let mut repositories = if let Ok(Ok(repositories)) = repositories {
-            Some(repositories)
-        } else {
-            inventory.unavailable += 1;
-            None
+        let mut repositories = match repositories {
+            Ok(Ok(repositories)) => Some(repositories),
+            Ok(Err(error)) => {
+                let reason = inventory_failure(&error);
+                tracing::warn!(%firm, reason, "Forgejo backup Firm inventory unavailable");
+                inventory.unavailable += 1;
+                None
+            }
+            Err(_) => {
+                tracing::warn!(%firm, "Forgejo backup Firm inventory timed out");
+                inventory.unavailable += 1;
+                None
+            }
         };
         let mut after = None;
         loop {
@@ -216,10 +231,28 @@ where
             }
         }
         if let Some(repositories) = repositories {
-            inventory.record_other_repositories(repositories);
+            inventory.record_other_repositories(firm, repositories);
         }
     }
     Ok(inventory)
+}
+
+/// Why a Firm's inventory could not be read, without the repository name a
+/// forge error may carry.
+fn inventory_failure(error: &anyhow::Error) -> &'static str {
+    use cloud::ForgeError;
+    let forge = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ForgeError>());
+    match forge {
+        Some(ForgeError::NotPrivate { .. }) => "a repository in the organization is not private",
+        Some(ForgeError::ForeignRepository { .. }) => {
+            "a repository in the organization does not match its listed identity"
+        }
+        Some(ForgeError::Authentication) => "Forgejo refused the Firm's credential",
+        Some(_) => "the Forgejo inventory request failed",
+        None => "the Firm's Forgejo identity could not be loaded",
+    }
 }
 
 fn github_source(remote: &str) -> bool {
@@ -628,11 +661,25 @@ async fn verify_coverage(
             latest.entry(key).or_insert(entry);
         }
     }
+    // A repository that became eligible after the latest daily run, such as a
+    // Project imported from GitHub, waits for the next run instead of alerting.
+    let inventoried: std::collections::BTreeSet<_> = manifests
+        .iter()
+        .flatten()
+        .flat_map(|manifest| &manifest.inventory.eligible)
+        .map(|source| (source.firm, source.project, source.repository))
+        .collect();
     let mut stale = 0;
+    let mut awaiting = 0;
     for source in &inventory.eligible {
         let key = (source.firm, source.project, source.repository);
         let Some(entry) = latest.get(&key) else {
-            stale += 1;
+            if inventoried.contains(&key) {
+                tracing::warn!(firm = %source.firm, project = %source.project, repository = source.repository, "Forgejo Git backup is missing or stale");
+                stale += 1;
+            } else {
+                awaiting += 1;
+            }
             continue;
         };
         let bundle = bundle_key(*source, entry.attempt);
@@ -644,8 +691,15 @@ async fn verify_coverage(
         if !stored_bundle.is_ok_and(|generation| generation == entry.generation)
             || !stored_receipt.is_ok_and(|generation| generation == entry.receipt_generation)
         {
+            tracing::warn!(firm = %source.firm, project = %source.project, repository = source.repository, "Forgejo Git backup is missing or stale");
             stale += 1;
         }
+    }
+    if awaiting > 0 {
+        tracing::info!(
+            awaiting,
+            "Forgejo repositories await their first daily Git backup"
+        );
     }
     let overdue_slot = slot(checked_at - TimeDelta::hours(2));
     let due = manifests
@@ -703,8 +757,15 @@ where
         return Ok(());
     };
     tracing::warn!("{problem}");
+    // The monitor runs hourly; an unchanged problem posts once per daily slot.
+    let day = slot(checked_at);
+    let key = format!(
+        "{MONITOR}:{}:{}",
+        day.timestamp(),
+        &git_bundle::sha256_hex(problem.as_bytes())[..16]
+    );
     dbos::step_with("alert-forgejo-backup-gap", retries(), || async {
-        if super::post_once(slack, channel, &problem, checked_at).await {
+        if super::post_once_keyed(slack, channel, &problem, &key, day).await {
             Ok(())
         } else {
             Err(dbos::Error::Application(BackupError::Alert))
@@ -957,6 +1018,22 @@ mod tests {
             };
             assert_eq!(enabled(lookup).unwrap(), expected, "{staging} {value:?}");
         }
+    }
+
+    #[test]
+    fn inventory_failures_name_a_reason_but_never_the_repository() {
+        let public = anyhow::Error::from(store::project_surfaces::SurfaceError::Forge(
+            cloud::ForgeError::NotPrivate {
+                name: "client-code".into(),
+            },
+        ));
+        let reason = inventory_failure(&public);
+        assert_eq!(reason, "a repository in the organization is not private");
+        assert!(!reason.contains("client-code"));
+        assert_eq!(
+            inventory_failure(&anyhow::anyhow!("synthetic identity missing")),
+            "the Firm's Forgejo identity could not be loaded"
+        );
     }
 
     #[test]

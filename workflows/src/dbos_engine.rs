@@ -866,13 +866,25 @@ pub(crate) async fn post_once(
     let Some(key) = effect_key() else {
         return false;
     };
+    post_once_keyed(slack, channel, text, &key, oldest).await
+}
+
+/// [`post_once`] under a caller-chosen correlation `key`, so repeated runs
+/// that would say the same thing share one message.
+pub(crate) async fn post_once_keyed(
+    slack: &dyn crate::SlackBot,
+    channel: &str,
+    text: &str,
+    key: &str,
+    oldest: chrono::DateTime<chrono::Utc>,
+) -> bool {
     let receipt = match slack
-        .message_receipt_by_correlation_since(channel, &key, oldest)
+        .message_receipt_by_correlation_since(channel, key, oldest)
         .await
     {
         Ok(Some(receipt)) => receipt,
         Ok(None) => match slack
-            .post_message_with_receipt(channel, text, Some(&key))
+            .post_message_with_receipt(channel, text, Some(key))
             .await
         {
             Ok(receipt) => receipt,
@@ -881,7 +893,7 @@ pub(crate) async fn post_once(
         Err(_) => return false,
     };
     receipt.channel_id == channel
-        && receipt.correlation_id.as_deref() == Some(key.as_str())
+        && receipt.correlation_id.as_deref() == Some(key)
         && !receipt.timestamp.is_empty()
 }
 
