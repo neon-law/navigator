@@ -41,6 +41,21 @@ For each installation, the Deployment Operator must:
    for large clones and pushes. The load balancer terminates TLS and forwards the external scheme, and Forgejo builds
    its links from `ROOT_URL`.
 
+### Tailnet access on GKE
+
+To restrict the Forgejo host, configure `NAVIGATOR_FORGEJO_ARMOR_POLICY` with a global backend Cloud Armor policy and
+`NAVIGATOR_FORGEJO_EGRESS_IPS` with its exact allowed source addresses. Use the tailnet's verified fixed egress and any
+verified fixed egress used by Navigator and Forgejo Actions runners. Ship validates the policy against this inventory
+and requires a default HTTP 403. The policy covers the entire Forgejo host, including Git over HTTPS, the API, OIDC
+metadata, and packages. The Forgejo URL and OIDC client registration stay the same.
+
+Check staging from both an enrolled device and an off-tailnet connection. Exercise sign-in, clone and push to a
+synthetic Project, and an actual Actions run that checks out the repository, downloads its pinned package, and exchanges
+its OIDC token. Check Slack delivery and any configured Slack callback on the Navigator host. Verify the machine sources
+before enforcing the policy, including when a fresh runner starts. Use reserved egress addresses for these sources,
+since auto-allocated addresses can change. If a staging rollback is needed, remove the policy coordinate and reconcile
+the same release to clear the Forgejo backend binding.
+
 ### Commit signing and Actions opt-in
 
 Use the deployment's published cloud record; no private deployment checkout is required. Store

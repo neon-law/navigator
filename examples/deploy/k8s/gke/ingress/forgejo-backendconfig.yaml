@@ -13,6 +13,8 @@ metadata:
   name: navigator-forgejo
   namespace: navigator
 spec:
+  securityPolicy:
+    name: NAVIGATOR_FORGEJO_ARMOR_POLICY
   timeoutSec: 600
   healthCheck:
     type: HTTP
