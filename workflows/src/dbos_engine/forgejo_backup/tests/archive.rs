@@ -244,6 +244,7 @@ async fn inventory_reconciles_closed_projects_across_pages_and_reports_unavailab
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // Capture, coverage, and alerting share one archive fixture.
 async fn immutable_capture_is_reconciled_and_included_in_daily_coverage() -> anyhow::Result<()> {
     let (_server, stored, storage) = archive_fixture().await;
     let date = Utc.with_ymd_and_hms(2026, 12, 12, 3, 0, 0).unwrap();
@@ -318,6 +319,23 @@ async fn immutable_capture_is_reconciled_and_included_in_daily_coverage() -> any
             .is_none()
     );
 
+    let imported = Inventory {
+        eligible: vec![
+            source,
+            Source {
+                repository: 43,
+                ..source
+            },
+        ],
+        ..Inventory::default()
+    };
+    assert!(
+        verify_coverage(&imported, &storage, date + TimeDelta::hours(3))
+            .await?
+            .is_none(),
+        "a repository eligible only after the daily run waits for the next one"
+    );
+
     let check_at = date + TimeDelta::hours(3);
     monitor.start(check_at).await?.result().await?;
     assert!(slack.posted_messages().is_empty());
@@ -337,9 +355,15 @@ async fn immutable_capture_is_reconciled_and_included_in_daily_coverage() -> any
         .await?
         .result()
         .await?;
+    monitor
+        .start(check_at + TimeDelta::hours(2))
+        .await?
+        .result()
+        .await?;
     assert_eq!(
         slack.posted_messages(),
-        vec![("C000FIXTURE".to_owned(), alert)]
+        vec![("C000FIXTURE".to_owned(), alert)],
+        "an unchanged problem posts once per daily slot"
     );
     let alert = verify_coverage(&inventory, &storage, date + TimeDelta::hours(27))
         .await?
