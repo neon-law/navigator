@@ -67,6 +67,25 @@ async fn render_people_as(
     uri: &str,
     role: webapp::people::ViewerRole,
 ) -> (StatusCode, String) {
+    render_directory_page(
+        application_store,
+        "/app/admin/people",
+        uri,
+        webapp::people::AdminPeople,
+        role,
+        None,
+    )
+    .await
+}
+
+async fn render_directory_page(
+    application_store: &store::application_store::ApplicationStore,
+    route: &str,
+    uri: &str,
+    component: fn() -> dioxus::prelude::Element,
+    role: webapp::people::ViewerRole,
+    person: Option<uuid::Uuid>,
+) -> (StatusCode, String) {
     let dir = tempfile::tempdir().expect("temp dir");
     std::fs::write(dir.path().join("index.html"), INDEX_HTML).expect("write index.html");
     std::env::set_var("DIOXUS_PUBLIC_PATH", dir.path());
@@ -83,11 +102,18 @@ async fn render_people_as(
         .await
         .expect("fixture pool");
     let router: Router = Router::<FullstackState>::new()
-        .route(
-            "/app/admin/people",
-            get(render_handler).layer(axum::Extension(role)),
-        )
-        .with_state(FullstackState::new(cfg, webapp::people::AdminPeople))
+        .route(route, get(render_handler))
+        .with_state(FullstackState::new(cfg, component))
+        .layer(axum::Extension(role))
+        .layer(axum::Extension(webapp::portal_project_list::PersonId(
+            person.map(|id| id.to_string()),
+        )))
+        .layer(axum::Extension(webapp::personal_chart::BirthDetailsPerson(
+            person,
+        )))
+        .layer(axum::Extension(webapp::csrf::CsrfToken(
+            "synthetic-token".into(),
+        )))
         .layer(axum::Extension(pg));
 
     let response = router
@@ -326,6 +352,189 @@ async fn list_admin_people_refuses_a_non_admin_viewer() {
                 "the refused load must render the error state, not the directory; got: {html}",
             );
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn self_service_profile_shows_only_the_signed_in_persons_settings() {
+    use webapp::people::ViewerRole;
+    store::test_support::with_required_postgres(async {
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let db = store::application_store::ApplicationStore::from(pg.clone());
+        store::test_support::seed_compiled_brands_postgres(&db).await;
+        let client = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Synthetic Client",
+                "client@example.test",
+                Role::Client,
+            ),
+        )
+        .await
+        .unwrap()
+        .id;
+        let lawyer = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Synthetic Lawyer",
+                "lawyer@example.test",
+                Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap()
+        .id;
+        store::person_birth_details::save(
+            &pg,
+            client,
+            &store::person_birth_details::BirthDetails {
+                birth_date: "2000-02-29".parse().unwrap(),
+                birth_time: "09:15".parse().unwrap(),
+                city: "Sample City".into(),
+                country: "US".into(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let (status, html) = render_directory_page(
+            &db,
+            "/portal/profile",
+            "/portal/profile?birth_details=invalid&top_up=pending",
+            webapp::profile::Profile,
+            ViewerRole::Client,
+            Some(client),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for value in [
+            "client@example.test",
+            "Sample City",
+            "2000-02-29",
+            "/portal/profile/birth-details/remove",
+            "Enter a birth date",
+            "Your balance updates once Stripe confirms payment.",
+        ] {
+            assert!(html.contains(value), "missing {value}");
+        }
+        for value in [
+            "/app/profile/ssh-keys",
+            "/app/profile/mail-signature",
+            "lawyer@example.test",
+        ] {
+            assert!(!html.contains(value), "unexpected {value}");
+        }
+
+        let (status, html) = render_directory_page(
+            &db,
+            "/app/profile",
+            "/app/profile?birth_details=removed&calendar_invites=on",
+            webapp::profile::Profile,
+            ViewerRole::Lawyer,
+            Some(lawyer),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("lawyer@example.test"));
+        assert!(html.contains("Birth details removed."));
+        assert!(html.contains("id=\"calendar-invites\""));
+        for value in [
+            "client@example.test",
+            "Sample City",
+            "2000-02-29",
+            "/portal/profile/birth-details/remove",
+        ] {
+            assert!(!html.contains(value), "unexpected {value}");
+        }
+
+        let (status, html) = render_directory_page(
+            &db,
+            "/app/profile",
+            "/app/profile",
+            webapp::profile::Profile,
+            ViewerRole::Lawyer,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("Your session has no linked profile to show."));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn contact_profile_links_shared_projects_and_hides_unshared_project_names() {
+    use webapp::people::ViewerRole;
+    store::test_support::with_required_postgres(async {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        store::test_support::seed_compiled_brands_postgres(&db).await;
+        let lawyer = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Synthetic Lawyer",
+                "lawyer@example.test",
+                Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap()
+        .id;
+        let outsider = store::persons::create(
+            &db,
+            &store::persons::NewPerson::with_role(
+                "Synthetic Outsider",
+                "outsider@example.test",
+                Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap()
+        .id;
+        let contact = store::persons::create(
+            &db,
+            &store::persons::NewPerson::new("Synthetic Contact", "contact@example.test"),
+        )
+        .await
+        .unwrap()
+        .id;
+        let visible = store::test_support::seed_project(&db, "Shared Synthetic Project").await;
+        let hidden = store::test_support::seed_project(&db, "Unshared Synthetic Project").await;
+        store::projects::add_participation(&db, visible.id, lawyer, "lawyer")
+            .await
+            .unwrap();
+        for project in [&visible, &hidden] {
+            store::projects::add_participation(&db, project.id, contact, "client")
+                .await
+                .unwrap();
+        }
+        let url = format!("/app/contacts/{contact}");
+        let (status, html) = render_directory_page(
+            &db,
+            "/app/contacts/{id}",
+            &url,
+            webapp::contact_profile::ContactProfile,
+            ViewerRole::Lawyer,
+            Some(lawyer),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("mailto:contact@example.test"));
+        assert!(html.contains(&format!("/app/projects/{}", visible.code)));
+        assert!(!html.contains(&hidden.code));
+        assert!(!html.contains("Unshared Synthetic Project"));
+        let (status, html) = render_directory_page(
+            &db,
+            "/app/contacts/{id}",
+            &url,
+            webapp::contact_profile::ContactProfile,
+            ViewerRole::Lawyer,
+            Some(outsider),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(html.contains("Contact unavailable"));
+        assert!(!html.contains("contact@example.test"));
     })
     .await;
 }

@@ -1344,3 +1344,70 @@ async fn failed_project_provisioning_resumes_without_creating_a_second_project()
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].url.path(), projects);
 }
+
+#[tokio::test]
+async fn project_rename_updates_the_matching_manifest_only_after_the_site_accepts() {
+    use wiremock::{
+        matchers::{body_json, header, method, path},
+        Mock, ResponseTemplate,
+    };
+    let site = Site::start().await;
+    std::fs::write(
+        site.dir.path().join("navigator.yaml"),
+        format!(
+            "version: v26.10.6\nproject:\n  name: sample\n  host: {}\n",
+            site.server.uri()
+        ),
+    )
+    .unwrap();
+    let filename = site.dir.path().join("navigator.yaml");
+    let original = std::fs::read_to_string(&filename).unwrap();
+    let url = site.door("code");
+    site.answer("POST", &url, 409, json!({"error":"duplicate code"}))
+        .await;
+    let args = ["project", "rename", "sample", "revised-sample"];
+    site.navigator(&args)
+        .await
+        .refused(1, "rename refused: 409");
+    assert_eq!(std::fs::read_to_string(&filename).unwrap(), original);
+    site.server.reset().await;
+    site.answer(
+        "GET",
+        "/app/api/projects",
+        200,
+        json!([{"id":site.project,"code":"sample"}]),
+    )
+    .await;
+    let job = uuid::Uuid::now_v7();
+    Mock::given(method("POST"))
+        .and(path(url))
+        .and(header("authorization", "Bearer navigator-session"))
+        .and(body_json(json!({"code":"revised-sample"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"job":{
+            "id":job,"old_code":"sample","new_code":"revised-sample",
+            "follow_ups":[{"target":"forgejo_repository"},{"target":"project_folder"}]
+        }})))
+        .expect(2)
+        .mount(&site.server)
+        .await;
+
+    let unrelated = original.replace("name: sample", "name: other-sample");
+    std::fs::write(&filename, &unrelated).unwrap();
+    assert!(site
+        .navigator(&args)
+        .await
+        .succeeded()
+        .contains(&job.to_string()));
+    assert_eq!(std::fs::read_to_string(&filename).unwrap(), unrelated);
+    std::fs::write(&filename, &original).unwrap();
+    let ran = site.navigator(&args).await;
+    assert!(ran
+        .succeeded()
+        .contains("forgejo_repository, project_folder"));
+    let manifest = std::fs::read_to_string(filename).unwrap();
+    assert_eq!(
+        manifest,
+        original.replace("name: sample", "name: revised-sample")
+    );
+    site.server.verify().await;
+}

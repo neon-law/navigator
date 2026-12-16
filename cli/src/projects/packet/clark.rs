@@ -886,6 +886,112 @@ new_case:
         (id, receipt)
     }
 
+    #[tokio::test]
+    async fn initial_service_assembles_only_reviewed_returns_and_preserves_the_first_assembly() {
+        use model::project_service::ServiceMethod;
+
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().canonicalize().unwrap();
+        let mut manifest = manifest();
+        manifest.recipients.push(super::super::Recipient {
+            name: "Synthetic Recipient".into(),
+            role: Some("party".into()),
+            counsel_for: None,
+            method: ServiceMethod::Personal,
+            address: "Synthetic Delivery Address".into(),
+            papers: vec![],
+        });
+        std::fs::write(
+            folder.join(super::super::MANIFEST),
+            serde_yaml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let assembly = folder.join(EVIDENCE).join("assembly");
+        let assemble = || {
+            super::super::serve::run(super::super::serve::Request {
+                folder: &folder,
+                dry_run: true,
+                served_on: None,
+                out: Some(&assembly),
+                host: None,
+            })
+        };
+        assert_ne!(assemble().await, ExitCode::SUCCESS);
+        assert!(!assembly.exists());
+
+        for title in ["petition", "summons"] {
+            let submitted = format!("{title}.pdf");
+            let returned = format!("returned-{title}.pdf");
+            paper("Submitted").write(&folder.join(&submitted));
+            let (id, saved) = receipt(
+                &folder,
+                &manifest,
+                title,
+                &submitted,
+                Some((&returned, &paper("Court returned"))),
+            );
+            let Disposition::Accepted { sha256, .. } = saved.disposition else {
+                panic!("expected an accepted receipt");
+            };
+            let mut args = ReviewArgs {
+                receipt: id,
+                page: 1,
+                counsel: None,
+                reviewed_sha256: None,
+                signed: false,
+                unsigned: false,
+                hearing: None,
+            };
+            assert_eq!(run_review(&folder, &args), ExitCode::SUCCESS);
+            let review =
+                std::fs::read_to_string(folder.join(EVIDENCE).join("review.html")).unwrap();
+            assert!(review.contains(&sha256));
+            assert!(review.contains(&format!("{returned}#page=1")));
+
+            args.counsel = Some("Synthetic Reviewer".into());
+            args.signed = true;
+            args.reviewed_sha256 = Some("unreviewed".into());
+            assert_ne!(run_review(&folder, &args), ExitCode::SUCCESS);
+            args.reviewed_sha256 = Some(sha256);
+            assert_eq!(run_review(&folder, &args), ExitCode::SUCCESS);
+        }
+        assert_eq!(assemble().await, ExitCode::SUCCESS);
+        for title in ["petition", "summons"] {
+            let delivered = assembly.join(format!("recipient-1/{title}.pdf"));
+            assert_eq!(
+                std::fs::read(delivered).unwrap(),
+                std::fs::read(folder.join(format!("returned-{title}.pdf"))).unwrap()
+            );
+        }
+        let first = assembly.join("recipient-1/petition.pdf");
+        let original = std::fs::read(&first).unwrap();
+        assert_ne!(assemble().await, ExitCode::SUCCESS);
+        assert_eq!(std::fs::read(first).unwrap(), original);
+    }
+
+    #[test]
+    fn the_packet_path_refuses_symlinks_and_parent_references_outside_the_packet() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("packet");
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        paper("Outside packet").write(&directory.path().join("outside.pdf"));
+        std::os::unix::fs::symlink(
+            directory.path().join("outside.pdf"),
+            folder.join("alias.pdf"),
+        )
+        .unwrap();
+
+        assert!(packet_path(&folder, Path::new("../outside.pdf"))
+            .unwrap_err()
+            .to_string()
+            .contains("relative path"));
+        assert!(packet_path(&folder, Path::new("alias.pdf"))
+            .unwrap_err()
+            .to_string()
+            .contains("inside the Court Paper Folder"));
+    }
+
     #[test]
     fn two_papers_keep_independent_receipts_and_the_rejected_attempt() {
         let dir = tempfile::tempdir().unwrap();

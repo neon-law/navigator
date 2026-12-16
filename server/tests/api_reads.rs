@@ -3502,3 +3502,152 @@ async fn create_read_test_hearing(
     .await
     .unwrap()
 }
+
+#[tokio::test]
+async fn workspace_search_returns_only_the_lawyers_visible_matches_with_no_store() {
+    store::test_support::with_required_postgres(async {
+        let fx = build_fixture().await;
+        let project = store::projects::find_by_id(&fx.application_store, fx.project_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("term", &project.code)
+            .finish();
+        let path = format!("/app/search?{query}");
+        let response = get(&fx, &path, Some(&fx.lawyer)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("cache-control").unwrap(),
+            "private, no-store"
+        );
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&response_text(response).await).unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row["href"] == format!("/app/projects/{}", project.code)));
+        assert_eq!(
+            response_text(get(&fx, &path, Some(&fx.outsider)).await).await,
+            "[]"
+        );
+        assert_eq!(
+            get(&fx, &path, Some(&fx.client)).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&fx, "/app/search?term=x", Some(&fx.lawyer))
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn conflict_intake_requires_firm_authority_and_records_a_valid_lookup() {
+    use serde_json::json;
+    store::test_support::with_required_postgres(async {
+        let fx = build_fixture().await;
+        let db = &fx.application_store;
+        let (firm, admin) =
+            store::test_support::seed_firm_with_new_brand(db, "synthetic-conflicts").await;
+        let (other, _) =
+            store::test_support::seed_firm_with_new_brand(db, "synthetic-conflicts-other").await;
+        let actor = bearer(admin, Role::Admin);
+        let query = json!({"names":["Synthetic Intake Prospect"]});
+        let send = |auth: &str, body: serde_json::Value| {
+            fx.app.clone().oneshot(
+                Request::post("/app/api/conflicts/check")
+                    .header("authorization", auth)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            send(&actor, json!({"firm_id":other, "query":query}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(&actor, json!({"query":{"names":[]}}))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let response = send(&actor, json!({"query":query})).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let report: serde_json::Value =
+            serde_json::from_str(&response_text(response).await).unwrap();
+        let id: Uuid = serde_json::from_value(report["id"].clone()).unwrap();
+        assert!(report["sources"]
+            .as_array()
+            .is_some_and(|sources| sources.len() > 1));
+        let pg = PostgresDb::application().await.unwrap();
+        let recorded: Uuid = sqlx::query_scalar("SELECT firm_id FROM conflict_check WHERE id=$1")
+            .bind(id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        assert_eq!(recorded, firm);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn client_timeline_renders_shared_correspondence_and_only_invited_calendar_events() {
+    use store::communications::{self, IngestArgs, NewNote};
+    store::test_support::with_required_postgres(async {
+        let fx = build_fixture().await;
+        let db = &fx.application_store;
+        let counterparty = store::persons::create(db, &store::persons::NewPerson::new(
+            "Synthetic Counterparty", "other-side@example.test",
+        )).await.unwrap();
+        store::projects::add_participation(db, fx.project_id, counterparty.id, "counterparty")
+            .await.unwrap();
+        communications::ingest(db, &IngestArgs {
+            project_id: fx.project_id,
+            channel: communications::channel::EMAIL_INBOUND,
+            direction: communications::direction::INBOUND,
+            author_person_id: Some(counterparty.id),
+            counterparty: Some(&counterparty.email),
+            subject: Some("Synthetic Reply from Other Side"),
+            body: "Synthetic message body",
+            source_ref: None,
+            asset_id: None,
+            occurred_at: "2027-01-01T09:00:00Z",
+        }).await.unwrap();
+        communications::log_note(db, &NewNote {
+            project_id: fx.project_id,
+            author_person_id: None,
+            subject: Some("Synthetic Internal Timeline Note".into()),
+            body: "Synthetic internal note content".into(),
+        }).await.unwrap();
+        let pg = PostgresDb::application().await.unwrap();
+        let project = store::projects::find_by_id(db, fx.project_id).await.unwrap().unwrap();
+        for (id, name, address) in [
+            ("shared", "Synthetic Client Preparation", "client@example.com"),
+            ("private", "Synthetic Firm Preparation", "lawyer@example.com"),
+        ] {
+            let ics = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{id}\r\nSUMMARY:{}: {name}\r\nDTSTART:20270105T160000Z\r\nATTENDEE:mailto:{address}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", fx.project_code);
+            sqlx::query("INSERT INTO project_calendar_event_backup (project_id,firm_id,calendar_id,resource_href,etag,ics) VALUES ($1,$2,'synthetic-calendar',$3,'1',$4)")
+                .bind(fx.project_id).bind(project.firm_id.unwrap()).bind(id).bind(ics)
+                .execute(pg.pool()).await.unwrap();
+        }
+        let path = format!("/app/projects/{}/matter-timeline", fx.project_code);
+        let response = get(&fx, &path, Some(&fx.client)).await;
+        let status = response.status();
+        let html = response_text(response).await;
+        assert_eq!(status, StatusCode::OK, "{html}");
+        assert!(html.contains("Synthetic Reply from Other Side"));
+        assert!(html.contains("Synthetic Client Preparation"));
+        assert!(html.contains("16:00 UTC"));
+        assert!(!html.contains("Synthetic Internal Timeline Note"));
+        assert!(!html.contains("Synthetic Firm Preparation"));
+        assert_eq!(get(&fx, &path, Some(&fx.outsider)).await.status(), StatusCode::NOT_FOUND);
+    }).await;
+}
