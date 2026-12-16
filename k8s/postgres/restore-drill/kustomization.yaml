@@ -15,7 +15,7 @@ configMapGenerator:
 images:
   - name: navigator/postgres
     newName: ghcr.io/neon-law/navigator/postgres
-    digest: sha256:e541244b527f48d0737be89b7a70f682f94a1cb104c38bbdf3e068f9049b1471
+    digest: sha256:4ff1571095bbe735f0b34025b849485f31b7c1d879dcc6d449fdaae8a9676144
   - name: google-cloud-cli
     newName: gcr.io/google.com/cloudsdktool/google-cloud-cli
     digest: sha256:3c896827b5c09da0f9e4adfd0211f4493e53c622ac04bdf37fd38fbb583f5fc1
