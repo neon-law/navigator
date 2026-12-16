@@ -44,7 +44,15 @@ pub struct LeadCaptureContext {
     /// The deployment's public hCaptcha sitekey; `None` renders no challenge.
     #[serde(default)]
     pub hcaptcha_sitekey: Option<String>,
+    /// When the server issued this form, signed and bound to `csrf_token`.
+    /// A visitor whose browser runs no scripts cannot solve the challenge;
+    /// the server accepts their submission only after a minimum dwell.
+    #[serde(default)]
+    pub form_started: String,
 }
+
+/// The form field carrying [`LeadCaptureContext::form_started`].
+pub const FORM_STARTED_FIELD: &str = "form_started";
 
 /// The hCaptcha widget script, loaded only by a page that renders the widget.
 pub const HCAPTCHA_SCRIPT_SRC: &str = "https://js.hcaptcha.com/1/api.js";
@@ -54,10 +62,12 @@ pub const HCAPTCHA_SCRIPT_SRC: &str = "https://js.hcaptcha.com/1/api.js";
 pub const HCAPTCHA_WIDGET_CLASS: &str = "h-captcha";
 
 /// The hCaptcha challenge, placed inside a form that posts to `/leads`. The
-/// solved token is posted as `h-captcha-response`.
+/// solved token is posted as `h-captcha-response`; without scripts the form
+/// posts its signed start time instead.
 #[component]
-pub fn HCaptchaWidget(sitekey: String) -> Element {
+pub fn HCaptchaWidget(sitekey: String, form_started: String) -> Element {
     rsx! {
+        input { r#type: "hidden", name: FORM_STARTED_FIELD, value: "{form_started}" }
         div { class: HCAPTCHA_WIDGET_CLASS, "data-sitekey": "{sitekey}" }
         script { src: HCAPTCHA_SCRIPT_SRC, r#async: true, defer: true }
     }
@@ -104,7 +114,7 @@ pub fn LeadCaptureForm(
                 input { r#type: "hidden", name: "source_path", value: "{context.source_path}" }
                 input { r#type: "hidden", name: "consent_version", value: "{copy.consent_sentence}" }
                 if let Some(sitekey) = context.hcaptcha_sitekey.clone() {
-                    HCaptchaWidget { sitekey }
+                    HCaptchaWidget { sitekey, form_started: context.form_started.clone() }
                 }
             }),
         }
@@ -195,6 +205,7 @@ mod tests {
                         source_path: "/services".to_string(),
                         submit_path: None,
                         hcaptcha_sitekey: None,
+                        form_started: String::new(),
                     },
                 }
             }
@@ -241,6 +252,7 @@ mod tests {
                         source_path: "/contact".to_string(),
                         submit_path: None,
                         hcaptcha_sitekey: Some("site-key".to_string()),
+                        form_started: "signed-start".to_string(),
                     },
                 }
             }
@@ -258,6 +270,10 @@ mod tests {
             "the token must post with the form: {html}"
         );
         assert!(html.contains(HCAPTCHA_SCRIPT_SRC), "{html}");
+        let started = html
+            .find(r#"name="form_started" value="signed-start""#)
+            .unwrap_or_else(|| panic!("scriptless start time: {html}"));
+        assert!(started < form_end, "it posts with the form: {html}");
     }
 
     /// The notice under the texting consent reads after it, full width — not

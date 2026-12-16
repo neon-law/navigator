@@ -363,14 +363,15 @@ async fn assert_daybridge_home_and_testimonials(app: axum::Router) {
         .expect("home lead");
     let pricing = html.find(r#"id="prices""#).expect("fee schedule");
     let reduced_fees = html.find(r#"id="ppp""#).expect("income-based fees");
-    let dialog = html.find("<dialog").expect("contact dialog");
-    assert!(hero < pricing && pricing < reduced_fees && reduced_fees < dialog);
+    assert!(hero < pricing && pricing < reduced_fees);
+    assert!(!html.contains("<dialog"));
     for marker in [
         "/public/brand/daybridge/crossing.svg",
         r#"href="/#prices""#,
         r#"href="/#ppp""#,
         r#"href="/testimonials""#,
         r#"href="/auth/signup?return_to=/app/projects""#,
+        r#"href="/contact""#,
         "Purchasing power parity (PPP)",
         "The best case is the one that never gets filed.",
     ] {
@@ -380,9 +381,10 @@ async fn assert_daybridge_home_and_testimonials(app: axum::Router) {
     assert!(html.contains(&format!("{} by {operator}", brand.firm.site_name)));
     assert!(html[pricing..reduced_fees].contains("$500"));
     assert!(html[pricing..reduced_fees].contains("$10,000"));
-    assert!(html[dialog..].contains(r#"action="/leads""#));
-    assert_eq!(html.matches(r#"action="/leads""#).count(), 1);
-    assert_eq!(html.matches(r#"data-lead-modal-trigger="true""#).count(), 2);
+    assert!(
+        !html.contains("data-lead-modal"),
+        "contact is a page, not a dialog"
+    );
     assert_eq!(html.matches(brand.consultation_url).count(), 2);
     assert!(!html.contains(r#"class="testimonial-grid""#));
 
@@ -450,9 +452,7 @@ async fn assert_vesta_one_page(app: axum::Router) {
             "missing {href}"
         );
     }
-    assert_eq!(html.matches(r#"data-lead-modal-trigger="true""#).count(), 2);
-    assert_eq!(html.matches(r#"id="home-lead-modal""#).count(), 1);
-    assert!(html.contains(r#"action="/leads""#));
+    assert!(!html.contains("data-lead-modal") && !html.contains("<dialog"));
     assert_eq!(get("/contact").await.unwrap().status(), 200);
     let sitemap = neon::sitemap_for(&[], views::brand::BrandKey::Vesta);
     assert!(sitemap.contains("/testimonials"));

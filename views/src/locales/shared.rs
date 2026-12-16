@@ -50,7 +50,6 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "signup.title",
     "signup.body",
     "signup.action",
-    "signup.dismiss",
     "signup.notice",
     "fractional_gc.eyebrow",
     "fractional_gc.lede",

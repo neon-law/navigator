@@ -348,8 +348,12 @@ fn Header(site: Arc<Website>, home: bool, utility: Vec<ChromeNavLink>) -> Elemen
                     img { class: "brand-light", src: "{ASSETS}/Guieb-Shook-wordmark-cream.svg", alt: "Guieb & Shook" }
                     img { class: "brand-dark", src: "{ASSETS}/Guieb-Shook-wordmark-navy.svg", alt: "", aria_hidden: "true" }
                 }
-                button { class: "nav-menu-toggle", r#type: "button", aria_expanded: "false",
-                    aria_controls: "primary-nav", aria_label: "Open menu",
+                // The narrow-viewport menu is a CSS disclosure: the checkbox
+                // holds the state and the accessible name, the label draws it.
+                input { class: "nav-menu-state", id: "primary-nav-toggle", r#type: "checkbox",
+                    aria_controls: "primary-nav", aria_label: "Menu",
+                }
+                label { class: "nav-menu-toggle", r#for: "primary-nav-toggle", aria_hidden: "true",
                     span {} span {} span {}
                 }
                 nav { class: "nav", id: "primary-nav", aria_label: "Primary",
@@ -776,7 +780,7 @@ fn Contact(phone: String, consent: String, lead: LeadCaptureContext) -> Element 
                     p { class: "form-disclaimer", "Sending this form doesn’t by itself create an attorney–client relationship. Please don’t include confidential information until we’ve confirmed we can take your matter. "
                         a { href: "/legal/privacy-policy", "Privacy Policy" }
                     }
-                    if let Some(sitekey) = lead.hcaptcha_sitekey { HCaptchaWidget { sitekey } }
+                    if let Some(sitekey) = lead.hcaptcha_sitekey { HCaptchaWidget { sitekey, form_started: lead.form_started } }
                     button { class: "nav-contact-submit btn", r#type: "submit", "Send" }
                 }
             }
@@ -860,5 +864,16 @@ mod tests {
         }
         assert!(!html.contains("href=\"/#"), "{html}");
         assert!(!html.contains("#name"), "{html}");
+        // The narrow-viewport menu opens without scripts: a checkbox the
+        // stylesheet reads, drawn by its label, not a script-driven button.
+        assert!(
+            html.contains(r#"class="nav-menu-state" id="primary-nav-toggle" type="checkbox""#),
+            "{html}"
+        );
+        assert!(html.contains(r#"for="primary-nav-toggle""#), "{html}");
+        assert!(
+            !html.contains("<button class=\"nav-menu-toggle\""),
+            "{html}"
+        );
     }
 }

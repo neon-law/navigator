@@ -1,8 +1,7 @@
 //! Daybridge Divorce homepage.
 
 use super::sibling_practice::{SiblingPractice, SiblingPractices};
-use super::{HomeContent, HomeLeadModal};
-use crate::lead_capture::{LeadCaptureContext, LeadCaptureCopy};
+use super::HomeContent;
 use crate::marketing_page::{Band, Bands};
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -29,8 +28,6 @@ const SIGNIN_HREF: &str = "/auth/login?return_to=/app/projects";
 pub(super) fn DaybridgeHome(
     content: HomeContent,
     daybridge: DaybridgeContent,
-    lead_capture: Option<LeadCaptureCopy>,
-    lead_context: LeadCaptureContext,
     signed_in: bool,
 ) -> Element {
     let actions = rsx! {
@@ -38,14 +35,13 @@ pub(super) fn DaybridgeHome(
             a {
                 class: "nav-btn nav-btn--primary",
                 href: "{content.contact_href}",
-                "data-lead-modal-trigger": "true",
                 "{content.contact_label}"
             }
             a { class: "nav-btn nav-btn--secondary", href: "{daybridge.booking_href}", "{daybridge.booking_label}" }
         }
     };
     rsx! {
-        div { class: "daybridge-home fm-page--practice", "data-lead-modal-links": "true",
+        div { class: "daybridge-home fm-page--practice",
             section { class: "daybridge-hero", "aria-labelledby": "daybridge-title",
                 div {
                     p { class: "daybridge-byline", "{content.tagline} {daybridge.operator_name}" }
@@ -74,14 +70,6 @@ pub(super) fn DaybridgeHome(
                         a { href: SIGNUP_HREF, "{daybridge.signup_label}" }
                         a { href: SIGNIN_HREF, "{daybridge.signin_label}" }
                     }
-                }
-            }
-            if let Some(copy) = lead_capture {
-                HomeLeadModal {
-                    copy,
-                    context: lead_context,
-                    heading: content.lead_heading,
-                    intro: content.lead_intro,
                 }
             }
         }

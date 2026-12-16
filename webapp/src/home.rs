@@ -234,23 +234,20 @@ pub struct SignupPromptCopy {
     pub title: String,
     pub body: String,
     pub action: String,
-    pub dismiss: String,
     pub notice: String,
 }
 
+/// The account invitation: an ordinary link to the signup page, in the flow
+/// of the page rather than a timed dialog.
 #[component]
 fn SignupPrompt(copy: SignupPromptCopy) -> Element {
     rsx! {
         document::Stylesheet { href: "/public/css/signup-prompt.css" }
-        document::Script { src: "/public/js/signup-prompt.js", defer: true }
-        div { class: "nav-theme",
-            dialog { id: "signup-prompt", class: "signup-prompt", "aria-labelledby": "signup-prompt-title",
-                h2 { id: "signup-prompt-title", "{copy.title}" }
-                p { "{copy.body}" }
-                a { class: "nav-btn nav-btn--primary", href: "/auth/signup", "{copy.action}" }
-                button { class: "nav-btn nav-btn--secondary", r#type: "button", "data-signup-dismiss": "true", "{copy.dismiss}" }
-                p { class: "signup-prompt__notice", "{copy.notice}" }
-            }
+        section { id: "signup-prompt", class: "nav-theme signup-prompt", "aria-labelledby": "signup-prompt-title",
+            h2 { id: "signup-prompt-title", "{copy.title}" }
+            p { "{copy.body}" }
+            a { class: "nav-btn nav-btn--primary", href: "/auth/signup", "{copy.action}" }
+            p { class: "signup-prompt__notice", "{copy.notice}" }
         }
     }
 }
@@ -646,9 +643,6 @@ fn HomePageBody(
         }
         document::Stylesheet { href: crate::brand_style::BRAND_STYLESHEET_HREF }
         document::Stylesheet { href: HOME_STYLESHEET_HREF }
-        if lead_capture.is_some() && (content.company.is_some() || content.estate.is_some() || content.daybridge.is_some()) {
-            document::Script { src: "/public/js/lead-capture-modal.js", defer: true }
-        }
         if content.estate.is_some() || content.daybridge.is_some() || !content.service_bands.is_empty() {
             document::Stylesheet { href: crate::marketing_page::MARKETING_STYLESHEET_HREF }
         }
@@ -690,8 +684,6 @@ fn HomePageBody(
                 daybridge::DaybridgeHome {
                     content: content.clone(),
                     daybridge: daybridge.clone(),
-                    lead_capture: lead_capture.clone(),
-                    lead_context: lead_context.clone(),
                     signed_in: chrome.utility.iter().any(|link| link.href == "/auth/logout"),
                 }
                 if let Some(photo) = content.photo.clone() { HomePhotograph { photo } }
@@ -764,16 +756,16 @@ fn HomePageBody(
                     lead_copy: lead_capture.clone().unwrap_or_default(),
                 }
             }
-            if let Some(copy) = lead_capture.filter(|_| content.daybridge.is_none()) {
-                if content.company.is_some() || content.estate.is_some() {
-                    HomeLeadModal { copy, context: lead_context }
-                } else {
-                    HomeLeadSection {
-                        copy,
-                        context: lead_context,
-                        heading: content.lead_heading.clone(),
-                        intro: content.lead_intro.clone(),
-                    }
+            // Company, estate, and Daybridge homes link to the brand's
+            // `/contact` form instead of repeating it.
+            if let Some(copy) = lead_capture.filter(|_| {
+                content.company.is_none() && content.estate.is_none() && content.daybridge.is_none()
+            }) {
+                HomeLeadSection {
+                    copy,
+                    context: lead_context,
+                    heading: content.lead_heading.clone(),
+                    intro: content.lead_intro.clone(),
                 }
             }
         }
@@ -844,55 +836,6 @@ fn DebtHome(content: HomeContent) -> Element {
                 }
             }
             PracticeLinks { heading: content.practices_heading.clone(), practices: content.practices.clone() }
-        }
-    }
-}
-
-/// The home-page lead form. Its trigger is an ordinary `/contact` link
-/// until the small first-party script enhances it into a native dialog.
-#[component]
-fn HomeLeadModal(
-    copy: LeadCaptureCopy,
-    context: LeadCaptureContext,
-    #[props(default = "Get in touch".to_string())] heading: String,
-    #[props(default)] intro: String,
-) -> Element {
-    rsx! {
-        dialog {
-            class: "home-lead-modal",
-            id: "home-lead-modal",
-            "aria-labelledby": "home-lead-modal-title",
-            "aria-modal": "true",
-            "data-lead-modal": "true",
-            header { class: "home-lead-modal__header",
-                h2 { class: "home-lead-modal__title", id: "home-lead-modal-title", "{heading}" }
-                button {
-                    class: "nav-btn nav-btn--secondary home-lead-modal__close",
-                    r#type: "button",
-                    "aria-label": "Close",
-                    "data-lead-modal-close": "true",
-                    // Drawn rather than typed: a "×" glyph sits wherever the
-                    // Brand's face puts it, which is never the box's centre.
-                    svg {
-                        class: "home-lead-modal__close-mark",
-                        xmlns: "http://www.w3.org/2000/svg",
-                        "viewBox": "0 0 16 16",
-                        width: "16",
-                        height: "16",
-                        "aria-hidden": "true",
-                        path {
-                            d: "M3 3l10 10M13 3L3 13",
-                            stroke: "currentColor",
-                            "stroke-width": "2",
-                            "stroke-linecap": "round",
-                        }
-                    }
-                }
-            }
-            if !intro.is_empty() {
-                p { "{intro}" }
-            }
-            LeadCaptureForm { copy, context }
         }
     }
 }
@@ -1273,7 +1216,7 @@ mod tests {
     }
 
     #[test]
-    fn neon_home_lead_modal_reuses_the_native_lead_form_contract() {
+    fn company_home_links_to_the_contact_form_without_a_dialog_or_script() {
         fn app() -> Element {
             rsx! {
                 HomePage {
@@ -1295,52 +1238,42 @@ mod tests {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
         let out = dioxus_ssr::render(&dom);
-        let copy = lead_copy();
 
         assert!(out.contains("Book Consultation"), "primary CTA: {out}");
+        assert!(out.contains(r#"href="/contact""#), "contact link: {out}");
+        assert!(!out.contains("<dialog"), "no dialog: {out}");
         assert!(
-            out.contains(r#"data-lead-modal-trigger="true""#),
-            "trigger: {out}"
+            !out.contains(r#"action="/leads""#),
+            "the form lives on /contact: {out}"
         );
-        assert!(out.contains(r#"href="/contact""#), "no-JS fallback: {out}");
-        assert!(
-            out.contains(r#"action="/leads""#),
-            "shared POST target: {out}"
-        );
-        assert!(
-            out.contains(r#"name="source_path" value="/""#),
-            "home attribution: {out}"
-        );
-        assert!(
-            out.contains(&format!(
-                r#"name="consent_version" value="{}""#,
-                copy.consent_sentence
-            )),
-            "consent version: {out}"
-        );
-        assert!(out.contains(r#"name="website""#), "honeypot name: {out}");
-        assert!(
-            out.contains(r#"class="nav-honeypot nav-visually-hidden" aria-hidden="true""#),
-            "honeypot hidden: {out}"
-        );
-        let (phone_helper_before_link, _) = copy
-            .phone_helper
-            .split_once("Privacy Policy and texting terms")
-            .expect("phone helper links to the texting terms");
-        assert!(out.contains(phone_helper_before_link), "SMS helper: {out}");
-        assert!(out.contains(&copy.sms_label), "SMS label: {out}");
-        assert!(
-            out.contains(r#"href="/privacy""#),
-            "privacy wording link: {out}"
-        );
-        assert!(
-            out.contains(r#"href="/privacy#text-messaging-sms""#),
-            "texting terms link: {out}"
-        );
-        assert!(
-            out.contains(r#"aria-labelledby="home-lead-modal-title""#),
-            "dialog label: {out}"
-        );
+        assert!(!out.contains("/public/js/"), "no handwritten script: {out}");
+    }
+
+    #[test]
+    fn signup_prompt_is_an_ordinary_link_in_the_page() {
+        fn app() -> Element {
+            rsx! {
+                HomePage {
+                    chrome: PublicChrome::default(),
+                    content: HomeContent {
+                        signup: Some(SignupPromptCopy {
+                            title: "Create your account".into(),
+                            action: "Create an account".into(),
+                            ..Default::default()
+                        }),
+                        ..HomeContent::default()
+                    },
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let out = dioxus_ssr::render(&dom);
+
+        assert!(out.contains(r#"href="/auth/signup""#), "{out}");
+        assert!(out.contains("Create an account"), "{out}");
+        assert!(!out.contains("<dialog"), "{out}");
+        assert!(!out.contains("/public/js/"), "{out}");
     }
 
     #[test]

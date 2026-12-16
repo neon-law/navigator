@@ -1052,7 +1052,6 @@ fn signup_prompt(branding: &views::brand::Branding) -> webapp::home::SignupPromp
         title: word("signup.title"),
         body: word("signup.body"),
         action: word("signup.action"),
-        dismiss: word("signup.dismiss"),
         notice: word("signup.notice"),
     }
 }
@@ -1571,7 +1570,6 @@ mod tests {
                 "signup.title",
                 "signup.body",
                 "signup.action",
-                "signup.dismiss",
                 "signup.notice",
                 "signup.password_label",
                 "signup.existing",

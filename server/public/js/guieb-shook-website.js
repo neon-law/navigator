@@ -3,14 +3,9 @@
 // Header: see-through over the photo, solid cream with the navy wordmark once the page scrolls.
     (function () {
       var header = document.querySelector('.site-header');
-      var toggle = header.querySelector('.nav-menu-toggle');
-      function setOpen(open) {
-        header.classList.toggle('menu-open', open);
-        toggle.setAttribute('aria-expanded', open);
-        toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
-      }
-      toggle.addEventListener('click', function () { setOpen(!header.classList.contains('menu-open')); });
-      header.querySelectorAll('.nav a').forEach(function (a) { a.addEventListener('click', function () { setOpen(false); }); });
+      header.querySelectorAll('.nav a').forEach(function (a) {
+        a.addEventListener('click', function () { header.querySelector('.nav-menu-state').checked = false; });
+      });
       header.querySelectorAll('.nav-sub-toggle').forEach(function (b) {
         b.addEventListener('click', function () {
           var item = b.parentElement, open = !item.classList.contains('is-open');

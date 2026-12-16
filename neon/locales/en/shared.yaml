@@ -30,7 +30,6 @@ entries:
   signup.title: Create your account
   signup.body: Use your email address as your username and choose a password to get started.
   signup.action: Create an account
-  signup.dismiss: Keep browsing
   signup.notice: Creating an account does not make you a client.
   # `/` — the question the home page opens on.
   home.need_prompt: What does your technology company need?

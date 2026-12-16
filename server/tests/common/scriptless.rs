@@ -145,3 +145,64 @@ async fn native_signup_form_keeps_its_refusal_without_scripts() {
         .is_empty());
     c.close().await.unwrap();
 }
+
+/// On each prepared practice Brand, a visitor without scripts reaches signup
+/// and sends an inquiry through the native contact form.
+#[tokio::test]
+async fn brand_visitors_reach_signup_and_send_an_inquiry_without_scripts() {
+    let Some(c) = scriptless_client().await else {
+        return;
+    };
+    let session = c.clone();
+    crate::practice_preview::PracticePreview::run(|preview| {
+        let c = session;
+        Box::pin(async move {
+            for (key, origin) in &preview.sites {
+                c.goto(&format!("{origin}/auth/signup")).await.unwrap();
+                c.wait()
+                    .at_most(Duration::from_secs(10))
+                    .for_element(Locator::Css("form[action='/auth/signup/age']"))
+                    .await
+                    .unwrap_or_else(|_| panic!("{key:?} native signup form"));
+
+                c.goto(origin).await.unwrap();
+                c.find(Locator::Css("a[href='/contact']"))
+                    .await
+                    .unwrap_or_else(|_| panic!("{key:?} contact link"))
+                    .follow()
+                    .await
+                    .unwrap();
+                c.wait()
+                    .at_most(Duration::from_secs(10))
+                    .for_element(Locator::Css("form[action='/leads'] input[name='email']"))
+                    .await
+                    .unwrap_or_else(|_| panic!("{key:?} contact form"))
+                    .send_keys(&format!("scriptless-browser-{}@example.com", key.as_str()))
+                    .await
+                    .unwrap();
+                c.find(Locator::Css("form[action='/leads'] button[type='submit']"))
+                    .await
+                    .unwrap()
+                    .click()
+                    .await
+                    .unwrap();
+                let started = std::time::Instant::now();
+                while !c
+                    .current_url()
+                    .await
+                    .unwrap()
+                    .path()
+                    .starts_with("/contact/sent")
+                {
+                    assert!(
+                        started.elapsed() < Duration::from_secs(10),
+                        "{key:?} inquiry reaches the sent page"
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        })
+    })
+    .await;
+    c.close().await.unwrap();
+}

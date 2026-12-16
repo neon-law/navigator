@@ -466,6 +466,20 @@ h2.split span:first-child {
   display: none;
 }
 
+.nav-menu-state {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nav-menu-state:focus-visible + .nav-menu-toggle {
+  outline: 2px solid var(--bronze);
+  outline-offset: 2px;
+}
+
 .hero {
   position: relative;
   height: calc(100svh - 31px);
@@ -2133,36 +2147,36 @@ h2.split span:first-child {
     left: 4px;
   }
 
-  .site-header.menu-open .nav {
+  .site-header:has(.nav-menu-state:checked) .nav {
     display: flex;
   }
 
-  .site-header.menu-open {
+  .site-header:has(.nav-menu-state:checked) {
     color: var(--ink);
   }
 
-  .site-header.menu-open::before {
+  .site-header:has(.nav-menu-state:checked)::before {
     opacity: 1;
     box-shadow: none;
   }
 
-  .site-header.menu-open .brand-light {
+  .site-header:has(.nav-menu-state:checked) .brand-light {
     opacity: 0;
   }
 
-  .site-header.menu-open .brand-dark {
+  .site-header:has(.nav-menu-state:checked) .brand-dark {
     opacity: 1;
   }
 
-  .site-header.menu-open .nav-menu-toggle span:nth-child(1) {
+  .site-header:has(.nav-menu-state:checked) .nav-menu-toggle span:nth-child(1) {
     transform: translateY(8px) rotate(45deg);
   }
 
-  .site-header.menu-open .nav-menu-toggle span:nth-child(2) {
+  .site-header:has(.nav-menu-state:checked) .nav-menu-toggle span:nth-child(2) {
     opacity: 0;
   }
 
-  .site-header.menu-open .nav-menu-toggle span:nth-child(3) {
+  .site-header:has(.nav-menu-state:checked) .nav-menu-toggle span:nth-child(3) {
     transform: translateY(-8px) rotate(-45deg);
   }
 
