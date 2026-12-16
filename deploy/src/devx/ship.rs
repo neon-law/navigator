@@ -7972,8 +7972,7 @@ mod tests {
                     FORGEJO_EGRESS_IPS => sources.map(str::to_owned),
                     _ => env_getter(FULL_ENV)(key),
                 })
-                .err()
-                .expect("Forgejo policy requires exact source addresses");
+                .expect_err("Forgejo policy requires exact source addresses");
             assert!(error.to_string().contains(FORGEJO_EGRESS_IPS));
         }
     }
