@@ -385,6 +385,9 @@ jobs:
 
       - name: Exercise immutable base backup uploads
         run: bash scripts/tests/check-postgres-base-upload.sh
+
+      - name: Exercise base backup integrity verification
+        run: bash scripts/tests/check-postgres-restore-fetch.sh
       - name: check the deployment tree
         if: github.event_name == 'pull_request'
         run: >-
