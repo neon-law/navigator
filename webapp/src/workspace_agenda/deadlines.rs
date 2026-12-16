@@ -207,6 +207,7 @@ fn filter_bar(
             }
             input { class: "field hide-sm", style: "width:136px", r#type: "date", name: "due_by", "aria-label": "Due by", title: "Due by", "data-matter-switch": "true",
                 value: q.due_by.map(|d| d.to_string()) }
+            noscript { button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Apply" } }
         }
     }
 }

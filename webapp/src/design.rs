@@ -2323,7 +2323,7 @@ fn FormShowcase() -> Element {
     rsx! {
         section {
             h2 { "Form" }
-            p { code { "ColorPicker" } " pairs a hex field with a native colour picker; only the hex value is submitted." }
+            p { code { "ColorPicker" } " pairs a hex field with a swatch of the colour it holds; only the hex value is submitted." }
             FormCard {
                 title: "Contact the firm".to_string(),
                 action: "/design".to_string(),

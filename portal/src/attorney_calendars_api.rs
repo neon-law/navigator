@@ -1006,6 +1006,29 @@ pub(crate) async fn project_events(
     }
 }
 
+/// The matter Calendar tab's server read: the next 30 days of the Project
+/// Calendar, for a reader [`readable_project`] admits.
+pub(crate) fn scheduled_events_reader(
+    state: ApiState,
+) -> webapp::project_calendar::ScheduledEventsReader {
+    webapp::project_calendar::ScheduledEventsReader {
+        read: Box::new(move |person_id, role, code| {
+            let state = state.clone();
+            Box::pin(async move {
+                let project = readable_project(&state, person_id, role, &code)
+                    .await
+                    .ok()?;
+                let start = chrono::Utc::now().fixed_offset();
+                match project_events(&state, &project, start, start + TimeDelta::days(30)).await {
+                    Ok(Ok(events)) => Some(Ok(events)),
+                    Ok(Err("unrecorded")) => None,
+                    Ok(Err(_)) | Err(_) => Some(Err(())),
+                }
+            })
+        }),
+    }
+}
+
 /// Event details are limited to the signed-in attorney's verified primary calendar.
 pub(crate) async fn own_events(
     state: &ApiState,
@@ -1104,10 +1127,20 @@ pub(crate) async fn authorized_project(
     session: &crate::session::SessionData,
     code: &str,
 ) -> Result<store::projects::Project, ApiError> {
-    let visible =
-        store::access::visible_projects(&state.application_store, session.person_id, session.role)
-            .await
-            .map_err(ApiError::Db)?;
+    readable_project(state, session.person_id, session.role, code).await
+}
+
+/// The Project whose Calendar this reader may read: visible to them, owned by a
+/// Firm that admits `ReadAttorneyCalendars` for them, and one they participate in.
+async fn readable_project(
+    state: &ApiState,
+    person_id: Option<Uuid>,
+    role: store::persons::Role,
+    code: &str,
+) -> Result<store::projects::Project, ApiError> {
+    let visible = store::access::visible_projects(&state.application_store, person_id, role)
+        .await
+        .map_err(ApiError::Db)?;
     let mut matching = visible.into_iter().filter(|project| project.code == code);
     let project = matching.next().ok_or(ApiError::NotFound)?;
     if matching.next().is_some() {
@@ -1118,8 +1151,8 @@ pub(crate) async fn authorized_project(
     };
     let allowed = store::firm_capability::resolve(
         &state.application_store,
-        session.role,
-        session.person_id,
+        role,
+        person_id,
         firm_id,
         store::firm_capability::FirmCapability::ReadAttorneyCalendars,
     )
@@ -1130,8 +1163,8 @@ pub(crate) async fn authorized_project(
     }
     let participates = store::projects::can_access_as_lawyer(
         &state.application_store,
-        session.person_id,
-        session.role,
+        person_id,
+        role,
         project.id,
     )
     .await

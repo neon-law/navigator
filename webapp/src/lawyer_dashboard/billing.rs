@@ -551,6 +551,7 @@ fn time_body(view: &TimeEntriesView) -> Element {
                                     if let Some(day) = f.day { option { value: "", selected: true, {day.format("%a, %b %-d, %Y").to_string()} } }
                                     for (v, label) in periods { option { value: v, selected: f.day.is_none() && view.period == v, "{label}" } }
                                 }
+                                noscript { button { class: "nav-btn nav-btn--secondary", "Apply" } }
                             }
                             form { method: "get", action: PATH, "data-autosubmit": "true", style: "display:contents",
                                 for (k, v) in hidden("matter") { input { r#type: "hidden", name: k, value: "{v}" } }
@@ -558,6 +559,7 @@ fn time_body(view: &TimeEntriesView) -> Element {
                                     option { value: "", "All matters" }
                                     for m in &view.matters { option { value: "{m.code}", selected: matter == m.code, "{m.name}" } }
                                 }
+                                noscript { button { class: "nav-btn nav-btn--secondary", "Apply" } }
                             }
                             form { method: "get", action: PATH, "data-autosubmit": "true", style: "display:contents",
                                 for (k, v) in hidden("status") { input { r#type: "hidden", name: k, value: "{v}" } }
@@ -566,13 +568,13 @@ fn time_body(view: &TimeEntriesView) -> Element {
                                     option { value: "unbilled", selected: status == "unbilled", "Unbilled (editable)" }
                                     option { value: "billed", selected: status == "billed", "Billed (locked)" }
                                 }
+                                noscript { button { class: "nav-btn nav-btn--secondary", "Apply" } }
                             }
                             form { class: "search", method: "get", action: PATH, role: "search",
                                 for (k, v) in hidden("q") { input { r#type: "hidden", name: k, value: "{v}" } }
                                 span { dangerous_inner_html: r#"<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"# }
                                 input { class: "field", name: "q", placeholder: "Search descriptions", value: "{q}", "aria-label": "Search descriptions" }
                             }
-                            noscript { form { method: "get", action: PATH, button { class: "btn sm", "Apply" } } }
                         }
                         div { class: "summary-bar",
                             div { b { class: "num", "{rows.len()}" } "Entries" }

@@ -218,7 +218,7 @@ pub(super) fn calendar(view: &Agenda) -> Element {
                 }
             }
             div { class: "spacer", style: "flex:1" }
-            button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "aria-haspopup": "menu", {ic("plus")} "New" }
+            button { class: "btn primary", r#type: "button", "data-pop": "new-menu", "popovertarget": "new-menu", "aria-haspopup": "menu", {ic("plus")} "New" }
         }
         if let Some(settings) = &view.invitations {
             {invitation_forms(settings, &q, &view.csrf)}

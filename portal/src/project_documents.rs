@@ -184,12 +184,15 @@ pub async fn upload(
         Ok(batch) => batch,
         Err(BatchError::Malformed) => return StatusCode::BAD_REQUEST.into_response(),
         Err(BatchError::TooLarge) => {
+            // Back to the Documents tab with the refusal beside the form, so
+            // the lawyer can retry with a smaller selection.
             tracing::warn!(%project_id, "project document upload exceeded the batch ceiling");
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                store::documents::upload_form_limit_message(),
-            )
-                .into_response();
+            return Redirect::to(&format!(
+                "{}?error={}",
+                project_documents_path(&state.application_store, project_id).await,
+                crate::admin::encode_query_value(&store::documents::upload_form_limit_message()),
+            ))
+            .into_response();
         }
     };
     if batch.files.is_empty() {
@@ -709,7 +712,7 @@ struct UploadBatch {
 ///
 /// [`BatchError::Malformed`] means the multipart stream was unreadable
 /// (a `400`); [`BatchError::TooLarge`] means it broke a batch ceiling
-/// (a `413`).
+/// (a redirect back to the form with the refusal).
 async fn read_upload_batch(multipart: &mut Multipart) -> Result<UploadBatch, BatchError> {
     let mut files: Vec<UploadedFile> = Vec::new();
     let mut kind: Option<String> = None;

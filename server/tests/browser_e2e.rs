@@ -58,6 +58,8 @@ mod private_chart;
 
 #[path = "common/scriptless.rs"]
 mod scriptless;
+#[path = "common/scriptless_workspace.rs"]
+mod scriptless_workspace;
 
 /// Record response status and structural failure markers, never input values or raw HTML.
 async fn failure_page_context(c: &Client) -> String {
@@ -3632,7 +3634,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     );
 
     // Out of any field, parked on a recoverable element.
-    assert!(focus_nav_link(&c, "a[href^='/app']").await);
+    assert!(focus_nav_link(&c, "a[href^='/app']:not([popover] a)").await);
     press_char(&c, '/').await;
 
     let state = palette_state(&c).await;
@@ -6418,7 +6420,12 @@ async fn upload_own_avatar_via_profile_page(c: &Client, tag: &str, prefix: &str)
     );
 
     scroll_and_js_click(c, "#profile-avatar form button[type='submit']").await;
-    wait_for_path(c, &format!("{prefix}/profile"), Duration::from_secs(20)).await;
+    wait_for_path(
+        c,
+        &format!("{prefix}/profile?avatar=updated"),
+        Duration::from_secs(20),
+    )
+    .await;
     wait_for_text(c, "Avatar updated.", Duration::from_secs(20)).await;
 
     let avatar = c
@@ -6954,16 +6961,11 @@ async fn brand_editor_previews_the_registered_logo_and_typeface() {
     )
     .unwrap();
     assert!(c.find(Locator::Css("input[type='file']")).await.is_err());
-    let synced = c.execute(
-        "const picker = document.querySelector('[data-color-picker] input[type=color]'); picker.value = '#123456'; picker.dispatchEvent(new Event('input', {bubbles:true})); return document.querySelector('[name=primary_color]').value;",
+    let swatch = c.execute(
+        "const value = document.querySelector('[name=primary_color]').value; const swatch = document.querySelector('[name=primary_color] ~ .nav-color-picker__swatch'); return !/^#[0-9a-f]{6}$/i.test(value) || (!!swatch && swatch.getAttribute('style') === 'background:' + value);",
         vec![],
     ).await.unwrap();
-    assert_eq!(synced, serde_json::json!("#123456"));
-    let synced = c.execute(
-        "const text = document.querySelector('[name=primary_color]'); text.value = '#654321'; text.dispatchEvent(new Event('input', {bubbles:true})); return document.querySelector('[data-color-picker] input[type=color]').value;",
-        vec![],
-    ).await.unwrap();
-    assert_eq!(synced, serde_json::json!("#654321"));
+    assert_eq!(swatch, serde_json::json!(true));
     std::fs::write(
         capture_dir.join("picker-after.png"),
         c.screenshot().await.unwrap(),
@@ -7115,7 +7117,8 @@ async fn brand_publication_defaults_prefill_the_post_composer() {
 ///
 /// `send_keys` and a native WebDriver click drop the value on this Dioxus form.
 /// Waiting for "Social accounts" cannot prove the save landed — that heading is
-/// already on the page before the POST.
+/// already on the page before the POST. A saved destination changes only
+/// through its Update disclosure's own form.
 async fn save_brand_social_selection(
     c: &Client,
     provider: &str,
@@ -7123,27 +7126,33 @@ async fn save_brand_social_selection(
     update_label: &str,
 ) {
     let form = format!("form[action='/app/admin/brands/neon/social/{provider}/connect']");
+    let update = format!("form[action='/app/admin/brands/neon/social/{provider}/selection']");
     let landed = c
         .execute(
-            "const form = document.querySelector(arguments[0]); \
+            "let form = document.querySelector(arguments[0]); \
              if (!form) { return null; } \
-             const input = form.querySelector(\"input[name='provider_account_id']\"); \
+             let input = form.querySelector(\"input[name='provider_account_id']\"); \
              if (!input) { return null; } \
-             const update = form.querySelector('[data-account-update]'); \
-             if (input.readOnly && update) { update.click(); } \
+             if (input.readOnly) { \
+               form = document.querySelector(arguments[2]); \
+               if (!form) { return null; } \
+               form.closest('details').open = true; \
+               input = form.querySelector(\"input[name='provider_account_id']\"); \
+             } \
              const proto = Object.getPrototypeOf(input); \
              const desc = Object.getOwnPropertyDescriptor(proto, 'value'); \
              if (desc && desc.set) { desc.set.call(input, arguments[1]); } \
              else { input.value = arguments[1]; } \
              input.dispatchEvent(new Event('input', {bubbles: true})); \
              input.dispatchEvent(new Event('change', {bubbles: true})); \
-             const save = form.querySelector('button[formaction$=\"/selection\"]'); \
+             const save = form.querySelector('button[formaction$=\"/selection\"]') || form.querySelector('button[type=submit]'); \
              if (!save) { return null; } \
              save.click(); \
              return input.value;",
             vec![
                 serde_json::Value::String(form),
                 serde_json::Value::String(identity.to_string()),
+                serde_json::Value::String(update),
             ],
         )
         .await
@@ -7206,17 +7215,32 @@ async fn brand_social_connection_form_requires_a_company_page_and_preserves_csrf
         .await
         .unwrap();
     assert!(saved.attr("readonly").await.unwrap().is_some());
-    let update = "button[data-account-update='provider_account_id-linkedin']";
-    scroll_and_js_click(&c, update).await;
-    assert!(saved.attr("readonly").await.unwrap().is_none());
-    saved.clear().await.unwrap();
-    saved.send_keys("987654321").await.unwrap();
-    scroll_and_js_click(&c, update).await;
-    assert!(saved.attr("readonly").await.unwrap().is_some());
     assert_eq!(
-        saved.prop("value").await.unwrap().as_deref(),
+        c.find(Locator::Css("#provider_account_id-linkedin-update"))
+            .await
+            .expect("the saved destination's Update form")
+            .attr("value")
+            .await
+            .unwrap()
+            .as_deref(),
         Some("123456789")
     );
+    save_brand_social_selection(&c, "linkedin", "987654321", "Update LinkedIn account").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let value = match c.find(Locator::Css("#provider_account_id-linkedin")).await {
+            Ok(input) => input.attr("value").await.ok().flatten(),
+            Err(_) => None,
+        };
+        if value.as_deref() == Some("987654321") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the updated destination did not save: {value:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let x_form = "form[action='/app/admin/brands/neon/social/x/connect']";
     let username = c
         .find(Locator::Css(&format!(

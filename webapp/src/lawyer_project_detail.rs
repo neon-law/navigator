@@ -42,7 +42,7 @@ use crate::project_tasks::{AssigneeChoice, TaskRow, TasksTab};
 
 #[cfg(feature = "server")]
 use crate::lawyer_project_documents::{
-    asset_kind_choices, service_lines, upload_form_limits, visibility_word, LawyerDocRevision,
+    asset_kind_choices, service_lines, upload_form_help, visibility_word, LawyerDocRevision,
 };
 #[cfg(feature = "server")]
 use crate::lawyer_project_notations::project_notation_board;
@@ -324,15 +324,19 @@ pub struct LawyerDetailView {
     /// `rules::kind::Kind::valid_for(Lane::Asset)` value, computed
     /// server-side so the wasm client never needs the `rules` crate.
     pub asset_kind_choices: Vec<(String, String)>,
-    /// The upload form's file and byte limits and the copy stating them.
+    /// The upload form's help line, stating its file and byte limits.
     #[serde(default)]
-    pub upload_limits: crate::lawyer_project_documents::UploadFormLimits,
+    pub upload_help: String,
     pub csrf_token: String,
     #[serde(default)]
     pub deadline_view: DeadlineTabView,
     /// The matter timeline: docket entries and open deadlines, in date order.
     #[serde(default)]
     pub calendar_events: Vec<crate::project_calendar::CalendarEvent>,
+    /// The Calendar tab's Project Calendar events, read on the server. `None`
+    /// off that tab, or when the reader may not see this Project's calendar.
+    #[serde(default)]
+    pub scheduled_events: Option<crate::project_calendar::ScheduledEvents>,
     /// Every open deadline on this matter, soonest first, overdue marked.
     #[serde(default)]
     pub deadlines: Vec<crate::project_deadlines::DeadlineRow>,
@@ -1156,6 +1160,23 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
 
     let deadline_groups =
         crate::project_deadlines::deadline_groups(&stored_deadlines, chrono::Utc::now(), false);
+    let scheduled_events = if active_tab == MatterTab::Calendar {
+        match dioxus_fullstack_core::FullstackContext::extract::<
+            axum::Extension<std::sync::Arc<crate::project_calendar::ScheduledEventsReader>>,
+            _,
+        >()
+        .await
+        {
+            Ok(axum::Extension(reader)) => {
+                (reader.read)(person_id, store_role, project.code.clone())
+                    .await
+                    .map(crate::project_calendar::scheduled_events)
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
 
     // The Communications tab reads the
     // firm-visible thread once; the projection splits notes from
@@ -1333,10 +1354,11 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         error,
         active_tab,
         asset_kind_choices: asset_kind_choices(),
-        upload_limits: upload_form_limits(),
+        upload_help: upload_form_help(),
         csrf_token,
         deadline_view: DeadlineTabView::from_query(query.review.as_deref(), &calendar_query),
         calendar_events,
+        scheduled_events,
         deadlines: deadline_groups.open,
         past_deadlines: deadline_groups.past,
         notes,
@@ -1578,7 +1600,6 @@ pub fn LawyerProjectDetail() -> Element {
         document::Title { "{view.name} · Navigator" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        document::Script { src: "/public/js/project-tooltips.js", defer: true }
         crate::redesign::Shell {
             destinations: crate::app_chrome::app_destinations(view.role),
             active: "Projects",
@@ -1671,17 +1692,12 @@ pub fn LawyerProjectDetail() -> Element {
                     MatterTab::Notes => notes_tab(&view),
                     MatterTab::Timeline => rsx! { crate::matter_redesign::MatterTimeline { view: view.clone() } },
                     MatterTab::Calendar | MatterTab::Docket => rsx! {
-                        if view.active_tab == MatterTab::Calendar {
-                            for resource in &view.resources.resources {
-                                if resource.kind == crate::project_resources::ResourceKind::ProjectCalendar {
-                                    section { "data-project-calendar": "{view.code}", "data-csrf": "{csrf}",
-                                        h2 { "Scheduled events · next 30 days" }
-                                        a { class: "nav-link", href: "{resource.url}", "Open Google Calendar" }
-                                        p { role: "status", "Loading scheduled events…" }
-                                        ul {}
-                                    }
-                                    document::Script { src: "/public/js/project-calendar.js", defer: true }
-                                }
+                        if let Some(events) = view.scheduled_events.clone() {
+                            crate::project_calendar::ScheduledEventsList {
+                                events,
+                                calendar_url: view.resources.resources.iter()
+                                    .find(|resource| resource.kind == crate::project_resources::ResourceKind::ProjectCalendar)
+                                    .map(|resource| resource.url.clone()),
                             }
                         }
                         crate::project_calendar::ProjectCalendar {
@@ -1706,25 +1722,6 @@ pub fn LawyerProjectDetail() -> Element {
                     MatterTab::Documents => rsx! {
                         section { class: "lawyer-detail__section project-documents",
                             {documents_table(&view)}
-                            // Real-time upload progress: `upload-progress.js` finds the
-                            // form via this field's id and replays the native submit as
-                            // an XHR so it can render `upload.loaded` / `upload.total`
-                            // as they arrive — a plain `Field::file(...)` id defaults to
-                            // its `name` ("file"), so this needs its own id to stay
-                            // unique against any other file field on the page.
-                            document::Script { src: "/public/js/upload-progress.js", defer: true }
-                            // `upload-progress.js` reads the limits here and shows this
-                            // refusal instead of sending a selection over them; the
-                            // handler answers the same copy with a 413.
-                            p {
-                                id: "document-upload-limit",
-                                class: "nav-alert nav-alert--danger",
-                                role: "alert",
-                                hidden: true,
-                                "data-max-files": "{view.upload_limits.max_files}",
-                                "data-max-bytes": "{view.upload_limits.max_bytes}",
-                                "{view.upload_limits.refusal}"
-                            }
                             div { id: "document-upload" }
                             FormCard {
                                 title: "Upload documents".to_string(),
@@ -1735,7 +1732,7 @@ pub fn LawyerProjectDetail() -> Element {
                                 csrf_token: Some(csrf.clone()),
                                 fields: vec![
                                     Field::file("Files", "file").id("document-upload-file").required().multiple()
-                                        .help(view.upload_limits.help.clone()),
+                                        .help(view.upload_help.clone()),
                                     Field::select(
                                         "Kind",
                                         "kind",

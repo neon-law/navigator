@@ -2840,32 +2840,6 @@ a.nav-link:hover {
   margin: 0 0 1rem;
 }
 
-/* Real-time document-upload progress (upload-progress.js). Hidden until the
-   script shows it; the bar and label both update on every XHR `progress`
-   event, so the fill width and the byte count move together in real time. */
-.upload-progress {
-  margin: 0.75rem 0 1rem;
-}
-
-.upload-progress__track {
-  overflow: hidden;
-  height: 0.5rem;
-  border-radius: 999px;
-  background: var(--nav-color-surface-raised);
-}
-
-.upload-progress__fill {
-  height: 100%;
-  background: var(--nav-color-primary);
-  transition: width 0.15s ease-out;
-}
-
-.upload-progress__label {
-  margin-top: 0.35rem;
-  font-size: 0.9rem;
-  color: var(--nav-color-text-muted);
-}
-
 /* Muted secondary text + empty-state rows. */
 .nav-muted,
 .muted,
@@ -4975,8 +4949,7 @@ a.lawyer-detail__fact-value:focus-visible {
   padding: 0.6rem 0.75rem;
 }
 
-.project-workbench > .nav-tabs .nav-tab:focus-visible,
-.project-toolbar__control:focus-visible {
+.project-workbench > .nav-tabs .nav-tab:focus-visible {
   outline: 2px solid var(--nav-color-primary);
   outline-offset: 2px;
 }
@@ -5004,87 +4977,6 @@ a.lawyer-detail__fact-value:focus-visible {
 
   .project-workbench .nav-tabs__label {
     flex-basis: auto;
-  }
-}
-
-.project-toolbar,
-.project-toolbar__group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.project-toolbar {
-  gap: 0.75rem 1rem;
-  margin-block-end: 1rem;
-}
-
-.project-toolbar__group + .project-toolbar__group {
-  border-inline-start: 1px solid var(--nav-color-border);
-  padding-inline-start: 1rem;
-}
-
-.project-toolbar .project-toolbar__control {
-  position: relative;
-  box-sizing: border-box;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4rem;
-  min-inline-size: 2.8rem;
-  min-block-size: 2.8rem;
-  padding: 0.55rem;
-}
-
-.project-toolbar .project-resources__mark {
-  flex: none;
-  width: 1.3rem;
-  height: 1.3rem;
-}
-
-.project-toolbar__control:is(:hover, :focus-visible) {
-  border-color: var(--nav-color-primary);
-}
-
-/* Hide the label out of flow on every input. Headless Chrome and a touch
-   primary pointer both report hover:none, so a hide that lives only inside
-   `(hover: hover)` leaves the text sitting next to the icon. Keyboard focus
-   reveals it everywhere; pointer hover stays on wide hover-capable viewports. */
-.project-toolbar__tooltip {
-  display: none;
-  position: absolute;
-  z-index: 2;
-  inset-inline-start: 0;
-  inset-block-end: 100%;
-  inline-size: max-content;
-  max-inline-size: 14rem;
-  box-sizing: border-box;
-  padding: 0.35rem 0.55rem;
-  border: 1px solid var(--nav-color-border);
-  border-radius: 0.35rem;
-  background: var(--nav-color-surface-raised);
-  color: var(--nav-color-text);
-  font-size: 0.875rem;
-  font-weight: 500;
-  text-align: start;
-}
-
-.project-toolbar__control:not([data-tooltip-dismissed]):focus-visible {
-  z-index: 1;
-}
-
-.project-toolbar__control:not([data-tooltip-dismissed]):focus-visible > .project-toolbar__tooltip {
-  display: block;
-}
-
-@media (hover: hover) and (min-width: 64rem) {
-  .project-toolbar__control:not([data-tooltip-dismissed]):hover {
-    z-index: 1;
-  }
-
-  .project-toolbar__control:not([data-tooltip-dismissed]):hover > .project-toolbar__tooltip {
-    display: block;
   }
 }
 
@@ -6186,7 +6078,7 @@ a.nav-steps__step:focus-visible {
 /* Hex field with a native colour swatch on its right. */
 .nav-color-picker { display: flex; align-items: center; gap: var(--nav-space-2, .5rem); }
 .nav-color-picker .nav-input { flex: 1; min-width: 0; }
-.nav-color-picker__swatch { width: 3rem; height: 2.75rem; padding: .25rem; cursor: pointer; }
+.nav-color-picker__swatch { flex: none; width: 2.75rem; height: 2.75rem; border: 1px solid var(--nav-color-border); border-radius: .35rem; }
 
 /* ============================================================================
  * Matter-page primitives — Panel, Callout, toned Badge, FactCard/FactGrid,

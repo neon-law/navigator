@@ -144,14 +144,11 @@ fn served_css_imports_nothing_from_an_external_origin() {
 /// none.
 const HANDWRITTEN_SCRIPTS: &[&str] = &[
     "public/js/astrocartography-island.js",
-    "public/js/avatar-upload.js",
     "public/js/billing-redesign.js",
-    "public/js/brand-social-accounts.js",
     "public/js/catalog-display.js",
     "public/js/citation-highlight.js",
     "public/js/clax-feedback.js",
     "public/js/collage-lightbox.js",
-    "public/js/color-picker.js",
     "public/js/copy-code.js",
     "public/js/court-date-review.js",
     "public/js/document-review.js",
@@ -165,13 +162,7 @@ const HANDWRITTEN_SCRIPTS: &[&str] = &[
     "public/js/notation-anchor.js",
     "public/js/pdf-viewer.js",
     "public/js/plausible.js",
-    "public/js/project-calendar.js",
-    "public/js/project-code-live-validate.js",
-    "public/js/project-tooltips.js",
-    "public/js/timer-widget.js",
-    "public/js/upload-progress.js",
     "public/js/workshop-progress.js",
-    "public/js/workspace-home.js",
     "public/swagger-ui/init.js",
     "sites/guieb-shook/assets/js/plausible.js",
 ];

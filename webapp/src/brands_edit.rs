@@ -571,6 +571,12 @@ fn social_provider(view: &BrandsEditView, provider: &str) -> Element {
         .get(provider)
         .filter(|id| !id.is_empty());
     let input_id = format!("provider_account_id-{provider}");
+    let account_label = if matches!(provider, "x" | "tiktok") {
+        format!("{label} username")
+    } else {
+        format!("{label} account ID")
+    };
+    let selection_action = format!("/app/admin/brands/{}/social/{provider}/selection", view.key);
     rsx! {
                     section { class: "brand-social-provider", aria_label: "{label}",
                         {social_provider_heading(provider, label)}
@@ -604,58 +610,63 @@ fn social_provider(view: &BrandsEditView, provider: &str) -> Element {
                             aria_label: format!("Connect {provider} account"),
                             input { class: "nav-control", r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
                             div { class: "nav-field",
-                                label { class: "nav-label", r#for: "{input_id}",
-                                    if matches!(provider, "x" | "tiktok") { "{label} username" }
-                                    else { "{label} account ID" }
-                                }
+                                label { class: "nav-label", r#for: "{input_id}", "{account_label}" }
                                 input { class: "nav-input", r#type: "text", name: "provider_account_id",
                                     id: "{input_id}", required: true, readonly: saved.is_some(),
                                     value: saved.map_or("", String::as_str),
                                 }
-                                if saved.is_some() {
-                                    button { class: "nav-btn nav-btn--secondary", r#type: "button",
-                                        "data-account-update": "{input_id}", aria_controls: "{input_id}",
-                                        aria_pressed: "false", "Update {label} account"
-                                    }
-                                }
                             }
-                            if provider == "x" {
-                                p { "Enter this Brand's X username without @. X publishes text only within a conservative 280-weight budget." }
-                            }
-                            if provider == "tiktok" {
-                                p { "Enter this Brand's TikTok username without @. TikTok Business access approval and verified video URLs are required." }
-                            }
-                            if provider == "threads" {
-                                p { "Enter this Brand's exact Threads username without @, or its provider account ID." }
-                            }
-                            if provider == "facebook" {
-                                p { "Enter this Brand's exact Facebook Page ID. Meta connects only this Page and the explicitly selected linked Instagram account." }
-                            }
-                            if provider == "instagram" {
-                                p { "Enter the professional Instagram account ID linked to the saved Facebook Page. Connect/Reconnect Meta verifies this link." }
-                            }
-                            if provider == "youtube" {
-                                p { "Enter this Brand's exact YouTube Channel ID. Only this Channel will be connected." }
-                            }
-                            if provider == "linkedin" {
-                                p { "Enter this Brand's numeric Company Page ID. LinkedIn publishes text only." }
-                            }
-                            button { class: "nav-btn nav-btn--secondary", r#type: "submit",
-                                "data-account-save": "", hidden: saved.is_some(),
-                                formnovalidate: true,
-                                formaction: format!("/app/admin/brands/{}/social/{provider}/selection", view.key),
-                                "Save {provider} account"
-                            }
-                            if saved.is_none() { p { "Save the destination first, then connect. Saving does not authorize or publish." } }
-                            if provider != "instagram" {
+                            {social_provider_help(provider)}
+                            if saved.is_none() {
                                 button { class: "nav-btn nav-btn--secondary", r#type: "submit",
-                                    "data-account-connect": "",
+                                    formnovalidate: true,
+                                    formaction: "{selection_action}",
+                                    "Save {provider} account"
+                                }
+                                p { "Save the destination first, then connect. Saving does not authorize or publish." }
+                            }
+                            if provider != "instagram" {
+                                button { class: "nav-btn nav-btn--secondary", r#type: "submit", "data-account-connect": "",
                                     if provider == "facebook" { "Connect/Reconnect Meta" } else { "Connect {provider}" }
                                 }
                             } else { p { "Use Connect/Reconnect Meta after saving the linked Facebook Page." } }
                         }
+                        // A saved destination changes only through this explicit Update form.
+                        if let Some(saved) = saved {
+                            details { class: "brand-social-provider__update",
+                                summary { "Update {label} account" }
+                                form {
+                                    class: "nav-form",
+                                    method: "post",
+                                    action: "{selection_action}",
+                                    aria_label: format!("Update {provider} account"),
+                                    input { class: "nav-control", r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                                    div { class: "nav-field",
+                                        label { class: "nav-label", r#for: "{input_id}-update", "New {account_label}" }
+                                        input { class: "nav-input", r#type: "text", name: "provider_account_id",
+                                            id: "{input_id}-update", value: "{saved}",
+                                        }
+                                    }
+                                    button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Save {provider} account" }
+                                }
+                            }
+                        }
                     }
     }
+}
+
+fn social_provider_help(provider: &str) -> Element {
+    let help = match provider {
+        "x" => "Enter this Brand's X username without @. X publishes text only within a conservative 280-weight budget.",
+        "tiktok" => "Enter this Brand's TikTok username without @. TikTok Business access approval and verified video URLs are required.",
+        "threads" => "Enter this Brand's exact Threads username without @, or its provider account ID.",
+        "facebook" => "Enter this Brand's exact Facebook Page ID. Meta connects only this Page and the explicitly selected linked Instagram account.",
+        "instagram" => "Enter the professional Instagram account ID linked to the saved Facebook Page. Connect/Reconnect Meta verifies this link.",
+        "youtube" => "Enter this Brand's exact YouTube Channel ID. Only this Channel will be connected.",
+        "linkedin" => "Enter this Brand's numeric Company Page ID. LinkedIn publishes text only.",
+        _ => return rsx! {},
+    };
+    rsx! { p { "{help}" } }
 }
 
 fn website_section(view: &BrandsEditView) -> Element {
@@ -813,7 +824,6 @@ pub fn brands_edit_body(view: &BrandsEditView) -> Element {
     let firm_name = view.firm_name.clone();
     rsx! {
         document::Title { "{firm_name} | Brands | Edit" }
-        document::Script { src: "/public/js/brand-social-accounts.js", defer: true }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
         crate::redesign::AppShell { active: "Admin", path: crate::app_chrome::APP_ADMIN_HREF,
@@ -1140,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_destinations_are_read_only_with_an_explicit_update_toggle() {
+    fn saved_destinations_are_read_only_with_an_explicit_update_form() {
         let mut view = view(Some(fields()));
         view.social_selections
             .insert("youtube".into(), "synthetic-channel".into());
@@ -1160,11 +1170,20 @@ mod tests {
             assert!(html.contains(&format!("for=\"{id}\"")), "{html}");
         }
         assert!(html.contains("readonly"), "{html}");
+        // Without JavaScript, a native disclosure holds the one form that replaces the saved destination.
+        let update = html
+            .split("<summary>Update YouTube account</summary>")
+            .nth(1)
+            .expect("the saved YouTube destination offers an Update form");
         assert!(
-            html.contains("data-account-update=\"provider_account_id-youtube\""),
-            "{html}"
+            update.contains(r#"action="/app/admin/brands/neon/social/youtube/selection""#),
+            "{update}"
         );
-        assert!(html.contains("aria-pressed=\"false\""), "{html}");
+        assert!(
+            update.contains(r#"id="provider_account_id-youtube-update""#),
+            "{update}"
+        );
+        assert_eq!(html.matches("<summary>Update ").count(), 1, "{html}");
         assert!(!html.contains("Saved selection:"), "{html}");
         assert!(!html.contains("auto_publish"), "{html}");
         for label in ["Facebook", "Instagram", "Threads", "TikTok"] {
@@ -1198,7 +1217,7 @@ mod tests {
         assert!(!html.contains("Upload logo"));
         assert!(!html.contains("Upload font"));
         assert!(!html.contains(r#"name="typeface""#));
-        assert!(html.contains(r#"type="color""#));
+        assert!(html.contains("nav-color-picker__swatch"));
         assert!(html.contains("Firm settings and people"));
     }
 

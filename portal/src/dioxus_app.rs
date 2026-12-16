@@ -910,6 +910,47 @@ async fn inject_pending_client_intake(
     next.run(req).await
 }
 
+/// The cookie that remembers a person's Home view (Focused or Detailed) in this browser.
+pub const HOME_VIEW_COOKIE: &str = "navigator_home_view";
+
+/// Home remembers the last Focused or Detailed choice. An explicit `?mode=` always wins and is remembered; a visit
+/// without one returns to Detailed when that was the last choice.
+pub(crate) async fn remember_home_view(
+    axum::extract::State(secure): axum::extract::State<bool>,
+    cookies: tower_cookies::Cookies,
+    req: Request,
+    next: Next,
+) -> Response {
+    let query = req.uri().query().unwrap_or_default().to_owned();
+    let chosen = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(key, _)| key == "mode")
+        .map(|(_, value)| value.into_owned());
+    match chosen.as_deref() {
+        Some(mode @ ("focused" | "detailed")) => {
+            let mut cookie = tower_cookies::Cookie::new(HOME_VIEW_COOKIE, mode.to_owned());
+            cookie.set_http_only(true);
+            cookie.set_secure(secure);
+            cookie.set_same_site(tower_cookies::cookie::SameSite::Lax);
+            cookie.set_path(webapp::workspace_agenda::Surface::Home.path());
+            cookie.set_max_age(tower_cookies::cookie::time::Duration::days(365));
+            cookies.add(cookie);
+        }
+        None if cookies
+            .get(HOME_VIEW_COOKIE)
+            .is_some_and(|cookie| cookie.value() == "detailed") =>
+        {
+            let separator = if query.is_empty() { "" } else { "&" };
+            return axum::response::Redirect::to(&format!(
+                "{}?{query}{separator}mode=detailed",
+                req.uri().path()
+            ))
+            .into_response();
+        }
+        _ => {}
+    }
+    next.run(req).await
+}
+
 /// Inject the session's CSRF token as the wasm-safe [`webapp::csrf::CsrfToken`]
 /// request extension, so a Dioxus CRUD page's `#[server]` function can thread it
 /// into its native `POST` action forms — the token itself lives on `portal`'s

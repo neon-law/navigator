@@ -2079,7 +2079,11 @@ pub fn bootstrap_with_forgejo_oidc(
         state.sessions.clone(),
         state.policy.clone(),
         state.auth.clone(),
-    );
+    )
+    .route_layer(axum::middleware::from_fn_with_state(
+        secure_cookies(&state),
+        dioxus_app::remember_home_view,
+    ));
     let calendar_providers = state.integration_providers.clone();
     let calendar_store = state.application_store.clone();
     let calendar_reader: webapp::workspace_agenda::CalendarProvider = Arc::new(move |project_id| {
@@ -2319,7 +2323,10 @@ pub fn bootstrap_with_forgejo_oidc(
         state.policy.clone(),
         state.auth.clone(),
     )
-    .layer(axum::Extension(invoice_pdf_lookup.clone()));
+    .layer(axum::Extension(invoice_pdf_lookup.clone()))
+    .layer(axum::Extension(Arc::new(
+        crate::attorney_calendars_api::scheduled_events_reader(api_state.clone()),
+    )));
     // The lawyer project forms render through Dioxus: matter-open at
     // `/app/projects/new` (with its two inline "New entity" / "New client"
     // creates), the descriptive edit at `/app/projects/{project_code}/edit`, and

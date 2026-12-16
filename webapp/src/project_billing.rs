@@ -448,10 +448,7 @@ fn TeamRates(
 /// firm-wide; the widget shows it wherever the attorney works.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TimerView {
-    /// `started_at` as epoch milliseconds — the JS ticker's only input. The
-    /// server-rendered label stands in until the script loads.
-    pub started_at_epoch_millis: i64,
-    /// Elapsed `h:mm:ss`, computed server-side at render from `started_at`.
+    /// Elapsed `h:mm:ss` as of this render, computed server-side from `started_at`.
     pub elapsed: String,
     /// The note the timer was started with, pre-filling the capture form.
     pub note: Option<String>,
@@ -642,7 +639,6 @@ fn expense_amount_tone(amount_status: &str) -> BadgeTone {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct WorkspaceTimer {
     code: String,
-    started_at: i64,
     elapsed: String,
 }
 
@@ -679,7 +675,6 @@ async fn workspace_timer_data() -> Result<Option<WorkspaceTimer>, ServerFnError>
         .find(|p| p.id == timer.project_id)
         .map(|p| WorkspaceTimer {
             code: p.code,
-            started_at: timer.started_at.timestamp_millis(),
             elapsed: crate::project_billing::format_elapsed(
                 (chrono::Utc::now() - timer.started_at).num_seconds(),
             ),
@@ -694,9 +689,8 @@ pub(crate) fn RunningTimer() -> Element {
         return rsx! {};
     };
     rsx! {
-        document::Script { src: "/public/js/timer-widget.js", defer: true }
         a { class: "nav-link", href: "/app/projects/{timer.code}/billing",
-            "Running timer " span { role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
+            "Running timer " span { role: "timer", "{timer.elapsed}" }
         }
     }
 }
@@ -761,7 +755,7 @@ pub(crate) fn TimerControl(place: TimerPlace) -> Element {
     };
     let csrf = menu.csrf.clone();
     let start_menu = rsx! {
-        template { id: "{start_id}",
+        div { id: "{start_id}", class: "pop-source", "popover": "manual",
             form { class: "timer-menu", method: "post", action: "", "data-timer-start": "true",
                 div { class: "eyebrow", "Start a timer on" }
                 input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
@@ -782,14 +776,14 @@ pub(crate) fn TimerControl(place: TimerPlace) -> Element {
     };
     match (&menu.running, place) {
         (None, TimerPlace::TopBar) => rsx! {
-            button { class: "nav-timer timer-chip", r#type: "button", "data-pop": "{start_id}", "aria-haspopup": "menu", "aria-label": "Start timer",
+            button { class: "nav-timer timer-chip", r#type: "button", "data-pop": "{start_id}", "popovertarget": "{start_id}", "aria-haspopup": "menu", "aria-label": "Start timer",
                 {crate::redesign::ic("clock")}
                 span { class: "tlabel", "Start timer" }
             }
             {start_menu}
         },
         (None, TimerPlace::BillingBar) => rsx! {
-            button { class: "nav-timer timer", r#type: "button", "data-pop": "{start_id}", "aria-haspopup": "menu",
+            button { class: "nav-timer timer", r#type: "button", "data-pop": "{start_id}", "popovertarget": "{start_id}", "aria-haspopup": "menu",
                 span { style: "display:inline-flex;width:12px;height:12px", {crate::redesign::ic("play")} }
                 span { class: "t-full", "Start timer" }
                 span { class: "t-short", "Timer" }
@@ -798,7 +792,7 @@ pub(crate) fn TimerControl(place: TimerPlace) -> Element {
         },
         (Some(timer), place) => {
             let stop_menu = rsx! {
-                template { id: "{stop_id}",
+                div { id: "{stop_id}", class: "pop-source", "popover": "manual",
                     form { class: "timer-menu", method: "post", action: "/app/projects/{timer.code}/timer/stop",
                         div { class: "eyebrow", "Stop the timer on {timer.code}" }
                         input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
@@ -812,21 +806,19 @@ pub(crate) fn TimerControl(place: TimerPlace) -> Element {
             };
             match place {
                 TimerPlace::TopBar => rsx! {
-                    document::Script { src: "/public/js/timer-widget.js", defer: true }
-                    button { class: "nav-timer timer-chip on", r#type: "button", "data-pop": "{stop_id}", "aria-haspopup": "menu",
+                    button { class: "nav-timer timer-chip on", r#type: "button", "data-pop": "{stop_id}", "popovertarget": "{stop_id}", "aria-haspopup": "menu",
                         span { class: "pulse" }
-                        span { role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
+                        span { role: "timer", "{timer.elapsed}" }
                         span { class: "tlabel", "{timer.code}" }
                     }
                     {stop_menu}
                 },
                 TimerPlace::BillingBar => rsx! {
-                    document::Script { src: "/public/js/timer-widget.js", defer: true }
                     div { class: "timer running",
                         span { class: "dot" }
-                        span { class: "clock num", role: "timer", "data-timer-started-at": "{timer.started_at}", "{timer.elapsed}" }
+                        span { class: "clock num", role: "timer", "{timer.elapsed}" }
                         span { class: "mt", "{timer.code}" }
-                        button { class: "nav-timer-stop", r#type: "button", "data-pop": "{stop_id}", "aria-haspopup": "menu", "Stop" }
+                        button { class: "nav-timer-stop", r#type: "button", "data-pop": "{stop_id}", "popovertarget": "{stop_id}", "aria-haspopup": "menu", "Stop" }
                     }
                     {stop_menu}
                 },
@@ -836,9 +828,7 @@ pub(crate) fn TimerControl(place: TimerPlace) -> Element {
 }
 
 /// The matter header's running-timer widget, rendered on every tab. The
-/// ticking display is the only JS: `timer-widget.js` animates the elapsed
-/// label from `started_at`; the Postgres row is the source of truth and the
-/// server-rendered label stands in before the script loads.
+/// Postgres row is the source of truth; the elapsed label is as of the render.
 #[component]
 pub fn MatterTimer(code: String, csrf: String, timer: TimerView) -> Element {
     let elapsed = timer.elapsed.clone();
@@ -848,7 +838,6 @@ pub fn MatterTimer(code: String, csrf: String, timer: TimerView) -> Element {
             if timer.on_this_matter {
                 span {
                     class: "matter-timer__elapsed",
-                    "data-timer-started-at": "{timer.started_at_epoch_millis}",
                     role: "timer",
                     "aria-label": "Timer running for {elapsed}",
                     "{elapsed}"
@@ -886,11 +875,9 @@ pub fn MatterTimer(code: String, csrf: String, timer: TimerView) -> Element {
                         "Discard"
                     }
                 }
-                document::Script { src: "/public/js/timer-widget.js", defer: true }
             } else {
                 span {
                     class: "matter-timer__elapsed",
-                    "data-timer-started-at": "{timer.started_at_epoch_millis}",
                     role: "timer",
                     "{elapsed}"
                 }
@@ -906,7 +893,6 @@ pub fn MatterTimer(code: String, csrf: String, timer: TimerView) -> Element {
                 } else {
                     span { "another matter" }
                 }
-                document::Script { src: "/public/js/timer-widget.js", defer: true }
             }
         }
     }
@@ -2099,7 +2085,6 @@ pub(crate) async fn read_timer(
         }
     };
     Ok(Some(TimerView {
-        started_at_epoch_millis: timer.started_at.timestamp_millis(),
         // The stopwatch shows real elapsed seconds — a newly started timer
         // must not open at 0:01:00. Billing minutes stay a capture-time
         // computation (the store's, never the wire's).
@@ -2522,9 +2507,8 @@ mod tests {
     }
 
     #[test]
-    fn the_timer_widget_ticks_from_the_epoch_attribute_with_the_label_as_fallback() {
+    fn the_timer_widget_shows_the_elapsed_time_with_native_stop_and_discard_forms() {
         let timer = TimerView {
-            started_at_epoch_millis: 1_730_000_000_000,
             elapsed: "0:00:12".to_string(),
             note: Some("Drafting the motion".to_string()),
             on_this_matter: true,
@@ -2538,10 +2522,6 @@ mod tests {
                 timer: timer.clone(),
             }
         });
-        assert!(
-            html.contains("data-timer-started-at=\"1730000000000\""),
-            "missing [data-timer-started-at=\"1730000000000\"]"
-        );
         assert!(html.contains("0:00:12"), "missing [0:00:12]");
         // The stop door captures the entry; the discard door records nothing.
         assert!(
@@ -2552,9 +2532,6 @@ mod tests {
             html.contains("/app/projects/acme/timer/discard"),
             "missing [/app/projects/acme/timer/discard]"
         );
-        // The widget script is a document-head element — bare `dioxus_ssr`
-        // renders it through the no-op document provider, so its presence is
-        // the browser e2e's assertion, not this one.
         // The note pre-fills the capture description — editable, since the
         // stop's submit is what creates the entry.
         assert!(
@@ -2576,7 +2553,6 @@ mod tests {
     #[test]
     fn a_timer_on_another_matter_links_there_instead_of_offering_the_doors() {
         let timer = TimerView {
-            started_at_epoch_millis: 1_730_000_000_000,
             elapsed: "0:04:00".to_string(),
             note: None,
             on_this_matter: false,
