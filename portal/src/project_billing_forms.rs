@@ -366,6 +366,80 @@ fn rate_card(fields: &[(String, String)]) -> Result<RateCard, &'static str> {
     Ok((effective_on, rows))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct FirmDefaultRateInput {
+    hourly_rate: String,
+    effective_on: chrono::NaiveDate,
+}
+
+/// Set the signed-in principal's Firm default from a matter in that Firm.
+pub(crate) async fn set_firm_default_rate(
+    State(db): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path(code): Path<String>,
+    Form(input): Form<FirmDefaultRateInput>,
+) -> Response {
+    const UNAVAILABLE: &str = "Billing is unavailable. Try again shortly.";
+    let Some(session) = session else {
+        return not_found_response();
+    };
+    let Some(actor) = session.person_id else {
+        return not_found_response();
+    };
+    let Ok(Some(project)) = store::projects::find_by_code(&db, &code).await else {
+        return not_found_response();
+    };
+    let Some(firm) = project.firm_id else {
+        return not_found_response();
+    };
+    if !firm_side_viewer(&db, &session, project.id).await {
+        return not_found_response();
+    }
+    match store::firm_principals::principal_firm_ids(actor).await {
+        Ok(firms) if firms.contains(&firm) => {}
+        Ok(_) => return not_found_response(),
+        Err(_) => return back_to_billing(&code, None, Some(UNAVAILABLE)),
+    }
+    let Ok(pg) =
+        crate::time_tracking_api::prepared_store(&db, "set_firm_default_rate", project.id).await
+    else {
+        return back_to_billing(&code, None, Some(UNAVAILABLE));
+    };
+    match store::attorney_rates::has_single_rate_firm(&pg, actor).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return back_to_billing(
+                &code,
+                None,
+                Some("Set a matter override when you work for multiple Firms."),
+            )
+        }
+        Err(_) => return back_to_billing(&code, None, Some(UNAVAILABLE)),
+    }
+    let Some(hourly_rate_cents) = hourly_rate_cents(&input.hourly_rate) else {
+        return back_to_billing(
+            &code,
+            None,
+            Some("Enter a non-negative hourly rate in dollars."),
+        );
+    };
+    let rate = store::attorney_rates::NewAttorneyRate {
+        person_id: actor,
+        project_id: None,
+        hourly_rate_cents,
+        effective_on: input.effective_on,
+    };
+    match store::attorney_rates::set_hourly_rate(&pg, rate).await {
+        Ok(_) => back_to_billing(&code, Some("Saved the Firm default rate."), None),
+        Err(store::attorney_rates::FeeStructureError::Conflict) => back_to_billing(
+            &code,
+            None,
+            Some("A Firm default already takes effect that day. Choose a new effective date."),
+        ),
+        Err(_) => back_to_billing(&code, None, Some(UNAVAILABLE)),
+    }
+}
+
 /// `POST /app/projects/{code}/rates` — save the matter's rate list. Each row whose typed rate differs from the rate
 /// that governs that person on this matter on the effective date becomes a new matter-scoped Attorney Rate; the rest
 /// are left alone. A Lawyer DRI of the matter prices its lawyers and clerks, and a principal of its firm anyone on its
@@ -2096,14 +2170,12 @@ async fn update_cost_disposition(
         _ => return not_found_response(),
     }
     let result = if let Some(reason) = reason.as_deref() {
-        store::project_costs::resolve(&pg, cost, actor, reason)
-            .await
-            .map(|_| ())
+        store::project_costs::resolve(&pg, cost, actor, reason).await
     } else {
         store::project_costs::delete(&pg, cost, actor).await
     };
     match result {
-        Ok(()) => back_to_billing(
+        Ok(_) => back_to_billing(
             &code,
             Some(if reason.is_some() {
                 "Resolved the expense."

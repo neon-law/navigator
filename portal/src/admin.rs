@@ -1169,6 +1169,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             post(crate::project_billing_forms::set_matter_rate),
         )
         .route(
+            &format!("{prefix}/{{project_code}}/rates/firm-default"),
+            post(crate::project_billing_forms::set_firm_default_rate),
+        )
+        .route(
             &format!("{prefix}/{{project_code}}/switch"),
             get(matter_switch),
         )

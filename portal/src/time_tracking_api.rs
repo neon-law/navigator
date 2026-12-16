@@ -23,7 +23,6 @@ use store::{attorney_rates, time_entries, timers};
 use uuid::Uuid;
 
 use crate::api::{ApiError, ApiState, LawyerSession};
-use crate::session::SessionData;
 
 /// The wire shape for a Time Entry: flat lowercase words for `source` and
 /// `billing_status` (the store's `as_str`, the same convention as the
