@@ -111,8 +111,9 @@ Two open-source tools keep the dependency record current without hand edits:
 
 Each release carries `navigator-<tag>.cdx.json`, `navigator-lsp-<tag>.cdx.json`, `neon-<tag>.cdx.json`, and
 `workflows-service-<tag>.cdx.json`, plus `navigator-<tag>-vendored-web-assets.toml`. Vendored browser libraries are not
-Cargo packages; [VENDOR.toml](../server/public/VENDOR.toml) pins each by version, upstream URL, and SHA-256. The
-application loads no script from a public CDN.
+Cargo packages; [VENDOR.toml](../server/public/VENDOR.toml) pins each by version, upstream URL, and SHA-256, and
+`server/tests/vendor_assets.rs` requires a license file beside every vendored asset and web font. The application loads
+no script from a public CDN.
 
 Run both locally:
 

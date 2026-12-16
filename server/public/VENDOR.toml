@@ -117,6 +117,20 @@ served_path = "swagger-ui/swagger-ui-standalone-preset.js"
 sha256 = "33b7a6f5afcac4902fdf93281be2d2e12db15f241d384606e6e6d17745b7f86f"
 
 [[asset]]
+name = "Swagger UI Apache-2.0 license"
+version = "5.17.14"
+upstream_url = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/LICENSE"
+served_path = "swagger-ui/LICENSE"
+sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+[[asset]]
+name = "Swagger UI NOTICE"
+version = "5.17.14"
+upstream_url = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/NOTICE"
+served_path = "swagger-ui/NOTICE"
+sha256 = "0d20d1adef18aee3f40dd258172155521ce702ac445cb5f7b7d60ed32dad2fb2"
+
+[[asset]]
 name = "Swagger UI favicon 16"
 version = "5.17.14"
 upstream_url = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14/favicon-16x16.png"

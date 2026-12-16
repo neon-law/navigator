@@ -1199,3 +1199,44 @@ fn dark_status_inks_meet_aa_on_every_dark_surface() {
         }
     }
 }
+
+/// Serving third-party bytes redistributes them, so their terms travel with
+/// them: every directory that holds a pinned asset or a web font also holds
+/// its license file.
+#[test]
+fn every_vendored_directory_serves_its_license() {
+    let public = public_dir();
+    let raw = std::fs::read_to_string(public.join("VENDOR.toml")).expect("read VENDOR.toml");
+    let manifest: Manifest = toml::from_str(&raw).expect("parse VENDOR.toml");
+    let mut dirs: std::collections::BTreeSet<PathBuf> = manifest
+        .asset
+        .iter()
+        .filter_map(|asset| PathBuf::from(&asset.served_path).parent().map(PathBuf::from))
+        .collect();
+    for entry in std::fs::read_dir(public.join("fonts")).expect("read fonts") {
+        let dir = entry.expect("font entry").path();
+        let has_font = std::fs::read_dir(&dir)
+            .expect("read font dir")
+            .flatten()
+            .any(|f| f.path().extension().is_some_and(|e| e == "woff2"));
+        if has_font {
+            dirs.insert(dir.strip_prefix(&public).expect("under public").to_path_buf());
+        }
+    }
+    let unlicensed: Vec<_> = dirs
+        .iter()
+        .filter(|dir| {
+            !std::fs::read_dir(public.join(dir))
+                .expect("read asset dir")
+                .flatten()
+                .any(|f| {
+                    let name = f.file_name().to_string_lossy().to_ascii_uppercase();
+                    name.starts_with("LICENSE") || name.starts_with("OFL")
+                })
+        })
+        .collect();
+    assert!(
+        unlicensed.is_empty(),
+        "serve each vendored asset's license beside it: {unlicensed:?}"
+    );
+}
