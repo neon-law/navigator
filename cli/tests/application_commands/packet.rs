@@ -13,7 +13,7 @@ fn checkout(site: &Site) {
     fs::write(
         site.dir.path().join("navigator.yaml"),
         format!(
-            "version: v26.10.6\nproject:\n  name: sample\n  host: {}\n",
+            "version: 26.10.6\nproject:\n  name: sample\n  host: {}\n",
             site.server.uri()
         ),
     )

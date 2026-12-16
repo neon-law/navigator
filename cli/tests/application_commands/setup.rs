@@ -1355,7 +1355,7 @@ async fn project_rename_updates_the_matching_manifest_only_after_the_site_accept
     std::fs::write(
         site.dir.path().join("navigator.yaml"),
         format!(
-            "version: v26.10.6\nproject:\n  name: sample\n  host: {}\n",
+            "version: 26.10.6\nproject:\n  name: sample\n  host: {}\n",
             site.server.uri()
         ),
     )
