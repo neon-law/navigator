@@ -1459,6 +1459,14 @@ pub fn is_session_refused(error: &anyhow::Error) -> bool {
     error.downcast_ref::<SessionRefused>().is_some()
 }
 
+/// The requested document chain was not found under the caller's lens.
+#[derive(Debug, thiserror::Error)]
+#[error("no revision of `{slug}` is visible on this matter: 404 Not Found: {detail}")]
+pub(crate) struct RevisionNotFound {
+    slug: String,
+    detail: String,
+}
+
 /// Authenticated client for the one Project's document-sync operations.
 #[derive(Debug)]
 pub struct DocumentClient {
@@ -1708,6 +1716,12 @@ impl DocumentClient {
                             anyhow::Error::new(error).context("parse document revisions response"),
                         ),
                     };
+                }
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    return AttemptOutcome::Terminal(anyhow::Error::new(RevisionNotFound {
+                        slug: slug.to_string(),
+                        detail: first_line(&text),
+                    }));
                 }
                 let failure = anyhow!(
                     "no revision of `{slug}` is visible on this matter: {status}: {}",

@@ -485,8 +485,10 @@ pub async fn check_with(
     let (resolved, colliding, unread) =
         resolve_live_slugs(&session, &integrity.assets, &locals, deep, &mut errors).await;
     claimed.extend(colliding.iter().cloned());
+    let mismatched = report_pointer_path_mismatches(&resolved, &locals, &mut errors, &mut warnings);
+    claimed.extend(mismatched.iter().cloned());
     for (slug, live, key) in resolved {
-        if colliding.contains(&key) {
+        if colliding.contains(&key) || mismatched.contains(&key) {
             continue;
         }
         reconcile_slug(
@@ -511,6 +513,60 @@ pub async fn check_with(
         fixes,
         warnings,
     })
+}
+
+/// The checked-in path and live slug can move independently. Match the
+/// revision identity first so a misplaced pointer is never recreated as
+/// a second file or silently overwritten by another chain.
+fn report_pointer_path_mismatches(
+    resolved: &[(String, RevisionsResponse, String)],
+    locals: &BTreeMap<String, Local>,
+    errors: &mut Vec<CheckFailure>,
+    warnings: &mut Vec<CheckFailure>,
+) -> BTreeSet<String> {
+    let revision_paths: BTreeMap<_, _> = resolved
+        .iter()
+        .flat_map(|(slug, live, key)| {
+            live.revisions
+                .iter()
+                .map(move |revision| (revision.asset_id, (slug, key)))
+        })
+        .collect();
+    let mut mismatched = BTreeSet::new();
+    for (path, local) in locals {
+        let Local::Pointer {
+            relative, pointer, ..
+        } = local
+        else {
+            continue;
+        };
+        let Some((slug, key)) = revision_paths.get(&pointer.current_version.asset_id) else {
+            continue;
+        };
+        if path == *slug {
+            continue;
+        }
+        let message = format!(
+            "this pointer names revision {} at live slug `{slug}`; reconcile the pointer path and live slug before removing or rewriting it",
+            pointer.current_version.asset_id
+        );
+        let finding = CheckFailure {
+            location: relative.clone(),
+            message,
+        };
+        if path == *key {
+            // The filename supplies the extension this slug lacks. Keeping
+            // that pointer is safe until the live slug can be reslugged.
+            warnings.push(finding);
+        } else {
+            errors.push(finding);
+            mismatched.insert(path.clone());
+            if !locals.contains_key(*key) {
+                mismatched.insert((*key).clone());
+            }
+        }
+    }
+    mismatched
 }
 
 async fn report_unclaimed_pointers(
@@ -2797,6 +2853,33 @@ mod tests {
 
         assert!(!outcome.rejects(false), "{outcome:?}");
         assert!(outcome.fixes.is_empty(), "{:?}", outcome.fixes);
+    }
+
+    #[tokio::test]
+    async fn a_misplaced_pointer_names_its_live_slug_without_creating_a_second_pointer() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let slug = "mail/source/0";
+        let relative = "blobs/mail/misplaced.pdf.yaml";
+        write_tree(dir.path(), relative, &pointer_yaml(asset_id, SHA));
+        gitignore(dir.path());
+        mount_integrity(
+            &server,
+            project_id,
+            serde_json::json!({ "assets": [asset(asset_id, Some(slug), true, None)] }),
+        )
+        .await;
+        mount_revisions_named(&server, project_id, slug, asset_id, SHA, "notice.pdf").await;
+
+        let outcome = check(dir.path(), &client(&server, project_id), true, false)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.errors.len(), 1, "{outcome:?}");
+        assert_eq!(outcome.errors[0].location, relative);
+        assert!(outcome.errors[0].message.contains(slug), "{outcome:?}");
+        assert!(outcome.fixes.is_empty(), "{outcome:?}");
+        assert!(!dir.path().join("blobs/mail/source/0.pdf.yaml").exists());
     }
 
     /// LAW-82: an Authority-backed pointer's asset id names the Authority's
