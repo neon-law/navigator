@@ -1847,9 +1847,14 @@ fn canonical_document(base: &str) -> Value {
               "Navigator's provisioning identity creates the private organization named by the Firm's slug when it is missing, \
                makes it private when it is not, and keeps the account the Firm's projected Forgejo identity authenticates in its owners team. \
                A re-run converges: nothing is created or added twice, and the Firm's one record is updated. \
+               With `library=true`, it also creates or verifies the private Firm Library with the Firm's projected identity. \
                Owner, or an Admin whose membership admits `manage_membership` on the Firm.",
             "tags": ["Firms"],
-            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "library", "in": "query", "schema": { "type": "boolean", "default": false },
+                "description": "Initialize an empty Firm Library or verify the current main commit." }
+            ],
             "responses": {
               "200": { "description": "The organization as reconciled and recorded", "content": { "application/json": {
                 "schema": { "type": "object",
@@ -1862,6 +1867,7 @@ fn canonical_document(base: &str) -> Value {
                     "created": { "type": "boolean" },
                     "made_private": { "type": "boolean" },
                     "owner_added": { "type": "boolean" },
+                    "library_main": { "type": "string", "description": "Verified Firm Library main commit when requested." },
                     "provisioned_at": { "type": "string", "format": "date-time" },
                     "reconciled_at": { "type": "string", "format": "date-time" }
                   } }

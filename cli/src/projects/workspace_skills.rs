@@ -897,9 +897,20 @@ pub(super) async fn sync_selected(
                 .map(|source| (slug.clone(), source))
         })
         .collect();
+    if selected.is_some() {
+        let holds = firm_library_release_holds(&libraries, |url| {
+            super::forge_forgejo::ForgejoForge::from_remote_with(url, |origin| {
+                crate::forgejo_release::cached_git_credential(origin).map(|(token, _)| token)
+            })
+        })
+        .await;
+        if !holds.is_empty() {
+            report.missing.extend(holds);
+            return Ok(report);
+        }
+    }
     let firm_root = root.join(FIRM_DIRECTORY);
-    let release = selected.is_some();
-    let available = sync_libraries(&firm_root, &libraries, dry_run, release, &mut report).await;
+    let available = sync_libraries(&firm_root, &libraries, dry_run, &mut report).await;
     let separate_libraries = libraries
         .iter()
         .filter_map(|(slug, source)| {
@@ -909,14 +920,7 @@ pub(super) async fn sync_selected(
         })
         .collect();
     let library_root = root.join(FIRM_LIBRARY_DIRECTORY);
-    let _ = sync_libraries(
-        &library_root,
-        &separate_libraries,
-        dry_run,
-        release,
-        &mut report,
-    )
-    .await;
+    sync_libraries(&library_root, &separate_libraries, dry_run, &mut report).await;
     // An unresolved UUID cannot identify its existing slug-named library for cleanup.
     let unresolved_id = all.iter().any(|checkout| {
         !project_firms.contains_key(&checkout.code)
@@ -980,11 +984,38 @@ fn selected_checkouts_by_host<'a>(
     hosts
 }
 
+async fn firm_library_release_holds(
+    firms: &BTreeMap<String, FirmRulesSource>,
+    forge: impl Fn(&str) -> Result<super::forge_forgejo::ForgejoForge>,
+) -> Vec<String> {
+    let mut holds = Vec::new();
+    for (slug, source) in firms {
+        if !model::workspace::is_valid_slug(slug) {
+            continue;
+        }
+        if let Some(url) = &source.library_url {
+            let result = match forge(url) {
+                Ok(forge) => forge.verify_firm_library().await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                holds.push(format!(
+                    "Firm `{slug}` library: {error:#}. Inspect the binding with `navigator site firm library` and ask a Firm administrator to verify access. To provision a missing Library, run `navigator site firm provision-forgejo {slug} --library --host <host>` as a Firm administrator."
+                ));
+            }
+        } else if source.library || source.url.is_some() {
+            holds.push(format!(
+                "Firm `{slug}`: no Firm Library repository is recorded. Inspect the binding with `navigator site firm library` and have a Firm administrator run `navigator site firm provision-forgejo {slug} --library --host <host>`."
+            ));
+        }
+    }
+    holds
+}
+
 async fn sync_libraries<'a>(
     firm_root: &Path,
     libraries: &'a BTreeMap<String, FirmRulesSource>,
     dry_run: bool,
-    release: bool,
     report: &mut Report,
 ) -> BTreeSet<&'a String> {
     let mut available = BTreeSet::new();
@@ -1003,21 +1034,6 @@ async fn sync_libraries<'a>(
             }
             continue;
         };
-        if release && source.library {
-            let availability = async {
-                super::forge_forgejo::ForgejoForge::from_remote_with(url, |origin| {
-                    crate::forgejo_release::cached_git_credential(origin).map(|(token, _)| token)
-                })?
-                .verify_firm_library()
-                .await
-            };
-            if let Err(error) = availability.await {
-                report.missing.push(format!(
-                    "Firm `{slug}` library: {error:#}. Check the binding with `navigator site firm library` and have the Firm administrator reconcile access or provision its library."
-                ));
-                continue;
-            }
-        }
         let folder = firm_root.join(slug);
         let matches_binding = checked_out_from(&folder, url);
         if dry_run {
@@ -1651,6 +1667,95 @@ mod tests {
         assert!(!report.changes.is_empty());
         assert!(!root.path().join("AGENTS.md").exists());
         assert!(!root.path().join(FIRM_DIRECTORY).exists());
+    }
+
+    #[tokio::test]
+    async fn firm_library_release_holds_without_a_library_even_with_bound_rules() {
+        use crate::projects::test_login::{answer, site};
+        let (server, _login) = site(serde_json::json!([])).await;
+        let host = server.uri();
+        answer(
+            &server,
+            "GET",
+            "/app/api/firm-libraries",
+            200,
+            serde_json::json!([{
+                "slug": "sample-firm",
+                "repository_url": null,
+                "rules_repository_url": "https://forge.example.test/sample-firm/rules.git"
+            }]),
+        )
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        hosted(root.path(), "sample", Some((&host, Some("sample-firm"))));
+        let selected = BTreeSet::from(["sample".to_owned()]);
+        let preview = sync_selected(root.path(), &host, true, Some(&selected))
+            .await
+            .unwrap();
+        assert_eq!(preview.missing.len(), 1, "{:?}", preview.missing);
+        assert!(preview.missing[0].contains("no Firm Library repository is recorded"));
+        assert!(preview.missing[0].contains("navigator site firm library"));
+
+        let live = sync_selected(root.path(), &host, false, Some(&selected))
+            .await
+            .unwrap();
+        assert_eq!(live.missing, preview.missing);
+        assert!(!root.path().join(FIRM_DIRECTORY).exists());
+        assert!(!root.path().join(FIRM_LIBRARY_DIRECTORY).exists());
+    }
+
+    #[tokio::test]
+    async fn firm_library_release_checks_a_shared_rules_repository_and_clears_the_hold() {
+        use crate::projects::forge_forgejo::ForgejoForge;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let origin = server.uri();
+        let url = format!("{origin}/sample-firm/library.git");
+        let firm = FirmLibrary {
+            firm_id: None,
+            slug: "sample-firm".into(),
+            repository_url: Some(url.clone()),
+            rules_repository_url: RulesBinding::Configured(url.clone()),
+        };
+        let firms = BTreeMap::from([(firm.slug.clone(), firm.source())]);
+        let forge = |bound: &str| {
+            assert_eq!(bound, url);
+            ForgejoForge::new(&origin, "sample-firm/library", "fixture-only".into())
+        };
+        let repository = "/api/v1/repos/sample-firm/library";
+        {
+            let _missing = Mock::given(method("GET"))
+                .and(path(repository))
+                .and(header("authorization", "Bearer fixture-only"))
+                .respond_with(ResponseTemplate::new(404))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let holds = firm_library_release_holds(&firms, forge).await;
+            assert_eq!(holds.len(), 1);
+            assert!(holds[0].contains("absent or hidden"), "{holds:?}");
+        }
+        Mock::given(method("GET"))
+            .and(path(repository))
+            .and(header("authorization", "Bearer fixture-only"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"empty": false})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{repository}/branches/main")))
+            .and(header("authorization", "Bearer fixture-only"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "name": "main", "commit": {"id": "0".repeat(40)}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(firm_library_release_holds(&firms, forge).await.is_empty());
     }
 
     #[tokio::test]
