@@ -2558,6 +2558,17 @@ pub(crate) async fn project_thread_on(
     project_id: Uuid,
     conversation_id: Uuid,
 ) -> Result<ThreadView, InboxError> {
+    read_project_thread_on(pg, db, actor_id, project_id, conversation_id, true).await
+}
+
+pub(crate) async fn read_project_thread_on(
+    pg: &PostgresDb,
+    db: &ApplicationStore,
+    actor_id: Uuid,
+    project_id: Uuid,
+    conversation_id: Uuid,
+    mark_read: bool,
+) -> Result<ThreadView, InboxError> {
     let actor = inbox::load_person(db, actor_id).await?;
     if actor.role == Role::Client
         || !inbox::sees_project(db, actor_id, actor.role, project_id).await?
@@ -2576,7 +2587,9 @@ pub(crate) async fn project_thread_on(
         && inbox::allows_external_reply(&conversation);
     let delivery_state = latest_outbound_state_on(pg, conversation.id).await?;
     let messages = messages_for_on(pg, conversation.id).await?;
-    mark_read_on(pg, conversation.id).await?;
+    if mark_read {
+        mark_read_on(pg, conversation.id).await?;
+    }
     Ok(ThreadView {
         assignee: inbox::assignee_label(db, conversation.project_id).await?,
         delivery: delivery_state.clone(),
