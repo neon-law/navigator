@@ -3710,9 +3710,7 @@ checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
  "curve25519-dalek",
  "ed25519",
- "serde",
  "sha2 0.11.3",
- "signature",
  "subtle",
  "zeroize",
 ]
@@ -8015,7 +8013,6 @@ dependencies = [
  "dioxus-core",
  "dioxus-server",
  "dotenvy",
- "ed25519-dalek",
  "ephemeris",
  "flate2",
  "forms",

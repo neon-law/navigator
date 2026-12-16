@@ -54,6 +54,24 @@ jobs:
       - name: test Project maintenance
         run: ruby scripts/project-maintenance/test_runner.rb
 
+  # Every third-party crate must carry a license in `deny.toml`'s allowlist and
+  # come from crates.io. Reads Cargo.lock and manifests only; no compile.
+  licenses:
+    name: licenses
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install cargo-deny
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        with:
+          tool: cargo-deny@0.18.9
+      - name: check dependency licenses, bans, and sources
+        run: cargo deny --locked --all-features check licenses bans sources
+
   browser-gate:
     name: browser-gate
     if: github.event_name == 'pull_request'
@@ -599,7 +617,7 @@ jobs:
   # The ruleset requires `ci` alongside the CodeQL job.
   ci:
     name: ci
-    needs: [source-policy, browser-gate, rust]
+    needs: [source-policy, licenses, browser-gate, rust]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -607,11 +625,12 @@ jobs:
       - name: require all CI job results
         env:
           SOURCE_POLICY_RESULT: ${{ needs.source-policy.result }}
+          LICENSES_RESULT: ${{ needs.licenses.result }}
           BROWSER_GATE_RESULT: ${{ needs.browser-gate.result }}
           RUST_RESULT: ${{ needs.rust.result }}
         run: |
           status=0
-          for job in "source-policy=$SOURCE_POLICY_RESULT" "browser-gate=$BROWSER_GATE_RESULT" "rust=$RUST_RESULT"; do
+          for job in "source-policy=$SOURCE_POLICY_RESULT" "licenses=$LICENSES_RESULT" "browser-gate=$BROWSER_GATE_RESULT" "rust=$RUST_RESULT"; do
             if [ "${job#*=}" != success ]; then
               echo "::error::${job%%=*} ended with ${job#*=}"
               status=1

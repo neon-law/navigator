@@ -281,6 +281,9 @@ spec:
             # rides inline; HCAPTCHA_SECRET arrives through envFrom above. An
             # unset sitekey renders no challenge and verifies nothing.
             # NAVIGATOR_OPTIONAL_ENV HCAPTCHA_SITEKEY
+            # Plausible page analytics and conversion events, off unless the
+            # deployment sets PLAUSIBLE_ENABLED=true on a production profile.
+            # NAVIGATOR_OPTIONAL_ENV PLAUSIBLE_ENABLED
             # Base URL surfaced in the OpenAPI `servers` block at
             # /app/api/openapi.json. Must include scheme and stop at the host —
             # the document tacks `/app/api/*` paths onto this value.

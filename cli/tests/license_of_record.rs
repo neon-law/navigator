@@ -208,17 +208,6 @@ fn workspace_root_pins_the_license_of_record() {
 }
 
 #[test]
-fn editor_extension_manifest_declares_the_license_of_record() {
-    let vscode: serde_json::Value =
-        serde_json::from_str(&read("lsp/vscode-ext/package.json")).expect("parse package.json");
-    assert_eq!(
-        vscode["license"].as_str(),
-        Some(LICENSE),
-        "the VS Code extension manifest must declare `{LICENSE}`"
-    );
-}
-
-#[test]
 fn the_repository_root_carries_exactly_one_licence_file() {
     let mut found: Vec<String> = fs::read_dir(repo_root())
         .expect("read repository root")

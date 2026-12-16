@@ -23,7 +23,6 @@ Dioxus renders every page:
 - `views` keeps presentation-neutral data and helpers — branding, content loading, notation filling — shared by
   `portal`, the CLI, and the workers.
 - `server/public` holds the stylesheets and the few vendored scripts that pages load directly.
-- The only first-party TypeScript in the repository is the `lsp/vscode-ext` editor extension.
 
 `neon` serves the firm at `www.neonlaw.com`. The binary serves exactly one face, so no runtime flag can point a
 deployment at another entity's public surface.

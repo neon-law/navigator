@@ -19,12 +19,11 @@ at the release candidate.
 First-party terms: the root [LICENSE](../../LICENSE) offers `MIT OR Apache-2.0`, at the recipient's option, and points
 to the unmodified [MIT](../../LICENSE-MIT) and [Apache-2.0](../../LICENSE-APACHE-2) texts. The [NOTICE](../../NOTICE)
 carries the same SPDX expression. The workspace manifest sets `license = "MIT OR Apache-2.0"` and every member crate
-inherits it. The editor extension declares it, and the `neon`, `trigger`, and `workflows-service` images label it and
-copy all three files. The [license test](../../cli/tests/license_of_record.rs) checks these declarations and paths. The
-PostgreSQL image context carries its own Apache-2.0 [LICENSE](../../images/postgres/LICENSE) and
-[NOTICE](../../images/postgres/NOTICE). The image workflow checks those files against the pinned source repository.
-Owner and counsel must confirm that the recipe terms cover the image build context and its redistribution. The root
-declaration applies to the rest of the repository.
+inherits it. The `neon`, `trigger`, and `workflows-service` images label it and copy all three files. The [license
+test](../../cli/tests/license_of_record.rs) checks these declarations and paths. The PostgreSQL image context carries
+its own Apache-2.0 [LICENSE](../../images/postgres/LICENSE) and [NOTICE](../../images/postgres/NOTICE). The image
+workflow checks those files against the pinned source repository. Owner and counsel must confirm that the recipe terms
+cover the image build context and its redistribution. The root declaration applies to the rest of the repository.
 
 Source tree: rule `P001`, the [public snapshot audit](../public-snapshot-audit.md), checks regular staged or committed
 files for defined credentials, contact data, cloud coordinates, secret-file names, build paths, and selected image/PDF
@@ -65,8 +64,8 @@ private instruments and clearance references outside this repository.
 The current `hudson ops notices --check` reports 1,369 registry packages and 595 distinct licence texts, and confirms
 that `THIRD-PARTY-NOTICES.txt` matches the generator. This checks the generated source inventory; it does not show which
 packages ship in an artifact or clear their licenses, native components, or notices. Publication outputs to compare are
-the snapshot root commit, the CLI and LSP release archives, the editor extension package, and the `neon`, `trigger`,
-`workflows-service`, and PostgreSQL images. A deployed operator asset needs its own check.
+the snapshot root commit, the CLI and LSP release archives and the `neon`, `trigger`, `workflows-service`, and
+PostgreSQL images. A deployed operator asset needs its own check.
 
 The [CI workflow](../../.github/workflows/ci.yml) pins Gitleaks and runs the PII scan against a digest-pinned Presidio
 analyzer. These checks do not decide rights, verify signed agreements, prove every asset's source, or ensure every

@@ -156,17 +156,6 @@ fn only_approved_browser_distributions_are_vendored() {
                         "vendor/maplibre/LICENSE.txt"
                     )
             );
-            // The CLax report overlay (LGPL-2.1-only), served only when a
-            // deployment sets `CLAX_FEEDBACK_ENABLED=true`: the pinned bundle
-            // and its license text.
-            let clax = matches!(
-                (asset.name.as_str(), asset.served_path.as_str()),
-                ("CLax report overlay", "vendor/clax/overlay.js")
-                    | (
-                        "CLax report overlay LGPL-2.1 license",
-                        "vendor/clax/LICENSE"
-                    )
-            );
             let workspace_font = asset.name == "Plus Jakarta Sans variable"
                 && asset.served_path == "fonts/plus-jakarta-sans/PlusJakartaSans-Variable.woff2";
             // The redesign's typeface (navigator-redesign.css), self-hosted because the CSP allows only same-origin
@@ -176,14 +165,7 @@ fn only_approved_browser_distributions_are_vendored() {
                 ("Inter variable", "fonts/inter/InterVariable.woff2")
                     | ("Inter SIL Open Font License", "fonts/inter/OFL.txt")
             );
-            !(workspace_font
-                || redesign_font
-                || swagger
-                || mermaid
-                || pdfjs
-                || graph
-                || maplibre
-                || clax)
+            !(workspace_font || redesign_font || swagger || mermaid || pdfjs || graph || maplibre)
         })
         .map(|asset| format!("{} ({})", asset.name, asset.served_path))
         .collect::<Vec<_>>();
@@ -1210,4 +1192,53 @@ fn dark_status_inks_meet_aa_on_every_dark_surface() {
             }
         }
     }
+}
+
+/// Serving third-party bytes redistributes them, so their terms travel with
+/// them: every directory that holds a pinned asset or a web font also holds
+/// its license file.
+#[test]
+fn every_vendored_directory_serves_its_license() {
+    let public = public_dir();
+    let raw = std::fs::read_to_string(public.join("VENDOR.toml")).expect("read VENDOR.toml");
+    let manifest: Manifest = toml::from_str(&raw).expect("parse VENDOR.toml");
+    let mut dirs: std::collections::BTreeSet<PathBuf> = manifest
+        .asset
+        .iter()
+        .filter_map(|asset| {
+            PathBuf::from(&asset.served_path)
+                .parent()
+                .map(PathBuf::from)
+        })
+        .collect();
+    for entry in std::fs::read_dir(public.join("fonts")).expect("read fonts") {
+        let dir = entry.expect("font entry").path();
+        let has_font = std::fs::read_dir(&dir)
+            .expect("read font dir")
+            .flatten()
+            .any(|f| f.path().extension().is_some_and(|e| e == "woff2"));
+        if has_font {
+            dirs.insert(
+                dir.strip_prefix(&public)
+                    .expect("under public")
+                    .to_path_buf(),
+            );
+        }
+    }
+    let unlicensed: Vec<_> = dirs
+        .iter()
+        .filter(|dir| {
+            !std::fs::read_dir(public.join(dir))
+                .expect("read asset dir")
+                .flatten()
+                .any(|f| {
+                    let name = f.file_name().to_string_lossy().to_ascii_uppercase();
+                    name.starts_with("LICENSE") || name.starts_with("OFL")
+                })
+        })
+        .collect();
+    assert!(
+        unlicensed.is_empty(),
+        "serve each vendored asset's license beside it: {unlicensed:?}"
+    );
 }

@@ -1954,7 +1954,7 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
         .iter()
         .filter_map(serde_yaml::Value::as_str)
         .collect();
-    assert_eq!(needs, ["source-policy", "browser-gate", "rust"]);
+    assert_eq!(needs, ["source-policy", "licenses", "browser-gate", "rust"]);
     assert!(jobs["rust"]["needs"].is_null());
     assert!(jobs["browser-gate"]["needs"].is_null());
     assert_eq!(
@@ -1965,6 +1965,10 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
     assert_eq!(
         required_step["env"]["SOURCE_POLICY_RESULT"].as_str(),
         Some("${{ needs.source-policy.result }}")
+    );
+    assert_eq!(
+        required_step["env"]["LICENSES_RESULT"].as_str(),
+        Some("${{ needs.licenses.result }}")
     );
     assert_eq!(
         required_step["env"]["BROWSER_GATE_RESULT"].as_str(),
@@ -1981,6 +1985,7 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
             let output = Command::new("bash")
                 .args(["-c", required_script])
                 .env("SOURCE_POLICY_RESULT", "success")
+                .env("LICENSES_RESULT", "success")
                 .env("BROWSER_GATE_RESULT", gate)
                 .env("RUST_RESULT", rust)
                 .output()
@@ -1992,14 +1997,20 @@ fn pull_request_ci_requires_the_parallel_browser_gate_and_retains_its_report() {
             );
         }
     }
-    let output = Command::new("bash")
-        .args(["-c", required_script])
-        .env("SOURCE_POLICY_RESULT", "failure")
-        .env("BROWSER_GATE_RESULT", "success")
-        .env("RUST_RESULT", "success")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
+    for (source_policy, licenses) in [("failure", "success"), ("success", "failure")] {
+        let output = Command::new("bash")
+            .args(["-c", required_script])
+            .env("SOURCE_POLICY_RESULT", source_policy)
+            .env("LICENSES_RESULT", licenses)
+            .env("BROWSER_GATE_RESULT", "success")
+            .env("RUST_RESULT", "success")
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "source-policy={source_policy} licenses={licenses}"
+        );
+    }
 
     let gate = &jobs["browser-gate"];
     let steps = gate["steps"].as_sequence().unwrap();

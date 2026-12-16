@@ -155,7 +155,6 @@ pub(crate) mod calendar_push;
 pub mod canonical_host;
 pub mod ci_auth;
 pub mod clauses;
-pub mod clax_feedback;
 pub mod cli_auth;
 mod client_invoice_pdf;
 mod client_portal;
@@ -1127,7 +1126,6 @@ fn shared_human_routes() -> Router<AppState> {
     Router::new()
         .route("/app/api/templates/{*path}", get(api_template_raw))
         .route("/app/api/drafts/{*path}", get(api_template_raw))
-        .merge(clax_feedback::routes())
 }
 
 /// The reusable host bootstrap. `portal` owns the authenticated application and
@@ -2561,7 +2559,6 @@ pub fn bootstrap_with_forgejo_oidc(
             state.clone(),
             brand_tokens::intercept,
         ))
-        .layer(axum::middleware::from_fn(clax_feedback::gate))
         .with_state(state)
         .merge(api)
         .merge(slack_callbacks)

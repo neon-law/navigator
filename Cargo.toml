@@ -142,7 +142,6 @@ rgb = "0.8"
 symphonia = { version = "0.6", features = ["all"] }
 base64 = "0.23"
 bs58 = "0.5"
-ed25519-dalek = { version = "3", features = ["alloc", "pkcs8"] }
 # Forgejo signs webhook deliveries with hex-encoded HMAC-SHA256 digests.
 hex = "0.4.3"
 hmac = "0.13"
