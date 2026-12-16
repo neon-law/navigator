@@ -2370,9 +2370,8 @@ pub fn bootstrap_with_forgejo_oidc(
     )
     .layer(axum::Extension(invoice_pdf_lookup));
     // #641 Phase 3: the comment-only client document-review page renders through
-    // Dioxus at /app/projects/{project_code}/review/{doc_id}; the comment data API
-    // (`…/comments` GET/POST, driven by the document-review custom element)
-    // stays on the Axum data API.
+    // Dioxus at /app/projects/{project_code}/review/{doc_id}; its native comment
+    // form posts to the Axum `…/comments` route.
     let dioxus_review = dioxus_app::review_router(
         state.application_store.clone(),
         state.sessions.clone(),

@@ -9,20 +9,15 @@
 //! once an attorney has advanced it past `draft` (the human-in-the-loop
 //! gate the marketing copy promises): a `draft`-status row 404s here.
 //!
-//! Three routes:
-//!
-//! - `GET …/review/:doc_id` — the read-only document + comment sidebar.
-//! - `POST …/review/:doc_id/comments` — create one anchored comment
-//!   (form-encoded, CSRF-checked, comes from the viewer element).
-//! - `GET …/review/:doc_id/comments` — the comment thread as JSON, so
-//!   the viewer can refresh without a full reload.
+//! The page (`GET …/review/:doc_id`, Dioxus) renders the document, its
+//! comment thread, and a native comment form; the form posts to
+//! `POST …/review/:doc_id/comments` (form-encoded, CSRF-checked), which
+//! redirects back to the thread.
 
-use std::collections::HashMap;
-
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, OriginalUri, Path, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Json, Response};
-use serde::{Deserialize, Serialize};
+use axum::response::{IntoResponse, Redirect, Response};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use store::persons::Role;
@@ -75,86 +70,39 @@ async fn visible_review_document(
     Ok(doc)
 }
 
-/// One comment, shaped for the viewer's JSON contract.
-#[derive(Debug, Serialize)]
-pub struct CommentJson {
-    pub id: Uuid,
-    pub anchor_start: i32,
-    pub anchor_end: i32,
-    pub quoted_text: String,
-    pub body: String,
-    pub resolved: bool,
-    pub author: String,
-    pub inserted_at: String,
-}
-
-/// Load a document's comments with author display names resolved in one
-/// batched query (no N+1).
-async fn load_comments(
-    application_store: &store::application_store::ApplicationStore,
-    doc_id: Uuid,
-) -> Vec<CommentJson> {
-    let rows = store::document_comments::for_review_document(application_store, doc_id)
-        .await
-        .unwrap_or_default();
-    let author_ids: Vec<Uuid> = rows.iter().map(|c| c.person_id).collect();
-    let names: HashMap<Uuid, String> = if author_ids.is_empty() {
-        HashMap::new()
-    } else {
-        store::persons::find_by_ids(application_store, &author_ids)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| (p.id, p.name))
-            .collect()
-    };
-    rows.into_iter()
-        .map(|c| CommentJson {
-            author: names.get(&c.person_id).cloned().unwrap_or_default(),
-            id: c.id,
-            anchor_start: c.anchor_start,
-            anchor_end: c.anchor_end,
-            quoted_text: c.quoted_text,
-            body: c.body,
-            resolved: c.resolved,
-            inserted_at: c.inserted_at.to_rfc3339(),
-        })
-        .collect()
-}
-
-/// `GET /app/projects/{project_code}/review/:doc_id/comments` — the thread as
-/// JSON.
-pub async fn list_comments(
-    State(application_store): State<store::application_store::ApplicationStore>,
-    Path((project_code, doc_id)): Path<(String, Uuid)>,
-    session: Option<Extension<SessionData>>,
-) -> Response {
-    let Some(Extension(session)) = session else {
-        return not_found();
-    };
-    let Some(project_id) = store::projects::id_for_code(&application_store, &project_code).await
-    else {
-        return not_found();
-    };
-    let doc = match visible_review_document(&application_store, &session, project_id, doc_id).await
-    {
-        Ok(d) => d,
-        Err(resp) => return resp,
-    };
-    Json(load_comments(&application_store, doc.id).await).into_response()
-}
-
-/// Posted by the viewer when a reader anchors a comment to a selection.
+/// Posted by the review page's native comment form. The document id is in the
+/// path; `version` is the draft revision the reader saw, and the optional
+/// `quoted_text` names the passage. The server anchors the comment, so no
+/// client-side offsets travel.
 #[derive(Debug, Deserialize)]
 pub struct CommentForm {
     /// CSRF token — verified by the middleware before the handler runs;
     /// accepted here only so the form body parses.
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
-    pub anchor_start: i32,
-    pub anchor_end: i32,
+    pub version: String,
+    #[serde(default)]
     pub quoted_text: String,
     pub body: String,
+}
+
+/// Anchor a passage in the draft's text content, in the UTF-16 offsets the
+/// REST door's `anchor_start`/`anchor_end` contract uses. A passage the draft
+/// does not contain, or none at all, anchors the whole document.
+fn anchor_passage(body_html: &str, passage: &str) -> (i32, i32) {
+    let text: String = scraper::Html::parse_fragment(body_html)
+        .root_element()
+        .text()
+        .collect();
+    let units = |s: &str| i32::try_from(s.encode_utf16().count()).unwrap_or(i32::MAX);
+    let passage = passage.trim();
+    match text.find(passage).filter(|_| !passage.is_empty()) {
+        Some(at) => {
+            let start = units(&text[..at]);
+            (start, start.saturating_add(units(passage)))
+        }
+        None => (0, units(&text)),
+    }
 }
 
 /// Typed failure of [`create_review_comment`], the command shared by the
@@ -253,11 +201,13 @@ pub async fn create_review_comment(
     .map_err(|e| ReviewCommentError::Db(e.to_string()))
 }
 
-/// `POST /app/projects/{project_code}/review/:doc_id/comments` — create one
-/// anchored comment and return the refreshed thread as JSON.
+/// `POST /app/projects/{project_code}/review/:doc_id/comments` — the native
+/// comment form. Creates one anchored comment on the revision the reader saw
+/// and redirects back to the thread.
 pub async fn create_comment(
     State(application_store): State<store::application_store::ApplicationStore>,
     Path((project_code, doc_id)): Path<(String, Uuid)>,
+    OriginalUri(uri): OriginalUri,
     session: Option<Extension<SessionData>>,
     axum::Form(form): axum::Form<CommentForm>,
 ) -> Response {
@@ -268,6 +218,19 @@ pub async fn create_comment(
     else {
         return not_found();
     };
+    let doc = match visible_review_document(&application_store, &session, project_id, doc_id).await
+    {
+        Ok(doc) => doc,
+        Err(response) => return response,
+    };
+    if form.version != doc.updated_at.to_rfc3339() {
+        return (
+            StatusCode::CONFLICT,
+            "This document changed after you opened it. Reload it, then leave your comment.",
+        )
+            .into_response();
+    }
+    let (anchor_start, anchor_end) = anchor_passage(&doc.body_html, &form.quoted_text);
 
     match create_review_comment(
         &application_store,
@@ -275,14 +238,18 @@ pub async fn create_comment(
         session.person_id,
         doc_id,
         Some(project_id),
-        form.anchor_start,
-        form.anchor_end,
+        anchor_start,
+        anchor_end,
         &form.quoted_text,
         &form.body,
     )
     .await
     {
-        Ok(_) => Json(load_comments(&application_store, doc_id).await).into_response(),
+        Ok(_) => Redirect::to(&format!(
+            "{}#comments",
+            uri.path().trim_end_matches("/comments")
+        ))
+        .into_response(),
         Err(ReviewCommentError::NotFound) => not_found(),
         Err(ReviewCommentError::Invalid(msg)) => (StatusCode::BAD_REQUEST, msg).into_response(),
         Err(ReviewCommentError::Db(e)) => {
@@ -298,4 +265,17 @@ fn not_found() -> Response {
         webapp::error_pages::not_found_signed_in(),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::anchor_passage;
+
+    #[test]
+    fn a_found_passage_anchors_in_text_content_and_anything_else_the_whole_draft() {
+        let html = "<h1>Will</h1><p>I leave the &amp; house to Ada.</p>";
+        assert_eq!(anchor_passage(html, " the & house "), (12, 23));
+        assert_eq!(anchor_passage(html, "not in the draft"), (0, 31));
+        assert_eq!(anchor_passage(html, ""), (0, 31));
+    }
 }

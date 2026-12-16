@@ -9,12 +9,10 @@
 //! `404`s (a draft is only reachable once an attorney has advanced it past
 //! `draft` — the human-in-the-loop gate).
 //!
-//! The comment/selection/highlight behaviour is a first-party custom element,
-//! `<document-review>`, upgraded by an external same-origin script
-//! (`/public/js/document-review.js`, allowed by `script-src 'self'`, no nonce).
-//! The sanitized draft body is injected as raw HTML (`dangerous_inner_html`), and
-//! the comment thread is handed to the element as a JSON data attribute. The
-//! layout CSS lives in the theme stylesheet (`.document-review-page`).
+//! Everything is server-rendered: the sanitized draft body (raw HTML,
+//! `dangerous_inner_html`), the comment thread, and a native comment form that
+//! posts to `…/comments` with the CSRF token and the draft revision it was read
+//! at. The layout CSS lives in the theme stylesheet (`.document-review-page`).
 
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -37,9 +35,21 @@ pub struct ReviewView {
     pub status: String,
     /// The attorney-reviewed, server-sanitized draft body as HTML.
     pub body_html: String,
-    /// The comment thread serialized as JSON for the viewer element.
-    pub comments_json: String,
+    /// The draft revision the reader sees; the comment form posts it back so
+    /// a comment is never anchored to a revision the reader did not read.
+    pub version: String,
+    pub comments: Vec<ReviewComment>,
     pub csrf_token: String,
+}
+
+/// One comment in the server-rendered thread.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct ReviewComment {
+    pub author: String,
+    /// The passage commented on; empty for a comment on the whole draft.
+    pub quoted_text: String,
+    pub body: String,
+    pub resolved: bool,
 }
 
 /// Fetch one review draft for the signed-in client. Refuses a non-participant,
@@ -122,7 +132,9 @@ pub async fn get_review() -> Result<ReviewView, ServerFnError> {
     let comments = store::document_comments::for_review_document(&application_store, doc.id)
         .await
         .map_err(server_error)?;
-    let comments_json = serde_json::to_string(&comments).unwrap_or_else(|_| "[]".to_string());
+    let comments = thread(&application_store, comments)
+        .await
+        .map_err(server_error)?;
     let Some(project) = store::projects::find_by_id(&application_store, project_id)
         .await
         .map_err(server_error)?
@@ -139,9 +151,33 @@ pub async fn get_review() -> Result<ReviewView, ServerFnError> {
         kind: doc.kind,
         status: doc.status,
         body_html: doc.body_html,
-        comments_json,
+        version: doc.updated_at.to_rfc3339(),
+        comments,
         csrf_token,
     })
+}
+
+/// The comment thread with each author's display name, in one read.
+#[cfg(feature = "server")]
+async fn thread(
+    application_store: &store::application_store::ApplicationStore,
+    comments: Vec<store::document_comments::DocumentComment>,
+) -> Result<Vec<ReviewComment>, store::persons::PersonError> {
+    let author_ids: Vec<uuid::Uuid> = comments.iter().map(|c| c.person_id).collect();
+    let authors = store::persons::find_by_ids(application_store, &author_ids).await?;
+    Ok(comments
+        .into_iter()
+        .map(|c| ReviewComment {
+            author: authors
+                .iter()
+                .find(|p| p.id == c.person_id)
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+            quoted_text: c.quoted_text,
+            body: c.body,
+            resolved: c.resolved,
+        })
+        .collect())
 }
 
 /// Commit a `500` and wrap a query error.
@@ -154,10 +190,8 @@ fn server_error(e: impl std::fmt::Display) -> ServerFnError {
     ServerFnError::new(e.to_string())
 }
 
-/// The comment-only client document-review page, server-side rendered. The
-/// document is readable before hydration; the `document-review` custom element
-/// upgrades it (text selection, comment sidebar, range highlights) once its
-/// same-origin script loads.
+/// The comment-only client document-review page, server-side rendered: the
+/// document, its comment thread, and a native comment form.
 #[component]
 pub fn Review() -> Element {
     let resource = use_server_future(get_review)?;
@@ -181,20 +215,18 @@ pub fn Review() -> Element {
         }
     };
 
-    let comments_url = format!(
-        "/portal/projects/{}/review/{}/comments",
-        view.project_code, view.doc_id
-    );
-
     rsx! {
         document::Title { "{view.title}" }
         document::Stylesheet { href: crate::components::THEME_STYLESHEET_HREF }
         document::Stylesheet { href: "{view.tokens_href}" }
-        // The first-party custom-element script — same-origin, so `script-src
-        // 'self'` allows it with no nonce; `defer` so it runs after the element
-        // and its document body are in the DOM.
-        document::Script { src: "/public/js/document-review.js", defer: true }
+        ReviewBody { view }
+    }
+}
 
+/// The document, its thread, and the comment form.
+#[component]
+fn ReviewBody(view: ReviewView) -> Element {
+    rsx! {
         main { id: "review", class: "nav-theme document-review-page",
             nav { class: "portal-detail__back",
                 a { class: "nav-link", href: "/portal/projects/{view.project_code}", "← Back to your project" }
@@ -207,23 +239,89 @@ pub fn Review() -> Element {
                     span { class: "status-chip", "{view.status}" }
                 }
                 p { class: "nav-muted",
-                    "Read your document below. Select any text to leave a comment — you can't edit the document here, only comment. Nothing is final until you've had your say."
+                    "Read your document below and leave comments beside it — you can't edit the document here, only comment. Nothing is final until you've had your say."
                 }
             }
-            document-review {
-                "data-create-url": "{comments_url}",
-                "data-comments": "{view.comments_json}",
-                "data-csrf": "{view.csrf_token}",
-                "data-doc-id": "{view.doc_id}",
+            div { class: "document-review",
                 article { class: "nr-document portal-card",
                     dangerous_inner_html: "{view.body_html}",
                 }
-                aside { class: "nr-sidebar",
-                    noscript {
-                        p { class: "nav-muted", "Enable JavaScript to add comments. You can still read the document above." }
+                aside { id: "comments", class: "nr-sidebar", "aria-label": "Comments",
+                    h2 { "Comments" }
+                    if view.comments.is_empty() {
+                        p { class: "nav-muted", "No comments yet." }
+                    }
+                    ol { class: "nr-comment-list",
+                        for comment in view.comments.iter() {
+                            li { class: if comment.resolved { "nr-comment nr-comment--resolved" } else { "nr-comment" },
+                                if comment.quoted_text.is_empty() {
+                                    p { class: "nav-muted", "On the whole document" }
+                                } else {
+                                    blockquote { "{comment.quoted_text}" }
+                                }
+                                p { "{comment.body}" }
+                                p { class: "nav-muted",
+                                    "{comment.author}"
+                                    if comment.resolved { " · resolved" }
+                                }
+                            }
+                        }
+                    }
+                    form { class: "nr-composer", method: "post",
+                        action: "/portal/projects/{view.project_code}/review/{view.doc_id}/comments",
+                        input { r#type: "hidden", name: "_csrf", value: "{view.csrf_token}" }
+                        input { r#type: "hidden", name: "version", value: "{view.version}" }
+                        label { r#for: "nr-quoted", "Passage (optional)" }
+                        textarea { class: "nav-input", id: "nr-quoted", name: "quoted_text", rows: "2",
+                            placeholder: "Copy the words you're commenting on",
+                        }
+                        label { r#for: "nr-body", "Your comment" }
+                        textarea { class: "nav-input", id: "nr-body", name: "body", rows: "4", required: true }
+                        button { r#type: "submit", class: "nav-btn nav-btn--primary", "Add comment" }
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_thread_and_comment_form_render_without_scripts() {
+        let mut dom = VirtualDom::new_with_props(
+            ReviewBody,
+            ReviewBodyProps {
+                view: ReviewView {
+                    project_code: "sample-estate".into(),
+                    doc_id: "doc-1".into(),
+                    title: "Will".into(),
+                    body_html: "<p>I leave the house to Ada.</p>".into(),
+                    version: "2030-01-01T00:00:00+00:00".into(),
+                    csrf_token: "synthetic-token".into(),
+                    comments: vec![ReviewComment {
+                        author: "Synthetic Client".into(),
+                        quoted_text: "the house".into(),
+                        body: "Which house?".into(),
+                        resolved: false,
+                    }],
+                    ..ReviewView::default()
+                },
+            },
+        );
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        for expected in [
+            r#"action="/portal/projects/sample-estate/review/doc-1/comments""#,
+            r#"name="_csrf" value="synthetic-token""#,
+            r#"name="version" value="2030-01-01T00:00:00+00:00""#,
+            "<blockquote>the house</blockquote>",
+            "Which house?",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+        assert!(!html.contains("<script"), "{html}");
     }
 }

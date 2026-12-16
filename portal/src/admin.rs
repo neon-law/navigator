@@ -1022,16 +1022,16 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             "/portal/projects/{project_code}/documents/{doc_id}/request-deletion",
             post(crate::expunge_request_route::client_request),
         )
-        // Comment-only client review surface. The page
-        // renders through Dioxus (`dioxus_app::review_router`); the comment
-        // `GET`/`POST` (the custom element's data API) stay here.
+        // Comment-only client review surface. The page renders through
+        // Dioxus (`dioxus_app::review_router`); its native comment form posts
+        // here and redirects back to the thread (PRG).
         .route(
             &format!("{prefix}/{{project_code}}/review/{{doc_id}}/comments"),
-            get(crate::review::list_comments).post(crate::review::create_comment),
+            post(crate::review::create_comment),
         )
         .route(
             "/portal/projects/{project_code}/review/{doc_id}/comments",
-            get(crate::review::list_comments).post(crate::review::create_comment),
+            post(crate::review::create_comment),
         )
         // The matter's single privileged conversation log — document
         // comments, email (both directions), and portal messages interleaved

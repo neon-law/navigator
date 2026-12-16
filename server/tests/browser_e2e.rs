@@ -58,6 +58,8 @@ mod private_chart;
 
 #[path = "common/scriptless.rs"]
 mod scriptless;
+#[path = "common/scriptless_review.rs"]
+mod scriptless_review;
 
 #[path = "common/scriptless_workspace.rs"]
 mod scriptless_workspace;

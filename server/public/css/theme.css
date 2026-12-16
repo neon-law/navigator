@@ -4097,10 +4097,9 @@ a.lawyer-detail__fact-value:focus-visible {
   font-size: 0.9rem;
 }
 
-/* Client document-review page (/app/projects/{id}/review/{doc_id}). The
- * document/sidebar two-column layout and the comment-range highlight — the
- * `document-review` custom element upgrades the markup in the browser. */
-.document-review-page document-review {
+/* Client document-review page (/app/projects/{id}/review/{doc_id}): the
+ * document beside its server-rendered comment thread and native form. */
+.document-review-page .document-review {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 20rem;
   gap: 1.5rem;
@@ -4111,21 +4110,24 @@ a.lawyer-detail__fact-value:focus-visible {
   line-height: 1.7;
 }
 
-.document-review-page .nr-sidebar {
-  position: sticky;
-  top: 1rem;
+.document-review-page .nr-comment-list {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
 }
 
-.document-review-page .nr-document ::selection {
-  background: #fde68a;
+.document-review-page .nr-comment--resolved {
+  opacity: 0.6;
 }
 
-::highlight(nr-comment) {
-  background-color: #fde68a;
+.document-review-page .nr-composer {
+  display: grid;
+  gap: 0.35rem;
 }
 
 @media (max-width: 48rem) {
-  .document-review-page document-review {
+  .document-review-page .document-review {
     grid-template-columns: 1fr;
   }
 }

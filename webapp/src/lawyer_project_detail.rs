@@ -330,6 +330,9 @@ pub struct LawyerDetailView {
     pub csrf_token: String,
     #[serde(default)]
     pub deadline_view: DeadlineTabView,
+    /// The court-date queue, loaded only for the court-date review view.
+    #[serde(default)]
+    pub court_dates: Vec<crate::court_date_review::CourtDateRow>,
     /// The matter timeline: docket entries and open deadlines, in date order.
     #[serde(default)]
     pub calendar_events: Vec<crate::project_calendar::CalendarEvent>,
@@ -1270,6 +1273,16 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         crate::project_resources::verified_drive_links(&application_store, person_id, role, id)
             .await;
     let integrations = crate::project_resources::firm_integrations(project.firm_id).await;
+    let deadline_view = DeadlineTabView::from_query(query.review.as_deref(), &calendar_query);
+    let court_dates = crate::court_date_review::load_rows(
+        &application_store,
+        store_role,
+        person_id,
+        id,
+        deadline_view == DeadlineTabView::CourtDateReview,
+    )
+    .await
+    .map_err(server_error)?;
 
     let headers = dioxus_fullstack_core::FullstackContext::extract::<axum::http::HeaderMap, _>()
         .await
@@ -1356,7 +1369,8 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         asset_kind_choices: asset_kind_choices(),
         upload_help: upload_form_help(),
         csrf_token,
-        deadline_view: DeadlineTabView::from_query(query.review.as_deref(), &calendar_query),
+        deadline_view,
+        court_dates,
         calendar_events,
         scheduled_events,
         deadlines: deadline_groups.open,
@@ -1654,6 +1668,7 @@ pub fn LawyerProjectDetail() -> Element {
                             a { class: "nav-link", href: "{current_page}", "Back to Deadlines" }
                             crate::court_date_review::CourtDateReview {
                                 project_id: view.id.clone(), project_code: view.code.clone(), csrf: csrf.clone(),
+                                rows: view.court_dates.clone(),
                             }
                         } else {
                             if let DeadlineTabView::Timeline { sort, dir } = &view.deadline_view {

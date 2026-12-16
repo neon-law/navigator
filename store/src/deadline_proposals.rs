@@ -3,7 +3,7 @@ mod labels;
 mod receipts;
 use crate::postgres::PostgresDb;
 use crate::project_deadlines::DeadlineError;
-pub use labels::{available_evidence, source_labels};
+pub use labels::{available_evidence, source_labels, SourceLabels};
 pub use model::deadline_proposals::{Decision, Draft, Kind, Proposal, Role, Status};
 pub use receipts::{evidence_receipt, SourceReceipt, VerifiedForgejo};
 use sqlx::{PgConnection, Row};
@@ -25,6 +25,30 @@ pub enum Error {
     Record(#[from] serde_json::Error),
     #[error(transparent)]
     Deadline(#[from] DeadlineError),
+}
+
+/// Whether `person` may read the Project's court-date review queue: a
+/// lawyer-tier Firm-side participant, or a Clerk the Project admits.
+///
+/// # Errors
+///
+/// The participation read failed.
+pub async fn may_review(
+    application_store: &crate::application_store::ApplicationStore,
+    role: crate::persons::Role,
+    person: Uuid,
+    project: Uuid,
+) -> Result<bool, String> {
+    if role.is_lawyer_tier() {
+        crate::projects::has_firm_participation(application_store, person, project)
+            .await
+            .map_err(|e| e.to_string())
+    } else if role.is_clerk() {
+        crate::access::can_see_project_as_clerk(application_store, Some(person), role, project)
+            .await
+    } else {
+        Ok(false)
+    }
 }
 
 fn decode(row: &sqlx::postgres::PgRow) -> Result<Proposal, Error> {

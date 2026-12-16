@@ -149,7 +149,6 @@ const HANDWRITTEN_SCRIPTS: &[&str] = &[
     "public/js/citation-highlight.js",
     "public/js/clax-feedback.js",
     "public/js/court-date-review.js",
-    "public/js/document-review.js",
     "public/js/graph-view.js",
     "public/js/guieb-shook-website.js",
     "public/js/harvard-outline-narrate.js",

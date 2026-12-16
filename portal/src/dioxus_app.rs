@@ -2371,13 +2371,13 @@ pub fn legal_dioxus_routers(privacy_body: &str, terms_body: &str) -> Vec<Router>
     ]
 }
 
-/// The comment-only client document-review path (#641 Phase 3). The comment `GET`/`POST` stays on the Axum data API used by the custom
-/// element.
+/// The comment-only client document-review path (#641 Phase 3). The native
+/// comment form posts to the Axum `…/comments` route.
 pub const REVIEW_PATH: &str = "/app/projects/{project_code}/review/{doc_id}";
 
 /// The gated Dioxus client document-review page (#641 Phase 3). Client-lens and
-/// read-only-ish (a comment is the only write, via the custom element's own data
-/// API), so it carries person-id scoping + the CSRF token on top of the auth +
+/// read-only-ish (a comment is the only write, through its native form), so it
+/// carries person-id scoping + the CSRF token on top of the auth +
 /// embedded Rego policy gate and nonce CSP.
 pub fn review_router(
     application_store: store::application_store::ApplicationStore,

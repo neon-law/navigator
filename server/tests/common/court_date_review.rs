@@ -21,6 +21,7 @@ async fn fixture(supervised: bool, proposals: Value) -> MockServer {
             project_code: "sample-litigation".into(),
             csrf: "synthetic-token".into(),
             supervised,
+            rows: Vec::new(),
         },
     );
     let server = mounted(dom, "Sample litigation").await;
@@ -508,46 +509,24 @@ async fn design_gallery_citation_opens_the_original_without_a_repository_link() 
         return;
     };
     client.goto(&server.uri()).await.unwrap();
-    let crop = client
+    // The marked page is server-rendered: the page image is its own full-page
+    // link, the passage a positioned mark over it.
+    let page = client
         .wait()
         .for_element(Locator::Css(
-            "#design-cite-check nav-citation-highlight canvas",
+            "#design-cite-check a.nav-citation-highlight__page[href='/public/design/sample-complaint-page.png']",
         ))
         .await
         .unwrap();
-    assert!(
-        crop.attr("height")
-            .await
-            .unwrap()
-            .unwrap()
-            .parse::<u32>()
-            .unwrap()
-            < 1010
-    );
-    let button = "#design-cite-check button[aria-haspopup='dialog']";
-    click(&client, button).await;
-    let full = client
-        .wait()
-        .for_element(Locator::Css("dialog[open] canvas"))
+    page.find(Locator::Css("img")).await.unwrap();
+    page.find(Locator::Css(".nav-citation-highlight__mark"))
         .await
         .unwrap();
-    assert_eq!(full.attr("height").await.unwrap().as_deref(), Some("1010"));
     assert!(client
         .find_all(Locator::Css("a[href*='/forgejo']"))
         .await
         .unwrap()
         .is_empty());
-    click(&client, "dialog button").await;
-    assert_eq!(
-        client
-            .execute(
-                "return document.activeElement.matches(arguments[0])",
-                vec![json!(button)]
-            )
-            .await
-            .unwrap(),
-        json!(true)
-    );
     capture(&client, "design-citation-highlight.png").await;
     client.close().await.unwrap();
 }
