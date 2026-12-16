@@ -1,9 +1,9 @@
 //! Iceberg metadata writer — promotes the nightly Parquet snapshots into an
 //! Apache Iceberg v2 table (metadata JSON + manifest list + manifest) so the
 //! `<lane>/<table>/` prefix becomes a time-travelable, BigLake-readable table
-//! rather than loose Parquet a reader has to glob. `lane` is `application`
-//! for a `SurrealDB` entity table or `telemetry` for an `OTel` table — see
-//! [`docs/iceberg-archive.md`](../../docs/iceberg-archive.md).
+//! rather than loose Parquet a reader has to glob. The archive lane identifies
+//! the reviewed source, while the table prefix identifies its relation.
+//! See [`docs/iceberg-archive.md`](../../docs/iceberg-archive.md).
 //!
 //! ## Why this shape (the evaluation outcome, recorded)
 //!
