@@ -168,7 +168,10 @@ Workload Identity annotation; setup grants the KSA principal object admin on tha
 - **WAL archive.** `navigator-postgres-wal-archive` streams WAL with `pg_receivewal --synchronous` through the physical
   replication slot `navigator_wal_archive` into a retained spool claim. Its uploader copies each finished segment to
   `wal/`, and the in-progress `.partial` segment whenever it changes, every 60 seconds. The server caps WAL held for a
-  stalled slot at `max_slot_wal_keep_size=4GB`. Past that cap the archive has a gap; the next base backup closes it.
+  stalled slot at `max_slot_wal_keep_size=4GB`. Past that cap PostgreSQL invalidates the slot
+  (`pg_replication_slots.wal_status = 'lost'`), the receiver cannot restart on it, and archiving stops until an operator
+  drops the slot, empties the spool's `.partial`, restarts the receiver, and takes a base backup; WAL from before that
+  backup has a gap.
 - **Base backups.** `navigator-postgres-base-backup` runs daily at 09:30 UTC. It takes a compressed tar backup with
   streamed WAL (`pg_basebackup --wal-method=stream`), uploads it to `base/<UTC stamp>/`, and writes `_COMPLETE` last.
   Restores ignore a backup without that marker.

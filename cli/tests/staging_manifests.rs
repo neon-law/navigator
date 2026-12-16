@@ -884,7 +884,13 @@ fn postgres_overlays_archive_wal_and_take_daily_base_backups() {
             ["name"]
             .as_str()
             .expect("archive name");
-        assert!(archive_name.starts_with("navigator-postgres-pg"));
+        let major = std::fs::read_to_string(workspace().join("images/postgres/Containerfile"))
+            .expect("Containerfile")
+            .lines()
+            .find_map(|line| line.strip_prefix("ARG PG_MAJOR="))
+            .expect("PG_MAJOR")
+            .to_string();
+        assert_eq!(archive_name, format!("navigator-postgres-pg{major}"));
         for (workload, container) in [(archive, "upload"), (base, "upload")] {
             assert_eq!(
                 pod_env(workload, container, "POSTGRES_ARCHIVE")["valueFrom"]["configMapKeyRef"]
