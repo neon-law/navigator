@@ -259,8 +259,11 @@ SELECT :'dbos_password' <> '' AS dbos_login \gset
 SELECT 'CREATE ROLE navigator_dbos'
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'navigator_dbos')
 \gexec
+-- Each `web` pod's DBOS executor holds a pool of up to 10. Production runs two
+-- replicas and a rolling update surges a third, whose executor must connect
+-- before an old pod drains; 20 left the surge pod crash-looping.
 ALTER ROLE navigator_dbos WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
-  CONNECTION LIMIT 20 PASSWORD :'dbos_password';
+  CONNECTION LIMIT 30 PASSWORD :'dbos_password';
 GRANT CONNECT, CREATE ON DATABASE :"navigator_database" TO navigator_dbos;
 CREATE SCHEMA IF NOT EXISTS dbos AUTHORIZATION navigator_dbos;
 ALTER SCHEMA dbos OWNER TO navigator_dbos;
