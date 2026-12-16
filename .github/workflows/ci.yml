@@ -382,6 +382,9 @@ jobs:
 
       - name: Exercise WAL receiver startup
         run: bash scripts/tests/check-postgres-wal-receiver.sh
+
+      - name: Exercise immutable base backup uploads
+        run: bash scripts/tests/check-postgres-base-upload.sh
       - name: check the deployment tree
         if: github.event_name == 'pull_request'
         run: >-

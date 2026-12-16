@@ -174,7 +174,8 @@ Workload Identity annotation; setup grants the KSA principal object admin on tha
   WAL from before that backup has a gap.
 - **Base backups.** `navigator-postgres-base-backup` runs daily at 09:30 UTC. It takes a compressed tar backup with
   streamed WAL (`pg_basebackup --wal-method=stream`), uploads it to `base/<UTC stamp>/`, and writes `_COMPLETE` last.
-  Restores ignore a backup without that marker.
+  Every base object and its marker require a new object key. An existing object stops publication.
+  Restores ignore a backup without the marker.
 - **Scratch sizes.** The base backup's per-run 50 GiB claim holds the gzip-compressed backup, not the 100 GiB volume,
   and the 10 GiB WAL spool sits above the 4 GB slot cap. Grow the backup claim when a compressed backup nears 50 GiB;
   the restore drill's 100 GiB claim holds the download and the restored data, so grow it then too.
