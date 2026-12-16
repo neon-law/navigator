@@ -23,7 +23,7 @@ use workflows::dbos_engine::ScheduleStarter;
 
 use crate::deadline_slack::slack_timed;
 use crate::firm_slack::{post_once, ProjectSlackBots};
-use crate::nightly_project_update::slack::slack_plain_text;
+use crate::nightly_project_update::slack::{item_link, slack_plain_text};
 use crate::project_slack::LaneError;
 
 /// How far back each sweep reads. A change older than this when the worker first sees it is not posted.
@@ -164,16 +164,6 @@ fn assignee_id(change: &ProjectChange) -> Option<Uuid> {
         .find_map(|state| text(state, key)?.parse().ok())
 }
 
-/// The record's address: its matter's Tasks or Deadlines page with the item's drawer open.
-fn record_link(origin: Option<&str>, code: &str, item: ChangedItem, id: Uuid) -> String {
-    let kind = item.as_str();
-    let path = format!("/app/projects/{code}/{kind}s?item={kind}:{id}#{kind}-{id}");
-    match origin {
-        Some(origin) => format!("{}{path}", origin.trim_end_matches('/')),
-        None => path,
-    }
-}
-
 fn message(
     change: Change,
     title: &str,
@@ -285,10 +275,10 @@ impl Delivery {
             when(&change, zone).as_deref(),
             assignee.as_deref(),
             change.source.as_deref() == Some("google"),
-            &record_link(
+            &item_link(
                 self.portal_origin.as_deref(),
                 &project.code,
-                change.item,
+                change.item.as_str(),
                 change.item_id,
             ),
         );
@@ -564,10 +554,10 @@ mod tests {
     #[test]
     fn a_notice_escapes_what_a_lawyer_typed_and_links_the_record() {
         let id = Uuid::nil();
-        let link = record_link(
+        let link = item_link(
             Some("https://example.test/"),
             "sample-estate",
-            ChangedItem::Deadline,
+            ChangedItem::Deadline.as_str(),
             id,
         );
         assert_eq!(

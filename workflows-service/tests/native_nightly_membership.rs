@@ -297,7 +297,7 @@ async fn complete_native_roster_removes_only_stale_members_and_notices_mention_r
         );
         let (channel, message) = &posted[1];
         assert_eq!(channel, "COWNED");
-        assert!(message.starts_with("<@URECORDED> The Nightly Project Update"));
+        assert!(message.starts_with("<@URECORDED> The daily project update"));
         assert!(!message.contains("U-STALE") && !message.contains("U-OTHER"));
         assert!(message.contains("*Assigned Tasks due today (1)*"));
         assert!(message.contains("Draft motion &lt;!channel&gt;"));
