@@ -331,6 +331,7 @@ fn register_tag(dbos: &DBOS, context: Context, tag: Tag) -> dbos::Result<TagWork
                                 crate::nightly_project_update::slack::upsert_canvas(
                                     &context.application_store,
                                     slack.as_ref(),
+                                    &context.repository_forge,
                                     context.portal_origin.as_deref(),
                                     &ran_on,
                                     project_id,
