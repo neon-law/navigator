@@ -445,6 +445,7 @@ async fn resolve_pointer_for_binary(
     slug: &str,
     existing_pointer: Option<&model::document_pointers::DocumentPointer>,
     dropped_into: Option<model::document_pointers::Folder>,
+    review_head: Option<crate::remote::ReviewHead>,
 ) -> Result<model::document_pointers::DocumentPointer> {
     if let Some(folder) = authority_capture_folder(relative) {
         return sync_authority_capture(host, path, bytes, existing_pointer, folder).await;
@@ -477,6 +478,7 @@ async fn resolve_pointer_for_binary(
     let execution = crate::remote::DocumentExecution {
         folder: dropped_into
             .filter(|folder| !folder.is(model::document_pointers::MatterFolder::for_kind(kind))),
+        review_head,
         ..Default::default()
     };
     let uploaded_pointer = client
@@ -1941,6 +1943,7 @@ async fn upload_local_revision(
     path: &Path,
     base: Option<&model::document_pointers::DocumentPointer>,
     carry: Option<&model::document_pointers::DocumentPointer>,
+    review_head: Option<crate::remote::ReviewHead>,
 ) -> Result<()> {
     ensure_document_path_is_safe(root, path, false, true)?;
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
@@ -1964,6 +1967,7 @@ async fn upload_local_revision(
         &slug,
         base,
         dropped_into.clone(),
+        review_head,
     )
     .await?;
     if let Some(carry) = carry {
@@ -1984,6 +1988,104 @@ async fn upload_local_revision(
         existing_pointer_raw.as_deref(),
         has_existing_pointer,
     )
+}
+
+/// Prepare only the raw file selected for delivery. Reuse the sync planner's
+/// revision decisions without letting a push relocate, download, or delete
+/// files elsewhere in the checkout.
+pub(crate) async fn file_selected_for_review(
+    root: &Path,
+    client: &DocumentClient,
+    selected: &Path,
+) -> Result<()> {
+    let path = root.join(selected);
+    let relative = crate::document_layout::relative_of_bytes(root, &path)
+        .context("the selected file is outside documents/ and mail/")?;
+    if is_invoice_capture(relative) {
+        validate_invoice_filename(&path)?;
+    }
+    let (legacy, guard) = legacy_layout(root)?;
+    if !legacy.is_empty() || guard.is_some() {
+        return Err(legacy_layout_refusal(legacy.len(), guard.is_some()));
+    }
+    let scope = DocumentScope::parse(root, Some(selected))?;
+    let removed = RemovedPointers::scan(root);
+    let mut documents = client.list_documents().await?;
+    let (folder_named_slug, _) = crate::document_layout::slug_of_bytes(relative);
+    // The mounted path of a filing can include its default Matter Folder
+    // even when the Pointer had not yet been written and its live slug
+    // omits that folder.
+    let placements = documents.iter()
+        .filter(|document| {
+            document.slug.as_deref().is_some_and(|slug| {
+                scope.includes(Path::new(slug)) || Path::new(slug) == folder_named_slug
+            })
+        })
+        .filter_map(|document| document.slug.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    anyhow::ensure!(placements.len() <= 1, "the selected path matches multiple live documents");
+    let mut plans = if let Some(slug) = placements.first() {
+        documents.retain(|document| document.slug.as_ref() == Some(slug));
+        project_sync_plans_scoped(
+            root, documents, &removed, &DocumentScope(Some(PathBuf::from(slug))), &LiveService::new()
+        )?
+    } else {
+        Vec::new()
+    };
+    let Some(plan) = plans.pop() else {
+        let local = local_only_documents(root, &[], &removed, &scope)?;
+        anyhow::ensure!(
+            local.new_files.len() == 1 && local.new_files[0].path == path,
+            "{} is not a new file eligible for a Project Pointer; reconcile it with `navigator project sync`",
+            selected.display()
+        );
+        return upload_local_revision(
+            client, root, &path, None, None, Some(crate::remote::ReviewHead::NewDocument),
+        ).await;
+    };
+    anyhow::ensure!(
+        plan.document_target == path && plan.previous_document_target.is_none(),
+        "the selected bytes and live document placement differ; reconcile them with `navigator project sync`"
+    );
+    let committed = plan.committed.as_ref();
+    anyhow::ensure!(
+        committed.is_none_or(|local| local.visibility == plan.pointer.visibility),
+        "the selected Pointer's visibility differs from the live revision"
+    );
+    match plan.decision {
+        Decision::Nothing => Ok(()),
+        Decision::Upload => {
+            let base = committed.context("the selected revision needs an existing Pointer")?;
+            let current = &base.current_version;
+            let expected = crate::remote::ExpectedHead {
+                asset_id: current.asset_id,
+                version: u32::try_from(current.version)?,
+                sha256: current.sha256.clone(),
+            };
+            upload_local_revision(
+                client, root, &path, Some(base), Some(base),
+                Some(crate::remote::ReviewHead::Existing(expected)),
+            ).await
+        }
+        Decision::RewritePointer
+            if plan.local.as_ref().is_some_and(|copy| copy.sha256 == plan.pointer.current_version.sha256) =>
+        {
+            let bytes = std::fs::read(&path)?;
+            anyhow::ensure!(
+                model::documents::sha256_hex(&bytes) == plan.pointer.current_version.sha256,
+                "the selected bytes changed while checking the live Pointer"
+            );
+            let existing = committed.as_ref().map(|_| std::fs::read_to_string(&plan.pointer_target)).transpose()?;
+            commit_pointer_for_source(
+                root, &path, &plan.pointer_target, &plan.pointer, &bytes, existing.as_deref(),
+                committed.is_some(),
+            )
+        }
+        _ => Err(anyhow!(
+            "{} needs document reconciliation before pushing: {}",
+            selected.display(), evidence(&plan)
+        )),
+    }
 }
 
 /// How `project sync` is run: `--dry-run`, and who may say yes.
@@ -2823,6 +2925,7 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
             &plan.document_target,
             base,
             plan.committed.as_ref(),
+            None,
         )
         .await
         {
@@ -2834,7 +2937,7 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
     }
     if upload_new == Resolution::Apply {
         for file in &local.new_files {
-            match upload_local_revision(client, root, &file.path, None, None).await {
+            match upload_local_revision(client, root, &file.path, None, None, None).await {
                 Ok(()) => tally.uploaded += 1,
                 Err(error) => tally
                     .failures

@@ -2294,6 +2294,9 @@ pub enum ProjectRepositoryCmd {
         /// The review-request body (Markdown).
         #[arg(long)]
         body: Option<String>,
+        /// File an explicitly selected, Git-ignored document and review its Pointer.
+        #[arg(long = "document", value_name = "PATH")]
+        documents: Vec<PathBuf>,
         /// Run the preflight and print the plan without pushing anything.
         #[arg(long)]
         dry_run: bool,
@@ -5211,15 +5214,17 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 branch,
                 title,
                 body,
+                documents,
                 dry_run,
             } => {
-                match projects::push::dispatch(
+                match projects::push::dispatch_with_documents(
                     &dir,
                     &base,
                     branch.as_deref(),
                     &title,
                     body.as_deref(),
                     dry_run,
+                    &documents,
                 )
                 .await
                 {

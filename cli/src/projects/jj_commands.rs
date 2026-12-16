@@ -31,6 +31,9 @@ pub enum JjCommand {
         revision: String,
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+        /// File an explicitly selected, Git-ignored document in the working-copy change.
+        #[arg(long = "document", value_name = "PATH")]
+        documents: Vec<PathBuf>,
     },
     /// Reconcile the checkout's repository review policy.
     Policy {
@@ -50,7 +53,7 @@ pub async fn run(action: JjCommand) -> ExitCode {
         JjCommand::Setup { dir } => jj::run(&dir),
         JjCommand::Log { dir } => jj_log::run(&dir),
         JjCommand::Reviews { dir } => super::reviews::list(&dir).await,
-        JjCommand::Push { revision, dir } => push::dispatch_jj(&dir, &revision).await,
+        JjCommand::Push { revision, dir, documents } => push::dispatch_jj(&dir, &revision, &documents).await,
         JjCommand::Policy {
             dir,
             dry_run,
@@ -114,6 +117,7 @@ mod tests {
             JjCommand::Push {
                 revision: revision(),
                 dir: dir(),
+                documents: Vec::new(),
             },
             JjCommand::Policy {
                 dir: dir(),

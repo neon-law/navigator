@@ -538,6 +538,11 @@ with the remaining files. Only a definite authentication refusal permits retryin
 or an unreadable success receipt requires reconciliation with `navigator project gate --check` before retrying; the CLI
 never silently repeats that write. `--description` applies the same optional description to every file.
 
+Use `--document <path>` with `navigator project repository push` or `navigator jj push` to file an explicitly selected
+local document in the same review. Repeat the flag to select more files. The selection must contain Git-ignored bytes
+below `documents/` or `mail/`. The review publishes the generated Pointers and verifies their contents at the exact
+merge commit.
+
 **A document identity moves with its chain.** `navigator site document reslug <asset_id> --project <code> --slug <slug>`
 moves a document to another slug valid for its filename, such as `notes/a.pdf` to `filed/forms/a.pdf`. Every revision
 moves together, in the same order, with `sha256`, the storage key, byte size, and kind unchanged. The server refuses a
@@ -1011,9 +1016,9 @@ misleading findings. Each feeder job runs unconditionally and no-ops over a half
 whole tree: content rules and layout. It builds nothing; a Project repository carries no application to build. On a push
 to `main` the same run also checks `navigator.yaml` against the live row.
 
-Use `navigator project gate --check --since <ref>` for a read-only comparison of tracked Pointers
-changed since the merge base with the reference. Use the full document check to reconcile removed
-Pointers. CI and deep verification use the full inventory.
+Use `navigator project gate --check --since <ref>` for a read-only comparison of tracked Pointers changed since the
+merge base with the reference. Use the full document check to reconcile removed Pointers. CI and deep verification use
+the full inventory.
 
 The `documents` job runs `navigator project gate --check --ci`. `--check` (LAW-62) runs only the live document check —
 comparing committed pointers with the live record — and none of `verify`'s offline passes. The host and Project code

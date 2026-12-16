@@ -1363,6 +1363,13 @@ pub struct DocumentExecution {
     pub signing: Option<model::documents::Signing>,
     pub notarization: Vec<model::documents::Notarization>,
     pub evidence: Option<model::documents::Evidence>,
+    pub(crate) review_head: Option<ReviewHead>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ReviewHead {
+    NewDocument,
+    Existing(ExpectedHead),
 }
 
 impl DocumentExecution {
@@ -2105,7 +2112,25 @@ impl DocumentClient {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or(filename);
-        let mut expected = self.read_expected_head(effective_slug).await;
+        let mut expected = match execution.review_head.as_ref() {
+            None => self.read_expected_head(effective_slug).await,
+            Some(ReviewHead::NewDocument) => match self.list_revisions(effective_slug).await {
+                Err(error) if error.is::<RevisionNotFound>() => None,
+                Err(error) => return Err(error),
+                Ok(_) => return Err(anyhow!("the selected document now has a live revision; reconcile it before pushing")),
+            },
+            Some(ReviewHead::Existing(expected)) => {
+                let live = self.list_revisions(effective_slug).await?;
+                let current = live.revisions.first().filter(|revision| revision.operative);
+                anyhow::ensure!(
+                    current.is_some_and(|revision| revision.asset_id == expected.asset_id
+                        && revision.version == expected.version as usize
+                        && revision.sha256 == expected.sha256),
+                    "the selected document's live revision changed; reconcile it before pushing"
+                );
+                Some(expected.clone())
+            }
+        };
         let lane = upload_lane_for(bytes.len(), kind);
         let mut restarts = 0_u32;
         loop {
@@ -2152,6 +2177,9 @@ impl DocumentClient {
                     let Some(conflict) = error.downcast_ref::<HeadConflict>() else {
                         return Err(error);
                     };
+                    if execution.review_head.is_some() {
+                        return Err(error.context("the selected document changed while filing; reconcile it before pushing"));
+                    }
                     // The loser of the append race (LAW-284): adopt the
                     // server-named current head — no second read — and
                     // re-send once. The re-send carries the same bytes, so
@@ -9327,6 +9355,7 @@ mod tests {
                 commission_expires: chrono::NaiveDate::from_ymd_opt(2029, 1, 31).unwrap(),
             }],
             evidence: None,
+            ..Default::default()
         };
         assert_eq!(
             document_upload_from(
@@ -14482,6 +14511,7 @@ mod tests {
             signing: Some(signing),
             notarization: vec![notarization.clone()],
             evidence: None,
+            ..Default::default()
         };
 
         let pointer = client

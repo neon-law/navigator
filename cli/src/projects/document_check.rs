@@ -770,7 +770,7 @@ fn located(locals: &BTreeMap<String, Local>, slug: &str) -> String {
     )
 }
 
-fn pointer_relative(slug: &str) -> String {
+pub(super) fn pointer_relative(slug: &str) -> String {
     format!("{}/{slug}.yaml", crate::document_sync::POINTER_DIRECTORY)
 }
 

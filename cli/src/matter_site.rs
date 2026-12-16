@@ -109,6 +109,7 @@ impl ExecutionArgs {
                 .map(|(method, signed_on)| model::documents::Signing { method, signed_on }),
             notarization: self.notarization,
             evidence: self.evidence.record(),
+            ..Default::default()
         }
     }
 }

@@ -55,6 +55,64 @@ impl Prompter for Script {
     }
 }
 
+#[tokio::test]
+async fn selected_pointer_preparation_recovers_a_live_upload_without_filing_other_bytes() {
+    let asset = Uuid::now_v7();
+    let fixture = world(vec![live(asset, FILED, "doc.pdf")]).await;
+    let root = fixture.root.path();
+    let selected = Path::new("documents/Docket Filings/doc.pdf");
+    put(root, ".gitignore", "documents/\n");
+    put(root, selected.to_str().unwrap(), FILED);
+    put(root, "documents/Docket Filings/other.pdf", NEWER);
+
+    super::file_selected_for_review(root, &fixture.client(), selected)
+        .await
+        .unwrap();
+    let yaml = std::fs::read_to_string(root.join("blobs/doc.pdf.yaml")).unwrap();
+    let generated = model::document_pointers::DocumentPointer::from_yaml(&yaml).unwrap();
+    assert_eq!(generated.current_version.asset_id, asset);
+    assert_eq!(generated.current_version.sha256, sha(FILED));
+    assert!(!root.join("blobs/other.pdf.yaml").exists());
+    assert_eq!(fixture.uploads().await, 0);
+
+    put(root, selected.to_str().unwrap(), EDITED);
+    let old = Uuid::now_v7();
+    put(root, "blobs/doc.pdf.yaml", pointer(old, NEWER, 1, None));
+    assert!(super::file_selected_for_review(root, &fixture.client(), selected).await.is_err());
+    assert_eq!(fixture.uploads().await, 0);
+}
+
+#[tokio::test]
+async fn selected_pointer_preparation_does_not_retry_over_a_competing_revision() {
+    let asset = Uuid::now_v7();
+    let fixture = world(vec![live(asset, FILED, "doc.pdf")]).await;
+    let root = fixture.root.path();
+    let selected = Path::new("documents/Docket Filings/doc.pdf");
+    put(root, ".gitignore", "documents/\n");
+    put(root, selected.to_str().unwrap(), EDITED);
+    let original = pointer(asset, FILED, 1, None);
+    put(root, "blobs/doc.pdf.yaml", &original);
+    fixture.answer("GET", "documents/revisions", 200, serde_json::json!({
+        "kind": "filing",
+        "revisions": [{
+            "version": 1, "asset_id": asset, "filename": "doc.pdf",
+            "visibility": "internal", "created_at": "2026-09-23T12:00:00Z",
+            "size_bytes": FILED.len(), "sha256": sha(FILED), "operative": true
+        }]
+    })).await;
+    fixture.answer("POST", "documents", 409, serde_json::json!({
+        "error": "head_conflict",
+        "current": {"asset_id": Uuid::now_v7(), "version": 2, "sha256": sha(NEWER)}
+    })).await;
+
+    let error = super::file_selected_for_review(root, &fixture.client(), selected)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("changed while filing"), "{error:#}");
+    assert_eq!(fixture.uploads().await, 1);
+    assert_eq!(std::fs::read_to_string(root.join("blobs/doc.pdf.yaml")).unwrap(), original);
+}
+
 struct World {
     server: MockServer,
     root: tempfile::TempDir,
