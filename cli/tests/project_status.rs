@@ -286,3 +286,132 @@ async fn fleet_reports_empty_billing_and_distinguishes_a_failed_read() {
         .contains("403"));
     assert!(report.get("billing_exceptions").is_none());
 }
+
+#[tokio::test]
+async fn project_close_checks_plan_receipts_before_mutating_deadlines() {
+    use serde_json::json;
+
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let credentials = root.path().join("credentials.json");
+    std::fs::write(
+        &credentials,
+        json!({"hosts": {host.clone(): {"token": "test-token", "expires_at": i64::MAX}}})
+            .to_string(),
+    )
+    .unwrap();
+    let project = Uuid::now_v7();
+    let claim = Uuid::now_v7();
+    let blocker = format!("Legal Plan Claim {claim} has $60.00 outstanding");
+    let base = format!("/app/api/projects/{project}");
+
+    Mock::given(method("GET"))
+        .and(path("/app/api/projects"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": project, "code": "acme", "status": "open"}
+        ])))
+        .mount(&server)
+        .await;
+    let run = || {
+        let mut command = Command::cargo_bin("navigator").unwrap();
+        command
+            .current_dir(root.path())
+            .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+            .args([
+                "project",
+                "close",
+                "acme",
+                "--no-repository",
+                "--reason",
+                "engagement_completed",
+                "--deadlines",
+                "cancel",
+                "--host",
+                &host,
+            ]);
+        command
+    };
+    let status = |blockers| {
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/status")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "closeout": {"legal_plan_payment_blockers": blockers}
+            })))
+    };
+
+    let pending = status(vec![blocker.clone()]).mount_as_scoped(&server).await;
+    run()
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(&blocker));
+    drop(pending);
+
+    for result in [
+        ResponseTemplate::new(503),
+        ResponseTemplate::new(200).set_body_json(json!({
+            "closeout": {"error": "Closeout Checks are unavailable"}
+        })),
+    ] {
+        let unavailable = Mock::given(method("GET"))
+            .and(path(format!("{base}/status")))
+            .respond_with(result)
+            .mount_as_scoped(&server)
+            .await;
+        run().assert().failure().stderr(predicate::str::contains(
+            "Could not verify Legal Plan payment before closing",
+        ));
+        drop(unavailable);
+    }
+
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+    assert!(requests
+        .iter()
+        .all(|request| !request.url.path().ends_with("/deadlines")));
+
+    status(Vec::new()).mount(&server).await;
+    mount_paid_project_close(&server, &base).await;
+    run().assert().success();
+    server.verify().await;
+}
+
+async fn mount_paid_project_close(server: &MockServer, base: &str) {
+    use serde_json::json;
+
+    let deadline = Uuid::now_v7();
+    Mock::given(method("GET"))
+        .and(path(format!("{base}/deadlines")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": deadline, "status": "open", "title": "Synthetic Deadline"}
+        ])))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/deadlines/{deadline}/cancel")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/lifecycle")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "closed"})))
+        .expect(1)
+        .mount(server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/documents")))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "kind": "unclassified", "visibility": "internal",
+            "current_version": {
+                "version": 1, "asset_id": Uuid::now_v7(), "created_at": "2026-01-01T00:00:00Z",
+                "sha256": "a".repeat(64), "size_bytes": 1
+            }
+        })))
+        .expect(1)
+        .mount(server)
+        .await;
+}

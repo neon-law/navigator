@@ -6099,7 +6099,7 @@ async fn transition_matter(
     {
         prepare_pitch_close(&state, id, input.effective_at).await?;
     }
-    let updated = store::projects::transition_project_attested(
+    let updated = match store::projects::transition_project_with_closeout(
         &state.application_store,
         id,
         input.transition,
@@ -6108,7 +6108,11 @@ async fn transition_matter(
         input.effective_at,
         lawyer.0.person_id,
     )
-    .await?;
+    .await
+    {
+        Ok(project) => project,
+        Err(error) => return lifecycle_refusal(&state, &lawyer, id, error).await,
+    };
     let updated = if updated.status == "open" {
         updated
     } else {
@@ -6137,6 +6141,33 @@ async fn transition_matter(
         .await
         .redact(&mut updated);
     Ok(Json(updated).into_response())
+}
+
+/// Render claim details only for a Firm-side participant on this Project.
+async fn lifecycle_refusal(
+    state: &ApiState,
+    lawyer: &LawyerSession,
+    project: Uuid,
+    error: store::projects::ProjectTransitionError,
+) -> Result<Response, ApiError> {
+    match error {
+        store::projects::ProjectTransitionError::Command(error) => Err(error.into()),
+        store::projects::ProjectTransitionError::LegalPlanPaymentPending(blockers) => {
+            let message = if participates_as_firm(state, lawyer, project).await {
+                blockers.join("\n")
+            } else {
+                "Legal Plan payment is pending.".to_owned()
+            };
+            Ok((
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "legal_plan_payment_pending",
+                    "message": message,
+                })),
+            )
+                .into_response())
+        }
+    }
 }
 
 /// Closing a Workspace matter settles its Workspace Credit: the balance pays

@@ -3,7 +3,8 @@
 //!
 //! Both are derived from the records that already hold them, never stored, so
 //! a check turns green the moment the last invoice is paid or the client's
-//! testimonial is saved. They warn; they never block a close.
+//! testimonial is saved. Routine closeout requires settled ARAG and `LegalEASE`
+//! claims. The other checks are advisory.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,6 +14,7 @@ use uuid::Uuid;
 use crate::application_store::ApplicationStore;
 use crate::matter_financials::MatterFinancials;
 use crate::matter_invoices::{MatterInvoice, Status};
+use crate::plan_assignment::{provider_for_plan_name, PlanProvider};
 use crate::postgres::PostgresDb;
 
 /// One Legal Plan Claim's settlement facts.
@@ -32,6 +34,9 @@ pub struct CloseoutChecks {
     /// What still keeps billing open, in plain words; empty once billing is complete.
     #[serde(default)]
     pub billing_open: Vec<String>,
+    /// Claims that prevent routine closeout, with their outstanding amounts if known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub legal_plan_payment_blockers: Vec<String>,
 }
 
 impl CloseoutChecks {
@@ -99,8 +104,86 @@ impl CloseoutChecks {
             billing_complete: open.is_empty(),
             testimonial_complete: testimonial,
             billing_open: open,
+            legal_plan_payment_blockers: Vec::new(),
         }
     }
+}
+
+struct ClaimSettlement {
+    id: Uuid,
+    project_id: Uuid,
+    plan_name: String,
+    facts: ClaimFacts,
+}
+
+impl ClaimSettlement {
+    fn payment_blocker(&self) -> Option<String> {
+        if !matches!(
+            provider_for_plan_name(&self.plan_name),
+            Some(PlanProvider::Arag | PlanProvider::LegalEase)
+        ) {
+            return None;
+        }
+        let id = self.id;
+        match (self.facts.stage.as_str(), self.facts.approved_cents) {
+            ("denied", _) => None,
+            ("approved", Some(approved)) => {
+                let outstanding = approved.saturating_sub(self.facts.net_cents);
+                (outstanding > 0).then(|| {
+                    format!(
+                        "Legal Plan Claim {id} has {} outstanding",
+                        dollars(outstanding)
+                    )
+                })
+            }
+            _ => Some(format!("Legal Plan Claim {id} is awaiting a decision")),
+        }
+    }
+}
+
+async fn claim_settlements(
+    connection: &mut sqlx::PgConnection,
+    projects: &[Uuid],
+) -> Result<Vec<ClaimSettlement>, sqlx::Error> {
+    type ClaimRow = (Uuid, Uuid, String, String, Option<i64>, i64);
+    let rows: Vec<ClaimRow> = sqlx::query_as(
+        "SELECT c.id, c.project_id, p.name AS plan_name, c.state->>'stage' AS stage,
+                (c.state->>'approved_cents')::BIGINT AS approved_cents,
+                COALESCE((c.state->>'net_cents')::BIGINT, 0) AS net_cents
+         FROM legal_plan_claim c JOIN legal_plan p ON p.id=c.legal_plan_id
+         WHERE c.project_id = ANY($1) ORDER BY c.id",
+    )
+    .bind(projects)
+    .fetch_all(connection)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, project_id, plan_name, stage, approved_cents, net_cents)| ClaimSettlement {
+                id,
+                project_id,
+                plan_name,
+                facts: ClaimFacts {
+                    stage,
+                    approved_cents,
+                    net_cents,
+                },
+            },
+        )
+        .collect())
+}
+
+/// Read the same payment blockers as the status projection while the close
+/// transaction holds the Project lock used by claim event recording.
+pub(crate) async fn legal_plan_payment_blockers(
+    connection: &mut sqlx::PgConnection,
+    project: Uuid,
+) -> Result<Vec<String>, sqlx::Error> {
+    Ok(claim_settlements(connection, &[project])
+        .await?
+        .iter()
+        .filter_map(ClaimSettlement::payment_blocker)
+        .collect())
 }
 
 fn dollars(cents: i64) -> String {
@@ -138,20 +221,22 @@ pub async fn for_projects(
             .push(invoice);
     }
     let mut claims: HashMap<Uuid, Vec<ClaimFacts>> = HashMap::new();
-    let rows: Vec<(Uuid, String, Option<i64>, i64)> = sqlx::query_as(
-        "SELECT project_id, state->>'stage', (state->>'approved_cents')::BIGINT, \
-         COALESCE((state->>'net_cents')::BIGINT, 0) \
-         FROM legal_plan_claim WHERE project_id = ANY($1)",
-    )
-    .bind(project_ids)
-    .fetch_all(&pg.0)
-    .await?;
-    for (project, stage, approved_cents, net_cents) in rows {
-        claims.entry(project).or_default().push(ClaimFacts {
-            stage,
-            approved_cents,
-            net_cents,
-        });
+    let mut payment_blockers: HashMap<Uuid, Vec<String>> = HashMap::new();
+    let settlements = {
+        let mut connection = pg.0.acquire().await?;
+        claim_settlements(&mut connection, project_ids).await?
+    };
+    for claim in settlements {
+        if let Some(blocker) = claim.payment_blocker() {
+            payment_blockers
+                .entry(claim.project_id)
+                .or_default()
+                .push(blocker);
+        }
+        claims
+            .entry(claim.project_id)
+            .or_default()
+            .push(claim.facts);
     }
     let testimonials: HashSet<Uuid> = sqlx::query_scalar(
         "SELECT DISTINCT project_id FROM testimonial WHERE project_id = ANY($1)",
@@ -164,15 +249,14 @@ pub async fn for_projects(
     let mut checks = HashMap::with_capacity(project_ids.len());
     for id in project_ids {
         let financials = crate::matter_financials::for_project(application_store, pg, *id).await?;
-        checks.insert(
-            *id,
-            CloseoutChecks::evaluate(
-                financials,
-                invoices.get(id).map_or(&[][..], Vec::as_slice),
-                claims.get(id).map_or(&[][..], Vec::as_slice),
-                testimonials.contains(id),
-            ),
+        let mut check = CloseoutChecks::evaluate(
+            financials,
+            invoices.get(id).map_or(&[][..], Vec::as_slice),
+            claims.get(id).map_or(&[][..], Vec::as_slice),
+            testimonials.contains(id),
         );
+        check.legal_plan_payment_blockers = payment_blockers.remove(id).unwrap_or_default();
+        checks.insert(*id, check);
     }
     Ok(checks)
 }

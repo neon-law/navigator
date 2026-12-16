@@ -272,11 +272,25 @@ pub(crate) struct CloseOptions {
     pub no_repository: bool,
 }
 
-/// Warn, before a close, about billing still to settle and a testimonial still to request. A warning, never a
-/// refusal: a withdrawal or a declined pitch closes with either open.
-pub(crate) async fn warn_closeout(host: Option<&str>, code: &str) {
+/// Check claims before applying the Deadline plan. The shared transition
+/// rechecks claim settlement when it writes the close.
+async fn check_closeout(host: Option<&str>, code: &str, reason: ClosureReason) -> Result<()> {
+    let routine = reason == ClosureReason::EngagementCompleted;
     match super::status::read(host, Some(code)).await {
         Ok(value) => {
+            if routine {
+                let checks = &value["closeout"];
+                if let Some(error) = checks["error"].as_str() {
+                    anyhow::bail!("{error}. Could not verify Legal Plan payment before closing");
+                }
+                if let Some(blockers) = checks["legal_plan_payment_blockers"].as_array() {
+                    let blockers: Vec<_> = blockers
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect();
+                    ensure!(blockers.is_empty(), "{}", blockers.join("\n"));
+                }
+            }
             let lines = super::status::closeout_lines(&value);
             if lines.iter().any(|line| line.contains("not complete")) {
                 eprintln!(
@@ -292,10 +306,14 @@ pub(crate) async fn warn_closeout(host: Option<&str>, code: &str) {
                 );
             }
         }
+        Err(error) if routine => {
+            return Err(error).context("Could not verify Legal Plan payment before closing");
+        }
         Err(error) => {
             eprintln!("navigator project close: could not read the Closeout Checks: {error:#}");
         }
     }
+    Ok(())
 }
 
 /// Choose, print and (unless `dry_run`) apply the plan for every open Deadline.
@@ -338,7 +356,7 @@ async fn close_without_repository(
         matches!(status, "pitch" | "open"),
         "Project is not open or in pitch (status {status})"
     );
-    warn_closeout(host, code).await;
+    check_closeout(host, code, options.reason).await?;
     plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
     if options.dry_run {
         println!(
@@ -395,7 +413,7 @@ pub(crate) async fn close(
         let manifest = manifest::read(root).context("missing Project manifest")?;
         let host = host.or(manifest.host.as_deref());
         if project.status != "closed" {
-            warn_closeout(host, code).await;
+            check_closeout(host, code, options.reason).await?;
             plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
         }
         if options.dry_run {
@@ -925,6 +943,16 @@ mod tests {
                 "code": "matter", "status": status, "firm_id": null, "brand": "neon",
                 "repository_remotes": { "origin": format!("{}/firm/matter.git", forgejo.uri()),
                     "github": null, "forgejo": null, "forgejo_status": "verified" },
+            }),
+        )
+        .await;
+        answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}/status"),
+            200,
+            serde_json::json!({
+                "closeout": {"billing_complete": true, "testimonial_complete": true}
             }),
         )
         .await;

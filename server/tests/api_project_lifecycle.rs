@@ -194,6 +194,59 @@ impl Fixture {
             .bind(self.lawyer).bind(self.project).execute(self.pg.pool()).await.unwrap();
     }
 
+    async fn add_submitted_plan_claim(
+        &self,
+        name: &str,
+        service: &str,
+        today: chrono::NaiveDate,
+    ) -> (Uuid, Uuid) {
+        use serde_json::json;
+
+        let firm = Uuid::now_v7();
+        let plan = Uuid::now_v7();
+        let claim = Uuid::now_v7();
+        let pool = self.pg.pool();
+        sqlx::query("INSERT INTO firm(id,name,status,slug) VALUES ($1,'Synthetic Firm','active','synthetic-firm')")
+            .bind(firm).execute(pool).await.unwrap();
+        self.assign_project_firm(firm).await;
+        sqlx::query("INSERT INTO legal_plan(id,firm_id,name,acceptance_sla_hours,turnaround_sla_days) VALUES ($1,$2,$3,24,7)")
+            .bind(plan).bind(firm).bind(name).execute(pool).await.unwrap();
+        sqlx::query(
+            "UPDATE project SET legal_plan_id=$1, plan_case_number='synthetic-case' WHERE id=$2",
+        )
+        .bind(plan)
+        .bind(self.project)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO legal_plan_claim(id,project_id,legal_plan_id,plan_case_number,state) VALUES ($1,$2,$3,'synthetic-case',$4)")
+            .bind(claim).bind(self.project).bind(plan)
+            .bind(json!({
+                "work": {"benefit": "consultation", "service": service, "performed_on": today},
+                "stage": "submitted", "submitted_on": today, "net_cents": 0,
+                "provider_reference": "synthetic-submission", "receipt_asset_id": Uuid::now_v7()
+            }))
+            .execute(pool).await.unwrap();
+        (firm, claim)
+    }
+
+    async fn activate_for_close(&self) {
+        let envelope = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO asset(id,project_id,storage_key,content_type,byte_size,sha256_hex,kind,visibility,metadata)
+             VALUES ($1,$2,'synthetic','application/pdf',1,'synthetic','onboarding','client',$3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(self.project)
+        .bind(serde_json::json!({
+            "docusign_envelope_id": envelope,
+            "verified_onboarding_envelope_id": envelope,
+        }))
+        .execute(self.pg.pool())
+        .await
+        .unwrap();
+    }
+
     async fn status(&self) -> serde_json::Value {
         let response = self
             .get(
@@ -209,6 +262,131 @@ impl Fixture {
 
 async fn json(response: Response) -> serde_json::Value {
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn routine_close_waits_for_confirmed_legal_plan_cash() {
+    use serde_json::json;
+    use store::plan_claims::{Change, Event};
+
+    for (name, service) in [
+        ("ARAG", "arag_advice_only"),
+        ("LegalEASE", "legal_ease_legal_guard"),
+    ] {
+        let fx = Fixture::new(None).await.unwrap();
+        fx.participate().await;
+        let today = chrono::Utc::now().date_naive();
+        let (firm, claim) = fx.add_submitted_plan_claim(name, service, today).await;
+        fx.activate_for_close().await;
+
+        let path = format!("/app/api/projects/{}/lifecycle", fx.project);
+        let completed = || json!({"transition": "close", "reason": "engagement_completed"});
+        let receipt = |event| Change {
+            claim_id: claim,
+            event_id: Uuid::now_v7(),
+            occurred_on: today,
+            event,
+        };
+        let record = |event| {
+            store::plan_claims::record(
+                &fx.pg,
+                fx.project,
+                firm,
+                fx.lawyer,
+                "UTC".parse().unwrap(),
+                receipt(event),
+            )
+        };
+
+        let pending = fx.post(&path, fx.lawyer, completed()).await;
+        assert_eq!(pending.status(), StatusCode::CONFLICT, "{name}");
+        assert!(crate::json(pending).await["message"]
+            .as_str()
+            .unwrap()
+            .contains(&claim.to_string()));
+
+        sqlx::query("DELETE FROM person_project_role WHERE project_id=$1 AND person_id=$2")
+            .bind(fx.project)
+            .bind(fx.lawyer)
+            .execute(fx.pg.pool())
+            .await
+            .unwrap();
+        let unscoped = fx.post(&path, fx.lawyer, completed()).await;
+        assert_eq!(unscoped.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            crate::json(unscoped).await["message"],
+            "Legal Plan payment is pending."
+        );
+        fx.participate().await;
+
+        record(Event::Approval {
+            reference: "synthetic-decision".into(),
+            cents: 10_000,
+        })
+        .await
+        .unwrap();
+        for (event, outstanding) in [
+            (None, "$100.00"),
+            (
+                Some(Event::Payment {
+                    reference: "synthetic-deposit-a".into(),
+                    cents: 4_000,
+                }),
+                "$60.00",
+            ),
+            (
+                Some(Event::Reversal {
+                    reference: "synthetic-reversal".into(),
+                    cents: 4_000,
+                }),
+                "$100.00",
+            ),
+        ] {
+            if let Some(event) = event {
+                record(event).await.unwrap();
+            }
+            let response = fx.post(&path, fx.lawyer, completed()).await;
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{name}");
+            let body = crate::json(response).await;
+            let message = body["message"].as_str().unwrap();
+            assert!(message.contains(&claim.to_string()), "{message}");
+            assert!(message.contains(outstanding), "{message}");
+            let status = fx.status().await;
+            assert_eq!(status["status"], "active");
+            assert_eq!(
+                status["closeout"]["legal_plan_payment_blockers"],
+                json!([message])
+            );
+        }
+
+        record(Event::Payment {
+            reference: "synthetic-deposit-b".into(),
+            cents: 10_000,
+        })
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            let response = fx.post(&path, fx.lawyer, completed()).await;
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            assert_eq!(crate::json(response).await["status"], "closed");
+        }
+    }
+}
+
+#[tokio::test]
+async fn routine_close_allows_a_project_without_claims() {
+    let fx = Fixture::new(None).await.unwrap();
+    fx.participate().await;
+    fx.activate_for_close().await;
+    let response = fx
+        .post(
+            &format!("/app/api/projects/{}/lifecycle", fx.project),
+            fx.lawyer,
+            serde_json::json!({"transition": "close", "reason": "engagement_completed"}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json(response).await["status"], "closed");
 }
 
 #[tokio::test]

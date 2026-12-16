@@ -1585,6 +1585,47 @@ pub async fn transition_project_attested(
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
     attesting_person_id: Option<Uuid>,
 ) -> Result<Project, ProjectCommandError> {
+    transition_project_with_closeout(
+        application_store,
+        id,
+        transition,
+        reason,
+        reopen_reason,
+        effective_at,
+        attesting_person_id,
+    )
+    .await
+    .map_err(|error| match error {
+        ProjectTransitionError::Command(error) => error,
+        ProjectTransitionError::LegalPlanPaymentPending(_) => {
+            ProjectCommandError::Invalid("Legal Plan payment is pending.")
+        }
+    })
+}
+
+/// An error applying a Project lifecycle transition.
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectTransitionError {
+    #[error(transparent)]
+    Command(#[from] ProjectCommandError),
+    /// The claim details are visible only to Firm-side Project participants.
+    #[error("Legal Plan payment is pending.")]
+    LegalPlanPaymentPending(Vec<String>),
+}
+
+/// Apply the shared transition with closeout details for an authorized caller.
+///
+/// # Errors
+/// Returns a command error or the unsettled claims that prevent routine closeout.
+pub async fn transition_project_with_closeout(
+    application_store: &ApplicationStore,
+    id: Uuid,
+    transition: Transition,
+    reason: Option<ClosureReason>,
+    reopen_reason: Option<ReopenReason>,
+    effective_at: Option<chrono::DateTime<chrono::Utc>>,
+    attesting_person_id: Option<Uuid>,
+) -> Result<Project, ProjectTransitionError> {
     Box::pin(transition_on_postgres(
         application_store,
         id,
@@ -1692,7 +1733,7 @@ async fn transition_on_postgres(
     reopen_reason: Option<ReopenReason>,
     effective_at: Option<chrono::DateTime<chrono::Utc>>,
     attesting_person_id: Option<Uuid>,
-) -> Result<Project, ProjectCommandError> {
+) -> Result<Project, ProjectTransitionError> {
     use crate::postgres::project_lifecycle as ledger;
 
     if transition == Transition::Reopen
@@ -1700,12 +1741,14 @@ async fn transition_on_postgres(
     {
         return Err(ProjectCommandError::Invalid(
             "A reopen reason and an attesting Person are required.",
-        ));
+        )
+        .into());
     }
     if transition != Transition::Reopen && reopen_reason.is_some() {
         return Err(ProjectCommandError::Invalid(
             "A reopen reason applies only to reopening a Project.",
-        ));
+        )
+        .into());
     }
     let pg = PostgresDb::application()
         .await
@@ -1730,6 +1773,17 @@ async fn transition_on_postgres(
         now,
     )
     .await?;
+    if transition == Transition::Close
+        && row.status == "open"
+        && reason == Some(ClosureReason::EngagementCompleted)
+    {
+        let blockers = crate::closeout_checks::legal_plan_payment_blockers(&mut tx, id)
+            .await
+            .map_err(lifecycle_db_error)?;
+        if !blockers.is_empty() {
+            return Err(ProjectTransitionError::LegalPlanPaymentPending(blockers));
+        }
+    }
     let target = transition.target_status();
     if row.status != target || row.closed_at != closed_at || row.closure_reason != closure_reason {
         if !ledger::has_history(&mut tx, id)
@@ -1775,7 +1829,7 @@ async fn transition_on_postgres(
     crate::postgres::projects::find_by_id_on(&pg, id)
         .await
         .map_err(lifecycle_db_error)?
-        .ok_or(ProjectCommandError::NotFound)
+        .ok_or_else(|| ProjectCommandError::NotFound.into())
 }
 
 async fn lifecycle_baseline(
