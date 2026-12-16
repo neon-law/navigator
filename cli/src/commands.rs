@@ -5945,18 +5945,89 @@ fn standalone_tree_passes_with_ignores(
     Ok(errors)
 }
 
+/// Check present Project-local blanks against the same pins the renderer uses.
+fn project_form_blanks(
+    dir: &Path,
+    errors: &mut Vec<GateError>,
+) -> std::io::Result<HashSet<PathBuf>> {
+    use crate::forms_render::{
+        project_blank, project_form_path, FORM_PROFILE, PROJECT_FORM_DIRECTORY,
+    };
+    use rules::frontmatter::{extract, field};
+
+    let mut checked = HashSet::new();
+    let drafts = dir.join(projects::repository::draft_directory(dir));
+    if !dir.join(PROJECT_FORM_DIRECTORY).is_dir()
+        || !drafts
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_dir())
+    {
+        return Ok(checked);
+    }
+    let ignored = git_ignored_paths(dir)?;
+    for entry in std::fs::read_dir(drafts)? {
+        let entry = entry?;
+        let draft = entry.path();
+        if !entry.file_type()?.is_file()
+            || draft.extension().and_then(|ext| ext.to_str()) != Some("md")
+            || is_ignored_path(dir, &ignored, &draft)
+        {
+            continue;
+        }
+        let contents = std::fs::read_to_string(&draft)?;
+        let Some(frontmatter) = extract(&contents) else {
+            continue;
+        };
+        let Some(kind) = field(frontmatter, "kind").and_then(|kind| rules::Kind::parse(&kind))
+        else {
+            continue;
+        };
+        if !kind.is_notation()
+            || field(frontmatter, "output")
+                .as_deref()
+                .unwrap_or(kind.default_output())
+                != FORM_PROFILE
+        {
+            continue;
+        }
+        let Some(code) = field(frontmatter, "form") else {
+            continue;
+        };
+        let Some(path) = project_form_path(dir, &code) else {
+            continue;
+        };
+        if !path.is_file()
+            || forms::get(&code).map_err(std::io::Error::other)?.is_some()
+            || document_sync::raw_document_is_git_ignored(dir, &path).is_err()
+        {
+            continue;
+        }
+        let origin = field(frontmatter, "origin_url").unwrap_or_default();
+        if let Err(error) = project_blank(&draft, frontmatter, &code, &origin) {
+            errors.push(GateError::new(
+                path.display().to_string(),
+                None,
+                format!("Project form declared by {}: {error}", draft.display()),
+            ));
+        }
+        checked.insert(path);
+    }
+    Ok(checked)
+}
+
 /// `C004` (LAW-196) — every document file the checkout holds under
 /// `documents/` keeps the `YYYY.MM.DD_name.ext` convention, with the same
 /// shipped-folder exemptions the document walk applies. Each Court Paper
 /// Folder is then held to `C005`–`C012` ([`projects::court_paper`]); their
-/// warnings print without failing the run. Name-only: a
-/// checkout that never downloaded the bytes finds nothing here, and
-/// `project gate --check` still holds the bytes it has to their pointers.
+/// warnings print without failing the run. A present, ignored Project form
+/// blank is checked against its Draft's pin instead of the filename convention.
+/// A checkout without local bytes still has nothing to check here.
 pub fn document_filename_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
     let mut errors = Vec::new();
     let mut files_scanned = 0usize;
     let documents = dir.join(crate::document_sync::DOCUMENT_DIRECTORY);
     if is_project_repository(dir) && documents.is_dir() {
+        let form_blanks = project_form_blanks(dir, &mut errors)?;
         for entry in walkdir::WalkDir::new(&documents)
             .into_iter()
             .filter_entry(|entry| entry.file_name() != ".git")
@@ -5974,6 +6045,7 @@ pub fn document_filename_pass(dir: &std::path::Path) -> std::io::Result<Vec<Gate
             };
             let path = entry.path();
             if !entry.file_type().is_file()
+                || form_blanks.contains(path)
                 || path
                     .file_name()
                     .is_some_and(|name| name.to_string_lossy().starts_with('.'))

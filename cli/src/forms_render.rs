@@ -42,6 +42,19 @@ use crate::palette;
 /// `kind: filing` default (`Kind::Filing`'s `default_output`).
 pub const FORM_PROFILE: &str = "form";
 
+pub(crate) const PROJECT_FORM_DIRECTORY: &str = "documents/forms";
+
+pub(crate) fn project_form_path(root: &Path, code: &str) -> Option<PathBuf> {
+    (!code.is_empty()
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'))
+    .then(|| {
+        root.join(PROJECT_FORM_DIRECTORY)
+            .join(format!("{code}.pdf"))
+    })
+}
+
 /// Cache-root override, so CI and test harnesses can pin the cache to a
 /// known directory instead of the user's `XDG_CACHE_HOME`.
 const CACHE_ROOT_ENV: &str = "NAVIGATOR_FORM_CACHE";
@@ -162,7 +175,7 @@ fn render(
 }
 
 /// Uncatalogued forms are local to the Project that declares their pin.
-fn project_blank(
+pub(crate) fn project_blank(
     file: &Path,
     frontmatter: &str,
     code: &str,
@@ -184,20 +197,14 @@ fn project_blank(
     {
         return Err("an uncatalogued form needs an official HTTPS source".into());
     }
-    if code.is_empty()
-        || !code
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    {
-        return Err("an uncatalogued form needs a lowercase local form code".into());
-    }
     let manifest = crate::projects::matter::find_manifest(file)
         .ok_or("an uncatalogued form needs its own Project checkout")?;
     let root = manifest
         .parent()
         .ok_or("the Project manifest has no directory")?;
-    let shelf = root.join("documents").join("forms");
-    let path = shelf.join(format!("{code}.pdf"));
+    let path = project_form_path(root, code)
+        .ok_or("an uncatalogued form needs a lowercase local form code")?;
+    let shelf = root.join(PROJECT_FORM_DIRECTORY);
     let pinned_path = path.canonicalize().map_err(|error| {
         format!("read ignored Project form documents/forms/{code}.pdf: {error}")
     })?;

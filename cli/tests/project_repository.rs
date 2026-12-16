@@ -1961,6 +1961,111 @@ fn gate_autofix_leaves_a_letter_drafts_name_under_an_unrecognized_closing() {
     );
 }
 
+fn pinned_local_form_draft(pin: &str) -> String {
+    format!(
+        r"---
+kind: filing
+title: Sample Local Form
+respondent_type: entity
+jurisdiction: NV
+confidential: true
+output: form
+form: example__local
+origin_url: https://example.gov/form.pdf
+form_sha256: {pin}
+questionnaire:
+  BEGIN:
+    _: entity__issuer
+  entity__issuer:
+    _: END
+  END: {{}}
+workflow:
+  BEGIN:
+    intake_submitted: lawyer_review
+  lawyer_review:
+    approved: END
+  END: {{}}
+---
+
+The form records the issuer for lawyer review.
+"
+    )
+}
+
+#[test]
+fn uncatalogued_form_renders_and_passes_the_offline_project_gate() {
+    let project = TempDir::new().unwrap();
+    let root = project.path();
+    scaffold(root, "example-project");
+    let shelf = root.join("documents/forms");
+    fs::create_dir_all(&shelf).unwrap();
+    let blank_path = shelf.join("example__local.pdf");
+    let blank = pdf::blank_acroform(&["entity__issuer.name"]);
+    fs::write(&blank_path, &blank).unwrap();
+    let pin = forms::sha256_hex(&blank);
+    let draft = "drafts/example__local.md";
+    fs::write(root.join(draft), pinned_local_form_draft(&pin)).unwrap();
+
+    let rendered = TempDir::new().unwrap();
+    let output = rendered.path().join("review.pdf");
+    navigator()
+        .current_dir(root)
+        .args([
+            "notation",
+            "pdf",
+            draft,
+            "--ci",
+            "--answer",
+            "entity__issuer.name=Sample Corporation",
+            "--out",
+        ])
+        .arg(&output)
+        .assert()
+        .success();
+    assert_eq!(
+        pdf::acroform::read_field_value(&fs::read(output).unwrap(), "entity__issuer.name")
+            .as_deref(),
+        Some("Sample Corporation"),
+    );
+
+    let offline_gate = || {
+        navigator()
+            .current_dir(root)
+            .args(["project", "gate", "--offline"])
+            .assert()
+    };
+    offline_gate().success();
+
+    run_git(
+        root,
+        &["add", "--force", "documents/forms/example__local.pdf"],
+    );
+    offline_gate()
+        .failure()
+        .stdout(str::contains("example__local.pdf:1 C004"));
+    run_git(
+        root,
+        &[
+            "rm",
+            "--cached",
+            "--quiet",
+            "documents/forms/example__local.pdf",
+        ],
+    );
+
+    let ordinary = shelf.join("unreferenced.pdf");
+    fs::write(&ordinary, &blank).unwrap();
+    offline_gate()
+        .failure()
+        .stdout(str::contains("unreferenced.pdf:1 C004"));
+    fs::remove_file(ordinary).unwrap();
+
+    fs::write(&blank_path, b"edited").unwrap();
+    offline_gate().failure().stdout(str::contains(
+        "blank form bytes do not match the pinned sha256",
+    ));
+}
+
 #[test]
 fn offline_project_gate_skips_ignored_sources_and_checks_tracked_ones() {
     let dir = TempDir::new().unwrap();
