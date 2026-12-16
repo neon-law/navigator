@@ -217,7 +217,7 @@ async fn signed_http_writes_record_the_person_and_decision() {
 }
 
 #[tokio::test]
-async fn app_mcp_is_the_only_mcp_transport_route() {
+async fn root_mcp_exposes_public_discovery_without_opening_tool_calls() {
     let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
     let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
     let response = app
@@ -229,7 +229,19 @@ async fn app_mcp_is_the_only_mcp_transport_route() {
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(body["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("Formation"));
+    let denied = app.clone().oneshot(mcp_request_at(
+        "/mcp",
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_person"}}),
+        None,
+    )).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
 
     let request = Request::builder()
         .uri("/app/mcp")
@@ -748,6 +760,125 @@ fn firm_verifier() -> (AuthConfig, EncodingKey, Header) {
     (config, key, header)
 }
 
+async fn seed_firm_connector_instructions(
+    db: &store::application_store::ApplicationStore,
+    [primary, sibling, other]: [views::brand::BrandKey; 3],
+) -> (uuid::Uuid, uuid::Uuid) {
+    use store::firm_assumptions::{self, NewFirmAssumption, MCP_INSTRUCTIONS};
+
+    let pg = db.postgres().await.unwrap();
+    let (firm_a, actor_a) = store::test_support::seed_firm_with_new_brand(db, "mcp-firm-a").await;
+    let (firm_b, actor_b) = store::test_support::seed_firm_with_new_brand(db, "mcp-firm-b").await;
+    store::test_support::seed_compiled_brands_postgres(db).await;
+    for (firm, brand) in [(firm_a, primary), (firm_a, sibling), (firm_b, other)] {
+        sqlx::query("UPDATE firm_brand SET firm_id=$1 WHERE brand_key=$2")
+            .bind(firm)
+            .bind(brand.as_str())
+            .execute(pg.pool())
+            .await
+            .unwrap();
+    }
+    for (firm, actor, subject, instruction) in [
+        (firm_a, actor_a, "mcp-a", "Firm A synthetic instructions"),
+        (firm_b, actor_b, "mcp-b", "Firm B synthetic instructions"),
+    ] {
+        store::persons::link_oidc_subject(db, actor, subject)
+            .await
+            .unwrap();
+        firm_assumptions::set(
+            &pg,
+            firm,
+            actor,
+            &NewFirmAssumption {
+                key: MCP_INSTRUCTIONS.into(),
+                value: json!(instruction),
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    (firm_a, firm_b)
+}
+
+#[tokio::test]
+async fn firm_brand_hosts_bind_the_audience_and_return_only_the_token_firm_instructions() {
+    store::test_support::with_postgres(async {
+        use views::brand::BrandKey;
+
+        let (config, key, header) = firm_verifier();
+        let state = state_with(config).await;
+        let primary = BrandKey::Neon;
+        let sibling = BrandKey::Vesta;
+        let other = BrandKey::GuiebShook;
+        let (firm_a, firm_b) =
+            seed_firm_connector_instructions(&state.application_store, [primary, sibling, other])
+                .await;
+        let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+        let token = |firm, subject: &str, audience: &str| {
+            let now = jsonwebtoken::get_current_timestamp();
+            encode(&header, &json!({
+                "iss":"https://id.example.test","aud":["phone",format!("https://{audience}/mcp")],
+                "iat":now,"nbf":now,"exp":now+300,"sub":subject,"typ":"Bearer",
+                "azp":"phone","scope":"navigator:lawyer","custom":{"firm_id":firm},
+            }), &key).unwrap()
+        };
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize"});
+        let request = |host: &str, bearer: Option<&str>| {
+            let mut request = mcp_request_at("/mcp", &initialize, bearer);
+            request.headers_mut().insert("host", host.parse().unwrap());
+            request
+        };
+        for brand in [primary, sibling] {
+            let host = brand.hosts()[0];
+            let access = token(firm_a, "mcp-a", host);
+            let response = app
+                .clone()
+                .oneshot(request(host, Some(&access)))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                body_json(response).await["result"]["instructions"],
+                "Firm A synthetic instructions"
+            );
+        }
+        let host = other.hosts()[0];
+        let access = token(firm_b, "mcp-b", host);
+        let response = app
+            .clone()
+            .oneshot(request(host, Some(&access)))
+            .await
+            .unwrap();
+        assert_eq!(
+            body_json(response).await["result"]["instructions"],
+            "Firm B synthetic instructions"
+        );
+        let wrong_firm = token(firm_a, "mcp-a", host);
+        let response = app
+            .clone()
+            .oneshot(request(host, Some(&wrong_firm)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            body_json(response).await["error"],
+            "use_firm_connector_host"
+        );
+        let wrong_audience = token(firm_a, "mcp-a", primary.hosts()[0]);
+        let response = app
+            .clone()
+            .oneshot(request(sibling.hosts()[0], Some(&wrong_audience)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = app.oneshot(request(host, None)).await.unwrap();
+        let public = body_json(response).await;
+        assert!(!public.to_string().contains("Firm B synthetic instructions"));
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn firm_bearer_scopes_mobile_matter_operations_and_revocation() {
     store::test_support::with_postgres(exercise_mobile_connector()).await;
@@ -834,7 +965,7 @@ async fn exercise_mobile_connector() {
             "add_matter_note",
             "create_person",
             "create_project",
-            "list_projects"
+            "list_projects",
         ]
         .map(str::to_owned)
         .into_iter()
