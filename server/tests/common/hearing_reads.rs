@@ -268,7 +268,7 @@ async fn the_hearing_board_distinguishes_calendar_only_events_from_mirrored_dead
             sequence: 0,
             cancelled: false,
             reminder_minutes: Vec::new(),
-            private_properties: Default::default(),
+            private_properties: std::collections::BTreeMap::new(),
         };
         let mut mirror = event.clone();
         mirror.summary = "Mirrored hearing".into();
