@@ -148,6 +148,32 @@ pub struct NewInboxTriage {
     pub labeled_example: bool,
 }
 
+async fn case_projects_for_review(
+    firm: Uuid,
+    case_numbers: &[String],
+) -> Result<Vec<Uuid>, InboxError> {
+    if case_numbers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pg = crate::inbox::inbox_authority().await?;
+    let numbers: Vec<_> = case_numbers
+        .iter()
+        .map(|number| number.to_ascii_lowercase())
+        .collect();
+    sqlx::query_scalar(
+        "SELECT DISTINCT p.id FROM \"case\" c
+         JOIN project p ON p.id = c.project_id
+         WHERE p.firm_id = $1 AND lower(p.status) = 'open'
+           AND lower(btrim(c.docket_number)) = ANY($2)
+         ORDER BY p.id LIMIT 2",
+    )
+    .bind(firm)
+    .bind(numbers)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(|error| InboxError::Db(error.to_string()))
+}
+
 /// Create the review proposal for an accepted email in a scoped Inbox.
 pub async fn stage_mailbox_review(
     db: &ApplicationStore,
@@ -164,20 +190,38 @@ pub async fn stage_mailbox_review(
             .await?
             .into_values()
             .collect::<Vec<_>>();
-    let (suggested_project_id, reason) = match decide(counterparty, &matches) {
-        MatchOutcome::Assigned { project_id } | MatchOutcome::Proposed { project_id } => (
+    let sender_match = decide(counterparty, &matches);
+    let message_row = crate::inbox::message_by_id(db, message)
+        .await?
+        .ok_or(InboxError::NotFound)?;
+    let facts =
+        model::correspondence::read(&model::correspondence::strip_quoted(&message_row.body));
+    let case_projects = case_projects_for_review(firm, &facts.case_numbers).await?;
+    let (suggested_project_id, reason) = match (case_projects.as_slice(), sender_match) {
+        ([case_project], MatchOutcome::Assigned { project_id } | MatchOutcome::Proposed { project_id })
+            if *case_project == project_id =>
+        {
+            (Some(project_id), "The correspondent and case number match the same open Project.")
+        }
+        ([case_project], MatchOutcome::LeftInInbox { reason }) if reason != LeftReason::Ambiguous => {
+            (Some(*case_project), "The message names a case on one open Project in this Firm.")
+        }
+        ([], MatchOutcome::Assigned { project_id } | MatchOutcome::Proposed { project_id }) => (
             Some(project_id),
             "The correspondent matches one open Project in this Firm.",
         ),
-        MatchOutcome::LeftInInbox {
-            reason: LeftReason::Ambiguous,
-        } => (
+        ([], MatchOutcome::LeftInInbox { reason: LeftReason::Ambiguous }) => (
             None,
             "The correspondent matches several open Projects. Choose the correct Project.",
         ),
-        MatchOutcome::LeftInInbox { .. } => {
-            (None, "No unique open Project matches this correspondent.")
-        }
+        ([], MatchOutcome::LeftInInbox { .. }) => (
+            None,
+            "No unique open Project matches this correspondent.",
+        ),
+        _ => (
+            None,
+            "The correspondent and case evidence do not identify one open Project. Choose the correct Project.",
+        ),
     };
     let proposal = NewInboxTriage {
         message_id: message,

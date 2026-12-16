@@ -488,6 +488,58 @@ async fn personal_mail_reaches_only_its_owner_and_explicit_grants() {
 }
 
 #[tokio::test]
+async fn inbox_case_evidence_suggests_a_project_without_attributing_the_message() {
+    let Some(f) = fixture().await else { return };
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let case = crate::cases::NewCase {
+            project_id: f.project,
+            caption: "Synthetic notice",
+            forum: None,
+            jurisdiction: None,
+            docket_number: Some("2:26-cv-01234"),
+            judge: None,
+            posture: "pending",
+        };
+        crate::cases::open_case(&f.db, &case).await.unwrap();
+        let mut mail = inbound(
+            f.firm,
+            channel::EMAIL,
+            "intake",
+            "case-evidence",
+            "other@example.test",
+        );
+        mail.body = "Case No. 2:26-cv-01234\nSee the notice.";
+        let message = pg_inbox::ingest_inbound_on(&f.pg, &f.db, &mail)
+            .await
+            .unwrap();
+        crate::inbox_triage::stage_mailbox_review(
+            &f.db,
+            f.firm,
+            message.message_id,
+            mail.external_address,
+        )
+        .await
+        .unwrap();
+        let proposal = crate::inbox_triage::find_for_message(&f.db, message.message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(proposal.suggested_project_id, Some(f.project));
+        assert_eq!(
+            proposal.disposition,
+            crate::inbox_triage::TriageDisposition::NeedsHuman
+        );
+        let conversation =
+            pg_inbox::intake_detail_on(&f.pg, &f.db, f.owner, message.conversation_id)
+                .await
+                .unwrap()
+                .conversation;
+        assert_eq!(conversation.project_id, None);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn firm_inbox_work_requires_the_teammate_to_have_intake_access() {
     let Some(f) = fixture().await else { return };
     PostgresDb::with_test_db(f.pg.clone(), async {
