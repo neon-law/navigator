@@ -56,6 +56,8 @@ fn run_ship(deployments_dir: &Path, lane: &[&str]) -> Output {
     let no_tools = tempfile::tempdir().expect("temporary empty PATH");
     Command::new(env!("CARGO_BIN_EXE_hudson"))
         .env_clear()
+        // Keep the coverage destination in the otherwise isolated environment.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("PATH", no_tools.path())
         .arg("ops")
         .arg("ship")
@@ -73,6 +75,8 @@ fn run_quiet_ship(deployments_dir: &Path, sink: &Path, lane: &[&str]) -> Output 
     let no_tools = tempfile::tempdir().expect("temporary empty PATH");
     Command::new(env!("CARGO_BIN_EXE_hudson"))
         .env_clear()
+        // Keep the coverage destination in the otherwise isolated environment.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("PATH", no_tools.path())
         .arg("ops")
         .arg("ship")
@@ -99,6 +103,8 @@ fn committed_example_row_produces_a_local_plan_without_external_tools() {
         .expect("canonical repository root");
     let output = Command::new(env!("CARGO_BIN_EXE_hudson"))
         .env_clear()
+        // Keep the coverage destination in the otherwise isolated environment.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("PATH", no_tools.path())
         .arg("ops")
         .arg("ship")

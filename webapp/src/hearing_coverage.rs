@@ -84,6 +84,11 @@ async fn context() -> Result<(std::sync::Arc<Reader>, Viewer), ServerFnError> {
 
 #[server]
 async fn load_board() -> Result<Board, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(load_board_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn load_board_data() -> Result<Board, ServerFnError> {
     use axum::extract::RawQuery;
     use dioxus_fullstack_core::FullstackContext;
     let (reader, viewer) = context().await?;
@@ -108,6 +113,11 @@ async fn load_board() -> Result<Board, ServerFnError> {
 
 #[server]
 async fn load_page() -> Result<Option<Page>, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(load_page_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn load_page_data() -> Result<Option<Page>, ServerFnError> {
     use axum::extract::Path;
     use dioxus_fullstack_core::FullstackContext;
     let (reader, viewer) = context().await?;

@@ -1074,3 +1074,182 @@ async fn calendar_events_reads_the_synthetic_project_window() {
         .clone();
     assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), events);
 }
+
+#[tokio::test]
+async fn hearing_coverage_sends_filters_and_reports_an_unreadable_calendar() {
+    use model::hearing_coverage::{Board, Flag, Mode, Row};
+    use wiremock::matchers::query_param;
+
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let credentials = credentials(root.path(), &host);
+    let lawyer = Uuid::new_v4();
+    let board = Board {
+        rows: vec![Row {
+            title: "Synthetic hearing".into(),
+            project: "acme".into(),
+            starts_at: "2030-06-19T10:00:00-07:00".parse().unwrap(),
+            zone: Some("America/Los_Angeles".into()),
+            mode: Mode::InPerson,
+            travel_minutes: Some(20),
+            flags: vec![Flag::Uncovered],
+            ..Row::default()
+        }],
+        ..Board::default()
+    };
+    let mut query = Mock::given(method("GET"))
+        .and(path("/app/api/lawyer/hearings"))
+        .and(header("authorization", "Bearer test-token"));
+    for (key, value) in [
+        ("from", "2030-06-19"),
+        ("through", "2030-06-20"),
+        ("lawyer", &lawyer.to_string()),
+        ("state", "NV"),
+        ("mode", "in_person"),
+        ("needs_coverage", "true"),
+    ] {
+        query = query.and(query_param(key, value));
+    }
+    query
+        .respond_with(ResponseTemplate::new(200).set_body_json(&board))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let command = || {
+        let mut cli = Command::cargo_bin("navigator").unwrap();
+        cli.current_dir(root.path())
+            .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+            .args(["project", "deadline", "coverage", "--host", &host]);
+        cli
+    };
+    let json_output = command()
+        .args([
+            "--json",
+            "--from",
+            "2030-06-19",
+            "--through",
+            "2030-06-20",
+            "--lawyer",
+            &lawyer.to_string(),
+            "--state",
+            "NV",
+            "--mode",
+            "in-person",
+            "--needs-coverage",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        serde_json::from_slice::<Board>(&json_output.get_output().stdout).unwrap(),
+        board
+    );
+
+    Mock::given(method("GET"))
+        .and(path("/app/api/lawyer/hearings"))
+        .and(query_param("needs_coverage", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(Board {
+            unreadable_calendars: vec!["acme".into()],
+            ..board
+        }))
+        .expect(1)
+        .mount(&server)
+        .await;
+    command()
+        .assert()
+        .code(1)
+        .stdout(predicates::str::contains("Uncovered"))
+        .stderr(predicates::str::contains(
+            "Unreadable Project Calendars: acme",
+        ));
+}
+
+#[tokio::test]
+async fn hearing_objectives_and_outcome_previews_use_the_authenticated_project_endpoint() {
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let credentials = credentials(root.path(), &host);
+    let project = Uuid::new_v4();
+    let hearing = Uuid::new_v4();
+    let hearing_id = hearing.to_string();
+    Mock::given(method("GET"))
+        .and(path("/app/api/projects"))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!([{"id": project, "code": "acme"}])),
+        )
+        .mount(&server)
+        .await;
+
+    let objective = "Confirm the next setting";
+    let outcome = json!({
+        "mode": "remote",
+        "appearances": "Assigned counsel appeared",
+        "results": ["met"],
+        "order": "Set a further hearing",
+        "next_at": "2030-07-09T09:30:00-07:00",
+    });
+    let file = root.path().join("outcome.json");
+    std::fs::write(&file, outcome.to_string()).unwrap();
+    let endpoint = format!("/app/api/projects/{project}/hearings/{hearing}/work");
+    let cases = [
+        (
+            vec![
+                "project",
+                "deadline",
+                "objectives",
+                &hearing_id,
+                "--objective",
+                objective,
+                "--dry-run",
+            ],
+            json!({"action": "objectives", "lines": [objective], "dry_run": true}),
+            json!({"objectives": [objective], "report": null}),
+        ),
+        (
+            vec![
+                "project",
+                "deadline",
+                "report",
+                &hearing_id,
+                "--file",
+                file.to_str().unwrap(),
+                "--dry-run",
+            ],
+            json!({"action": "report", "report": outcome, "dry_run": true}),
+            json!({"objectives": [objective], "report": {"details": outcome}}),
+        ),
+    ];
+    for (args, request, response) in cases {
+        Mock::given(method("POST"))
+            .and(path(&endpoint))
+            .and(header("authorization", "Bearer test-token"))
+            .and(body_json(request))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&response))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(run(root.path(), &credentials, &host, &args), response);
+    }
+
+    std::fs::write(&file, "{}").unwrap();
+    Command::cargo_bin("navigator")
+        .unwrap()
+        .current_dir(root.path())
+        .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+        .args([
+            "project",
+            "deadline",
+            "report",
+            &hearing_id,
+            "--file",
+            file.to_str().unwrap(),
+            "--host",
+            &host,
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicates::str::contains("parse outcome report JSON"));
+}

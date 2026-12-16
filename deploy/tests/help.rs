@@ -1216,6 +1216,8 @@ fn fresh_clone_run(args: &[&str]) -> (bool, String) {
     let output = Command::cargo_bin("hudson")
         .unwrap()
         .env_clear()
+        // Keep the coverage destination in the otherwise isolated environment.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("PATH", "/usr/bin:/bin")
         .args(args)
         .output()

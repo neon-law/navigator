@@ -112,6 +112,9 @@ fn child_command(
     let output = std::fs::File::create(log)?;
     let mut command = tokio::process::Command::new(std::env::current_exe()?);
     command.env_clear();
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     // The canonical deployment registry owns required coordinates. Synthetic
     // non-integration values are overridden below where a real fixture exists.
     for requirement in store::deployment::applicable_web_requirements(
