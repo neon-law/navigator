@@ -3604,23 +3604,26 @@ async fn client_timeline_renders_shared_correspondence_and_only_invited_calendar
     store::test_support::with_required_postgres(async {
         let fx = build_fixture().await;
         let db = &fx.application_store;
-        let counterparty = store::persons::create(db, &store::persons::NewPerson::new(
-            "Synthetic Counterparty", "other-side@example.test",
-        )).await.unwrap();
-        store::projects::add_participation(db, fx.project_id, counterparty.id, "counterparty")
-            .await.unwrap();
-        communications::ingest(db, &IngestArgs {
-            project_id: fx.project_id,
-            channel: communications::channel::EMAIL_INBOUND,
-            direction: communications::direction::INBOUND,
-            author_person_id: Some(counterparty.id),
-            counterparty: Some(&counterparty.email),
-            subject: Some("Synthetic Reply from Other Side"),
-            body: "Synthetic message body",
-            source_ref: None,
-            asset_id: None,
-            occurred_at: "2027-01-01T09:00:00Z",
-        }).await.unwrap();
+        for (email, subject, role) in [
+            ("opposing@example.test", "Synthetic Reply from Other Side", communications::counterparty_role::OPPOSING_COUNSEL),
+            ("clerk@example.test", "Synthetic Clerk Correspondence", communications::counterparty_role::COURT),
+        ] {
+            communications::ingest_email(db, &IngestArgs {
+                project_id: fx.project_id,
+                channel: communications::channel::EMAIL_INBOUND,
+                direction: communications::direction::INBOUND,
+                author_person_id: None,
+                counterparty: Some(email),
+                subject: Some(subject),
+                body: "Synthetic message body",
+                source_ref: None,
+                asset_id: None,
+                occurred_at: "2027-01-01T09:00:00Z",
+            }, communications::EmailDetails {
+                counterparty_role: Some(role),
+                ..Default::default()
+            }).await.unwrap();
+        }
         communications::log_note(db, &NewNote {
             project_id: fx.project_id,
             author_person_id: None,
@@ -3647,6 +3650,7 @@ async fn client_timeline_renders_shared_correspondence_and_only_invited_calendar
         assert!(html.contains("Synthetic Client Preparation"));
         assert!(html.contains("16:00 UTC"));
         assert!(!html.contains("Synthetic Internal Timeline Note"));
+        assert!(!html.contains("Synthetic Clerk Correspondence"));
         assert!(!html.contains("Synthetic Firm Preparation"));
         assert_eq!(get(&fx, &path, Some(&fx.outsider)).await.status(), StatusCode::NOT_FOUND);
     }).await;

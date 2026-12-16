@@ -1354,9 +1354,15 @@ async fn project_rename_updates_the_matching_manifest_only_after_the_site_accept
     let site = Site::start().await;
     std::fs::write(
         site.dir.path().join("navigator.yaml"),
-        format!(
-            "version: 26.10.6\nproject:\n  name: sample\n  host: {}\n",
-            site.server.uri()
+        concat!(
+            "version: 26.10.6\n",
+            "project:\n",
+            "  name: sample\n",
+            "  host: site.example.test\n",
+            "  lawyer_dri: lawyer@example.test\n",
+            "  client_dri: client@example.test\n",
+            "  private_slack_channel: https://slack.example.test/private\n",
+            "  private_notion_page: https://notion.example.test/private\n",
         ),
     )
     .unwrap();
@@ -1365,7 +1371,15 @@ async fn project_rename_updates_the_matching_manifest_only_after_the_site_accept
     let url = site.door("code");
     site.answer("POST", &url, 409, json!({"error":"duplicate code"}))
         .await;
-    let args = ["project", "rename", "sample", "revised-sample"];
+    let host = site.server.uri();
+    let args = [
+        "project",
+        "rename",
+        "sample",
+        "revised-sample",
+        "--host",
+        &host,
+    ];
     site.navigator(&args)
         .await
         .refused(1, "rename refused: 409");
@@ -1401,7 +1415,7 @@ async fn project_rename_updates_the_matching_manifest_only_after_the_site_accept
     assert_eq!(std::fs::read_to_string(&filename).unwrap(), unrelated);
     std::fs::write(&filename, &original).unwrap();
     let ran = site
-        .navigator(&["project", "rename", "revised-sample"])
+        .navigator(&["project", "rename", "revised-sample", "--host", &host])
         .await;
     assert!(ran
         .succeeded()
