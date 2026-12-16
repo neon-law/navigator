@@ -6,11 +6,14 @@ description: >-
 
 # Push changes
 
-Use this skill in the Navigator source repository for “push changes” and “/goal push changes”.
+"Push changes", "push this", "ship it", "land it", and "save work" request the same delivery. "Save this", "save it",
+and "/goal push changes" start or resume it. For a Project checkout, use its synced push-changes skill to verify
+deployment of the exact merge commit and reconcile the checkout. For Navigator's source, use the steps below.
 
-1. Use [create-pr](../create-pr/SKILL.md) to sign and push the task branch and open or resume its PR.
-2. Follow the [PR loop](../../../docs/agent-workflows.md#follow-a-pr-to-merge) on that PR. Rebase as needed, repair
-   failing checks, and verify that GitHub merged it to `main`.
+1. Use [create-pr](../create-pr/SKILL.md) to rebase on current `origin/main`, verify the signed change, run the gate,
+   and open or resume a ready PR.
+2. Follow the [PR loop](../../../docs/agent-workflows.md#follow-a-pr-to-merge). Verify auto-merge is armed or the
+   PR has merged. Repair failing checks, follow required checks, and confirm the merge on `main`.
 3. [Clean up](../../../docs/agent-workflows.md#finish-a-merged-pr-locally) the task-owned worktree, Docker resources,
    and build output. Verify the removal.
 

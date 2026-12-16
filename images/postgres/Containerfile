@@ -23,12 +23,19 @@ RUN pg_package_version="$(dpkg-query -W -f='${Version}' "postgresql-${PG_MAJOR}"
       "postgresql-${PG_MAJOR}=${pg_package_version}" "postgresql-server-dev-${PG_MAJOR}=${pg_package_version}" \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+# AGE names every catalog object it creates with its schema except the label
+# index's operator class, so create_graph() fails unless ag_catalog is on the
+# search_path. The sed qualifies it; the grep fails the build once a release
+# fixes it upstream, and then both lines go.
 # downloads.apache.org is the primary dist server (CDN-backed); the
 # archive.apache.org mirror has been unreachable from CI runners, and the
 # sha512 below still pins the content either way.
 RUN curl -fLsS https://downloads.apache.org/age/PG${PG_MAJOR}/${AGE_VERSION}/apache-age-${AGE_VERSION}-src.tar.gz -o age.tar.gz \
  && echo "${AGE_SHA512}  age.tar.gz" | sha512sum -c - \
  && mkdir age && tar xzf age.tar.gz -C age --strip-components=1 \
+ && grep -q 'list_make1(makeString("graphid_ops"))' age/src/backend/commands/label_commands.c \
+ && sed -i 's/list_make1(makeString("graphid_ops"))/list_make2(makeString("ag_catalog"), makeString("graphid_ops"))/' \
+      age/src/backend/commands/label_commands.c \
  && make -C age PG_CONFIG=/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config -j2 \
  && make -C age PG_CONFIG=/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config DESTDIR=/out install
 # codeload serves the tag tarball directly; the github.com archive URL

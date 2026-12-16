@@ -1,6 +1,5 @@
-//! DBOS port of the daily `NotationReset`: delete every Notation draft and
-//! stored preview draft on the deployment, then post one message to the
-//! internal messages channel.
+//! The daily `NotationReset` deletes Notation drafts older than 24 hours
+//! and stored preview drafts, then posts to the internal messages channel.
 //!
 //! The workflow id is `NotationReset-<UTC date>`, the same day key the Restate
 //! trigger uses. Steps are `discover`, one `delete-notation-<id>` or
@@ -18,7 +17,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveTime, Utc};
+use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use dbos::{CancellationToken, StepOptions, WorkflowHandle, WorkflowRef, DBOS};
 use serde::{Deserialize, Serialize};
 use store::application_store::ApplicationStore;
@@ -176,11 +175,12 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<NotationResetWork
         let context = context.clone();
         async move {
             let started = now_step("started").await?;
+            let cutoff = started - TimeDelta::hours(24);
             let application_store = context.application_store.clone();
             let roster = dbos::step_with("discover", options(ATTEMPTS), move || {
                 let application_store = application_store.clone();
                 async move {
-                    discover_drafts(&application_store)
+                    discover_drafts(&application_store, cutoff)
                         .await
                         .map_err(|_| dbos::Error::Application(NotationResetError::Discover))
                 }
@@ -199,14 +199,14 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<NotationResetWork
 
             let mut report = NotationResetReport::default();
             for id in roster.notations {
-                match delete(&context.application_store, "notation", id).await {
+                match delete(&context.application_store, "notation", id, cutoff).await {
                     Ok(Some(outcome)) => report.absorb(outcome),
                     Ok(None) => {}
                     Err(_) => report.failures.push(id),
                 }
             }
             for id in roster.previews {
-                match delete(&context.application_store, "preview", id).await {
+                match delete(&context.application_store, "preview", id, cutoff).await {
                     Ok(_) => report.previews_deleted += 1,
                     Err(_) => report.failures.push(id),
                 }
@@ -234,6 +234,7 @@ async fn delete(
     application_store: &ApplicationStore,
     kind: &'static str,
     id: Uuid,
+    cutoff: DateTime<Utc>,
 ) -> dbos::Result<Option<ResetOutcome>, NotationResetError> {
     let application_store = application_store.clone();
     dbos::step_with(
@@ -243,7 +244,7 @@ async fn delete(
             let application_store = application_store.clone();
             async move {
                 let deleted = if kind == "notation" {
-                    store::notation_reset::delete_draft(&application_store, id)
+                    store::notation_reset::delete_draft_before(&application_store, id, cutoff)
                         .await
                         .map(Some)
                 } else {

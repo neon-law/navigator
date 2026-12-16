@@ -4,8 +4,9 @@ CREATE EXTENSION vector;
 CREATE EXTENSION citext;
 CREATE EXTENSION pg_trgm;
 LOAD 'age';
+-- Migrations create the graph on the default search_path.
+SELECT ag_catalog.create_graph('smoke');
 SET search_path = ag_catalog, public;
-SELECT create_graph('smoke');
 SELECT * FROM cypher('smoke', $$ CREATE (:Person {name:'synthetic'}) $$) AS (v agtype);
 CREATE TABLE smoke_text(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name citext UNIQUE, body text, embedding vector(3), inserted_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 INSERT INTO smoke_text(name,body,embedding) VALUES ('Example','durable workflow recovery','[1,0,0]'),('Other','graph search','[0,1,0]');

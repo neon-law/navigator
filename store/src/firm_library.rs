@@ -81,6 +81,56 @@ pub fn repository_name(firm_slug: &str) -> String {
     format!("{firm_slug}/{REPOSITORY}")
 }
 
+/// Ensure the Firm's private Library has a verified `main` commit.
+pub(crate) async fn provision_on_forgejo(
+    forge: &cloud::ForgejoForge,
+) -> Result<String, cloud::forge::ForgeError> {
+    use cloud::forge::ForgeError;
+
+    let repository = if let Some(repository) = forge.lookup(REPOSITORY, true).await? {
+        repository
+    } else {
+        forge.ensure_repository(REPOSITORY).await?;
+        forge
+            .lookup(REPOSITORY, true)
+            .await?
+            .ok_or(ForgeError::Api {
+                action: "verifying the Firm Library",
+                status: 404,
+            })?
+    };
+    if !forge.verify_repository_url(REPOSITORY, &repository.url) {
+        return Err(ForgeError::ForeignRepository {
+            name: repository.name,
+        });
+    }
+    let head = if let Some(head) = forge.head_commit_sha(REPOSITORY).await? {
+        head
+    } else {
+        if forge.repository_is_empty(REPOSITORY).await? != Some(true) {
+            return Err(ForgeError::RepositoryNotEmpty {
+                name: repository.name,
+            });
+        }
+        let files = [(MANIFEST_FILE.into(), "{}\n".into())];
+        let digest = project_scaffold::source_tree_digest(&files);
+        forge
+            .initialize_source(
+                REPOSITORY,
+                &files.into_iter().collect(),
+                &digest,
+                "Initialize Firm Library",
+            )
+            .await?
+    };
+    if !matches!(head.len(), 40 | 64) || !head.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(ForgeError::Unsupported(
+            "Forgejo did not return an exact Firm Library main commit",
+        ));
+    }
+    Ok(head)
+}
+
 /// Parse `library.yaml`.
 ///
 /// # Errors
@@ -510,6 +560,121 @@ pub async fn sync_or_default(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn provision_creates_and_seeds_one_private_library_and_adopts_it_on_retry() {
+        use serde_json::json;
+        use wiremock::matchers::{body_json, body_partial_json, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let origin = server.uri();
+        let route = "/api/v1/repos/sample-firm/library";
+        let repo = |empty| {
+            json!({
+                "html_url": format!("{origin}/sample-firm/library"), "name": REPOSITORY,
+                "private": true, "owner": { "login": "sample-firm" }, "empty": empty
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/orgs/sample-firm/repos"))
+            .and(header("authorization", "token fixture-only"))
+            .and(body_json(json!({
+                "name": REPOSITORY, "private": true, "auto_init": false, "default_branch": "main"
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(repo(true)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(repo(true)))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(repo(false)))
+            .mount(&server)
+            .await;
+
+        let sha = "a".repeat(40);
+        let branch = format!("{route}/branches/main");
+        Mock::given(method("GET"))
+            .and(path(&branch))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(branch))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "commit": { "id": sha } })),
+            )
+            .mount(&server)
+            .await;
+        let digest = project_scaffold::source_tree_digest(&[(MANIFEST_FILE.into(), "{}\n".into())]);
+        Mock::given(method("GET"))
+            .and(path(format!("{route}/git/commits/{sha}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "commit": { "message": format!("Initialize Firm Library\n\nSource-Tree: {digest}") }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{route}/contents")))
+            .and(header("authorization", "token fixture-only"))
+            .and(body_partial_json(json!({
+                "branch": "main", "files": [{
+                    "operation": "create", "path": MANIFEST_FILE, "content": "e30K"
+                }]
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "commit": { "sha": sha } })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let forge = cloud::ForgejoForge::new(&origin, "sample-firm", "fixture-only").unwrap();
+        assert_eq!(provision_on_forgejo(&forge).await.unwrap(), sha);
+        assert_eq!(provision_on_forgejo(&forge).await.unwrap(), sha);
+    }
+
+    #[tokio::test]
+    async fn provision_preserves_a_populated_library_without_main() {
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let origin = server.uri();
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/sample-firm/library"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "html_url": format!("{origin}/sample-firm/library"), "name": REPOSITORY,
+                "private": true, "owner": { "login": "sample-firm" }, "empty": false
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let forge = cloud::ForgejoForge::new(&origin, "sample-firm", "fixture-only").unwrap();
+        assert!(matches!(
+            provision_on_forgejo(&forge).await,
+            Err(cloud::forge::ForgeError::RepositoryNotEmpty { .. })
+        ));
+    }
 
     #[test]
     fn the_manifest_is_closed_and_trims_its_retainer() {

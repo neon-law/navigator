@@ -6,9 +6,9 @@ description: >-
 
 # Push changes
 
-“Push changes” and “/goal push changes” both run through merge, deployment verification, and task-owned cleanup. If a
-Codex goal is active, keep it active across CI and review cycles until delivery and cleanup are verified. Record the
-exact review URL, branch or change ID, and task worktree so a resumed run follows the same change.
+"Push changes", "push this", "ship it", "land it", and "save work" request the same delivery. "Save this", "save it",
+and "/goal push changes" start or resume it. Keep an active Codex goal through verified merge, deployment, and cleanup.
+Record the review URL, branch or change ID, and task worktree for resumption.
 
 ## Select the checkout
 
@@ -28,8 +28,9 @@ Record hours supplied by the author as a manual entry in Navigator. Use the Proj
 description, and use the author’s supplied time and work date.
 
 Run `navigator jj push` from the checkout root. To select a particular change, use `--revision <change-id>`. The command
-opens or resumes the review request on the configured forge. Navigator follows the required checks, merge, and
-deployment for the exact merge commit. A configured secondary mirror must also synchronize.
+opens or resumes a ready review request on the configured forge. Confirm that squash auto-merge is armed or that the
+review has merged. Follow the required checks and confirm the merge. Verify the successful deployment for the exact
+merge commit and synchronization of any configured secondary mirror.
 
 If the CLI reports a stale branch, rebase the same change, resolve conflicts, verify its signature, and rerun the gate.
 If a check fails, read its logs, fix the cause, and rerun the focused check and gate. Resume `navigator jj push` on the

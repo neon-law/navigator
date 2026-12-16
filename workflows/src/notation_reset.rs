@@ -50,8 +50,7 @@ pub struct NotationResetReport {
     pub notations_deleted: usize,
     /// Stored preview drafts deleted.
     pub previews_deleted: usize,
-    /// Candidates that had advanced past draft by the time they were read
-    /// again inside the delete, and were kept.
+    /// Candidates kept by the eligibility check inside the delete.
     pub kept: usize,
     /// Candidates whose delete failed after its retries. Ids only.
     pub failures: Vec<Uuid>,
@@ -69,16 +68,17 @@ impl NotationResetReport {
     }
 }
 
-/// Every draft id on the deployment, Notations and stored previews.
+/// Notation drafts before the cutoff and stored preview drafts on the deployment.
 ///
 /// # Errors
 ///
 /// Fails when either list cannot be read.
 pub async fn discover_drafts(
     application_store: &ApplicationStore,
+    cutoff: DateTime<Utc>,
 ) -> Result<DraftRoster, NotationResetError> {
     Ok(DraftRoster {
-        notations: store::notation_reset::list_drafts(application_store).await?,
+        notations: store::notation_reset::list_drafts(application_store, cutoff).await?,
         previews: store::notation_reset::list_preview_drafts(application_store).await?,
     })
 }
@@ -117,7 +117,7 @@ pub fn render_report(environment: &str, report: &NotationResetReport) -> String 
         format!("{} — {}", ids.len(), ids.join(", "))
     };
     format!(
-        "*Notation reset complete* ({environment})\nDrafts deleted: {} notations, {} previews. Kept because no longer a draft: {}.\nDuration: {}.\nFailures: {failures}.",
+        "*Notation reset complete* ({environment})\nDrafts deleted: {} notations, {} previews. Kept after eligibility check: {}.\nDuration: {}.\nFailures: {failures}.",
         report.notations_deleted,
         report.previews_deleted,
         report.kept,
@@ -195,7 +195,7 @@ mod tests {
         );
         assert_eq!(
             message,
-            "*Notation reset complete* (staging)\nDrafts deleted: 3 notations, 1 previews. Kept because no longer a draft: 2.\nDuration: 1.2s.\nFailures: 1 — 00000000-0000-0000-0000-0000000000ab."
+            "*Notation reset complete* (staging)\nDrafts deleted: 3 notations, 1 previews. Kept after eligibility check: 2.\nDuration: 1.2s.\nFailures: 1 — 00000000-0000-0000-0000-0000000000ab."
         );
         let zero = render_report("production", &NotationResetReport::default());
         assert!(

@@ -94,18 +94,33 @@ impl From<ForgeError> for ProvisionError {
 /// [`reconcile`] the Firm's organization on the forge, then [`record`] it on
 /// the Firm in PostgreSQL.
 ///
+/// A Library request uses the Firm's projection after recording the organization.
+///
 /// # Errors
-/// Any [`ProvisionError`] from either step. A forge failure records nothing.
+/// Any [`ProvisionError`] from reconciliation, recording, or Library verification.
 pub async fn provision(
     application_store: &ApplicationStore,
     pg: &PostgresDb,
     firm_id: Uuid,
+    with_library: bool,
     kms: &dyn cloud::RuntimeKms,
     lookup: impl Fn(&str) -> Option<String>,
-) -> Result<(Reconciled, ForgejoOrganization), ProvisionError> {
-    let reconciled = reconcile(application_store, firm_id, kms, lookup).await?;
+) -> Result<(Reconciled, ForgejoOrganization, Option<String>), ProvisionError> {
+    let reconciled = reconcile(application_store, firm_id, kms, &lookup).await?;
     let recorded = record(pg, &reconciled).await?;
-    Ok((reconciled, recorded))
+    let library_main = if with_library {
+        let root = lookup(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+            .ok_or_else(|| ProvisionError::Unavailable(NAVIGATOR_FORGEJO_ROOT_URL_ENV.into()))?;
+        let directory = lookup(FORGEJO_IDENTITY_DIR)
+            .ok_or_else(|| ProvisionError::Unavailable(FORGEJO_IDENTITY_DIR.into()))?;
+        let projection = std::path::Path::new(&directory).join(recorded.firm_id.to_string());
+        let forge =
+            cloud::ForgejoForge::projected(&root, &recorded.organization, projection).await?;
+        Some(crate::firm_library::provision_on_forgejo(&forge).await?)
+    } else {
+        None
+    };
+    Ok((reconciled, recorded, library_main))
 }
 
 /// Create or reconcile `firm_id`'s Forgejo organization with the provisioning

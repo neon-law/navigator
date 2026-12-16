@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use store::notation_reset::ResetOutcome;
+use store::postgres::PostgresDb;
 use store::test_support::seed_notation;
 use tokio::sync::Notify;
+use uuid::Uuid;
 use workflows::dbos_engine::{self, notation_reset};
 use workflows::notation_reset::NotationResetReport;
 use workflows::{CapturingSlackBot, SlackBot, SlackBotError, SlackChannel, SlackMessageReceipt};
@@ -30,6 +32,14 @@ fn context(
         environment: "staging",
         notification_firm: None,
     }
+}
+
+async fn age_draft(db: &PostgresDb, id: Uuid) {
+    sqlx::query("UPDATE notation SET inserted_at = now() - INTERVAL '25 hours' WHERE id = $1")
+        .bind(id)
+        .execute(db.pool())
+        .await
+        .expect("age the draft past the reset cutoff");
 }
 
 async fn report_of(dbos: &dbos::DBOS, id: &str) -> NotationResetReport {
@@ -106,6 +116,10 @@ async fn two_executors_run_one_reset_per_slot_and_post_once() {
         seed_notation(&application_store).await,
         seed_notation(&application_store).await,
     ];
+    for draft in drafts {
+        age_draft(db.store(), draft).await;
+    }
+    let fresh = seed_notation(&application_store).await;
     let (first_bot, second_bot) = (CapturingSlackBot::new(), CapturingSlackBot::new());
     let first = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
     let second = dbos::DBOS::new(dbos_engine::config(&db.url, APP_VERSION));
@@ -141,7 +155,8 @@ async fn two_executors_run_one_reset_per_slot_and_post_once() {
         .execute(db.store().pool())
         .await
         .unwrap();
-    seed_notation(&application_store).await;
+    let next_draft = seed_notation(&application_store).await;
+    age_draft(db.store(), next_draft).await;
     let next = slot() + chrono::TimeDelta::days(1);
     let (left, right) = tokio::join!(
         notation_reset::fire(&first_workflow, next),
@@ -166,6 +181,10 @@ async fn two_executors_run_one_reset_per_slot_and_post_once() {
             .unwrap()
             .is_none());
     }
+    assert!(store::notations::find_by_id(&application_store, fresh)
+        .await
+        .unwrap()
+        .is_some());
     let mut posted = first_bot.posted_messages();
     posted.extend(second_bot.posted_messages());
     assert_eq!(posted.len(), 1, "one reset message across executors");
@@ -186,6 +205,7 @@ async fn recovery_keeps_checkpointed_deletes_and_posts_once() {
     };
     let application_store = store::application_store::ApplicationStore::uninitialized();
     let draft = seed_notation(&application_store).await;
+    age_draft(db.store(), draft).await;
     let held = HeldBot::default();
     let id = notation_reset::workflow_id(slot());
 

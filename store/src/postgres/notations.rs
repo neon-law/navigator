@@ -1,5 +1,6 @@
 //! PostgreSQL Notation creation and atomic draft reset.
 
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::notation_reset::{is_draft, ResetOutcome};
@@ -59,20 +60,31 @@ pub(crate) async fn insert<'a>(
 
 /// Re-check the live predicate under the parent lock and delete the graph together.
 pub(crate) async fn delete_draft(pg: &PostgresDb, id: Uuid) -> Result<ResetOutcome, sqlx::Error> {
+    delete_draft_with_cutoff(pg, id, None).await
+}
+
+pub(crate) async fn delete_draft_with_cutoff(
+    pg: &PostgresDb,
+    id: Uuid,
+    cutoff: Option<DateTime<Utc>>,
+) -> Result<ResetOutcome, sqlx::Error> {
     let mut tx = pg.pool().begin().await?;
     // A writer may hold the parent until its document/asset fact commits.
     // After waiting for that lock, the next statement must see its commit.
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await?;
-    let state: Option<String> =
-        sqlx::query_scalar("SELECT state FROM notation WHERE id=$1 FOR UPDATE")
+    let row: Option<(String, DateTime<Utc>)> =
+        sqlx::query_as("SELECT state, inserted_at FROM notation WHERE id=$1 FOR UPDATE")
             .bind(id)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some(state) = state else {
+    let Some((state, inserted_at)) = row else {
         return Ok(ResetOutcome::AlreadyGone);
     };
+    if cutoff.is_some_and(|cutoff| inserted_at >= cutoff) {
+        return Ok(ResetOutcome::Kept);
+    }
     let prefix = format!("notations/{id}/");
     let (document, signature): (bool, bool) = sqlx::query_as(DRAFT_FACTS_SQL)
         .bind(id)

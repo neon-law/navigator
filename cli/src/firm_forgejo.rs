@@ -24,6 +24,7 @@ struct Provisioned {
     created: bool,
     made_private: bool,
     owner_added: bool,
+    library_main: Option<String>,
 }
 
 #[must_use]
@@ -43,7 +44,7 @@ pub fn refusal(status: reqwest::StatusCode, body: &str) -> String {
 
 /// Resolve the Firm whose slug is `slug` and provision its organization.
 /// Returns the one-line report.
-async fn provision_at(base: &str, token: &str, slug: &str) -> Result<String> {
+async fn provision_at(base: &str, token: &str, slug: &str, library: bool) -> Result<String> {
     let http = reqwest::Client::new();
     let response = http
         .get(format!("{base}/app/api/firms"))
@@ -64,16 +65,18 @@ async fn provision_at(base: &str, token: &str, slug: &str) -> Result<String> {
         .find(|firm| firm.slug.as_deref() == Some(needle))
         .ok_or_else(|| anyhow!("no Firm with that slug is visible to this caller"))?;
 
-    let response = http
+    let mut request = http
         .post(format!(
             "{base}/app/api/firms/{}/forgejo-organization",
             firm.id
         ))
         .bearer_auth(token)
-        // The route takes no input, but a bodiless POST goes out without a
-        // `Content-Length`, which GKE's ingress refuses with 411 Length
-        // Required (ENG-1226). An empty JSON object states the length.
-        .json(&serde_json::json!({}))
+        // An empty JSON object supplies the Content-Length required by the ingress.
+        .json(&serde_json::json!({}));
+    if library {
+        request = request.query(&[("library", true)]);
+    }
+    let response = request
         .send()
         .await
         .context("POST /app/api/firms/{id}/forgejo-organization")?;
@@ -99,17 +102,25 @@ async fn provision_at(base: &str, token: &str, slug: &str) -> Result<String> {
     } else {
         "already in its owners team"
     };
-    Ok(format!(
+    let mut outcome = format!(
         "organization {}: {organization}; {} {owner}",
         report.organization, report.owner_login
-    ))
+    );
+    if library {
+        use std::fmt::Write as _;
+        let main = report
+            .library_main
+            .context("the deployment did not verify Firm Library main")?;
+        write!(outcome, "; Firm Library main verified at {main}")?;
+    }
+    Ok(outcome)
 }
 
 /// `navigator site firm provision-forgejo`.
-pub async fn provision(host: Option<&str>, slug: &str) -> ExitCode {
+pub async fn provision(host: Option<&str>, slug: &str, library: bool) -> ExitCode {
     let result = async {
         let (base, token) = crate::remote::resolve(host)?;
-        provision_at(&base, &token, slug).await
+        provision_at(&base, &token, slug, library).await
     }
     .await;
     match result {
@@ -159,13 +170,36 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let report = provision_at(&server.uri(), "session", "example-law-pc")
+        let report = provision_at(&server.uri(), "session", "example-law-pc", false)
             .await
             .unwrap();
         assert_eq!(
             report,
             "organization example-law-pc: created; firm-account added to its owners team"
         );
+    }
+
+    #[tokio::test]
+    async fn the_library_is_opt_in_and_reports_its_verified_main() {
+        let server = MockServer::start().await;
+        directory(&server).await;
+        let main = "a".repeat(40);
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{FIRM}/forgejo-organization")))
+            .and(wiremock::matchers::query_param("library", "true"))
+            .and(body_json(json!({})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "organization": "example-law-pc", "owner_login": "firm-account",
+                "created": false, "made_private": false, "owner_added": false,
+                "library_main": main,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let report = provision_at(&server.uri(), "session", "example-law-pc", true)
+            .await
+            .unwrap();
+        assert!(report.ends_with(&format!("; Firm Library main verified at {main}")));
     }
 
     /// ENG-1226: GKE's ingress answers a bodiless POST (no `Content-Length`)
@@ -188,7 +222,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        provision_at(&server.uri(), "session", "example-law-pc")
+        provision_at(&server.uri(), "session", "example-law-pc", false)
             .await
             .unwrap();
     }
@@ -202,7 +236,7 @@ mod tests {
             .expect(0)
             .mount(&server)
             .await;
-        let error = provision_at(&server.uri(), "session", "another-firm")
+        let error = provision_at(&server.uri(), "session", "another-firm", false)
             .await
             .unwrap_err();
         assert!(
@@ -223,7 +257,7 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let error = provision_at(&server.uri(), "session", "example-law-pc")
+        let error = provision_at(&server.uri(), "session", "example-law-pc", false)
             .await
             .unwrap_err();
         assert!(

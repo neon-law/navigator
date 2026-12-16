@@ -1094,7 +1094,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-zlib-rs 0.6.9
+zlib-rs 0.6.10
 
 (C) 2024 Trifecta Tech Foundation 
 
@@ -4292,7 +4292,7 @@ Apache License
    limitations under the License.
 
 ----------------------------------------------------------------------------------------
-backon 1.7.0
+backon 1.7.1
 
 Apache License
                            Version 2.0, January 2004
@@ -5572,8 +5572,8 @@ webp 0.3.1
 write16 1.0.0
 zeroize 1.9.2
 zeroize_derive 1.5.0
-zune-core 0.5.4
-zune-jpeg 0.5.15
+zune-core 0.5.5
+zune-jpeg 0.5.17
 
 Apache License
                            Version 2.0, January 2004
@@ -8686,12 +8686,12 @@ dissimilar 1.0.11
 dtoa 1.0.11
 dyn-clone 1.0.20
 ecow 0.2.6
-erased-serde 0.4.11
+erased-serde 0.4.12
 etcetera 0.11.0
 glifo 0.1.1
 glifo 0.5.0
 hypher 0.1.8
-inventory 0.3.25
+inventory 0.3.26
 itoa 1.0.19
 libc 0.2.191
 litrs 1.1.0
@@ -8708,7 +8708,7 @@ quote 1.0.47
 ref-cast 1.0.27
 ref-cast-impl 1.0.27
 reqwest-middleware 0.5.2
-rustc-hash 2.1.4
+rustc-hash 2.1.5
 rustversion 1.0.23
 ryu 1.0.23
 semver 1.0.28
@@ -12921,7 +12921,7 @@ itertools 0.13.0
 itertools 0.14.0
 itertools 0.15.0
 jni 0.21.1
-jobserver 0.1.35
+jobserver 0.1.36
 js-sys 0.3.107
 keyboard-types 0.7.0
 lazy_static 1.5.1
@@ -17642,7 +17642,7 @@ cmake 0.1.58
 filetime 0.2.30
 find-msvc-tools 0.1.18
 git2 0.21.0
-jobserver 0.1.35
+jobserver 0.1.36
 js-sys 0.3.107
 libgit2-sys 0.18.8+1.9.7
 longest-increasing-subsequence 0.1.0
@@ -23499,8 +23499,8 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------------------------------------------------------
-tonic 0.14.10
-tonic-types 0.14.10
+tonic 0.14.11
+tonic-types 0.14.11
 
 Copyright 2019 gRPC authors.
 
@@ -27645,8 +27645,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ----------------------------------------------------------------------------------------
-zune-core 0.5.4
-zune-jpeg 0.5.15
+zune-core 0.5.5
+zune-jpeg 0.5.17
 
 MIT License
 
@@ -27960,7 +27960,7 @@ MIT OR Apache-2.0
 
 ----------------------------------------------------------------------------------------
 dtoa-short 0.3.5
-hifitime 4.3.2
+hifitime 4.3.3
 
 Mozilla Public License Version 2.0
 ==================================
@@ -29123,7 +29123,7 @@ displaydoc 0.2.7
 dissimilar 1.0.11
 dtoa 1.0.11
 dyn-clone 1.0.20
-erased-serde 0.4.11
+erased-serde 0.4.12
 etcetera 0.11.0
 event-listener 5.4.2
 event-listener-strategy 0.5.4
@@ -29134,7 +29134,7 @@ group 0.14.0
 hayagriva 0.10.1
 hermit-abi 0.5.3
 home 0.5.12
-inventory 0.3.25
+inventory 0.3.26
 is-terminal 0.4.17
 itoa 1.0.19
 lazy_static 1.5.1
@@ -29165,7 +29165,7 @@ ref-cast 1.0.27
 ref-cast-impl 1.0.27
 rsa 0.10.0
 rustc-hash 1.1.0
-rustc-hash 2.1.4
+rustc-hash 2.1.5
 rustix 1.1.6
 rustversion 1.0.23
 sealed 0.6.0
@@ -31989,8 +31989,8 @@ have been licensed under extremely permissive terms.
 Copyright notices are retained in src/* files where relevant.
 
 ----------------------------------------------------------------------------------------
-zune-core 0.5.4
-zune-jpeg 0.5.15
+zune-core 0.5.5
+zune-jpeg 0.5.17
 
 zlib License
 
@@ -32119,7 +32119,7 @@ krilla 0.8.2  —  MIT OR Apache-2.0
 krilla-svg 0.8.1  —  MIT OR Apache-2.0
 lazy-js-bundle 0.7.10  —  MIT OR Apache-2.0
 libwebp-sys 0.9.6  —  MIT
-mail-parser 1.0.5  —  Apache-2.0 OR MIT
+mail-parser 1.0.6  —  Apache-2.0 OR MIT
 manganis 0.7.10  —  MIT OR Apache-2.0
 manganis-core 0.7.10  —  MIT OR Apache-2.0
 manganis-macro 0.7.10  —  MIT OR Apache-2.0
@@ -32158,7 +32158,7 @@ subsecond 0.7.10  —  MIT OR Apache-2.0
 subsecond-types 0.7.10  —  MIT OR Apache-2.0
 synthez-codegen 0.4.0  —  BlueOak-1.0.0
 synthez-core 0.4.0  —  BlueOak-1.0.0
-tonic-prost 0.14.10  —  MIT
+tonic-prost 0.14.11  —  MIT
 type1-encoding-parser 0.1.1  —  MIT
 typst 0.15.1  —  Apache-2.0
 typst-eval 0.15.1  —  Apache-2.0

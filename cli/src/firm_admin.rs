@@ -1299,6 +1299,9 @@ pub enum SiteFirmCmd {
     ProvisionForgejo {
         /// The Firm's slug, as `GET /app/api/firms` lists it.
         slug: String,
+        /// Ensure the private Firm Library has a main branch.
+        #[arg(long)]
+        library: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -1547,9 +1550,11 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
             )
             .await
         }
-        SiteFirmCmd::ProvisionForgejo { slug, host } => {
-            firm_forgejo::provision(host.host.as_deref(), &slug).await
-        }
+        SiteFirmCmd::ProvisionForgejo {
+            slug,
+            library,
+            host,
+        } => firm_forgejo::provision(host.host.as_deref(), &slug, library).await,
         SiteFirmCmd::List { host } => run(host.host.as_deref(), Action::List).await,
         SiteFirmCmd::Library { host } => run(host.host.as_deref(), Action::Library).await,
         SiteFirmCmd::Rename { slug, name, host } => {
