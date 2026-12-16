@@ -273,6 +273,8 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "matter_workspace_usage",
     "workspace_credit_movement",
     "daily_chat_allowance",
+    "daily_time_review",
+    "daily_time_review_total",
     "project_billing_cycle",
     "plan_intake",
     "conflict_check",

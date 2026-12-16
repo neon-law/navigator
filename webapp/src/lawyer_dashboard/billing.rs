@@ -556,7 +556,7 @@ fn time_body(view: &TimeEntriesView) -> Element {
                                 strong { "Daily time review · {label}" }
                                 p { "{minutes} minutes recorded by 5 p.m. Eastern." }
                                 if can_add {
-                                    button { class: "btn primary", r#type: "button", "data-new-entry": "true", "Add more time" }
+                                    button { class: "nav-btn nav-btn--primary", r#type: "button", "data-new-entry": "true", "Add more time" }
                                 }
                             }
                         }
