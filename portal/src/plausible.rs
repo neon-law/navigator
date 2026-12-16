@@ -1,12 +1,15 @@
 //! Plausible page analytics — a per-brand injection into the public page
-//! shell, on for the real production deployment only.
+//! shell, off unless a production deployment opts in with
+//! [`PLAUSIBLE_ENABLED`]`=true`.
 //!
 //! Each brand face is its own Plausible site with its own script, so the
 //! script id is compiled in per [`BrandKey`] by [`script_id`].
 //!
 //! The ids are the firm's, so the gate is the deployment: [`enabled_from`]
 //! admits only an explicit `NAVIGATOR_ENVIRONMENT=production` whose matters
-//! are not simulated. That keeps local runs, tests, KIND, and the staging ring
+//! are not simulated and that sets [`PLAUSIBLE_ENABLED`]`=true`. The opt-in
+//! keeps anyone else running this code from reporting to those sites, and it
+//! keeps local runs, tests, KIND, and the staging ring
 //! (a production profile carrying simulated matters) from counting visits
 //! against the live dashboards. An unset `NAVIGATOR_ENVIRONMENT` resolves to
 //! the production profile elsewhere, but not here: a bare `cargo run` is not
@@ -30,6 +33,9 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use views::brand::BrandKey;
+
+/// The opt-in: `true` turns page views and conversion events on.
+pub const PLAUSIBLE_ENABLED: &str = "PLAUSIBLE_ENABLED";
 
 /// Plausible Cloud, which serves the script and receives the events.
 pub const PLAUSIBLE_ORIGIN: &str = "https://plausible.io";
@@ -77,12 +83,13 @@ pub const fn script_id(key: BrandKey) -> Option<&'static str> {
 }
 
 /// Whether this deployment counts visits: an explicit production profile with
-/// real (not simulated) matters. `get` reads the environment, so every shape
+/// real (not simulated) matters that opted in. `get` reads the environment, so every shape
 /// is unit-testable without mutating process state.
 pub fn enabled_from<F: Fn(&str) -> Option<String>>(get: F) -> bool {
     let explicit_production =
         get(store::config::NAVIGATOR_ENVIRONMENT).as_deref() == Some("production");
     explicit_production
+        && get(PLAUSIBLE_ENABLED).as_deref() == Some("true")
         && store::sample_matters_from(store::DeploymentEnvironment::Production, get) == Ok(false)
 }
 
@@ -288,20 +295,24 @@ mod tests {
     /// `enabled_from` end to end, over every shape the deployment environment
     /// can take. One injected lookup per row, rather than one test per case.
     #[test]
-    fn only_explicit_production_without_simulated_matters_is_enabled() {
+    fn only_an_opted_in_production_without_simulated_matters_is_enabled() {
         let env = "NAVIGATOR_ENVIRONMENT";
         let sim = "NAVIGATOR_SIMULATED_MATTERS";
+        let on = "PLAUSIBLE_ENABLED";
         let cases: &[(&[(&str, &str)], bool)] = &[
-            (&[(env, "production"), (sim, "false")], true),
-            (&[(env, "production")], true),
+            (&[(env, "production"), (sim, "false"), (on, "true")], true),
+            (&[(env, "production"), (on, "true")], true),
+            // Production alone is not consent: a fork's deployment stays dark.
+            (&[(env, "production")], false),
+            (&[(env, "production"), (on, "false")], false),
+            (&[(env, "production"), (on, "1")], false),
             // Staging: the production profile over simulated matters.
-            (&[(env, "production"), (sim, "true")], false),
-            (&[(env, "dev")], false),
-            (&[(env, "dev"), (sim, "false")], false),
+            (&[(env, "production"), (sim, "true"), (on, "true")], false),
+            (&[(env, "dev"), (on, "true")], false),
             // Unset is the local default and the test process, not the website.
+            (&[(on, "true")], false),
             (&[], false),
-            (&[(env, "")], false),
-            (&[(env, "production"), (sim, "yes")], false),
+            (&[(env, "production"), (sim, "yes"), (on, "true")], false),
         ];
         for (pairs, want) in cases {
             let got = enabled_from(|key| {

@@ -534,7 +534,6 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // The dashboard's deadline inventory admits Lawyers only and denies CI and other methods.
     // Court-date review covers browser confirmation, clerk preparation, client and CI denial, and the Forgejo source.
     // Project labels cover lawyer-tier reads and writes and denial to clients, clerks, and scoped CI sessions.
-    // The CLax report token route admits Lawyer and denies Client and anonymous callers: 721 + 3 = 724.
     // Firm envelope read and void admit Lawyer and deny Client, Clerk, CI, and other methods: 724 + 2 = 726.
     // Firm Forgejo parity admits interactive administrators and denies lawyers, clients, and CI.
     // Receipt-backed cost posting admits lawyers and denies clients, clerks, and anonymous callers.
@@ -574,7 +573,7 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // The client subtree admits browser clients and denies firm and CI sessions.
     assert_eq!(
         test_names.len(),
-        777,
+        774,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

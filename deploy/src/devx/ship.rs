@@ -1041,6 +1041,12 @@ where
             "HCAPTCHA_SITEKEY",
             get,
         ),
+        // Plausible is opt-in: omitted unless the deployment sets it.
+        optional_env_entry_substitution(
+            "            # NAVIGATOR_OPTIONAL_ENV PLAUSIBLE_ENABLED\n",
+            "PLAUSIBLE_ENABLED",
+            get,
+        ),
     ]
 }
 

@@ -29,7 +29,6 @@ chrono.workspace = true
 chrono-tz.workspace = true
 cloud.workspace = true
 dioxus-core.workspace = true
-ed25519-dalek.workspace = true
 dioxus-server.workspace = true
 model.workspace = true
 dbos.workspace = true

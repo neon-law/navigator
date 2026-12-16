@@ -274,8 +274,8 @@ cargo run -p cli --quiet -- project gate
 ## Authoring in markdown with the LSP
 
 `navigator-lsp` is a single Rust binary speaking LSP over stdio. It shares the exact rules engine the CLI uses, so the
-editor and CI can never disagree. Supported editors ship copy-paste configs under [`lsp/`](../lsp) docs: VS Code,
-Neovim, Helix, Emacs, Zed. The authoring loop for a non-engineer legal author:
+editor and CI can never disagree. Any editor with a Language Server Protocol client can launch it for Markdown; see the
+[editor integration guide](lsp/README.md). The authoring loop for a non-engineer legal author:
 
 1. **Type.** Open `templates/notations/neon_law/onboarding__letter.md` in your editor. Write
    legal prose and frontmatter — no proprietary tool, no markup beyond markdown.

@@ -83,10 +83,10 @@ deployment as Neon Law.
 
 ## Distributed notices
 
-Cargo member manifests inherit `MIT OR Apache-2.0` from the workspace. The editor extension declares it in its own
-manifest. Published Navigator images carry that SPDX expression as an OCI label and stage LICENSE, LICENSE-MIT,
-LICENSE-APACHE-2, and NOTICE beside their binaries. Release archives include those files, and `navigator --license`
-prints them. `navigator --third-party-notices` prints the retained dependency notices.
+Cargo member manifests inherit `MIT OR Apache-2.0` from the workspace. Published Navigator images carry that SPDX
+expression as an OCI label and stage LICENSE, LICENSE-MIT, LICENSE-APACHE-2, and NOTICE beside their binaries. Release
+archives include those files, and `navigator --license` prints them. `navigator --third-party-notices` prints the
+retained dependency notices.
 
 Regenerate dependency notices when the dependency graph changes:
 
@@ -97,5 +97,32 @@ cargo run -p hudson -- ops notices
 
 `hudson ops notices --check` verifies the retained file against the unpacked dependency sources. The command refuses to
 publish notices when sources are missing; font and other non-Cargo notices require their own review.
+
+## License gate and SBOM
+
+Two open-source tools keep the dependency record current without hand edits:
+
+- [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) (MIT OR Apache-2.0) runs in the `licenses` job of `ci` on
+  every pull request. It fails on any crate license outside [deny.toml](../deny.toml)'s allowlist and on any source
+  other than crates.io.
+- [cargo-cyclonedx](https://github.com/CycloneDX/cyclonedx-rust-cargo) (Apache-2.0) runs in the `release-sbom` job of
+  `deploy` on every release. It writes a CycloneDX 1.5 SBOM for each shipped artifact, and the GitHub Release carries
+  them.
+
+Each release carries `navigator-<tag>.cdx.json`, `navigator-lsp-<tag>.cdx.json`, `neon-<tag>.cdx.json`, and
+`workflows-service-<tag>.cdx.json`, plus `navigator-<tag>-vendored-web-assets.toml`. Vendored browser libraries are not
+Cargo packages; [VENDOR.toml](../server/public/VENDOR.toml) pins each by version, upstream URL, and SHA-256. The
+application loads no script from a public CDN.
+
+Run both locally:
+
+```bash
+cargo install --locked cargo-deny cargo-cyclonedx
+cargo deny --locked --all-features check licenses bans sources
+scripts/sbom.sh local target/sbom
+```
+
+A new dependency whose license is not on the allowlist fails the gate. Add the license only after confirming it is
+compatible with distributing Navigator under MIT OR Apache-2.0.
 
 For private vulnerability reporting, see [SECURITY.md](../SECURITY.md).

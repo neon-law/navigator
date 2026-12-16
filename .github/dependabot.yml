@@ -53,13 +53,3 @@ updates:
         patterns:
           - "*"
 
-  - package-ecosystem: "npm"
-    directory: "/lsp/vscode-ext"
-    schedule:
-      interval: "cron"
-      cronjob: "0 9 * * *"
-    groups:
-      npm-minor-patch:
-        update-types:
-          - "minor"
-          - "patch"
