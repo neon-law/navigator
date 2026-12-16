@@ -18,6 +18,9 @@ mod invoices;
 mod live;
 #[path = "application_commands/onboarding.rs"]
 mod onboarding;
+#[path = "application_commands/packet.rs"]
+mod packet;
+
 #[path = "application_commands/relationship.rs"]
 mod relationship;
 #[path = "application_commands/setup.rs"]

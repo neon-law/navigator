@@ -523,4 +523,91 @@ mod tests {
         assert!(parse_date("hearing").is_err());
         assert!(parse_date("hearing=Jan 15").is_err());
     }
+
+    #[test]
+    fn recorded_dates_preserve_other_packet_values_and_refuse_a_different_case_number() {
+        let dir = packet();
+        let manifest_path = dir.path().join(super::super::MANIFEST);
+        let content = std::fs::read_to_string(&manifest_path).unwrap();
+        std::fs::write(
+            &manifest_path,
+            format!("# Synthetic filing packet\n{content}"),
+        )
+        .unwrap();
+        let manifest = Manifest::read(dir.path()).unwrap();
+        let date = |value: &str| value.parse::<NaiveDate>().unwrap();
+        record_values(
+            dir.path(),
+            &Values {
+                case_number: Some("00-0-00000-00".into()),
+                dates: vec![("hearing".into(), date("2027-02-10"))],
+            },
+        )
+        .unwrap();
+        record_values(
+            dir.path(),
+            &Values {
+                case_number: Some("00-0-00000-00".into()),
+                dates: vec![
+                    ("hearing".into(), date("2027-02-17")),
+                    ("presentation".into(), date("2027-02-15")),
+                ],
+            },
+        )
+        .unwrap();
+        let recorded = Manifest::read(dir.path()).unwrap();
+        assert_eq!(recorded.case_number(), Some("00-0-00000-00"));
+        assert_eq!(recorded.dates["hearing"], date("2027-02-17"));
+        assert_eq!(recorded.dates["presentation"], date("2027-02-15"));
+        assert_eq!(recorded.recipients, manifest.recipients);
+        assert_eq!(recorded.declarant, manifest.declarant);
+        let before_refusal = std::fs::read_to_string(&manifest_path).unwrap();
+        assert!(before_refusal.contains("# Synthetic filing packet"));
+
+        let refused = promote(
+            dir.path(),
+            &Values {
+                case_number: Some("11-1-11111-11".into()),
+                dates: vec![],
+            },
+            &Lines,
+            date("2027-02-17"),
+        )
+        .unwrap_err();
+        assert!(refused
+            .to_string()
+            .contains("case number is `00-0-00000-00`"));
+        assert_eq!(
+            std::fs::read_to_string(manifest_path).unwrap(),
+            before_refusal
+        );
+    }
+
+    #[test]
+    fn libreoffice_conversion_requires_the_expected_output_and_a_successful_process() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let docx = root.join("synthetic-notice.docx");
+        std::fs::write(&docx, super::super::fixtures::docx(&["Synthetic notice"])).unwrap();
+        let program = crate::media_transcribe::tests::fake_tool(
+            root,
+            "soffice",
+            r#"
+case "$1" in -env:UserInstallation=file://*/libreoffice-profile) ;; *) exit 64 ;; esac
+[ "$2 $3 $4 $5 $6" = "--headless --norestore --convert-to pdf --outdir" ] || exit 64
+printf 'composed' > "$7/synthetic-notice.pdf"
+"#,
+        );
+        let renderer = LibreOffice { program };
+        let pdf = renderer.render(&docx, root).unwrap();
+        assert_eq!(pdf, root.join("synthetic-notice.pdf"));
+        assert_eq!(std::fs::read_to_string(&pdf).unwrap(), "composed");
+        std::fs::remove_file(pdf).unwrap();
+        let program = crate::media_transcribe::tests::fake_tool(root, "empty-soffice", "exit 0");
+        assert!(LibreOffice { program }
+            .render(&docx, root)
+            .unwrap_err()
+            .to_string()
+            .contains("did not render"));
+    }
 }

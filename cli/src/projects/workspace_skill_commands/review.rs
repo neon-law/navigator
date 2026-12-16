@@ -567,4 +567,128 @@ mod tests {
             "[external](https://example.com/SKILL.md)"
         ));
     }
+
+    #[tokio::test]
+    async fn a_dry_run_leaves_the_local_skill_and_refuses_an_ambiguous_firm_or_unembedded_files() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let skill = root.join(SKILLS).join("synthetic-skill");
+        fs::create_dir_all(&skill).unwrap();
+        let source = "---\nname: synthetic-skill\ndescription: Run a synthetic test.\n---\n\n# Synthetic skill\n\nRun the procedure.\n";
+        fs::write(skill.join("SKILL.md"), source).unwrap();
+        for firm in ["sample-first", "sample-second"] {
+            fs::create_dir_all(root.join(FIRM_DIRECTORY).join(firm)).unwrap();
+        }
+        let result = move_skill(
+            "synthetic-skill",
+            LayerTarget::Firm,
+            Some(root),
+            None,
+            None,
+            true,
+        )
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("expected one Firm Rules Repository"));
+        move_skill(
+            "synthetic-skill",
+            LayerTarget::Firm,
+            Some(root),
+            Some("sample-first"),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        move_skill(
+            "synthetic-skill",
+            LayerTarget::Release,
+            Some(root),
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        fs::create_dir(skill.join("references")).unwrap();
+        fs::write(skill.join("references/check.md"), "# Check\n").unwrap();
+        let result = move_skill(
+            "synthetic-skill",
+            LayerTarget::Release,
+            Some(root),
+            None,
+            None,
+            true,
+        )
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("release cannot install references/check.md"));
+        assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), source);
+        assert!(!root.join(SKILLS).join(".navigator-moves.json").exists());
+    }
+
+    #[test]
+    fn a_review_branch_resumes_only_when_its_stored_skill_matches_the_review_snapshot() {
+        let source = tempfile::tempdir().unwrap();
+        let source_url = reqwest::Url::from_file_path(source.path())
+            .unwrap()
+            .to_string();
+        let skill = source.path().join("skills/synthetic-skill");
+        fs::create_dir_all(&skill).unwrap();
+        let original = "# Original fixture\n";
+        fs::write(skill.join("SKILL.md"), original).unwrap();
+        let branch = "synthetic-review";
+        git_text(source.path(), &["init", "-q", "-b", branch]).unwrap();
+        git_text(source.path(), &["add", "."]).unwrap();
+        git_text(
+            source.path(),
+            &[
+                "-c",
+                "user.name=Synthetic Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Initial review",
+            ],
+        )
+        .unwrap();
+        let snapshot = Snapshot::read(&skill).unwrap();
+        let retry = |snapshot: &Snapshot| {
+            let checkout = tempfile::tempdir().unwrap();
+            push(
+                checkout.path(),
+                &source_url,
+                "fixture",
+                "synthetic",
+                branch,
+                "synthetic-skill",
+                "skills",
+                snapshot,
+                false,
+            )
+        };
+        retry(&snapshot).unwrap();
+
+        fs::write(skill.join("SKILL.md"), "# Changed fixture\n").unwrap();
+        let changed = Snapshot::read(&skill).unwrap();
+        assert!(retry(&changed)
+            .unwrap_err()
+            .to_string()
+            .contains("different skill contents"));
+        assert_eq!(
+            git_text(
+                source.path(),
+                &["show", "HEAD:skills/synthetic-skill/SKILL.md"]
+            )
+            .unwrap(),
+            original.trim(),
+        );
+    }
 }
