@@ -73,9 +73,16 @@ k delete job navigator-postgres-major-upgrade --ignore-not-found --wait
 kubectl kustomize k8s/postgres/major-upgrade \
   | sed -e "s#image: navigator/postgres-source:live-server\$#image: $source#" -e "s#namespace: navigator\$#namespace: $namespace#" \
   | k apply -f -
-if ! k wait --for=condition=complete --timeout=60m job/navigator-postgres-major-upgrade; then
+# Stop at the first terminal condition: a failed Job never becomes complete.
+deadline=$((SECONDS + 3600))
+until state=$(k get job navigator-postgres-major-upgrade \
+    -o jsonpath='{.status.conditions[?(@.status=="True")].type}') && [[ "$state" =~ Complete|Failed ]]; do
+  (( SECONDS < deadline )) || { state=Timeout; break; }
+  sleep 10
+done
+if [[ ! "$state" =~ Complete ]]; then
   k logs job/navigator-postgres-major-upgrade --all-containers --tail=200 >&2 || true
-  echo "upgrade failed; writers stay fenced and the source cluster is untouched" >&2
+  echo "upgrade ${state:-failed}; writers stay fenced and the source cluster is untouched" >&2
   exit 1
 fi
 k logs job/navigator-postgres-major-upgrade -c upgrade --tail=5
