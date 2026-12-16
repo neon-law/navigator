@@ -1,11 +1,14 @@
 LOAD 'age';
 SET search_path = ag_catalog, public;
+-- integrated_recovery.sh passes the image recipe's major as pg_major.
+SELECT set_config('navigator.expected_major', :'pg_major', false);
 DO $$
 BEGIN
     -- The image digest pins the exact matrix and moves every week with the
     -- base image's PostgreSQL minor, so this holds only what a weekly refresh
     -- must not change: the major, and each extension at its image's version.
-    IF current_setting('server_version_num')::int / 10000 <> 16
+    IF current_setting('server_version_num')::int / 10000
+       <> current_setting('navigator.expected_major')::int
        OR NOT EXISTS (
            SELECT 1 FROM pg_available_extensions WHERE name = 'age' AND installed_version = default_version
        )

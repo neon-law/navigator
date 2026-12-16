@@ -14,6 +14,7 @@ containerfile=images/postgres/Containerfile
 pg_version=$(sed -n 's/^ARG PG_VERSION=//p' "$containerfile")
 pg_digest=$(sed -n 's/^ARG PG_DIGEST=//p' "$containerfile")
 base="postgres:${pg_version}-bookworm@${pg_digest}"
+pg_major=${pg_version%%.*}
 [[ "$target" =~ @sha256:[a-f0-9]{64}$ && "$base" =~ @sha256:[a-f0-9]{64}$ ]]
 scratch=$(mktemp -d)
 worker_pid=''
@@ -48,7 +49,7 @@ cleanup() {
 }
 trap cleanup EXIT
 sql() {
-    "${kubectl_cmd[@]}" exec -i postgres-spike-0 -- psql -U postgres -d "$1" -v ON_ERROR_STOP=1
+    "${kubectl_cmd[@]}" exec -i postgres-spike-0 -- psql -U postgres -d "$1" -v ON_ERROR_STOP=1 -v pg_major="$pg_major"
 }
 forward() {
     "${kubectl_cmd[@]}" port-forward service/postgres-spike "$port:5432" > "$scratch/forward.log" 2>&1 &
@@ -148,7 +149,7 @@ physical_started=1
 "${kubectl_cmd[@]}" exec postgres-spike-0 -- pg_ctl -D /tmp/navigator-physical-recovery \
     -l /tmp/navigator-physical-recovery/recovery.log -o '-p 55432 -k /tmp' -w start
 "${kubectl_cmd[@]}" exec -i postgres-spike-0 -- psql -h 127.0.0.1 -p 55432 -U postgres \
-    -d compatibility_restore -v ON_ERROR_STOP=1 < store/postgres/tests/integrated_verify.sql
+    -d compatibility_restore -v ON_ERROR_STOP=1 -v pg_major="$pg_major" < store/postgres/tests/integrated_verify.sql
 "${kubectl_cmd[@]}" exec postgres-spike-0 -- psql -h 127.0.0.1 -p 55432 -U postgres \
     -d compatibility_restore -v ON_ERROR_STOP=1 -c \
     "SELECT 1 / count(*) FROM dbos.workflow_status WHERE workflow_uuid='stable-smoke' AND status='SUCCESS'"
