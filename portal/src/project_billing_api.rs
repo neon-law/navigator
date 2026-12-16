@@ -120,6 +120,8 @@ fn compose_lines(
             quantity: 1,
             unit_amount_cents: fee_cents,
             account_code: REVENUE_ACCOUNT_CODE.to_string(),
+            project_cost_id: None,
+            cost_source_reference: None,
         });
     } else {
         for entry in entries {
@@ -131,6 +133,8 @@ fn compose_lines(
                     entry.rate_cents_per_hour,
                 ),
                 account_code: REVENUE_ACCOUNT_CODE.to_string(),
+                project_cost_id: None,
+                cost_source_reference: None,
             });
         }
     }
@@ -140,6 +144,8 @@ fn compose_lines(
             quantity: 1,
             unit_amount_cents: cost.amount_cents,
             account_code: REVENUE_ACCOUNT_CODE.to_string(),
+            project_cost_id: Some(cost.id),
+            cost_source_reference: cost.source_reference.clone(),
         });
     }
 
@@ -281,6 +287,8 @@ impl AdvanceDeposit {
             unit_amount_cents: self.amount_cents,
             description: description.to_string(),
             account_code: billing::ADVANCE_DEPOSIT_ACCOUNT_CODE.to_string(),
+            project_cost_id: None,
+            cost_source_reference: None,
         })
     }
 }
@@ -821,6 +829,9 @@ pub(crate) fn error(error: &InvoiceGenerationError, project_id: Uuid) -> Respons
         InvoiceGenerationError::FutureDatedCost(_) => {
             (StatusCode::UNPROCESSABLE_ENTITY, "future_dated_cost")
         }
+        InvoiceGenerationError::Batch(billing_batches::BillingBatchError::Cost(
+            costs::ProjectCostError::Invalid(_),
+        )) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_cost"),
         InvoiceGenerationError::NoMatter => (StatusCode::NOT_FOUND, "no_matter"),
         InvoiceGenerationError::Time(time_entries::TimeEntryError::Conflict)
         | InvoiceGenerationError::Cost(costs::ProjectCostError::Conflict)

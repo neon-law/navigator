@@ -1524,7 +1524,7 @@ pub fn BillingTab(
                                     th { scope: "col", "Billing" }
                                     if link_costs { th { scope: "col", "Invoice" } }
                                     th { scope: "col", "Receipt" }
-                                    th { scope: "col", span { class: "nav-visually-hidden", "Delete" } }
+                                    th { scope: "col", span { class: "nav-visually-hidden", "Actions" } }
                                 }
                             }
                             tbody {
@@ -1573,6 +1573,17 @@ pub fn BillingTab(
                                             }
                                         }
                                         td {
+                                            if let Some(id) = row.id.filter(|_| row.billing_status == "unbilled") {
+                                                form { method: "post", action: "/app/projects/{code}/costs/{id}/resolve",
+                                                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                    {Field::text("Resolution reason", "reason", "")
+                                                        .id(format!("resolution-reason-{id}"))
+                                                        .required()
+                                                        .maxlength(1000)
+                                                        .render()}
+                                                    button { class: "nav-link", r#type: "submit", "Resolve" }
+                                                }
+                                            }
                                             if let Some(id) = row.id.filter(|_| expense_deletable(&row.billing_status)) {
                                                 form { method: "post", action: "/app/projects/{code}/costs/{id}/delete",
                                                     "data-confirm": "Delete this expense? It leaves every list and total, and its receipt can be recorded again.",

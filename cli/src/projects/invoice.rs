@@ -56,7 +56,16 @@ pub enum InvoiceCmd {
     /// Associate an approved time entry with an existing matter invoice.
     LinkTime { invoice: Uuid, entry: Uuid },
     /// Associate a confirmed expense with an existing matter invoice.
-    LinkCost { invoice: Uuid, cost: Uuid },
+    LinkCost {
+        invoice: Uuid,
+        cost: Uuid,
+        /// The one-based issued invoice line reported by the cost audit.
+        #[arg(long, requires = "reason")]
+        line: Option<usize>,
+        /// Why the issued line already bills this expense.
+        #[arg(long, requires = "line")]
+        reason: Option<String>,
+    },
     /// Approve an invoice replacement after confirming the original can no longer collect.
     ApproveReplacement {
         id: Uuid,
@@ -327,19 +336,32 @@ impl DraftArgs {
     }
 }
 
+fn cost_link_body(invoice: Uuid, line: Option<usize>, reason: Option<&str>) -> Value {
+    match line.zip(reason) {
+        Some((line, reason)) => {
+            json!({ "matter_invoice_id": invoice, "line": line, "reason": reason })
+        }
+        None => json!({ "matter_invoice_id": invoice }),
+    }
+}
+
+fn invoice_action(id: Uuid, action: &str) -> (reqwest::Method, String, Option<Value>) {
+    // GKE's ingress answers a POST without `Content-Length` with 411.
+    (
+        reqwest::Method::POST,
+        format!("invoices/{id}/{action}"),
+        Some(json!({})),
+    )
+}
+
 impl InvoiceCmd {
     fn request(&self) -> Result<(reqwest::Method, String, Option<Value>)> {
         use reqwest::Method as Http;
         Ok(match self {
             Self::Create(draft) => (Http::POST, "invoices/drafts".into(), Some(draft.draft()?)),
             Self::List => (Http::GET, "invoices".into(), None),
-            // GKE's ingress answers a POST without `Content-Length` with 411.
-            Self::Send { id } => (Http::POST, format!("invoices/{id}/send"), Some(json!({}))),
-            Self::DeleteDraft { id } => (
-                Http::POST,
-                format!("invoices/{id}/delete-draft"),
-                Some(json!({})),
-            ),
+            Self::Send { id } => invoice_action(*id, "send"),
+            Self::DeleteDraft { id } => invoice_action(*id, "delete-draft"),
             Self::Void { id, reason } => (
                 Http::POST,
                 format!("invoices/{id}/void"),
@@ -371,10 +393,15 @@ impl InvoiceCmd {
                 format!("time-entries/{entry}/invoice"),
                 Some(json!({ "matter_invoice_id": invoice })),
             ),
-            Self::LinkCost { invoice, cost } => (
+            Self::LinkCost {
+                invoice,
+                cost,
+                line,
+                reason,
+            } => (
                 Http::POST,
                 format!("costs/{cost}/invoice"),
-                Some(json!({ "matter_invoice_id": invoice })),
+                Some(cost_link_body(*invoice, *line, reason.as_deref())),
             ),
             Self::ApproveReplacement {
                 id,
@@ -476,11 +503,16 @@ async fn send(route: &str, token: &str, action: &InvoiceCmd) -> Result<Value> {
         let reason = serde_json::from_str::<Value>(&text)
             .ok()
             .and_then(|body| {
-                body["error"]
-                    .as_str()
-                    .filter(|error| *error != "invoice_generation_refused")
-                    .or_else(|| body["reason"].as_str())
-                    .map(str::to_owned)
+                let code = body["error"].as_str();
+                code.filter(|error| {
+                    !matches!(
+                        *error,
+                        "invoice_generation_refused" | "project_cost_command_refused"
+                    )
+                })
+                .or_else(|| body["reason"].as_str())
+                .or(code)
+                .map(str::to_owned)
             })
             .unwrap_or(text);
         return Err(anyhow!("refused ({status}): {reason}"));
@@ -885,12 +917,21 @@ mod tests {
         let (method, path, body) = (InvoiceCmd::LinkCost {
             invoice: id,
             cost: entry,
+            line: Some(2),
+            reason: Some("This bill already included the expense.".to_string()),
         })
         .request()
         .unwrap();
         assert_eq!(method, reqwest::Method::POST);
         assert_eq!(path, format!("costs/{entry}/invoice"));
-        assert_eq!(body.unwrap()["matter_invoice_id"], json!(id));
+        assert_eq!(
+            body.unwrap(),
+            json!({
+                "matter_invoice_id": id,
+                "line": 2,
+                "reason": "This bill already included the expense.",
+            })
+        );
     }
 
     #[test]
@@ -1237,6 +1278,35 @@ mod tests {
             .mount(&server)
             .await;
 
+        mount(
+            &server,
+            project_id,
+            "POST",
+            &format!("costs/{invoice}/invoice"),
+            422,
+            json!({
+                "error": "project_cost_command_refused",
+                "reason": "select the earlier invoice line",
+            }),
+        )
+        .await;
+
+        let cost = send(
+            &route,
+            "test-token",
+            &InvoiceCmd::LinkCost {
+                invoice,
+                cost: invoice,
+                line: None,
+                reason: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            cost.to_string().contains("select the earlier invoice line"),
+            "{cost}"
+        );
         let refused = send(
             &route,
             "test-token",

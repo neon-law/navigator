@@ -1149,6 +1149,10 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
             post(crate::project_billing_forms::link_cost_invoice),
         )
         .route(
+            &format!("{prefix}/{{project_code}}/costs/{{cost}}/resolve"),
+            post(crate::project_billing_forms::resolve_cost),
+        )
+        .route(
             &format!("{prefix}/{{project_code}}/costs/{{cost}}/delete"),
             post(crate::project_billing_forms::delete_cost),
         )

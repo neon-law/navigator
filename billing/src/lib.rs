@@ -99,6 +99,11 @@ pub struct InvoiceLine {
     pub unit_amount_cents: i64,
     /// Accounting classification for the line.
     pub account_code: String,
+    /// Stable cost identity for a reimbursable expense line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_cost_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_source_reference: Option<String>,
 }
 
 /// The invoice to raise for a matter: who is billed and the line items.

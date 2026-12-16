@@ -5,6 +5,7 @@
 use chrono::{NaiveDate, Utc};
 use model::documents::ExpenseCategory;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use sqlx::{Row, Transaction};
 use uuid::Uuid;
 
@@ -975,8 +976,159 @@ pub async fn confirm_amount(
     fetch(pg, id).await
 }
 
-/// Link the cost to a Matter Invoice on the same Project, issued on or
-/// after the cost.
+/// A lawyer's selection of the issued line that already billed a cost.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvoiceCostLink {
+    /// One-based line number, as reported by the cost audit.
+    pub line: usize,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InvoiceCostLine {
+    pub invoice_id: Uuid,
+    pub line: usize,
+    pub description: String,
+    pub amount_cents: i64,
+    pub currency: String,
+    project_cost_id: Option<Uuid>,
+    cost_source_reference: Option<String>,
+    linked_cost_id: Option<Uuid>,
+}
+
+impl InvoiceCostLine {
+    fn matches(&self, cost: &ProjectCost) -> bool {
+        self.currency == cost.currency
+            && self.amount_cents == cost.amount_cents
+            && self.linked_cost_id.is_none_or(|id| id == cost.id)
+            && match (self.project_cost_id, self.cost_source_reference.as_deref()) {
+                (Some(id), _) => id == cost.id,
+                (None, Some(source)) => cost.source_reference.as_deref() == Some(source),
+                (None, None) => {
+                    let description = self.description.trim();
+                    description.eq_ignore_ascii_case(cost.description.trim())
+                        || description.eq_ignore_ascii_case(&format!(
+                            "{} — {}",
+                            cost.description.trim(),
+                            cost.payee.trim()
+                        ))
+                }
+            }
+    }
+
+    fn identifies(&self, cost: &ProjectCost) -> bool {
+        (self.project_cost_id.is_some() || self.cost_source_reference.is_some())
+            && self.matches(cost)
+    }
+}
+
+fn read_invoice_cost_lines(
+    invoice_id: Uuid,
+    currency: &str,
+    composition: &Value,
+) -> Vec<InvoiceCostLine> {
+    composition["line_items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let line_number = index + 1;
+            let amount_cents = line["unit_amount_cents"]
+                .as_i64()?
+                .checked_mul(line["quantity"].as_i64()?)?;
+            if amount_cents <= 0 {
+                return None;
+            }
+            let read_id = |value: &Value| value.as_str().and_then(|id| Uuid::parse_str(id).ok());
+            Some(InvoiceCostLine {
+                invoice_id,
+                line: line_number,
+                description: line["description"].as_str()?.to_owned(),
+                amount_cents,
+                currency: currency.to_owned(),
+                project_cost_id: read_id(&line["project_cost_id"]),
+                cost_source_reference: line["cost_source_reference"].as_str().map(str::to_owned),
+                linked_cost_id: read_id(
+                    &composition["project_cost_links"][line_number.to_string()],
+                ),
+            })
+        })
+        .collect()
+}
+
+async fn issued_cost_lines(
+    conn: &mut sqlx::PgConnection,
+    project_id: Uuid,
+) -> Result<Vec<InvoiceCostLine>, sqlx::Error> {
+    let rows: Vec<(Uuid, String, Value)> = sqlx::query_as(
+        "SELECT id, currency, composition FROM matter_invoice
+         WHERE project_id=$1 AND status IN ('sent','paid') AND composition IS NOT NULL
+         AND (composition->'advance') IS DISTINCT FROM 'true'::jsonb ORDER BY issued_on, id",
+    )
+    .bind(project_id)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .flat_map(|(id, currency, composition)| {
+            read_invoice_cost_lines(id, &currency, &composition)
+        })
+        .collect())
+}
+
+#[derive(Debug, Serialize)]
+pub struct CostInvoiceAudit {
+    pub unbilled_matches: Vec<UnbilledInvoiceMatch>,
+    pub unmatched_expense_lines: Vec<InvoiceCostLine>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UnbilledInvoiceMatch {
+    pub cost_id: Uuid,
+    pub invoice_lines: Vec<InvoiceCostLine>,
+}
+
+/// Inspect issued expenses alongside this Project's posted charges.
+pub async fn audit_invoice_costs(
+    pg: &PostgresDb,
+    project_id: Uuid,
+) -> Result<CostInvoiceAudit, ProjectCostError> {
+    let costs = list_for_project(pg, project_id).await?;
+    let mut conn = pg.pool().acquire().await?;
+    let lines = issued_cost_lines(&mut conn, project_id).await?;
+    let unbilled_matches = costs
+        .iter()
+        .filter(|cost| cost.billing_status == "unbilled")
+        .filter_map(|cost| {
+            let invoice_lines: Vec<_> = lines
+                .iter()
+                .filter(|line| line.matches(cost))
+                .cloned()
+                .collect();
+            (!invoice_lines.is_empty()).then_some(UnbilledInvoiceMatch {
+                cost_id: cost.id,
+                invoice_lines,
+            })
+        })
+        .collect();
+    let unmatched_expense_lines = lines
+        .into_iter()
+        .filter(|line| line.project_cost_id.is_some() || line.cost_source_reference.is_some())
+        .filter(|line| {
+            !costs
+                .iter()
+                .any(|cost| cost.matter_invoice_id == Some(line.invoice_id) && line.matches(cost))
+        })
+        .collect();
+    Ok(CostInvoiceAudit {
+        unbilled_matches,
+        unmatched_expense_lines,
+    })
+}
+
+/// Link a cost to a Matter Invoice on the same Project.
 pub async fn link_invoice(
     _application_store: &ApplicationStore,
     pg: &PostgresDb,
@@ -985,18 +1137,38 @@ pub async fn link_invoice(
     invoice_id: Uuid,
     allow_reserved: bool,
 ) -> Result<ProjectCost, ProjectCostError> {
+    link_invoice_line(pg, id, actor_id, invoice_id, allow_reserved, None).await
+}
+
+/// Link a reviewed issued line before marking its charge invoiced.
+pub async fn link_invoice_line(
+    pg: &PostgresDb,
+    id: Uuid,
+    actor_id: Uuid,
+    invoice_id: Uuid,
+    allow_reserved: bool,
+    selection: Option<InvoiceCostLink>,
+) -> Result<ProjectCost, ProjectCostError> {
+    if selection.as_ref().is_some_and(|link| {
+        link.line == 0 || link.reason.trim().is_empty() || link.reason.trim().len() > 1000
+    }) {
+        return Err(ProjectCostError::Invalid(
+            "select an issued line and give a reason of 1 to 1000 characters",
+        ));
+    }
     let mut tx = pg.0.begin().await?;
     let before = sqlx::query("SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at FROM project_costs WHERE id=$1 FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await?.as_ref().map(from_row).transpose()?.ok_or(ProjectCostError::NotFound)?;
-    let (currency, status, issued_on, advance): (String, String, Option<NaiveDate>, bool) = sqlx::query_as(
-        "SELECT currency,status,issued_on,COALESCE(composition->'advance' = 'true'::jsonb,false) FROM matter_invoice WHERE id=$1 AND project_id=$2 FOR SHARE",
+    let (currency, status, issued_on, composition): (String, String, Option<NaiveDate>, Option<Value>) = sqlx::query_as(
+        "SELECT currency,status,issued_on,composition FROM matter_invoice WHERE id=$1 AND project_id=$2 FOR UPDATE",
     )
     .bind(invoice_id)
     .bind(before.project_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(ProjectCostError::Invalid("no such Matter Invoice on this Project"))?;
-    if advance {
+    let mut composition = composition.unwrap_or_else(|| json!({}));
+    if composition["advance"].as_bool() == Some(true) {
         return Err(ProjectCostError::Invalid(
             "an advance deposit cannot invoice a Project Cost",
         ));
@@ -1011,11 +1183,6 @@ pub async fn link_invoice(
     }
     if !allow_reserved && !matches!(status.as_str(), "sent" | "paid") {
         return Err(ProjectCostError::Invalid("select an issued invoice"));
-    }
-    if issued_on.is_some_and(|issued| issued < before.occurred_on) {
-        return Err(ProjectCostError::Invalid(
-            "cost cannot be linked to an earlier invoice",
-        ));
     }
     if before.billing_status == "invoiced" {
         // Linked under the same invoice: the replay no-op — a resumed batch
@@ -1042,8 +1209,47 @@ pub async fn link_invoice(
     if !matches!(before.billing_status.as_str(), "unbilled" | "reserved") {
         return Err(ProjectCostError::Invalid("cost is already resolved"));
     }
+    if issued_on.is_some_and(|issued| issued < before.occurred_on) && selection.is_none() {
+        return Err(ProjectCostError::Invalid(
+            "select the earlier invoice line that billed this cost and give a reason",
+        ));
+    }
+    if let Some(link) = selection.as_ref() {
+        let line = read_invoice_cost_lines(invoice_id, &currency, &composition)
+            .into_iter()
+            .find(|line| line.line == link.line && line.matches(&before))
+            .ok_or(ProjectCostError::Invalid(
+                "the issued invoice line does not match this Project Cost or is already linked",
+            ))?;
+        let previous = sqlx::query(
+            "SELECT id,project_id,occurred_on,payee,description,amount_cents,currency,amount_status,billing_status,receipt_document_id,source_reference,matter_invoice_id,inserted_at,updated_at
+             FROM project_costs WHERE matter_invoice_id=$1",
+        )
+        .bind(invoice_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in &previous {
+            if line.matches(&from_row(row)?) {
+                return Err(ProjectCostError::Invalid(
+                    "this issued line is already linked to a Project Cost",
+                ));
+            }
+        }
+        composition["project_cost_links"][link.line.to_string()] = json!(id);
+        sqlx::query("UPDATE matter_invoice SET composition=$2 WHERE id=$1")
+            .bind(invoice_id)
+            .bind(composition)
+            .execute(&mut *tx)
+            .await?;
+    }
     let now = Utc::now();
-    set_audit_context(&mut tx, actor_id, "invoice_linked", None).await?;
+    set_audit_context(
+        &mut tx,
+        actor_id,
+        "invoice_linked",
+        selection.as_ref().map(|link| link.reason.trim()),
+    )
+    .await?;
     sqlx::query("UPDATE project_costs SET billing_status='invoiced',matter_invoice_id=$2,updated_at=$3 WHERE id=$1")
         .bind(id).bind(invoice_id).bind(now).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -1152,6 +1358,21 @@ pub(crate) async fn reserve_in_tx(
         // caller is composing a different batch than the one that took it.
         if cost.billing_status != "unbilled" || cost.amount_status != "confirmed" {
             return Err(ProjectCostError::Conflict);
+        }
+    }
+    let mut projects: Vec<_> = rows.iter().map(|cost| cost.project_id).collect();
+    projects.sort_unstable();
+    projects.dedup();
+    for project in projects {
+        let lines = issued_cost_lines(tx, project).await?;
+        if rows
+            .iter()
+            .filter(|cost| cost.project_id == project)
+            .any(|cost| lines.iter().any(|line| line.identifies(cost)))
+        {
+            return Err(ProjectCostError::Invalid(
+                "an issued invoice already bills a selected Project Cost; link it or hold it out of this batch",
+            ));
         }
     }
     set_audit_context(&mut *tx, actor_id, "reserved", None).await?;
@@ -1998,14 +2219,43 @@ mod tests {
             5
         );
         let invoice = Uuid::new_v4();
-        sqlx::query("INSERT INTO matter_invoice (id,project_id,source,external_id,reference,status,amount_cents,currency)
-                     VALUES ($1,$2,'stripe','in_synthetic','Synthetic expense','sent',1200,'USD')")
-            .bind(invoice).bind(matter.project_id).execute(pg.pool()).await.unwrap();
+        sqlx::query("INSERT INTO matter_invoice
+                     (id,project_id,source,external_id,reference,status,amount_cents,currency,issued_on,composition)
+                     VALUES ($1,$2,'stripe','in_synthetic','Synthetic expense','sent',1200,'USD',$3,$4)")
+            .bind(invoice)
+            .bind(matter.project_id)
+            .bind(live.occurred_on.pred_opt().unwrap())
+            .bind(serde_json::json!({"line_items":[{"description":"Live receipt","unit_amount_cents":1200,"quantity":1}]}))
+            .execute(pg.pool())
+            .await
+            .unwrap();
         let app = crate::application_store::ApplicationStore::from(pg.clone());
-        for _ in 0..2 {
-            let linked = super::link_invoice(&app, &pg, live.id, matter.lawyer, invoice, false)
+        assert!(
+            super::link_invoice(&app, &pg, live.id, matter.lawyer, invoice, false)
                 .await
-                .unwrap();
+                .is_err()
+        );
+        let audit = super::audit_invoice_costs(&pg, matter.project_id)
+            .await
+            .unwrap();
+        assert!(audit
+            .unbilled_matches
+            .iter()
+            .any(|row| row.cost_id == live.id));
+        for _ in 0..2 {
+            let linked = super::link_invoice_line(
+                &pg,
+                live.id,
+                matter.lawyer,
+                invoice,
+                false,
+                Some(super::InvoiceCostLink {
+                    line: 1,
+                    reason: "The issued invoice already billed this expense.".to_string(),
+                }),
+            )
+            .await
+            .unwrap();
             assert_eq!(linked.matter_invoice_id, Some(invoice));
         }
         assert!(super::for_expense_review(&pg, &[matter.project_id], true)
@@ -2016,5 +2266,8 @@ mod tests {
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_cost_events WHERE project_cost_id=$1 AND event_kind='invoice_linked'")
             .bind(live.id).fetch_one(pg.pool()).await.unwrap();
         assert_eq!(count, 1);
+        let reason: String = sqlx::query_scalar("SELECT after_state->>'reason' FROM project_cost_events WHERE project_cost_id=$1 AND event_kind='invoice_linked'")
+            .bind(live.id).fetch_one(pg.pool()).await.unwrap();
+        assert_eq!(reason, "The issued invoice already billed this expense.");
     }
 }

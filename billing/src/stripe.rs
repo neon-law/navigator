@@ -507,18 +507,24 @@ impl<'a> StripeInvoiceClient<'a> {
             total = total
                 .checked_add(amount)
                 .ok_or_else(|| provider_error("invoice total overflow"))?;
+            let amount = amount.to_string();
+            let project_cost_id = line.project_cost_id.map(|id| id.to_string());
+            let mut item = vec![
+                ("customer", customer),
+                ("invoice", invoice.id.as_str()),
+                ("currency", "usd"),
+                ("amount", amount.as_str()),
+                ("description", line.description.as_str()),
+            ];
+            if let Some(id) = project_cost_id.as_deref() {
+                item.push(("metadata[project_cost_id]", id));
+            }
             let _: StripeObject = self
                 .call(
                     Method::POST,
                     "invoiceitems",
                     Some(&format!("{batch}/item/{index}")),
-                    &[
-                        ("customer", customer),
-                        ("invoice", &invoice.id),
-                        ("currency", "usd"),
-                        ("amount", &amount.to_string()),
-                        ("description", &line.description),
-                    ],
+                    &item,
                 )
                 .await?;
         }
@@ -758,6 +764,8 @@ mod tests {
                 quantity: 1,
                 unit_amount_cents: 250,
                 account_code: "200".into(),
+                project_cost_id: None,
+                cost_source_reference: None,
             }],
         };
         assert_eq!(
@@ -926,6 +934,8 @@ mod tests {
                         quantity: 2,
                         unit_amount_cents: 617,
                         account_code: "200".into(),
+                        project_cost_id: None,
+                        cost_source_reference: None,
                     }],
                     issued_date: None,
                     due_date: chrono::NaiveDate::from_ymd_opt(2026, 11, 30),

@@ -925,6 +925,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::project_costs_api::describe_receipt),
         ),
         (
+            "GET",
+            "/app/api/projects/{id}/costs/audit",
+            get(crate::project_costs_api::audit),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/costs/{cost_id}/confirm",
             post(crate::project_costs_api::confirm),

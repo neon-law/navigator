@@ -2035,12 +2035,36 @@ pub(crate) async fn link_cost_invoice(
     link_billed_item(db, session, code, BilledItem::Cost(cost), input.invoice).await
 }
 
+#[derive(Deserialize)]
+pub(crate) struct CostResolution {
+    reason: String,
+}
+
+pub(crate) async fn resolve_cost(
+    State(db): State<store::application_store::ApplicationStore>,
+    session: Option<Extension<SessionData>>,
+    Path((code, cost)): Path<(String, Uuid)>,
+    Form(input): Form<CostResolution>,
+) -> Response {
+    update_cost_disposition(db, session, code, cost, Some(input.reason)).await
+}
+
 /// Delete an unbilled or resolved expense from the matter's Billing tab; its receipt returns to the receipts in Costs
 /// that have no expense yet.
 pub(crate) async fn delete_cost(
     State(db): State<store::application_store::ApplicationStore>,
     session: Option<Extension<SessionData>>,
     Path((code, cost)): Path<(String, Uuid)>,
+) -> Response {
+    update_cost_disposition(db, session, code, cost, None).await
+}
+
+async fn update_cost_disposition(
+    db: store::application_store::ApplicationStore,
+    session: Option<Extension<SessionData>>,
+    code: String,
+    cost: Uuid,
+    reason: Option<String>,
 ) -> Response {
     let Some(session) = session else {
         return not_found_response();
@@ -2058,7 +2082,8 @@ pub(crate) async fn delete_cost(
     if !firm_side_viewer(&db, &session, project.id).await {
         return not_found_response();
     }
-    let Ok(pg) = crate::time_tracking_api::prepared_store(&db, "delete_cost", project.id).await
+    let Ok(pg) =
+        crate::time_tracking_api::prepared_store(&db, "update_cost_disposition", project.id).await
     else {
         return back_to_billing(
             &code,
@@ -2070,21 +2095,32 @@ pub(crate) async fn delete_cost(
         Ok(row) if row.project_id == project.id => {}
         _ => return not_found_response(),
     }
-    match store::project_costs::delete(&pg, cost, actor).await {
-        Ok(_) => back_to_billing(
+    let result = if let Some(reason) = reason.as_deref() {
+        store::project_costs::resolve(&pg, cost, actor, reason)
+            .await
+            .map(|_| ())
+    } else {
+        store::project_costs::delete(&pg, cost, actor).await
+    };
+    match result {
+        Ok(()) => back_to_billing(
             &code,
-            Some("Deleted the expense. Its receipt can record an expense again."),
+            Some(if reason.is_some() {
+                "Resolved the expense."
+            } else {
+                "Deleted the expense. Its receipt can record an expense again."
+            }),
             None,
         ),
         Err(store::project_costs::ProjectCostError::Invalid(reason)) => {
             back_to_billing(&code, None, Some(&capitalize(reason)))
         }
         Err(error) => {
-            tracing::warn!(%error, project = %code, "expense delete failed");
+            tracing::warn!(%error, project = %code, "expense update failed");
             back_to_billing(
                 &code,
                 None,
-                Some("The expense was not deleted. Try again shortly."),
+                Some("The expense could not be updated. Try again shortly."),
             )
         }
     }
@@ -2351,6 +2387,10 @@ fn flash_for_invoice(
         InvoiceGenerationError::NoBilledParty => {
             "The matter names no client to bill — add the client's participation first.".to_string()
         }
+        InvoiceGenerationError::Cost(store::project_costs::ProjectCostError::Invalid(reason))
+        | InvoiceGenerationError::Batch(store::billing_batches::BillingBatchError::Cost(
+            store::project_costs::ProjectCostError::Invalid(reason),
+        )) => capitalize(reason),
         InvoiceGenerationError::FutureDatedCost(date) => format!(
             "An expense is dated {date}, after today's invoice — resolve its date first."
         ),
