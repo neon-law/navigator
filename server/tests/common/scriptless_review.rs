@@ -213,13 +213,14 @@ async fn a_lawyer_returns_a_court_date_and_reads_relationships_without_scripts()
         &format!("#proposal-{proposal} form[action$='/return'] button"),
     )
     .await;
-    let detail = c
-        .wait()
+    // The proposal article is already on the pending page. Wait for the
+    // heading that exists only after the native return POST redirects.
+    c.wait()
         .at_most(Duration::from_secs(10))
-        .for_element(Locator::Css(&format!("#proposal-{proposal}")))
+        .for_element(Locator::Css(&format!("#proposal-{proposal} h4")))
         .await
-        .unwrap();
-    let text = detail.text().await.unwrap();
+        .expect("the returned-for-correction heading");
+    let text = main_text(&c).await;
     assert!(
         text.contains("Returned for correction") && text.contains("Attach the signed order."),
         "{text}"
