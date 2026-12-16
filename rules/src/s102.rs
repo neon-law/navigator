@@ -2,7 +2,8 @@
 //! should be packed as close to the 120-character limit as possible.
 //! Flags a line whose **next** line begins with a word that would
 //! still fit if appended (with a single separating space), so the
-//! prose can be reflowed tighter.
+//! prose can be reflowed tighter. Inline code spans stay on one line,
+//! with their internal spacing intact.
 //!
 //! Companion to `S101`, which polices the upper bound. `S102` polices
 //! the *lower* bound by asking: "could you have pulled the next line's
@@ -45,7 +46,9 @@
 //! indented code block, a closing hard break, or a pack that would leave
 //! a list marker at the head of a continuation line.
 
-use crate::frontmatter;
+use std::borrow::Cow;
+
+use crate::{frontmatter, m038::code_spans};
 use crate::{line_byte_range, Rule, SourceFile, TextEdit, Violation};
 
 pub struct S102LinePacking {
@@ -284,15 +287,23 @@ impl S102LinePacking {
         let indent = &first[..leading_ws_len(first)];
         let mut packed: Vec<String> = Vec::new();
         let mut current = String::new();
-        for word in lines[start..=end]
+        let paragraph = lines[start..=end]
             .iter()
-            .flat_map(|(_, line)| line.split_whitespace())
-        {
+            .map(|(_, line)| line.trim_start())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for word in wrap_words(&paragraph) {
+            // Markdown code spans render a source line break as one space.
+            let word = if word.contains('\n') {
+                Cow::Owned(word.replace('\n', " "))
+            } else {
+                Cow::Borrowed(word)
+            };
             if current.is_empty() {
                 current = format!("{indent}{word}");
             } else if current.chars().count() + 1 + word.chars().count() <= max {
                 current.push(' ');
-                current.push_str(word);
+                current.push_str(&word);
             } else {
                 packed.push(std::mem::take(&mut current));
                 current = format!("{indent}{word}");
@@ -605,7 +616,36 @@ fn complete_tag(line: &str) -> Option<(&str, &str)> {
 }
 
 fn first_word_of(line: &str) -> Option<&str> {
-    line.split_whitespace().next()
+    wrap_words(line).next()
+}
+
+/// Split on whitespace outside code spans. Punctuation and markup attached
+/// to a span stay attached to it.
+fn wrap_words(text: &str) -> impl Iterator<Item = &str> {
+    let mut spans = code_spans(text).into_iter().peekable();
+    let mut code_end = 0;
+    let mut remaining = text;
+    std::iter::from_fn(move || {
+        remaining = remaining.trim_start();
+        if remaining.is_empty() {
+            return None;
+        }
+        let offset = text.len() - remaining.len();
+        let end = remaining
+            .char_indices()
+            .filter(|(_, ch)| ch.is_whitespace())
+            .find_map(|(index, _)| {
+                let position = offset + index;
+                while let Some(span) = spans.next_if(|span| span.outer.start < position) {
+                    code_end = span.outer.end;
+                }
+                (position >= code_end).then_some(index)
+            })
+            .unwrap_or(remaining.len());
+        let (word, rest) = remaining.split_at(end);
+        remaining = rest;
+        Some(word)
+    })
 }
 
 fn leading_ws_len(line: &str) -> usize {
@@ -885,6 +925,24 @@ mod tests {
         for line in &lines {
             assert!(line.chars().count() <= 120, "{line:?}");
         }
+    }
+
+    #[test]
+    fn fix_keeps_a_code_span_after_an_escaped_backtick() {
+        let prefix = "a".repeat(100);
+        let body = format!("{prefix}\nuse \\` then `file name` today.\n");
+        let expected = format!("{prefix} use \\` then\n`file name` today.\n");
+        assert_eq!(fixed(&body), expected);
+    }
+
+    #[test]
+    fn fix_keeps_a_long_code_span_and_its_internal_spaces() {
+        let segment = "a".repeat(62);
+        let span = format!("``{segment}`  {segment}``");
+        let body = format!("Intro\ntext {span} next line.\n");
+        let out = fixed(&body);
+        assert_eq!(out, format!("Intro text\n{span}\nnext line.\n"));
+        assert_eq!(fixed(&out), out);
     }
 
     #[test]
