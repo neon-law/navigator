@@ -873,8 +873,8 @@ mod tests {
             "fixture".into(),
         )
         .unwrap();
-        let result = super::read_pointer_chain(&client, "mail/source/0.pdf".into(), Some(&local))
-            .await;
+        let result =
+            super::read_pointer_chain(&client, "mail/source/0.pdf".into(), Some(&local)).await;
         if visibility == "visible" {
             let (slug, live) = result.unwrap();
             assert_eq!(slug, "mail/source/0");

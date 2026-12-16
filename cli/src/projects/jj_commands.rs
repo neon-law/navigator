@@ -53,7 +53,11 @@ pub async fn run(action: JjCommand) -> ExitCode {
         JjCommand::Setup { dir } => jj::run(&dir),
         JjCommand::Log { dir } => jj_log::run(&dir),
         JjCommand::Reviews { dir } => super::reviews::list(&dir).await,
-        JjCommand::Push { revision, dir, documents } => push::dispatch_jj(&dir, &revision, &documents).await,
+        JjCommand::Push {
+            revision,
+            dir,
+            documents,
+        } => push::dispatch_jj(&dir, &revision, &documents).await,
         JjCommand::Policy {
             dir,
             dry_run,

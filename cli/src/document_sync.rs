@@ -1990,6 +1990,46 @@ async fn upload_local_revision(
     )
 }
 
+async fn selected_review_plan(
+    client: &DocumentClient,
+    root: &Path,
+    relative: &Path,
+    scope: &DocumentScope,
+    removed: &RemovedPointers,
+) -> Result<Option<ProjectSyncPlan>> {
+    let mut documents = client.list_documents().await?;
+    let (folder_named_slug, _) = crate::document_layout::slug_of_bytes(relative);
+    // The mounted path of a filing can include its default Matter Folder
+    // even when the Pointer had not yet been written and its live slug
+    // omits that folder.
+    let placements = documents
+        .iter()
+        .filter(|document| {
+            document.slug.as_deref().is_some_and(|slug| {
+                scope.includes(Path::new(slug)) || Path::new(slug) == folder_named_slug
+            })
+        })
+        .filter_map(|document| document.slug.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    anyhow::ensure!(
+        placements.len() <= 1,
+        "the selected path matches multiple live documents"
+    );
+    Ok((if let Some(slug) = placements.first() {
+        documents.retain(|document| document.slug.as_ref() == Some(slug));
+        project_sync_plans_scoped(
+            root,
+            documents,
+            removed,
+            &DocumentScope(Some(PathBuf::from(slug))),
+            &LiveService::new(),
+        )?
+    } else {
+        Vec::new()
+    })
+    .pop())
+}
+
 /// Prepare only the raw file selected for delivery. Reuse the sync planner's
 /// revision decisions without letting a push relocate, download, or delete
 /// files elsewhere in the checkout.
@@ -2010,29 +2050,7 @@ pub(crate) async fn file_selected_for_review(
     }
     let scope = DocumentScope::parse(root, Some(selected))?;
     let removed = RemovedPointers::scan(root);
-    let mut documents = client.list_documents().await?;
-    let (folder_named_slug, _) = crate::document_layout::slug_of_bytes(relative);
-    // The mounted path of a filing can include its default Matter Folder
-    // even when the Pointer had not yet been written and its live slug
-    // omits that folder.
-    let placements = documents.iter()
-        .filter(|document| {
-            document.slug.as_deref().is_some_and(|slug| {
-                scope.includes(Path::new(slug)) || Path::new(slug) == folder_named_slug
-            })
-        })
-        .filter_map(|document| document.slug.clone())
-        .collect::<std::collections::BTreeSet<_>>();
-    anyhow::ensure!(placements.len() <= 1, "the selected path matches multiple live documents");
-    let mut plans = if let Some(slug) = placements.first() {
-        documents.retain(|document| document.slug.as_ref() == Some(slug));
-        project_sync_plans_scoped(
-            root, documents, &removed, &DocumentScope(Some(PathBuf::from(slug))), &LiveService::new()
-        )?
-    } else {
-        Vec::new()
-    };
-    let Some(plan) = plans.pop() else {
+    let Some(plan) = selected_review_plan(client, root, relative, &scope, &removed).await? else {
         let local = local_only_documents(root, &[], &removed, &scope)?;
         anyhow::ensure!(
             local.new_files.len() == 1 && local.new_files[0].path == path,
@@ -2040,8 +2058,14 @@ pub(crate) async fn file_selected_for_review(
             selected.display()
         );
         return upload_local_revision(
-            client, root, &path, None, None, Some(crate::remote::ReviewHead::NewDocument),
-        ).await;
+            client,
+            root,
+            &path,
+            None,
+            None,
+            Some(crate::remote::ReviewHead::NewDocument),
+        )
+        .await;
     };
     anyhow::ensure!(
         plan.document_target == path && plan.previous_document_target.is_none(),
@@ -2063,27 +2087,44 @@ pub(crate) async fn file_selected_for_review(
                 sha256: current.sha256.clone(),
             };
             upload_local_revision(
-                client, root, &path, Some(base), Some(base),
+                client,
+                root,
+                &path,
+                Some(base),
+                Some(base),
                 Some(crate::remote::ReviewHead::Existing(expected)),
-            ).await
+            )
+            .await
         }
         Decision::RewritePointer
-            if plan.local.as_ref().is_some_and(|copy| copy.sha256 == plan.pointer.current_version.sha256) =>
+            if plan
+                .local
+                .as_ref()
+                .is_some_and(|copy| copy.sha256 == plan.pointer.current_version.sha256) =>
         {
             let bytes = std::fs::read(&path)?;
             anyhow::ensure!(
                 model::documents::sha256_hex(&bytes) == plan.pointer.current_version.sha256,
                 "the selected bytes changed while checking the live Pointer"
             );
-            let existing = committed.as_ref().map(|_| std::fs::read_to_string(&plan.pointer_target)).transpose()?;
+            let existing = committed
+                .as_ref()
+                .map(|_| std::fs::read_to_string(&plan.pointer_target))
+                .transpose()?;
             commit_pointer_for_source(
-                root, &path, &plan.pointer_target, &plan.pointer, &bytes, existing.as_deref(),
+                root,
+                &path,
+                &plan.pointer_target,
+                &plan.pointer,
+                &bytes,
+                existing.as_deref(),
                 committed.is_some(),
             )
         }
         _ => Err(anyhow!(
             "{} needs document reconciliation before pushing: {}",
-            selected.display(), evidence(&plan)
+            selected.display(),
+            evidence(&plan)
         )),
     }
 }

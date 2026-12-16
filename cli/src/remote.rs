@@ -2112,25 +2112,9 @@ impl DocumentClient {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or(filename);
-        let mut expected = match execution.review_head.as_ref() {
-            None => self.read_expected_head(effective_slug).await,
-            Some(ReviewHead::NewDocument) => match self.list_revisions(effective_slug).await {
-                Err(error) if error.is::<RevisionNotFound>() => None,
-                Err(error) => return Err(error),
-                Ok(_) => return Err(anyhow!("the selected document now has a live revision; reconcile it before pushing")),
-            },
-            Some(ReviewHead::Existing(expected)) => {
-                let live = self.list_revisions(effective_slug).await?;
-                let current = live.revisions.first().filter(|revision| revision.operative);
-                anyhow::ensure!(
-                    current.is_some_and(|revision| revision.asset_id == expected.asset_id
-                        && revision.version == expected.version as usize
-                        && revision.sha256 == expected.sha256),
-                    "the selected document's live revision changed; reconcile it before pushing"
-                );
-                Some(expected.clone())
-            }
-        };
+        let mut expected = self
+            .expected_head_for_upload(effective_slug, execution.review_head.as_ref())
+            .await?;
         let lane = upload_lane_for(bytes.len(), kind);
         let mut restarts = 0_u32;
         loop {
@@ -2215,6 +2199,34 @@ impl DocumentClient {
                 }
             }
         }
+    }
+
+    async fn expected_head_for_upload(
+        &self,
+        slug: &str,
+        review_head: Option<&ReviewHead>,
+    ) -> Result<Option<ExpectedHead>> {
+        Ok(match review_head {
+            None => self.read_expected_head(slug).await,
+            Some(ReviewHead::NewDocument) => match self.list_revisions(slug).await {
+                Err(error) if error.is::<RevisionNotFound>() => None,
+                Err(error) => return Err(error),
+                Ok(_) => anyhow::bail!(
+                    "the selected document now has a live revision; reconcile it before pushing"
+                ),
+            },
+            Some(ReviewHead::Existing(expected)) => {
+                let live = self.list_revisions(slug).await?;
+                let current = live.revisions.first().filter(|revision| revision.operative);
+                anyhow::ensure!(
+                    current.is_some_and(|revision| revision.asset_id == expected.asset_id
+                        && revision.version == expected.version as usize
+                        && revision.sha256 == expected.sha256),
+                    "the selected document's live revision changed; reconcile it before pushing"
+                );
+                Some(expected.clone())
+            }
+        })
     }
 
     /// The head of `slug`'s live chain, as a conditional append expects it
@@ -9340,9 +9352,7 @@ mod tests {
         .unwrap();
 
         let execution = DocumentExecution {
-            folder: None,
             envelope_id: Some(Uuid::from_u128(123)),
-            receipt: None,
             signing: Some(store::documents::Signing {
                 method: store::documents::SigningMethod::Docusign,
                 signed_on: chrono::NaiveDate::from_ymd_opt(2026, 9, 4).unwrap(),
@@ -9354,7 +9364,6 @@ mod tests {
                 county: "Clark".into(),
                 commission_expires: chrono::NaiveDate::from_ymd_opt(2029, 1, 31).unwrap(),
             }],
-            evidence: None,
             ..Default::default()
         };
         assert_eq!(

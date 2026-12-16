@@ -86,13 +86,19 @@ pub async fn dispatch_with_documents(
     let (github, forge) = checkout_forge(&root).await?;
     if dry_run {
         for document in &documents {
-            println!("would file {} and verify its Pointer in the review", document.display());
+            println!(
+                "would file {} and verify its Pointer in the review",
+                document.display()
+            );
         }
         return Ok(());
     }
     // Refuse predictable publication failures before filing the selected bytes.
     check_signing(&root)?;
-    check_version_pin(require_manifest(&root).as_deref(), env!("CARGO_PKG_VERSION"))?;
+    check_version_pin(
+        require_manifest(&root).as_deref(),
+        env!("CARGO_PKG_VERSION"),
+    )?;
     run_forge_preflight(forge.as_ref()).await?;
     if github && has_forgejo_remote(&root)? {
         check_mirror_reachable(&root).await?;
@@ -100,7 +106,15 @@ pub async fn dispatch_with_documents(
     let pointers = prepare_selected_pointers(&root, &documents).await?;
     run_document_preflight(&root).await?;
     let report = run(
-        &root, base, branch, title, body, false, github, forge.as_ref(), tokio::time::sleep,
+        &root,
+        base,
+        branch,
+        title,
+        body,
+        false,
+        github,
+        forge.as_ref(),
+        tokio::time::sleep,
     )
     .await?;
     verify_review_pointers(&root, &report.merge_commit, &pointers)
@@ -111,7 +125,9 @@ fn selected_document_paths(root: &Path, documents: &[PathBuf]) -> Result<Vec<Pat
     for document in documents {
         anyhow::ensure!(
             !document.is_absolute()
-                && document.components().all(|part| matches!(part, std::path::Component::Normal(_))),
+                && document
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
             "--document must name a file relative to the Project repository"
         );
         let path = root.join(document);
@@ -136,7 +152,8 @@ async fn prepare_selected_pointers(
     let mut pointers = Vec::new();
     for document in documents {
         let path = root.join(document);
-        let before = std::fs::read(&path).with_context(|| format!("read {}", document.display()))?;
+        let before =
+            std::fs::read(&path).with_context(|| format!("read {}", document.display()))?;
         let digest = model::documents::sha256_hex(&before);
         let length = i64::try_from(before.len())?;
         crate::document_sync::file_selected_for_review(root, &client, document).await?;
@@ -145,7 +162,8 @@ async fn prepare_selected_pointers(
         let pointer_file = root.join(&pointer_location);
         crate::document_sync::ensure_document_path_is_safe(root, &pointer_file, false, true)?;
         let raw = std::fs::read(&pointer_file)?;
-        let pointer = model::document_pointers::DocumentPointer::from_yaml(std::str::from_utf8(&raw)?)?;
+        let pointer =
+            model::document_pointers::DocumentPointer::from_yaml(std::str::from_utf8(&raw)?)?;
         anyhow::ensure!(
             pointer.current_version.sha256 == digest && pointer.current_version.size_bytes == length,
             "{} was not filed with the selected bytes; resolve the document's revisions before retrying",
@@ -156,16 +174,21 @@ async fn prepare_selected_pointers(
     Ok(pointers)
 }
 
-fn verify_review_pointers(
-    root: &Path,
-    merge: &str,
-    pointers: &[(String, Vec<u8>)],
-) -> Result<()> {
+fn verify_review_pointers(root: &Path, merge: &str, pointers: &[(String, Vec<u8>)]) -> Result<()> {
     anyhow::ensure!(
         merge.len() == 40 && merge.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "the review did not return a full merge commit ID"
     );
-    git_text(root, &["fetch", "--no-tags", "--no-write-fetch-head", "origin", merge])?;
+    git_text(
+        root,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "origin",
+            merge,
+        ],
+    )?;
     for (path, expected) in pointers {
         let output = git(root, &["cat-file", "blob", &format!("{merge}:{path}")])?;
         anyhow::ensure!(
@@ -206,7 +229,10 @@ pub async fn dispatch_jj(dir: &Path, revision: &str, documents: &[PathBuf]) -> R
         );
         let documents = selected_document_paths(&root, documents)?;
         check_signing(&root)?;
-        check_version_pin(require_manifest(&root).as_deref(), env!("CARGO_PKG_VERSION"))?;
+        check_version_pin(
+            require_manifest(&root).as_deref(),
+            env!("CARGO_PKG_VERSION"),
+        )?;
         run_forge_preflight(forge.as_ref()).await?;
         if github && has_forgejo_remote(&root)? {
             check_mirror_reachable(&root).await?;
@@ -219,7 +245,12 @@ pub async fn dispatch_jj(dir: &Path, revision: &str, documents: &[PathBuf]) -> R
         );
         let files = git_text(
             &root,
-            &["diff", "--name-only", &working.commit_id, &selected.commit_id],
+            &[
+                "diff",
+                "--name-only",
+                &working.commit_id,
+                &selected.commit_id,
+            ],
         )?;
         anyhow::ensure!(
             files.lines().all(|path| pointers.iter().any(|(selected, _)| selected == path)),
@@ -1174,23 +1205,40 @@ mod tests {
         let reviewed = b"reviewed pointer";
         std::fs::write(merged.join(pointer), reviewed).unwrap();
         git_text(merged, &["add", "--", pointer]).unwrap();
-        git_text(merged, &["-c", "commit.gpgsign=false", "commit", "-qm", "Synthetic merge"])
-            .unwrap();
+        git_text(
+            merged,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Synthetic merge",
+            ],
+        )
+        .unwrap();
         let merge = git_text(merged, &["rev-parse", "HEAD"]).unwrap();
 
         let local = tempfile::tempdir().unwrap();
         git_text(local.path(), &["init", "-q"]).unwrap();
-        git_text(local.path(), &["remote", "add", "origin", merged.to_str().unwrap()]).unwrap();
-        assert!(
-            super::verify_review_pointers(local.path(), &merge, &[(pointer.into(), reviewed.to_vec())])
-                .is_ok()
-        );
-        assert!(
-            super::verify_review_pointers(local.path(), &merge, &[(pointer.into(), b"edited".to_vec())])
-                .unwrap_err()
-                .to_string()
-                .contains("exact reviewed Pointer")
-        );
+        git_text(
+            local.path(),
+            &["remote", "add", "origin", merged.to_str().unwrap()],
+        )
+        .unwrap();
+        assert!(super::verify_review_pointers(
+            local.path(),
+            &merge,
+            &[(pointer.into(), reviewed.to_vec())]
+        )
+        .is_ok());
+        assert!(super::verify_review_pointers(
+            local.path(),
+            &merge,
+            &[(pointer.into(), b"edited".to_vec())]
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("exact reviewed Pointer"));
     }
 
     #[test]
@@ -1209,7 +1257,12 @@ mod tests {
             super::selected_document_paths(root, &[selection.clone(), selection.clone()]).unwrap(),
             vec![selection.clone()]
         );
-        for refused in ["documents", "../documents/a.pdf", ".gitignore", "documents/no.pdf"] {
+        for refused in [
+            "documents",
+            "../documents/a.pdf",
+            ".gitignore",
+            "documents/no.pdf",
+        ] {
             assert!(
                 super::selected_document_paths(root, &[refused.into()]).is_err(),
                 "{refused}"
@@ -1232,6 +1285,7 @@ mod tests {
         let fixes = [super::super::document_check::CheckFix {
             path: "blobs/mail/message/file.pdf.yaml".to_string(),
             action: "write the missing pointer".to_string(),
+            pointer_sha256: None,
         }];
 
         let ignored = ignored_pointer_paths(dir.path(), &fixes).unwrap();
@@ -2250,6 +2304,7 @@ mod tests {
         let visible = [super::super::document_check::CheckFix {
             path: "blobs/visible.pdf.yaml".into(),
             action: "write".into(),
+            pointer_sha256: None,
         }];
         assert!(ignored_pointer_paths(dir.path(), &visible)
             .expect("a tracked path is not ignored")
@@ -2262,6 +2317,7 @@ mod tests {
         let skipped = [super::super::document_check::CheckFix {
             path: "notes/file.md".into(),
             action: "leave".into(),
+            pointer_sha256: None,
         }];
         let error = ignored_pointer_paths(dir.path(), &skipped).unwrap_err();
         assert!(

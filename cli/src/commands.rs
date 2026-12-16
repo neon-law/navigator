@@ -6927,11 +6927,10 @@ pub async fn run_document_check_gate(dir: &std::path::Path, ci: bool, deep: bool
     projects::gate::live_status(dir, true).await
 }
 
-pub(crate) async fn run_changed_pointer_gate(
-    dir: &Path,
-    reference: &str,
-) -> ExitCode {
-    if let Some(refusal) = projects::gate::ci_flag_refusal(false, std::env::var("CI").ok().as_deref()) {
+pub(crate) async fn run_changed_pointer_gate(dir: &Path, reference: &str) -> ExitCode {
+    if let Some(refusal) =
+        projects::gate::ci_flag_refusal(false, std::env::var("CI").ok().as_deref())
+    {
         eprintln!("{refusal}");
         return ExitCode::from(2);
     }
@@ -8496,6 +8495,7 @@ mod gate_helpers_tests {
             fixes: vec![projects::document_check::CheckFix {
                 path: "documents/a.pdf".into(),
                 action: "rename".into(),
+                pointer_sha256: None,
             }],
             warnings: vec![projects::document_check::CheckFailure {
                 location: "blobs/a.yaml".into(),

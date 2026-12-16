@@ -72,6 +72,9 @@ pub struct CheckFailure {
 pub struct CheckFix {
     pub path: String,
     pub action: String,
+    /// Digest of the canonical YAML proposed by a Pointer repair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointer_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,12 +185,25 @@ fn changed_pointers(dir: &Path, reference: &str) -> Result<Vec<PathBuf>> {
     use super::lifecycle::{git, git_text};
     let commit = git_text(
         dir,
-        &["rev-parse", "--verify", "--end-of-options", &format!("{reference}^{{commit}}")],
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{reference}^{{commit}}"),
+        ],
     )?;
     let base = git_text(dir, &["merge-base", &commit, "HEAD"])?;
     let output = git(
         dir,
-        &["diff", "--name-only", "--no-renames", "-z", &base, "--", "blobs"],
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &base,
+            "--",
+            "blobs",
+        ],
     )?;
     anyhow::ensure!(
         output.status.success(),
@@ -208,7 +224,10 @@ async fn check_one_changed_pointer(
     client: &DocumentClient,
     relative: &Path,
 ) -> Result<()> {
-    for prefix in relative.ancestors().filter(|path| !path.as_os_str().is_empty()) {
+    for prefix in relative
+        .ancestors()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
         let metadata = dir.join(prefix).symlink_metadata().with_context(|| {
             format!(
                 "could not read {}; use the full `navigator project gate --check` for removed pointers",
@@ -1304,17 +1323,18 @@ fn apply_fix(
     pointer: &DocumentPointer,
     fixes: &mut Vec<CheckFix>,
 ) -> Result<()> {
+    let yaml = pointer.to_yaml()?;
     if write {
         if let Some(parent) = absolute.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create {}", parent.display()))?;
         }
-        let yaml = pointer.to_yaml()?;
         write_pointer_atomically(absolute, &yaml)?;
     }
     fixes.push(CheckFix {
         path: relative.to_string(),
         action: action.to_string(),
+        pointer_sha256: Some(model::documents::sha256_hex(yaml.as_bytes())),
     });
     Ok(())
 }
@@ -1349,6 +1369,7 @@ fn reconcile_legacy_layout(
     fixes.push(CheckFix {
         path: crate::document_sync::POINTER_DIRECTORY.to_string(),
         action: MOVE_LEGACY_POINTERS.to_string(),
+        pointer_sha256: None,
     });
     Ok(None)
 }
@@ -2195,7 +2216,11 @@ mod tests {
                 let slug = format!("filings/notice-{index}.pdf");
                 let filename = format!("notice-{index}.pdf");
                 let asset_id = Uuid::now_v7();
-                write_tree(dir.path(), &pointer_relative(&slug), &pointer_yaml(asset_id, SHA));
+                write_tree(
+                    dir.path(),
+                    &pointer_relative(&slug),
+                    &pointer_yaml(asset_id, SHA),
+                );
                 let mut row = asset(asset_id, Some(&slug), true, None);
                 row["kind"] = serde_json::json!("filing");
                 row["sha256"] = serde_json::json!(SHA);
@@ -2231,20 +2256,41 @@ mod tests {
         let (server, project_id, _) = server().await;
         let dir = tempfile::tempdir().unwrap();
         git_text(dir.path(), &["init", "-q"]).unwrap();
-        git_text(dir.path(), &["config", "user.email", "fixture@example.test"]).unwrap();
+        git_text(
+            dir.path(),
+            &["config", "user.email", "fixture@example.test"],
+        )
+        .unwrap();
         git_text(dir.path(), &["config", "user.name", "Synthetic fixture"]).unwrap();
         for index in 0..4 {
             let slug = format!("filings/notice-{index}.pdf");
-            write_tree(dir.path(), &pointer_relative(&slug), &pointer_yaml(Uuid::now_v7(), SHA));
+            write_tree(
+                dir.path(),
+                &pointer_relative(&slug),
+                &pointer_yaml(Uuid::now_v7(), SHA),
+            );
         }
         git_text(dir.path(), &["add", "blobs"]).unwrap();
-        git_text(dir.path(), &["-c", "commit.gpgsign=false", "commit", "-qm", "Synthetic base"])
-            .unwrap();
+        git_text(
+            dir.path(),
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Synthetic base",
+            ],
+        )
+        .unwrap();
 
         for index in 0..3 {
             let slug = format!("filings/notice-{index}.pdf");
             let asset_id = Uuid::now_v7();
-            write_tree(dir.path(), &pointer_relative(&slug), &pointer_yaml(asset_id, SHA));
+            write_tree(
+                dir.path(),
+                &pointer_relative(&slug),
+                &pointer_yaml(asset_id, SHA),
+            );
             mount_revisions(
                 &server,
                 project_id,
@@ -2265,8 +2311,14 @@ mod tests {
             .unwrap();
         assert_eq!(server.received_requests().await.unwrap().len(), 3);
         assert_eq!(outcome.errors.len(), 1, "{outcome:?}");
-        assert_eq!(outcome.errors[0].location, "blobs/filings/notice-1.pdf.yaml");
-        assert!(outcome.errors[0].message.contains("sha256 mismatch"), "{outcome:?}");
+        assert_eq!(
+            outcome.errors[0].location,
+            "blobs/filings/notice-1.pdf.yaml"
+        );
+        assert!(
+            outcome.errors[0].message.contains("sha256 mismatch"),
+            "{outcome:?}"
+        );
         assert!(outcome.fixes.is_empty());
     }
 
@@ -2427,8 +2479,14 @@ mod tests {
             vec![CheckFix {
                 path: "blobs/mail/message/file.pdf.yaml".to_string(),
                 action: WRITE_POINTER.to_string(),
+                pointer_sha256: outcome
+                    .fixes
+                    .first()
+                    .and_then(|fix| fix.pointer_sha256.clone()),
             }]
         );
+        let fix = &outcome.fixes[0];
+        assert_eq!(fix.pointer_sha256.as_ref().map(String::len), Some(64));
         assert!(outcome.rejects(true));
         assert!(!dir.path().join("blobs").exists());
         let ignored = std::process::Command::new("git")
@@ -2611,12 +2669,21 @@ mod tests {
             vec![CheckFix {
                 path: relative.to_string(),
                 action: REWRITE.to_string(),
+                pointer_sha256: outcome
+                    .fixes
+                    .first()
+                    .and_then(|fix| fix.pointer_sha256.clone()),
             }]
         );
         let pointer = DocumentPointer::from_yaml(
             &std::fs::read_to_string(dir.path().join(relative)).unwrap(),
         )
         .unwrap();
+        let written = std::fs::read(dir.path().join(relative)).unwrap();
+        assert_eq!(
+            outcome.fixes[0].pointer_sha256.as_deref(),
+            Some(model::documents::sha256_hex(&written).as_str())
+        );
         assert_eq!(pointer.current_version.sha256, SHA);
         assert!(!outcome.rejects(false));
     }
