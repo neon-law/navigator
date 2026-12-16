@@ -557,6 +557,15 @@ fn append_web_ingress_substitutions(
         env: APP_ARMOR_POLICY,
         value: format!("\"{}\"", armor_policy.as_deref().unwrap_or_default()),
     });
+    let forgejo_policy = armor_policy_name(FORGEJO_ARMOR_POLICY, get)?;
+    if forgejo_policy.is_some() {
+        armor_egress_ips(FORGEJO_EGRESS_IPS, get)?;
+    }
+    substitutions.push(Substitution {
+        token: FORGEJO_ARMOR_POLICY,
+        env: FORGEJO_ARMOR_POLICY,
+        value: format!("\"{}\"", forgejo_policy.as_deref().unwrap_or_default()),
+    });
     substitutions.push(cdn::substitution(&public_host));
     Ok(())
 }
@@ -1375,9 +1384,15 @@ fn slack_callback_host(get: &impl Fn(&str) -> Option<String>) -> Result<Option<S
 }
 
 const APP_ARMOR_POLICY: &str = "NAVIGATOR_APP_ARMOR_POLICY";
+const FORGEJO_ARMOR_POLICY: &str = "NAVIGATOR_FORGEJO_ARMOR_POLICY";
+const FORGEJO_EGRESS_IPS: &str = "NAVIGATOR_FORGEJO_EGRESS_IPS";
 
 fn app_armor_policy(get: &impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
-    let Some(name) = get(APP_ARMOR_POLICY) else {
+    armor_policy_name(APP_ARMOR_POLICY, get)
+}
+
+fn armor_policy_name(key: &str, get: &impl Fn(&str) -> Option<String>) -> Result<Option<String>> {
+    let Some(name) = get(key) else {
         return Ok(None);
     };
     // The name is interpolated into YAML and must be a Compute resource name.
@@ -1388,7 +1403,7 @@ fn app_armor_policy(get: &impl Fn(&str) -> Option<String>) -> Result<Option<Stri
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
             && !name.ends_with('-'),
-        "{APP_ARMOR_POLICY} must name a global Cloud Armor backend security policy"
+        "{key} must name a global Cloud Armor backend security policy"
     );
     Ok(Some(name))
 }
@@ -1408,11 +1423,19 @@ fn single_source_ip(value: &str) -> Option<std::net::IpAddr> {
 }
 
 fn app_egress_ips(get: &impl Fn(&str) -> Option<String>) -> Result<BTreeSet<std::net::IpAddr>> {
-    get(APP_EGRESS_IPS)
-        .with_context(|| format!("{APP_EGRESS_IPS} must list the reserved egress IPs"))?
+    armor_egress_ips(APP_EGRESS_IPS, get)
+}
+
+fn armor_egress_ips(
+    key: &str,
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<BTreeSet<std::net::IpAddr>> {
+    get(key)
+        .with_context(|| format!("{key} must list the reserved egress IPs"))?
         .split(',')
         .map(|ip| {
-            single_source_ip(ip.trim()).context("firm egress must name individual IP addresses")
+            single_source_ip(ip.trim())
+                .with_context(|| format!("{key} must name individual IP addresses"))
         })
         .collect()
 }
@@ -1474,11 +1497,16 @@ fn verify_app_armor_rules(
     Ok(())
 }
 
-fn verify_app_armor_policy(cfg: &ShipConfig, get: &impl Fn(&str) -> Option<String>) -> Result<()> {
-    let Some(policy) = app_armor_policy(get)? else {
+fn verify_edge_armor_policy(
+    cfg: &ShipConfig,
+    policy_key: &str,
+    egress_key: &str,
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let Some(policy) = armor_policy_name(policy_key, get)? else {
         return Ok(());
     };
-    let expected = app_egress_ips(get)?;
+    let expected = armor_egress_ips(egress_key, get)?;
     let output = Command::new("gcloud")
         .args([
             "compute",
@@ -1491,13 +1519,13 @@ fn verify_app_armor_policy(cfg: &ShipConfig, get: &impl Fn(&str) -> Option<Strin
             "--format=json",
         ])
         .output()
-        .context("read firm access policy from Cloud Armor")?;
+        .with_context(|| format!("read {policy_key} from Cloud Armor"))?;
     ensure!(
         output.status.success(),
-        "could not read the configured Cloud Armor policy"
+        "could not read the policy configured by {policy_key}"
     );
-    let policy = serde_json::from_slice(&output.stdout).context("decode firm access policy")?;
-    verify_app_armor_response(&policy, &expected)
+    let policy = serde_json::from_slice(&output.stdout).context("decode Cloud Armor policy")?;
+    verify_app_armor_response(&policy, &expected).with_context(|| format!("verify {policy_key}"))
 }
 
 fn verify_app_armor_response(
@@ -4106,7 +4134,8 @@ fn roll(
     //    reaches the cluster until step 5, which is what lets step 4 abort
     //    for free.
     let subs = resolve_substitutions_for_deployment(&deployment.name, &tag, coordinate)?;
-    verify_app_armor_policy(cfg, &coordinate)?;
+    verify_edge_armor_policy(cfg, APP_ARMOR_POLICY, APP_EGRESS_IPS, &coordinate)?;
+    verify_edge_armor_policy(cfg, FORGEJO_ARMOR_POLICY, FORGEJO_EGRESS_IPS, &coordinate)?;
     let rendered = render_release_plan(&subs, cfg, deployment)?;
     let target = rendered.application.path().join(GKE_KUSTOMIZE_SUBPATH);
 
@@ -7904,6 +7933,48 @@ mod tests {
         let rendered = render_manifests_with(&subs).expect("render succeeds");
         kustomize_build(&rendered.path().join(GKE_KUSTOMIZE_SUBPATH))
             .expect("rendered GKE manifests build")
+    }
+
+    #[test]
+    fn forgejo_boundary_is_opt_in_and_does_not_restrict_brand_backends() {
+        let baseline = rendered_manifests(env_getter(FULL_ENV));
+        let policy = "synthetic-forge-egress";
+        let restricted = rendered_manifests(|key| match key {
+            FORGEJO_ARMOR_POLICY => Some(policy.to_owned()),
+            FORGEJO_EGRESS_IPS => Some("192.0.2.1,192.0.2.2/32".to_owned()),
+            _ => env_getter(FULL_ENV)(key),
+        });
+
+        for (manifests, expected_policy) in [(&baseline, ""), (&restricted, policy)] {
+            let backend = manifest_doc(manifests, "BackendConfig", "navigator-forgejo");
+            assert_eq!(backend["spec"]["securityPolicy"]["name"], expected_policy);
+        }
+
+        let ingress = manifest_doc(&restricted, "Ingress", "navigator-web-gke");
+        assert_eq!(
+            ingress,
+            manifest_doc(&baseline, "Ingress", "navigator-web-gke")
+        );
+        let host =
+            url::Url::parse(&env_getter(FULL_ENV)("NAVIGATOR_FORGEJO_ROOT_URL").unwrap()).unwrap();
+        assert_eq!(
+            ingress_routes(&ingress, host.host_str().unwrap()),
+            vec![("/*".to_owned(), "navigator-forgejo".to_owned(), 3000)]
+        );
+    }
+
+    #[test]
+    fn forgejo_boundary_requires_an_inventory_of_individual_sources() {
+        for sources in [None, Some("192.0.2.0/24")] {
+            let error =
+                resolve_substitutions_for_deployment("synthetic", "26.9.16", |key| match key {
+                    FORGEJO_ARMOR_POLICY => Some("synthetic-forge-egress".to_owned()),
+                    FORGEJO_EGRESS_IPS => sources.map(str::to_owned),
+                    _ => env_getter(FULL_ENV)(key),
+                })
+                .expect_err("Forgejo policy requires exact source addresses");
+            assert!(error.to_string().contains(FORGEJO_EGRESS_IPS));
+        }
     }
 
     #[test]
