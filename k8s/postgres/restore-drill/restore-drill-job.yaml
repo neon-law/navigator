@@ -41,6 +41,11 @@ spec:
                 configMapKeyRef:
                   name: navigator-postgres-backup-target
                   key: bucket
+            - name: POSTGRES_ARCHIVE
+              valueFrom:
+                configMapKeyRef:
+                  name: navigator-postgres-archive
+                  key: name
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
@@ -78,7 +83,7 @@ spec:
               mountPath: /tmp
       containers:
         - name: restore
-          image: navigator/postgres:16.16-age1.6.0-vector1.0.0
+          image: navigator/postgres:18.7-age1.8.0-vector1.0.0
           imagePullPolicy: IfNotPresent
           command:
             - /bin/sh

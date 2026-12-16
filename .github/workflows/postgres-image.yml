@@ -3,7 +3,8 @@ name: PostgreSQL image
 # the tested manifests to ghcr.io/<owner>/navigator/postgres. The Sunday 05:55
 # UTC run rebuilds without cache and bumps upstream PostgreSQL, AGE,
 # pgvector, and PostGIS, so security fixes reach GKE and KIND every week.
-# Pull requests and manual dispatches build and test without publishing.
+# Pull requests build and test without publishing; a manual dispatch from main
+# publishes like the schedule.
 # Each scheduled publication is then dogfooded:
 # `scripts/postgres-image-pin.sh` moves every Navigator pin to the new digest
 # and the pull request it opens runs the persistence workflow
@@ -31,8 +32,8 @@ defaults:
     shell: bash
 env:
   REGISTRY: ghcr.io/${{ github.repository_owner }}/navigator/postgres
-  VERSION: 16.16-age1.6.0-vector1.0.0
-  PUBLISH: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}
+  VERSION: 18.7-age1.8.0-vector1.0.0
+  PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
 jobs:
   test:
     permissions:
@@ -84,17 +85,6 @@ jobs:
             18) bash tests/major-upgrade.sh "$pg16_older" "$IMAGE" | tee major-upgrade.log ;;
           esac
           echo "$IMAGE" >> "$GITHUB_STEP_SUMMARY"
-      - name: Rehearse PostgreSQL 18 against the shared PostgreSQL 16 pin
-        if: env.PUBLISH != 'true'
-        working-directory: images/postgres
-        run: |
-          digest=$(sed -n 's/^    digest: //p' ../../k8s/postgres/kustomization.yaml)
-          # The source is Navigator's published image, including when CI runs on a fork.
-          source="ghcr.io/neon-law/navigator/postgres@${digest}"
-          target=navigator-postgres:pg18-rehearsal
-          bash rehearsal.sh "$source" "$target" | tee rehearsal-upgrade.log
-          bash tests/major-upgrade.sh "$(cat tests/pg16-upgrade-image)" "$target" | tee rehearsal-older-upgrade.log
-          bash tests/run.sh "$target" | tee rehearsal-smoke.log
       - name: Upload evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -103,7 +93,7 @@ jobs:
           path: images/postgres/*.log
   publish:
     needs: test
-    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

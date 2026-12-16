@@ -1,0 +1,95 @@
+# Upgrade the stopped `navigator-postgres` cluster to the pinned image's major.
+#
+# `scripts/postgres-major-upgrade.sh` applies this Job after fencing writers,
+# taking a final base backup, and scaling the StatefulSet to zero. It replaces
+# `navigator/postgres-source` with the live server's image. The two `binaries`
+# init containers gather both majors' server binaries and extension files,
+# which `pg_upgrade` needs side by side. `upgrade.sh` works on a copy and keeps
+# the source directory on the same claim for rollback.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: navigator-postgres-major-upgrade
+  labels:
+    app: navigator-postgres-major-upgrade
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app: navigator-postgres-major-upgrade
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: source-binaries
+          image: navigator/postgres-source:live-server
+          command: [/bin/sh, -ec, 'cp -a /usr/lib/postgresql/. /out/lib/ && cp -a /usr/share/postgresql/. /out/share/']
+          securityContext: &restricted
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: lib
+              mountPath: /out/lib
+            - name: share
+              mountPath: /out/share
+        - name: target-binaries
+          image: navigator/postgres:18.7-age1.8.0-vector1.0.0
+          command: [/bin/sh, -ec, 'cp -a /usr/lib/postgresql/. /out/lib/ && cp -a /usr/share/postgresql/. /out/share/']
+          securityContext: *restricted
+          volumeMounts:
+            - name: lib
+              mountPath: /out/lib
+            - name: share
+              mountPath: /out/share
+      containers:
+        - name: upgrade
+          image: navigator/postgres:18.7-age1.8.0-vector1.0.0
+          command: [/bin/bash, /etc/navigator/major-upgrade/upgrade.sh, /var/lib/postgresql/data, pgdata]
+          env:
+            - name: CHECKS
+              value: /etc/navigator/major-upgrade
+          securityContext: *restricted
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+              ephemeral-storage: 4Gi
+            limits:
+              cpu: '2'
+              memory: 2Gi
+              ephemeral-storage: 4Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: lib
+              mountPath: /usr/lib/postgresql
+            - name: share
+              mountPath: /usr/share/postgresql
+            - name: tmp
+              mountPath: /tmp
+            - name: scripts
+              mountPath: /etc/navigator/major-upgrade
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: data-navigator-postgres-0
+        - name: lib
+          emptyDir: {}
+        - name: share
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: scripts
+          configMap:
+            name: navigator-postgres-major-upgrade

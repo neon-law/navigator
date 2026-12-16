@@ -75,8 +75,16 @@ case "$1 $2" in
   *) printf 'unexpected kubectl command: %s\n' "$*" >&2; exit 1 ;;
 esac
 KUBE
+# The registry reports the pinned image's major; PINNED_MAJOR overrides it.
+cat > "$scratch/bin/docker" <<'REGISTRY'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1 $2 $3" == 'buildx imagetools inspect' ]]
+major=${PINNED_MAJOR:-$(sed -n 's/^ARG PG_MAJOR=//p' images/postgres/Containerfile)}
+printf '{"linux/amd64":{"config":{"Labels":{"org.opencontainers.image.description":"PostgreSQL %s.1 with Apache AGE"}}}}\n' "$major"
+REGISTRY
 printf '#!/usr/bin/env bash\nexit 0\n' > "$scratch/bin/sleep"
-chmod +x "$scratch/bin/kubectl" "$scratch/bin/sleep"
+chmod +x "$scratch/bin/kubectl" "$scratch/bin/sleep" "$scratch/bin/docker"
 export PATH="$scratch/bin:$PATH"
 
 CALLS="$scratch/retry" MODE=success bash scripts/postgres-image-rollout.sh example-staging staging 123-1 > "$scratch/result"
@@ -110,6 +118,15 @@ if CALLS="$scratch/conflict-calls" MODE=conflict bash scripts/postgres-image-rol
 fi
 grep -q 'Another PostgreSQL image rollout has active Jobs' "$scratch/conflict"
 [[ ! -e "$scratch/conflict-calls" ]]
+
+# A recipe major that lands before its published pin never rolls the older pin.
+if CALLS="$scratch/older-pin" MODE=success PINNED_MAJOR=1 bash scripts/postgres-image-rollout.sh example-staging staging 123-6 \
+  > "$scratch/older" 2>&1; then
+  echo 'an older pinned major was rolled onto newer data' >&2
+  exit 1
+fi
+grep -q 'The pin is PostgreSQL 1, not ' "$scratch/older"
+[[ ! -e "$scratch/older-pin" ]]
 
 # The release identity can only create new objects under ship/.
 cat > "$scratch/bin/gcloud" <<'CLOUD'

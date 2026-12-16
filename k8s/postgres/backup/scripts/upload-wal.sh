@@ -5,7 +5,7 @@
 # A failed copy exits the container; the spool keeps the segment for the retry.
 set -euo pipefail
 shopt -s nullglob
-destination="gs://${BACKUP_BUCKET}/${POD_NAMESPACE}/navigator-postgres/wal"
+destination="gs://${BACKUP_BUCKET}/${POD_NAMESPACE}/${POSTGRES_ARCHIVE}/wal"
 interval="${UPLOAD_INTERVAL_SECONDS:-60}"
 last_partial=""
 while true; do

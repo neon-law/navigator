@@ -1,6 +1,6 @@
 # PostgreSQL image
 
-`ghcr.io/neon-law/navigator/postgres` is PostgreSQL 16.16 (Debian Bookworm) with Apache AGE 1.6.0, pgvector 1.0.0, and
+`ghcr.io/neon-law/navigator/postgres` is PostgreSQL 18.7 (Debian Bookworm) with Apache AGE 1.8.0, pgvector 1.0.0, and
 PostGIS 3.7.0. This directory is its source and its build context: the `Containerfile`, the Apache-2.0 `LICENSE` and
 `NOTICE` copied into the image, and the smoke tests under `tests/`. The directory has its own license; the repository
 root's must not replace it. It replaces `ghcr.io/neon-law/neon-law-postgres` and the `neon-law/neon-law-postgres`
@@ -11,7 +11,7 @@ SHA-256 source checksums. PostgreSQL supplies citext, pg_trgm and full-text sear
 and is absent from the image. AGE needs `LOAD 'age'` and `SET search_path = ag_catalog, public` on each connection; no
 preload is assumed.
 
-The recipe pins the matching PGDG Bookworm PostGIS binary and SQL script packages for PostgreSQL 16. Their package
+The recipe pins the matching PGDG Bookworm PostGIS binary and SQL script packages for PostgreSQL 18. Their package
 copyright files identify the upstream licenses. The image includes the matching PGDG source package, with the Debian
 packaging and patches, under `/usr/share/source/postgis`. Applications that need spatial types require an ordered
 migration to enable `postgis` in the target database after the image digest has been updated. The image provides the
@@ -59,8 +59,8 @@ authorization, or production recovery.
    updates, so each week's image carries current security fixes while the server stays at the pinned minor.
 4. **Test.** AMD64 and ARM64 candidates are built and tested natively with `tests/run.sh`.
 5. **Publish.** The tested candidates are promoted together without rebuilding and signed with cosign. Tags are
-   `16.16-age1.6.0-vector1.0.0` (moving), `16.16-age1.6.0-vector1.0.0-YYYYMMDD`, and
-   `16.16-age1.6.0-vector1.0.0-<commit>`. Consumers pin the digest, never a tag.
+   `18.7-age1.8.0-vector1.0.0` (moving), `18.7-age1.8.0-vector1.0.0-YYYYMMDD`, and `18.7-age1.8.0-vector1.0.0-<commit>`.
+   Consumers pin the digest, never a tag.
 6. **Dogfood.** [`scripts/postgres-image-pin.sh`](../../scripts/postgres-image-pin.sh) moves every Navigator pin to the
    new digest. The automerge App opens one draft pin pull request per scheduled run, including retries. The pull request
    runs [PVC persistence and recovery](../../.github/workflows/postgres-persistence.yml) against the published digest.

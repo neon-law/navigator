@@ -1,7 +1,7 @@
 # Daily base backup. With the continuous WAL archive it bounds how much WAL a
 # point-in-time restore must replay. `basebackup` writes a compressed tar
 # backup to a per-run ephemeral claim; `upload` copies it to
-# gs://<bucket>/<namespace>/navigator-postgres/base/<UTC stamp>/ and writes
+# gs://<bucket>/<namespace>/<archive>/base/<UTC stamp>/ and writes
 # `_COMPLETE` last. Retention is the bucket's lifecycle policy.
 apiVersion: batch/v1
 kind: CronJob
@@ -11,6 +11,8 @@ spec:
   schedule: "30 9 * * *"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
+  # Explicit, so each release resumes the schedule a major upgrade suspends.
+  suspend: false
   startingDeadlineSeconds: 3600
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
@@ -35,7 +37,7 @@ spec:
               type: RuntimeDefault
           initContainers:
             - name: basebackup
-              image: navigator/postgres:16.16-age1.6.0-vector1.0.0
+              image: navigator/postgres:18.7-age1.8.0-vector1.0.0
               imagePullPolicy: IfNotPresent
               command:
                 - /bin/sh
@@ -103,6 +105,11 @@ spec:
                     configMapKeyRef:
                       name: navigator-postgres-backup-target
                       key: bucket
+                - name: POSTGRES_ARCHIVE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: navigator-postgres-archive
+                      key: name
                 - name: POD_NAMESPACE
                   valueFrom:
                     fieldRef:

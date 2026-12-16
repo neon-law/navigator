@@ -158,11 +158,12 @@ one environment never touches the other: each has its own encrypted file, Secret
 
 ## Backups and point-in-time recovery
 
-Backups go to the deployment's own bucket under `<namespace>/navigator-postgres/`. The bucket name is a deployment
-coordinate: `hudson ops gcp setup` creates `<project>-postgres-backups`, and the operator records it as the
-`navigator-postgres-backup-target` ConfigMap (`bucket` key). The `navigator-postgres-backup` Kubernetes service account
-is the only reader and writer. It has no Workload Identity annotation; setup grants the KSA principal object admin on
-that bucket directly.
+Backups go to the deployment's own bucket under `<namespace>/<archive>/`, where `<archive>` is the
+`navigator-postgres-archive` ConfigMap's `name`, one per PostgreSQL major (`navigator-postgres-pg18`). Physical backups
+and WAL restore only into the major that wrote them. The bucket name is a deployment coordinate: `hudson ops gcp setup`
+creates `<project>-postgres-backups`, and the operator records it as the `navigator-postgres-backup-target` ConfigMap
+(`bucket` key). The `navigator-postgres-backup` Kubernetes service account is the only reader and writer. It has no
+Workload Identity annotation; setup grants the KSA principal object admin on that bucket directly.
 
 - **WAL archive.** `navigator-postgres-wal-archive` streams WAL with `pg_receivewal --synchronous` through the physical
   replication slot `navigator_wal_archive` into a retained spool claim. Its uploader copies each finished segment to
@@ -288,51 +289,33 @@ Rerun a failed production job in the same GitHub run to keep the staging result 
 digest. Both jobs check the current pin before applying it. The StatefulSet keeps its retained PVC throughout.
 PostgreSQL major differences fail the weekly rollout before the StatefulSet changes.
 
-### PostgreSQL 16 to 18 rehearsal
+### PostgreSQL major upgrades
 
-The [rehearsal build](../images/postgres/rehearsal.sh) uses the Bookworm recipe to build PostgreSQL 18.7 with Apache AGE
-1.8.0, pgvector 1.0.0, and the paired PostGIS 3.7.0 packages. It builds a bridge containing the exact PostgreSQL 16
-source and PostgreSQL 18 target binaries, and tests the pair with a disposable PostgreSQL 16 database. The image
-workflow runs the rehearsal on AMD64 and ARM64 against the shared PostgreSQL 16 pin and runs the upgrade against the
-older PostgreSQL 16 fixture as well.
-
-Read the running staging pod's image digest and the installed extension versions before building. Pass that immutable
-image reference to the rehearsal script. The synthetic test checks the target extension update paths before copying the
-source, preserves the database OID and comment, verifies spatial and graph access as the application login, and restarts
-the preserved source. Match the restored source's collation provider, locale, encoding, and data checksum setting when
-initializing the staging rehearsal target. PostgreSQL 18 enables data checksums by default.
+A major upgrade moves the recipe's `PG_MAJOR`, the image pin, and the `navigator-postgres-archive` name together. The
+weekly rollout refuses a major change. Each deployment instead runs
+[`scripts/postgres-major-upgrade.sh`](../scripts/postgres-major-upgrade.sh) in a declared window, staging first, with
+kubectl on that deployment's cluster:
 
 ```bash
-DOCKER_DEFAULT_PLATFORM=linux/amd64 bash images/postgres/rehearsal.sh "$SOURCE_IMAGE"
-(cd images/postgres && bash tests/run.sh navigator-postgres:pg18-rehearsal)
+scripts/postgres-major-upgrade.sh <namespace> <run id>
 ```
 
-Before publishing the tested AMD64 images to the approved staging registry, confirm the running source digest still
-matches the one used to build the bridge. Rebuild and retest if it changed. Sign and record the registry digests for
-both images. Keep the shared image pin on PostgreSQL 16 during the rehearsal.
+The script fences `navigator-web`, Forgejo, and the Forgejo runner controller and records their replica counts in a
+`navigator-postgres-fence-<run id>` ConfigMap. It suspends the base-backup schedule and takes a final base backup into
+the old major's archive. Then it stops the server, waits for the WAL uploader to ship the last segment, and clears the
+spool. [The upgrade Job](../k8s/postgres/major-upgrade/major-upgrade-job.yaml) gathers both majors' binaries beside each
+other and runs [`upgrade.sh`](../k8s/postgres/major-upgrade/upgrade.sh) on the retained claim. That script copies
+`pgdata`, prepares each Apache AGE database with
+[`age-prepare-major.sql`](../k8s/postgres/major-upgrade/age-prepare-major.sql), and initializes the new cluster with the
+source's locale, encoding, and checksum setting. It checks every extension's update path, runs `pg_upgrade --check` and
+`pg_upgrade --copy`, and renames the untouched source to `pgdata<old major>`. The driver starts the pinned image, runs
+[`finish.sql`](../k8s/postgres/major-upgrade/finish.sql) in each database to update the extensions and remap AGE's graph
+namespaces. It applies the checked-in backup manifests, so WAL archiving and the base-backup schedule resume in the new
+major's archive, then reopens writers.
 
-1. Rehearse against a disposable KIND database and then an isolated staging restore. Use the same candidate image,
-   storage settings and database inventory planned for cutover. Take a complete source backup and restore it before
-   relying on it. Record all Database Origins and their OIDs, extension versions, graph and relational counts,
-   PostgreSQL system identifier, PVC identity, and observed outage and restore durations.
-2. Fence application, Forgejo and durable executor writers for staging cutover. Make a final PostgreSQL 16
-   backup, stop the server and take a consistent copy of its data directory and any tablespaces. Retain the original
-   claim and PostgreSQL 16 image. Run the conversion only on the copy, with distinct source and target directories and
-   the same pinned extension libraries available to both binaries. Use copy mode.
-3. PostgreSQL refuses an in-place upgrade of AGE 1.6's `regnamespace` field. For each database with AGE, run
-   [the preparation SQL](../images/postgres/tests/age-prepare-major.sql) on the upgrade copy. Run `pg_upgrade --check`
-   before `pg_upgrade`. On the isolated PostgreSQL 18 target run the roles Job and then `SELECT
-   ag_catalog.age_finish_pg_upgrade();` in each prepared database before any graph query. Compare the stored database
-   OIDs and comments and run admission against the same release contract. Missing origin evidence stops cutover.
-4. Configure the PostgreSQL 18 target to use a separate physical-backup and WAL archive destination before it
-   becomes live. PostgreSQL 16 and 18 archives cannot be mixed. Restore a completed PostgreSQL 18 backup into scratch,
-   run the same application-role and row checks, and compare with the fenced source. Record the staging result before
-   changing the shipped major pin. Match the StatefulSet's explicit `PGDATA` to the verified target directory and keep
-   the original PVC available for recovery.
-5. Reopen writers only after verifying operational readiness and DBOS admission. Before writers resume, rollback
-   is to the untouched PostgreSQL 16 directory and original image and backup configuration. After PostgreSQL 18 admits
-   writes, preserve and recover those writes using the PostgreSQL 18 backup and WAL. Returning to the preserved
-   PostgreSQL 16 source at that point requires a separate data reconciliation and authorization.
+Before writers reopen, rollback is the printed source image with `pgdata<old major>` renamed back to `pgdata`. After
+writers reopen, recover from the new major's backup and WAL. The image workflow runs the same `upgrade.sh` against a
+synthetic database through [`major-upgrade.sh`](../images/postgres/tests/major-upgrade.sh) on every pull request.
 
 See the [PostgreSQL upgrade restrictions](https://www.postgresql.org/docs/18/pgupgrade.html) and the [Apache AGE
 conversion functions](https://github.com/apache/age/blob/master/age--1.7.0--1.8.0.sql).

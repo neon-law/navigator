@@ -2,7 +2,7 @@
 # Download one completed base backup (the newest unless RESTORE_BASE_BACKUP
 # names a UTC stamp) and the archived WAL into the drill's scratch claim.
 set -euo pipefail
-root="gs://${BACKUP_BUCKET}/${POD_NAMESPACE}/navigator-postgres"
+root="gs://${BACKUP_BUCKET}/${POD_NAMESPACE}/${POSTGRES_ARCHIVE}"
 base="${RESTORE_BASE_BACKUP:-latest}"
 if [ "$base" = latest ]; then
   base="$(gcloud storage ls "$root/base/*/_COMPLETE" \

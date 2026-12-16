@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: navigator
+resources:
+  - major-upgrade-job.yaml
+configMapGenerator:
+  - name: navigator-postgres-major-upgrade
+    files:
+      - upgrade.sh
+      - age-prepare-major.sql
+      - extension-upgrade-paths.sql
+      - finish.sql
+    options:
+      disableNameSuffixHash: true
+images:
+  - name: navigator/postgres
+    newName: ghcr.io/neon-law/navigator/postgres
+    digest: sha256:e541244b527f48d0737be89b7a70f682f94a1cb104c38bbdf3e068f9049b1471
