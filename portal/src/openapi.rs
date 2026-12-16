@@ -4354,12 +4354,14 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/time-entries": {
           "get": {
+            "x-mcp-tool": "list_time",
             "summary": "List a matter's time entries",
             "description": "Returns the Project's time entries with their billing status and the rate snapshotted at creation, newest work first, for the dashboard's Billing tab. Authorization: lawyer tier and a participation row; otherwise 404.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "responses": { "200": { "description": "The stored time entries, newest work first", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
           },
           "post": {
+            "x-mcp-tool": "record_time",
             "summary": "Log time by hand",
             "description": "Creates one manual time entry. The attorney must participate in the same Project. The hourly rate is never taken from the request: it is resolved from the attorney's fee structure for the performed date — a matter override over the firm default — and frozen onto the row; a billable entry with no rate is refused. Minutes are whole integers, at most one day. Authorization: lawyer tier and a participation row.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
@@ -4369,6 +4371,7 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/time-entries/{entry_id}": {
           "patch": {
+            "x-mcp-tool": "edit_time",
             "summary": "Edit a saved time entry",
             "description": "Changes an unbilled entry's date, minutes, or narrative, the same edit the time screen makes; only the fields sent change. Only the attorney who did the work, or an Owner or Admin, may edit it. Time drawn into a billing batch, invoiced or written off is refused. Its audit history keeps the earlier version. Authorization: lawyer tier and a participation row.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
@@ -4451,6 +4454,7 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/attorney-rates": {
           "get": {
+            "x-mcp-tool": "attorney_rate",
             "summary": "List an attorney's rates",
             "description": "Returns the selected timekeeper's authorized hourly-rate history and the rate governing today. The timekeeper defaults to the caller. Within a matter, both the caller and timekeeper must be on the Firm side.",
             "parameters": [{ "name": "person_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }, { "name": "project_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }],

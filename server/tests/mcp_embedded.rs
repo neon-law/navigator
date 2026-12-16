@@ -963,11 +963,15 @@ async fn exercise_mobile_connector() {
         names,
         [
             "add_matter_note",
+            "attorney_rate",
             "create_person",
             "create_project",
+            "edit_time",
             "list_docket_entries",
             "list_projects",
+            "list_time",
             "record_docket_entry",
+            "record_time"
         ]
         .map(str::to_owned)
         .into_iter()
@@ -1034,6 +1038,9 @@ async fn exercise_mobile_connector() {
         .await["isError"],
         true
     );
+    exercise_docket_connector(&app, &db, &token, own, foreign).await;
+    exercise_time_connector(&app, &pg, &token, actor, own, foreign).await;
+
     sqlx::query("DELETE FROM person_firm_role WHERE person_id=$1 AND firm_id=$2")
         .bind(actor)
         .bind(firm)
@@ -1055,4 +1062,243 @@ async fn exercise_mobile_connector() {
             .status(),
         StatusCode::OK
     );
+}
+
+async fn assert_connector_rejects(
+    app: &axum::Router,
+    token: &str,
+    name: &str,
+    arguments: Value,
+    reason: &str,
+) {
+    let result = formation_call(app, token, name, arguments).await;
+    assert_eq!(result["isError"], true, "{name}: {result}");
+    let message = result["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains(reason), "{name}: {message}");
+    assert!(
+        result.get("structuredContent").is_none(),
+        "{name}: {result}"
+    );
+}
+
+async fn open_connector_case(
+    db: &store::application_store::ApplicationStore,
+    project: &str,
+) -> uuid::Uuid {
+    store::cases::open_case(
+        db,
+        &store::cases::NewCase {
+            project_id: project.parse().unwrap(),
+            caption: "Synthetic docket fixture",
+            forum: None,
+            jurisdiction: None,
+            docket_number: None,
+            judge: None,
+            posture: "petitioner",
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+async fn exercise_docket_connector(
+    app: &axum::Router,
+    db: &store::application_store::ApplicationStore,
+    token: &str,
+    project: &str,
+    other_project: &str,
+) {
+    let case = open_connector_case(db, project).await;
+    let other_case = open_connector_case(db, other_project).await;
+    let case_args = json!({"project_id":project,"case_id":case});
+    for invalid in [
+        json!({"project_id":other_project,"case_id":other_case}),
+        json!({"project_id":project,"case_id":other_case}),
+    ] {
+        assert_connector_rejects(app, token, "list_docket_entries", invalid, "Project case").await;
+    }
+
+    let args = json!({
+        "project_id":project,"case_id":case,"request_id":uuid::Uuid::new_v4(),
+        "entry_number":"3-1","kind":"notice","title":"  Synthetic notice  ",
+        "filed_or_served_on":"2026-01-10"
+    });
+    for (key, value, reason) in [
+        ("number_pending", json!(true), "either an entry number"),
+        ("kind", json!("misspelled"), "Unknown Docket Entry kind"),
+        ("kind", json!("hearing"), "scheduled time is required"),
+        ("filed_or_served_on", json!("January 10"), "Use YYYY-MM-DD"),
+        (
+            "document_id",
+            json!(uuid::Uuid::new_v4()),
+            "Project document",
+        ),
+        ("case_id", json!(other_case), "Project case"),
+    ] {
+        let mut invalid = args.clone();
+        invalid[key] = value;
+        assert_connector_rejects(app, token, "record_docket_entry", invalid, reason).await;
+    }
+    let first = formation_call(app, token, "record_docket_entry", args.clone()).await;
+    let entry = &first["structuredContent"]["entry"];
+    assert!(entry["id"].is_string(), "{first}");
+    assert_eq!(entry["entry_number"], "3-1");
+    assert_eq!(entry["title"], "Synthetic notice");
+    assert_eq!(entry["filed_or_served_on"], "2026-01-10");
+    let retry = formation_call(app, token, "record_docket_entry", args).await;
+    assert_eq!(retry["structuredContent"]["entry"], *entry);
+
+    let pending = formation_call(
+        app,
+        token,
+        "record_docket_entry",
+        json!({
+            "project_id":project,"case_id":case,"request_id":uuid::Uuid::new_v4(),
+            "number_pending":true,"kind":"hearing","title":"Synthetic hearing",
+            "scheduled_on":"2026-01-20T20:00:00Z"
+        }),
+    )
+    .await;
+    let hearing = &pending["structuredContent"]["entry"];
+    assert!(hearing["id"].is_string(), "{pending}");
+    assert!(hearing["entry_number"].is_null());
+    assert_eq!(hearing["scheduled_on"], "2026-01-20T20:00:00Z");
+
+    let listed = formation_call(app, token, "list_docket_entries", case_args).await;
+    let entries = listed["structuredContent"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.contains(entry));
+    assert!(entries.contains(hearing));
+}
+
+async fn set_connector_fixture_rate(
+    pg: &store::postgres::PostgresDb,
+    actor: uuid::Uuid,
+    project: Option<&str>,
+    cents: i32,
+    date: &str,
+) {
+    store::attorney_rates::set_hourly_rate(
+        pg,
+        store::attorney_rates::NewAttorneyRate {
+            person_id: actor,
+            project_id: project.map(|project| project.parse().unwrap()),
+            hourly_rate_cents: cents,
+            effective_on: date.parse().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn exercise_time_connector(
+    app: &axum::Router,
+    pg: &store::postgres::PostgresDb,
+    token: &str,
+    actor: uuid::Uuid,
+    project: &str,
+    other_project: &str,
+) {
+    let rate_args = json!({"project_id":project,"performed_on":"2026-01-15"});
+    set_connector_fixture_rate(pg, actor, None, 40_000, "2026-01-01").await;
+    let ambiguous = formation_call(app, token, "attorney_rate", rate_args.clone()).await;
+    assert_eq!(ambiguous["structuredContent"], json!({"rate":null}));
+
+    let args = json!({
+        "project_id":project,"request_id":uuid::Uuid::new_v4(),
+        "performed_on":"2026-01-15","narrative":"Review synthetic filing",
+        "charge":"bill","hours_tenths":5
+    });
+    assert_connector_rejects(
+        app,
+        token,
+        "record_time",
+        args.clone(),
+        "no unambiguous Attorney Rate",
+    )
+    .await;
+    set_connector_fixture_rate(pg, actor, Some(project), 60_000, "2026-01-01").await;
+    let rate = formation_call(app, token, "attorney_rate", rate_args).await;
+    assert_eq!(
+        rate["structuredContent"]["rate"],
+        json!({"rate_cents_per_hour":60_000,"source":"matter"})
+    );
+
+    for (key, value, reason) in [
+        ("minutes", json!(45), "Use minutes or hours_tenths"),
+        ("hours_tenths", json!(i32::MAX), "Invalid duration"),
+        ("request_id", json!(uuid::Uuid::nil()), "non-nil request ID"),
+        ("timekeeper_id", json!(uuid::Uuid::new_v4()), "Timekeeper"),
+        ("project_id", json!(other_project), "Project"),
+    ] {
+        let mut invalid = args.clone();
+        invalid[key] = value;
+        assert_connector_rejects(app, token, "record_time", invalid, reason).await;
+    }
+
+    let first = formation_call(app, token, "record_time", args.clone()).await;
+    let recorded = &first["structuredContent"];
+    assert!(recorded["entry"]["id"].is_string(), "{first}");
+    assert_eq!(recorded["entry"]["attorney_id"], json!(actor));
+    assert_eq!(recorded["entry"]["minutes"], 30);
+    assert_eq!(recorded["amount_cents"], 30_000);
+    assert_eq!(recorded["rate_source"], "matter");
+
+    set_connector_fixture_rate(pg, actor, Some(project), 90_000, "2026-01-12").await;
+    let retry = formation_call(app, token, "record_time", args).await;
+    assert_eq!(retry["structuredContent"], *recorded);
+    verify_connector_time_edit(app, token, project, other_project, &recorded["entry"]["id"]).await;
+}
+
+async fn verify_connector_time_edit(
+    app: &axum::Router,
+    token: &str,
+    project: &str,
+    other_project: &str,
+    entry: &Value,
+) {
+    assert_connector_rejects(
+        app,
+        token,
+        "edit_time",
+        json!({"project_id":other_project,"entry_id":entry,"minutes":15}),
+        "Project",
+    )
+    .await;
+    let edit = formation_call(
+        app, token, "edit_time",
+        json!({"project_id":project,"entry_id":entry,"minutes":15,"narrative":"Correct synthetic duration"}),
+    )
+    .await;
+    let revised = &edit["structuredContent"];
+    assert_eq!(revised["entry"]["id"], *entry, "{edit}");
+    assert_eq!(
+        revised["entry"]["description"],
+        "Correct synthetic duration"
+    );
+    assert_eq!(revised["rate_cents_per_hour"], 60_000);
+    assert_eq!(revised["amount_cents"], 15_000);
+
+    let charge = formation_call(
+        app,
+        token,
+        "record_time",
+        json!({
+            "project_id":project,"request_id":uuid::Uuid::new_v4(),
+            "performed_on":"2026-01-15","narrative":"Nonbillable synthetic work",
+            "charge":"no-charge","minutes":6
+        }),
+    )
+    .await;
+    let no_charge = &charge["structuredContent"];
+    assert_eq!(no_charge["entry"]["billable"], false, "{charge}");
+    assert_eq!(no_charge["rate_source"], "not_billable");
+    assert_eq!(no_charge["amount_cents"], 0);
+
+    let listed = formation_call(app, token, "list_time", json!({"project_id":project})).await;
+    let entries = listed["structuredContent"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.contains(revised));
+    assert!(entries.contains(no_charge));
 }

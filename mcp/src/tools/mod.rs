@@ -48,6 +48,7 @@ pub mod search_legal_aid;
 pub mod send_welcome_email;
 pub mod show_person;
 pub mod spawn_legal_council;
+mod time;
 pub mod validate_notation;
 
 /// Returns the list of tool descriptors `tools/list` advertises.
@@ -92,6 +93,7 @@ pub fn list_tools() -> Vec<Value> {
     tools.extend(formation::descriptors());
     tools.extend(chat_records::descriptors());
     tools.extend(docket::descriptors());
+    tools.extend(time::descriptors());
     tools
 }
 
@@ -228,6 +230,8 @@ const READ_ONLY_TOOLS: &[&str] = &[
     chat_records::SEARCH,
     chat_records::READ,
     docket::LIST,
+    time::LIST,
+    time::RATE,
 ];
 
 /// Whether a tool mutates state — writes a row, sends an email, commits
@@ -271,6 +275,8 @@ const CONFIRMATION_EXEMPT_TOOLS: &[&str] = &[
     "cancel_deadline",
     "reopen_deadline",
     docket::RECORD,
+    time::RECORD,
+    time::EDIT,
 ];
 
 /// Whether running `tool_name` requires an explicit human approval —
@@ -328,6 +334,10 @@ pub fn firm_tool(name: &str) -> bool {
             | "add_matter_note"
             | docket::LIST
             | docket::RECORD
+            | time::RECORD
+            | time::EDIT
+            | time::LIST
+            | time::RATE
     )
 }
 
@@ -336,6 +346,10 @@ pub(crate) fn firm_record_tool(name: &str) -> bool {
         name,
         docket::LIST
             | docket::RECORD
+            | time::RECORD
+            | time::EDIT
+            | time::LIST
+            | time::RATE
     )
 }
 
@@ -418,6 +432,10 @@ async fn dispatch_firm_tool(
         return Err(ToolError::Forbidden("Firm membership is required.".into()));
     }
     match name {
+        time::RECORD => time::record(application_store, identity, firm, arguments).await,
+        time::EDIT => time::edit(application_store, identity, firm, arguments).await,
+        time::LIST => time::list(application_store, identity, firm, arguments).await,
+        time::RATE => time::rate(application_store, identity, firm, arguments).await,
         docket::LIST => docket::list(application_store, identity, firm, arguments).await,
         docket::RECORD => docket::record(application_store, identity, firm, arguments).await,
         "create_project" => {
