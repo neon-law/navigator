@@ -203,7 +203,7 @@ pub enum FirmError {
     InvalidWorkspaceProvider,
     #[error("The Firm Mail Provider configuration is invalid.")]
     InvalidMailProvider,
-    #[error("Enter the name of a private Forgejo repository for Firm rules, distinct from the Firm Library and Project repositories.")]
+    #[error("Enter the name of a private Forgejo repository for Firm rules: the Firm Library or one distinct from every Project repository.")]
     InvalidRulesRepository,
     #[error(
         "Record this Firm's Forgejo organization before configuring its Firm rules repository."
@@ -479,7 +479,7 @@ pub async fn set_rules_repository(
     let repository = (!name.is_empty()).then_some(name);
     let pg = crate::postgres::tenancy::db().await?;
     let verified_organization = if let Some(name) = repository {
-        if !model::workspace::is_valid_slug(name) || name == crate::firm_library::REPOSITORY {
+        if !model::workspace::is_valid_slug(name) {
             return Err(FirmError::InvalidRulesRepository);
         }
         let organization: String = sqlx::query_scalar(
