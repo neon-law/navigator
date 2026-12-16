@@ -599,10 +599,10 @@ printf 'composed' > "$7/synthetic-notice.pdf"
 "#,
         );
         let renderer = LibreOffice { program };
-        let rendered = renderer.render(&docx, root).unwrap();
-        assert_eq!(rendered, root.join("synthetic-notice.pdf"));
-        assert_eq!(std::fs::read_to_string(&rendered).unwrap(), "composed");
-        std::fs::remove_file(rendered).unwrap();
+        let pdf = renderer.render(&docx, root).unwrap();
+        assert_eq!(pdf, root.join("synthetic-notice.pdf"));
+        assert_eq!(std::fs::read_to_string(&pdf).unwrap(), "composed");
+        std::fs::remove_file(pdf).unwrap();
         let program = crate::media_transcribe::tests::fake_tool(root, "empty-soffice", "exit 0");
         assert!(LibreOffice { program }
             .render(&docx, root)
