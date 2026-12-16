@@ -245,12 +245,18 @@
     const name = h1.dataset.greetName;
     h1.textContent = name ? part + ", " + name : part;
   }
-  // Instants arrive labelled in UTC; show each in the reader's own time zone.
-  const local = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZoneName: "short" });
-  document.querySelectorAll("time[data-local]").forEach((t) => {
-    const at = new Date(t.getAttribute("datetime"));
-    if (!Number.isNaN(at.getTime())) t.textContent = local.format(at);
-  });
+  // Instants arrive labelled in UTC; show each in the reader's own time zone. `dateStyle`/`timeStyle` cannot be
+  // combined with `timeZoneName` (the browser throws "Invalid option"), so the fields are named one by one. A
+  // relabel that still fails leaves the UTC label and never stops the rest of this script, the drawer included.
+  try {
+    const local = new Intl.DateTimeFormat(undefined, {
+      year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+    });
+    document.querySelectorAll("time[data-local]").forEach((t) => {
+      const at = new Date(t.getAttribute("datetime"));
+      if (!Number.isNaN(at.getTime())) t.textContent = local.format(at);
+    });
+  } catch (_) { /* keep the server's UTC labels */ }
 
   // The deadline and task drawer (Waleed, 2026-12-05). A deadline or task clicked on Home, Calendar, Deadlines, Tasks or
   // a matter's tabs opens over the page, with its own ?item= address: Back closes it and a link opens it. The drawer is
