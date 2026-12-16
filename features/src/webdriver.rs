@@ -103,7 +103,7 @@ impl ColorScheme {
 /// browser tests are `#[ignore]`'d so an unreachable driver is a
 /// caller bug, not a transient flake.
 pub async fn new_client() -> Client {
-    new_client_with(None).await
+    new_client_with(None, Enhancements::On).await
 }
 
 /// [`new_client`], with `prefers-color-scheme` pinned to `scheme`.
@@ -112,10 +112,39 @@ pub async fn new_client() -> Client {
 ///
 /// Panics if chromedriver isn't reachable at [`webdriver_url`].
 pub async fn new_client_in_scheme(scheme: ColorScheme) -> Client {
-    new_client_with(Some(scheme)).await
+    new_client_with(Some(scheme), Enhancements::On).await
 }
 
-async fn new_client_with(scheme: Option<ColorScheme>) -> Client {
+/// Which optional browser enhancements a session may load. Essential journeys
+/// pass under every variant; the variants other than [`Enhancements::On`]
+/// prove it by removing what a page may only use to enhance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Enhancements {
+    /// Scripts run and every host resolves.
+    On,
+    /// Page scripts are blocked by the content setting a visitor would use.
+    /// `WebDriver`'s own element lookups still work; `Client::execute` does not.
+    ScriptsDisabled,
+    /// Scripts run, but the CDN hosts in [`BLOCKED_CDN_HOSTS`] do not resolve.
+    CdnBlocked,
+}
+
+/// CDN origins a [`Enhancements::CdnBlocked`] session cannot reach.
+pub const BLOCKED_CDN_HOSTS: &[&str] = &["cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com"];
+
+impl Enhancements {
+    fn host_resolver_rules(self) -> Option<String> {
+        (self == Self::CdnBlocked).then(|| {
+            let rules: Vec<String> = BLOCKED_CDN_HOSTS
+                .iter()
+                .map(|host| format!("MAP {host} ~NOTFOUND"))
+                .collect();
+            format!("--host-resolver-rules={}", rules.join(", "))
+        })
+    }
+}
+
+async fn new_client_with(scheme: Option<ColorScheme>, enhancements: Enhancements) -> Client {
     let headed = env::var("WEBDRIVER_HEADED").is_ok();
     let mut args: Vec<&str> = vec![
         "--no-sandbox",
@@ -128,10 +157,18 @@ async fn new_client_with(scheme: Option<ColorScheme>) -> Client {
     if let Some(scheme) = scheme {
         args.push(scheme.blink_setting());
     }
+    let resolver_rules = enhancements.host_resolver_rules();
+    if let Some(rules) = resolver_rules.as_deref() {
+        args.push(rules);
+    }
     let mut caps = serde_json::Map::new();
     caps.insert(
         "goog:chromeOptions".to_string(),
-        Value::Object(chrome_options(&args, chrome_binary().as_deref())),
+        Value::Object(chrome_options(
+            &args,
+            chrome_binary().as_deref(),
+            enhancements != Enhancements::ScriptsDisabled,
+        )),
     );
 
     // rustls, like every client in the workspace; pin the crypto provider
@@ -581,7 +618,13 @@ async fn harness_ready_at(url: &str) -> bool {
 /// skip cleanly rather than panic — the suite stays green everywhere and
 /// the same test runs for real under `navigator dev e2e`.
 pub async fn new_client_or_skip() -> Option<Client> {
-    new_client_or_skip_with(&base_url(), None).await
+    new_client_or_skip_with(&base_url(), None, Enhancements::On).await
+}
+
+/// [`new_client_or_skip`] for a session without `enhancements`, under the same
+/// harness policy.
+pub async fn new_client_without_or_skip(enhancements: Enhancements) -> Option<Client> {
+    new_client_or_skip_with(&base_url(), None, enhancements).await
 }
 
 /// [`new_client_or_skip`], with `prefers-color-scheme` pinned to `scheme`.
@@ -590,17 +633,21 @@ pub async fn new_client_or_skip() -> Option<Client> {
 /// under `NAV_REQUIRE_HARNESS=1` or skips cleanly otherwise. Pinning the scheme
 /// changes what the session renders, never whether it is allowed to skip.
 pub async fn new_client_or_skip_in_scheme(scheme: ColorScheme) -> Option<Client> {
-    new_client_or_skip_with(&base_url(), Some(scheme)).await
+    new_client_or_skip_with(&base_url(), Some(scheme), Enhancements::On).await
 }
 
 /// Apply the browser gate to a test's own HTTP fixture.
 pub async fn new_client_for_fixture_or_skip(url: &str) -> Option<Client> {
-    new_client_or_skip_with(url, None).await
+    new_client_or_skip_with(url, None, Enhancements::On).await
 }
 
-async fn new_client_or_skip_with(url: &str, scheme: Option<ColorScheme>) -> Option<Client> {
+async fn new_client_or_skip_with(
+    url: &str,
+    scheme: Option<ColorScheme>,
+    enhancements: Enhancements,
+) -> Option<Client> {
     match harness_decision(harness_ready_at(url).await, require_harness()) {
-        HarnessDecision::Connect => Some(new_client_with(scheme).await),
+        HarnessDecision::Connect => Some(new_client_with(scheme, enhancements).await),
         // In CI the harness is always expected up, so an unreachable harness
         // is a real failure, not a green pass — panic for a non-zero exit.
         HarnessDecision::Fail => panic!(
@@ -667,20 +714,26 @@ fn harness_required_from(value: &str) -> bool {
     v == "1" || v.eq_ignore_ascii_case("true")
 }
 
-fn chrome_options(args: &[&str], binary: Option<&str>) -> serde_json::Map<String, Value> {
+fn chrome_options(
+    args: &[&str],
+    binary: Option<&str>,
+    scripts_enabled: bool,
+) -> serde_json::Map<String, Value> {
     let mut options = serde_json::Map::new();
     options.insert("args".to_string(), json!(args));
     // The bundled synthetic password can trigger browser-owned save and leak
     // prompts. Those prompts consume trusted pointer and keyboard events
     // before the document sees them, even in headless Chrome.
-    options.insert(
-        "prefs".to_owned(),
-        json!({
-            "credentials_enable_service": false,
-            "profile.password_manager_enabled": false,
-            "profile.password_manager_leak_detection": false,
-        }),
-    );
+    let mut prefs = json!({
+        "credentials_enable_service": false,
+        "profile.password_manager_enabled": false,
+        "profile.password_manager_leak_detection": false,
+    });
+    if !scripts_enabled {
+        // Chrome's content setting: 2 blocks page JavaScript.
+        prefs["profile.managed_default_content_settings.javascript"] = json!(2);
+    }
+    options.insert("prefs".to_owned(), prefs);
     if let Some(binary) = binary.and_then(non_empty_env_value) {
         options.insert("binary".to_string(), Value::String(binary.to_string()));
     }
@@ -715,7 +768,10 @@ async fn port_open(url_str: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{chrome_options, harness_decision, harness_required_from, HarnessDecision};
+    use super::{
+        chrome_options, harness_decision, harness_required_from, Enhancements, HarnessDecision,
+        BLOCKED_CDN_HOSTS,
+    };
 
     #[test]
     fn harness_required_only_for_truthy_values() {
@@ -743,7 +799,7 @@ mod tests {
 
     #[test]
     fn chrome_options_include_binary_when_pinned() {
-        let options = chrome_options(&["--headless=new"], Some(" /opt/chrome/chrome "));
+        let options = chrome_options(&["--headless=new"], Some(" /opt/chrome/chrome "), true);
 
         assert_eq!(
             options.get("args").unwrap(),
@@ -756,8 +812,33 @@ mod tests {
     }
 
     #[test]
+    fn scripts_disabled_sessions_block_page_javascript() {
+        let options = chrome_options(&[], None, false);
+
+        assert_eq!(
+            options["prefs"]["profile.managed_default_content_settings.javascript"],
+            serde_json::json!(2)
+        );
+        assert!(chrome_options(&[], None, true)["prefs"]
+            .get("profile.managed_default_content_settings.javascript")
+            .is_none());
+    }
+
+    #[test]
+    fn cdn_blocked_sessions_leave_every_cdn_host_unresolvable() {
+        let rules = Enhancements::CdnBlocked.host_resolver_rules().unwrap();
+
+        for host in BLOCKED_CDN_HOSTS {
+            assert!(rules.contains(&format!("MAP {host} ~NOTFOUND")), "{rules}");
+        }
+        assert!(Enhancements::ScriptsDisabled
+            .host_resolver_rules()
+            .is_none());
+    }
+
+    #[test]
     fn chrome_options_omit_blank_binary() {
-        let options = chrome_options(&["--headless=new"], Some("   "));
+        let options = chrome_options(&["--headless=new"], Some("   "), true);
 
         assert!(options.get("binary").is_none());
     }

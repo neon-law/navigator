@@ -56,6 +56,9 @@ mod court_date_review;
 #[path = "common/private_chart.rs"]
 mod private_chart;
 
+#[path = "common/scriptless.rs"]
+mod scriptless;
+
 /// Record response status and structural failure markers, never input values or raw HTML.
 async fn failure_page_context(c: &Client) -> String {
     let result = c.execute(
