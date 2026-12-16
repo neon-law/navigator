@@ -575,7 +575,7 @@ async fn registered_age_label_allocator(
     if relation.name != "_label_id_seq" {
         return Ok(false);
     }
-    let age:bool=sqlx::query_scalar("SELECT to_regclass('ag_catalog.ag_graph') IS NOT NULL AND EXISTS(SELECT 1 FROM pg_catalog.pg_extension WHERE extname='age' AND extversion='1.6.0')").fetch_one(&mut **tx).await?;
+    let age:bool=sqlx::query_scalar("SELECT to_regclass('ag_catalog.ag_graph') IS NOT NULL AND EXISTS(SELECT 1 FROM pg_catalog.pg_extension WHERE extname='age')").fetch_one(&mut **tx).await?;
     if !age {
         return Ok(false);
     }
