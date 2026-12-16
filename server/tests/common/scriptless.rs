@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use fantoccini::{Client, Locator};
 use features::webdriver::{base_url, new_client_without_or_skip, Enhancements};
+use tower_cookies::cookie::SameSite;
 
 pub async fn scriptless_client() -> Option<Client> {
     new_client_without_or_skip(Enhancements::ScriptsDisabled).await
@@ -16,8 +17,8 @@ pub async fn scriptless_client() -> Option<Client> {
 
 /// Carry the Navigator session from `signed_in` into `c`. Sign-in needs the
 /// identity provider's scripts; the pages under test do not. Only the session
-/// cookie moves, host-only, because WebDriver refuses the provider's
-/// cross-site cookies on a plain-HTTP origin.
+/// cookie moves. fantoccini sends an unset `SameSite` as `None`, which Chrome
+/// refuses on a plain-HTTP origin, so the copy names `Lax`.
 pub async fn carry_session(signed_in: &Client, c: &Client) {
     let session = signed_in
         .get_all_cookies()
@@ -28,7 +29,10 @@ pub async fn carry_session(signed_in: &Client, c: &Client) {
         .expect("the signed-in session cookie");
     c.goto(&format!("{}/", base_url())).await.unwrap();
     let mut session = session.into_owned();
-    session.unset_domain();
+    session.set_same_site(SameSite::Lax);
+    if base_url().starts_with("http://") {
+        session.set_secure(false);
+    }
     c.add_cookie(session).await.unwrap();
 }
 

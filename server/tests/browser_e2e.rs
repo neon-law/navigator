@@ -3640,6 +3640,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     );
 
     // Out of any field, parked on a recoverable element.
+    // Shell menus are closed popovers in the document; park outside them.
     assert!(focus_nav_link(&c, "a[href^='/app']:not([popover] a)").await);
     press_char(&c, '/').await;
 
@@ -3707,7 +3708,7 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
     assert_eq!(state["open"], false, "Escape did not close the palette");
     let restored = c
         .execute(
-            "return document.querySelector('a[href^=\"/app\"]') \
+            "return document.querySelector('a[href^=\"/app\"]:not([popover] a)') \
                .isSameNode(document.activeElement);",
             vec![],
         )
