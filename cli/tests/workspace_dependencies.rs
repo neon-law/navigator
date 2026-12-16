@@ -58,7 +58,6 @@ const WORKSPACE_DEPENDENCIES: &[&str] = &[
     "dioxus-server",
     "dioxus-ssr",
     "dotenvy",
-    "ed25519-dalek",
     "encoding_rs",
     "ephemeris",
     "fake",

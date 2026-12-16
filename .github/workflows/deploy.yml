@@ -3084,7 +3084,10 @@ jobs:
           gh release upload "${TAG}" NOTICE --repo "${GITHUB_REPOSITORY}" --clobber
           # The CycloneDX SBOMs `release-sbom` generated, one per shipped Rust
           # artifact, plus the pinned inventory of vendored web libraries.
-          gh release upload "${TAG}" "${RUNNER_TEMP}"/sbom/* --repo "${GITHUB_REPOSITORY}" --clobber
+          for sbom in cli lsp neon workflows-service; do
+              gh release upload "${TAG}" "${RUNNER_TEMP}/sbom/navigator-${TAG}-${sbom}.cdx.json" --repo "${GITHUB_REPOSITORY}" --clobber
+          done
+          gh release upload "${TAG}" "${RUNNER_TEMP}/sbom/navigator-${TAG}-vendored-web-assets.toml" --repo "${GITHUB_REPOSITORY}" --clobber
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:

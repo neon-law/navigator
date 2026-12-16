@@ -15,26 +15,19 @@ tag=${1:?usage: sbom.sh <tag> <out-dir>}
 out=${2:?usage: sbom.sh <tag> <out-dir>}
 root=$(git rev-parse --show-toplevel)
 
-# Workspace package => published artifact name.
-artifacts=(
-  "cli:navigator"
-  "lsp:navigator-lsp"
-  "neon:neon"
-  "workflows-service:workflows-service"
-)
+# The shipped workspace packages; each SBOM is navigator-<tag>-<package>.cdx.json.
+packages=(cli lsp neon workflows-service)
 
 mkdir -p "$out"
 cd "$root"
 cargo cyclonedx --format json --spec-version 1.5 --target all \
   --override-filename sbom.cdx
 
-for entry in "${artifacts[@]}"; do
-  package=${entry%%:*}
-  artifact=${entry#*:}
+for package in "${packages[@]}"; do
   manifest=$(cargo metadata --locked --no-deps --format-version 1 |
     jq -r --arg p "$package" '.packages[] | select(.name == $p) | .manifest_path')
   dir=$(dirname "$manifest")
-  mv "$dir/sbom.cdx.json" "$out/${artifact}-${tag}.cdx.json"
+  mv "$dir/sbom.cdx.json" "$out/navigator-${tag}-${package}.cdx.json"
 done
 find "$root" -name sbom.cdx.json -not -path '*/target/*' -delete
 
