@@ -162,10 +162,22 @@ impl ForgejoForge {
         struct Repository {
             empty: bool,
         }
-        let repository: Repository = self
+        let repository: Repository = match self
             .request(Method::GET, &format!("repos/{}", self.repository), None)
             .await
-            .context("repository absent or unreadable with the current Forgejo credential")?;
+        {
+            Err(error)
+                if error
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(reqwest::Error::status)
+                    == Some(reqwest::StatusCode::NOT_FOUND) =>
+            {
+                return Err(error.context(
+                    "repository is absent or hidden from the current Forgejo credential",
+                ));
+            }
+            result => result?,
+        };
         ensure!(!repository.empty, "repository is empty");
         let branch: super::archive::MainBranch = self
             .get("branches/main")
@@ -856,18 +868,23 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
-    async fn release_requires_a_readable_firm_library_main() {
+    async fn firm_library_release_requires_a_readable_main() {
         let main = "0".repeat(40);
         for (repository, branch, expected) in [
             (
                 ResponseTemplate::new(404),
                 None,
-                Some("absent or unreadable"),
+                Some("repository is absent or hidden from the current Forgejo credential"),
+            ),
+            (
+                ResponseTemplate::new(401),
+                None,
+                Some("Forgejo refused the supplied token"),
             ),
             (
                 ResponseTemplate::new(403),
                 None,
-                Some("absent or unreadable"),
+                Some("Forgejo refused the supplied token"),
             ),
             (
                 ResponseTemplate::new(200).set_body_json(json!({"empty": true})),
@@ -907,7 +924,11 @@ mod tests {
                 ForgejoForge::new(&server.uri(), "example/library", "fixture-only".into()).unwrap();
             let result = forge.verify_firm_library().await;
             if let Some(message) = expected {
-                assert!(result.unwrap_err().to_string().contains(message));
+                let diagnostic = format!("{:#}", result.unwrap_err());
+                assert!(diagnostic.contains(message), "{diagnostic}");
+                if message.starts_with("Forgejo refused") {
+                    assert!(!diagnostic.contains("absent"), "{diagnostic}");
+                }
             } else {
                 result.unwrap();
             }

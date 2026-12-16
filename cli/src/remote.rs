@@ -6318,8 +6318,15 @@ async fn notation_envelope_status_in(
         let (Some(request_id), Some(state)) = (&envelope.signature_request_id, &envelope.state)
         else {
             println!(
-                "no envelope yet for notation {} — prepare or send one first",
+                "no envelope linked to notation {}",
                 palette::highlight(envelope.notation_id.to_string())
+            );
+            println!("If you sent it in DocuSign, run navigator site notation adopt-envelope");
+            let site = explicit_host
+                .map(|_| format!(" --host {base}"))
+                .unwrap_or_default();
+            println!(
+                "For a new envelope, run navigator notation envelope prepare {notation_id}{site}"
             );
             return Ok(());
         };

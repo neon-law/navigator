@@ -10,7 +10,7 @@
 //! `GET /app/api/firm-libraries` lists a signed-in Person's Firm Library locations
 //! and the rules repository bindings their Firm memberships let them read.
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -61,11 +61,18 @@ fn provision_error(error: &ProvisionError, firm_id: Uuid) -> Response {
     refused(status, code, message.as_deref())
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct ProvisionOptions {
+    #[serde(default)]
+    library: bool,
+}
+
 /// Create or reconcile the Firm's Forgejo organization and record it.
 pub(crate) async fn provision(
     State(state): State<ApiState>,
     AdminSession(session): AdminSession,
     Path(firm_id): Path<Uuid>,
+    Query(options): Query<ProvisionOptions>,
 ) -> Result<Response, ApiError> {
     if session.scope.is_some() {
         return Err(ApiError::Forbidden);
@@ -92,17 +99,24 @@ pub(crate) async fn provision(
     let kms = crate::integrations::runtime_kms_from_env().await;
     let lookup = |key: &str| std::env::var(key).ok();
     Ok(
-        match organization::provision(&state.application_store, &pg, firm_id, kms.as_ref(), lookup)
-            .await
+        match organization::provision(
+            &state.application_store,
+            &pg,
+            firm_id,
+            options.library,
+            kms.as_ref(),
+            lookup,
+        )
+        .await
         {
-            Ok((reconciled, recorded)) => {
+            Ok((reconciled, recorded, library_main)) => {
                 tracing::info!(
                     event = "firm_forgejo_organization_reconciled",
                     firm_id = %firm_id,
                     created = reconciled.created,
                     owner_added = reconciled.owner_added
                 );
-                Json(serde_json::json!({
+                let mut report = serde_json::json!({
                     "firm_id": recorded.firm_id,
                     "organization": recorded.organization,
                     "forgejo_id": recorded.forgejo_id,
@@ -112,8 +126,11 @@ pub(crate) async fn provision(
                     "owner_added": reconciled.owner_added,
                     "provisioned_at": recorded.provisioned_at,
                     "reconciled_at": recorded.reconciled_at,
-                }))
-                .into_response()
+                });
+                if let Some(main) = library_main {
+                    report["library_main"] = main.into();
+                }
+                Json(report).into_response()
             }
             Err(error) => provision_error(&error, firm_id),
         },
@@ -190,6 +207,55 @@ mod tests {
             .await
             .unwrap();
         (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn the_library_opt_in_uses_the_existing_firm_authorization() {
+        store::test_support::with_postgres(async {
+            let db = store::test_support::uninitialized_store();
+            let lawyer = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic Lawyer",
+                    "library-lawyer@example.test",
+                    Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            let admin = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic Admin",
+                    "library-admin@example.test",
+                    Role::Admin,
+                ),
+            )
+            .await
+            .unwrap();
+            let app = crate::router(crate::test_support::app_state(db).await);
+            let route = format!(
+                "/app/api/firms/{}/forgejo-organization?library=true",
+                Uuid::now_v7()
+            );
+            assert_eq!(
+                send(&app, "POST", &route, "").await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                send(&app, "POST", &route, &bearer(lawyer.id, lawyer.role))
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                send(&app, "POST", &route, &bearer(admin.id, admin.role))
+                    .await
+                    .0,
+                StatusCode::NOT_FOUND
+            );
+        })
+        .await;
     }
 
     #[tokio::test]

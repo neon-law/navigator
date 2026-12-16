@@ -442,6 +442,88 @@ async fn notation_verbs_walk_one_notation_through_review() {
 }
 
 #[tokio::test]
+async fn notation_envelope_commands_select_the_host_and_status_guides_adoption() {
+    let site = Site::start().await;
+    let other = wiremock::MockServer::start().await;
+    let host = site.server.uri();
+    std::fs::write(
+        site.dir.path().join("credentials.json"),
+        serde_json::to_vec(&json!({
+            "hosts": {
+                &host: {
+                    "token": "navigator-session", "role": "lawyer", "expires_at": 4_102_444_800_i64
+                },
+                other.uri(): {
+                    "token": "other-session", "role": "lawyer", "expires_at": 4_102_444_800_i64
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let notation = Uuid::now_v7().to_string();
+    let path = format!("/app/api/notations/{notation}/signature");
+    site.answer("GET", &path, 200, json!({ "notation_id": notation }))
+        .await;
+    site.answer(
+        "POST",
+        &path,
+        200,
+        json!({
+            "notation_id": notation, "signature_request_id": "sample-envelope", "state": "requested"
+        }),
+    )
+    .await;
+
+    for verb in ["prepare", "send", "status"] {
+        site.navigator(&["notation", "envelope", verb, &notation])
+            .await
+            .refused(2, "select a site with --host");
+    }
+    let status = site
+        .navigator(&["notation", "envelope", "status", &notation, "--host", &host])
+        .await;
+    let guidance = status.succeeded();
+    assert!(
+        guidance.contains("navigator site notation adopt-envelope"),
+        "{guidance}"
+    );
+    assert!(
+        guidance.contains(&format!(
+            "navigator notation envelope prepare {notation} --host {host}"
+        )),
+        "{guidance}"
+    );
+    assert_eq!(
+        site.last_request().await,
+        ("GET".into(), path.clone(), None)
+    );
+
+    for (verb, prepare) in [("prepare", true), ("send", false)] {
+        site.navigator(&["notation", "envelope", verb, &notation, "--host", &host])
+            .await
+            .succeeded();
+        assert_eq!(
+            site.last_request().await,
+            (
+                "POST".into(),
+                path.clone(),
+                Some(json!({ "prepare": prepare }))
+            )
+        );
+    }
+    let requests = site.server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|request| {
+        request
+            .headers
+            .get("authorization")
+            .is_some_and(|value| value == "Bearer navigator-session")
+    }));
+    assert!(other.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn every_live_site_verb_refuses_without_a_stored_session() {
     let site = Site::signed_out().await;
     let id = Uuid::now_v7().to_string();
