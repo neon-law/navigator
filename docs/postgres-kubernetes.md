@@ -310,8 +310,8 @@ other and runs [`upgrade.sh`](../k8s/postgres/major-upgrade/upgrade.sh) on the r
 source's locale, encoding, and checksum setting. It checks every extension's update path, runs `pg_upgrade --check` and
 `pg_upgrade --copy`, and renames the untouched source to `pgdata<old major>`. The driver starts the pinned image, runs
 [`finish.sql`](../k8s/postgres/major-upgrade/finish.sql) in each database to update the extensions and remap AGE's graph
-namespaces, and reopens writers. The release that follows reconciles the WAL archive into the new major's archive and
-resumes the base-backup schedule.
+namespaces. It applies the checked-in backup manifests, so WAL archiving and the base-backup schedule resume in the new
+major's archive, then reopens writers.
 
 Before writers reopen, rollback is the printed source image with `pgdata<old major>` renamed back to `pgdata`. After
 writers reopen, recover from the new major's backup and WAL. The image workflow runs the same `upgrade.sh` against a

@@ -6,11 +6,11 @@
 # Point kubectl at the deployment's cluster and run inside a declared window:
 # writers stay fenced for the whole run. The order is fence, final base backup,
 # stop, drain the WAL spool, upgrade (k8s/postgres/major-upgrade), start the
-# pinned image, finish extensions, unfence. The previous major's data stays on
-# the claim as `pgdata<old major>` and its last backup in its own archive.
+# pinned image, finish extensions, resume backups, unfence. The previous
+# major's data stays on the claim as `pgdata<old major>` and its last backup
+# in its own archive.
 # Before writers reopen, rollback is the StatefulSet on the printed source
-# image with that directory renamed back to `pgdata`. The release that
-# follows reconciles the WAL archive and resumes the base-backup schedule.
+# image with that directory renamed back to `pgdata`.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 namespace=${1:?namespace required}
@@ -89,8 +89,12 @@ for db in $(psql_live -d postgres -Atc "SELECT datname FROM pg_database WHERE da
   psql_live -d "$db" < k8s/postgres/major-upgrade/finish.sql
 done
 
-# 6. Reopen writers.
+# 6. Resume backups into the new major's archive with the checked-in backup
+#    manifests (the next release applies the same objects), then reopen writers.
+kubectl kustomize k8s/postgres/backup \
+  | sed -e "s#namespace: navigator\$#namespace: $namespace#" \
+  | k apply -f -
+k rollout status statefulset/navigator-postgres-wal-archive --timeout=10m
 for entry in "${fence[@]}"; do k scale "${entry%=*}" --replicas="${entry#*=}"; done
 k delete configmap "navigator-postgres-fence-$run"
 echo "==> PostgreSQL $major is live in $namespace; source image was $source"
-echo "    Ship the release next: it reconciles the WAL archive and resumes the base-backup schedule."
