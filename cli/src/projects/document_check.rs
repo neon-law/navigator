@@ -141,6 +141,94 @@ pub async fn run(dir: &Path, ci: bool, deep: bool) -> Result<Outcome> {
     check_with(dir, &client, Some(&remint), false, deep).await
 }
 
+/// Compare only changed pointers, without editing the checkout or narrowing
+/// the required full Project gate.
+pub(crate) async fn check_since(dir: &Path, reference: &str) -> Result<Outcome> {
+    let (project, host) = read_manifest(dir)?;
+    let client = DocumentClient::connect(host.as_deref(), &project).await?;
+    check_changed_pointers(dir, &client, reference).await
+}
+
+async fn check_changed_pointers(
+    dir: &Path,
+    client: &DocumentClient,
+    reference: &str,
+) -> Result<Outcome> {
+    let changed = changed_pointers(dir, reference)?;
+    let total = changed.len();
+    let mut errors = Vec::new();
+    let mut verified = 0;
+    for relative in changed {
+        match check_one_changed_pointer(dir, client, &relative).await {
+            Ok(()) => verified += 1,
+            Err(error) if is_session_failure(&error) => return Err(error),
+            Err(error) => errors.push(CheckFailure {
+                location: relative.display().to_string(),
+                message: format!("{error:#}"),
+            }),
+        }
+    }
+    eprintln!("documents: verified {verified} of {total} changed pointers");
+    Ok(Outcome {
+        errors,
+        fixes: Vec::new(),
+        warnings: Vec::new(),
+    })
+}
+
+fn changed_pointers(dir: &Path, reference: &str) -> Result<Vec<PathBuf>> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use super::lifecycle::{git, git_text};
+    let commit = git_text(
+        dir,
+        &["rev-parse", "--verify", "--end-of-options", &format!("{reference}^{{commit}}")],
+    )?;
+    let base = git_text(dir, &["merge-base", &commit, "HEAD"])?;
+    let output = git(
+        dir,
+        &["diff", "--name-only", "--no-renames", "-z", &base, "--", "blobs"],
+    )?;
+    anyhow::ensure!(
+        output.status.success(),
+        "could not find changed pointers: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| PathBuf::from(std::ffi::OsStr::from_bytes(name)))
+        .filter(|path| crate::document_sync::is_pointer_path(path))
+        .collect())
+}
+
+async fn check_one_changed_pointer(
+    dir: &Path,
+    client: &DocumentClient,
+    relative: &Path,
+) -> Result<()> {
+    for prefix in relative.ancestors().filter(|path| !path.as_os_str().is_empty()) {
+        let metadata = dir.join(prefix).symlink_metadata().with_context(|| {
+            format!(
+                "could not read {}; use the full `navigator project gate --check` for removed pointers",
+                relative.display()
+            )
+        })?;
+        anyhow::ensure!(
+            !metadata.is_symlink(),
+            "a changed pointer cannot be verified through a symlink"
+        );
+    }
+    let local = read_pointer(&dir.join(relative))?
+        .ok_or_else(|| anyhow!("changed path contains no document pointer"))?;
+    if local.authority_id.is_none() {
+        let slug = slug_from_pointer(dir, relative)?;
+        crate::document_read::read_pointer_chain(client, slug, Some(&local)).await?;
+    }
+    Ok(())
+}
+
 /// Read the live document ledger with the local site session and report every
 /// checkout edit a publish preflight would need. This stays read-only while
 /// using the same credentials as the local `project gate --check` command.
@@ -871,6 +959,13 @@ async fn resolve_live_slugs(
         } else {
             pending.insert(slug.to_string());
         }
+    }
+    if resolved.len() + pending.len() >= 100 {
+        eprintln!(
+            "documents: verified {} of {} live chains from integrity",
+            resolved.len(),
+            resolved.len() + pending.len()
+        );
     }
     for (slug, read) in session.list_each(&pending).await {
         match read {
@@ -2088,6 +2183,91 @@ mod tests {
             "{failure:?}"
         );
         assert!(outcome.fixes.is_empty(), "{:?}", outcome.fixes);
+    }
+
+    #[tokio::test]
+    async fn a_large_matching_inventory_needs_no_per_pointer_reads() {
+        let (server, project_id, _) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        let rows: Vec<_> = (0..700)
+            .map(|index| {
+                let slug = format!("filings/notice-{index}.pdf");
+                let filename = format!("notice-{index}.pdf");
+                let asset_id = Uuid::now_v7();
+                write_tree(dir.path(), &pointer_relative(&slug), &pointer_yaml(asset_id, SHA));
+                let mut row = asset(asset_id, Some(&slug), true, None);
+                row["kind"] = serde_json::json!("filing");
+                row["sha256"] = serde_json::json!(SHA);
+                row["filename"] = serde_json::json!(filename);
+                row["operative"] = serde_json::json!(true);
+                row["version"] = serde_json::json!(1);
+                row["revision"] = serde_json::json!({
+                    "asset_id": asset_id, "sha256": SHA, "filename": filename,
+                    "size_bytes": 18, "version": 1, "operative": true,
+                    "created_at": "2026-09-05T12:00:00Z", "visibility": "internal"
+                });
+                row
+            })
+            .collect();
+        mount_integrity(&server, project_id, serde_json::json!({ "assets": rows })).await;
+
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            check(dir.path(), &client(&server, project_id), false, false),
+        )
+        .await
+        .expect("the complete matching inventory should bypass individual revision reads")
+        .unwrap();
+
+        assert!(!outcome.rejects(true), "{outcome:?}");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn changed_pointer_check_reads_only_the_three_changed_tracked_pointers() {
+        use super::super::lifecycle::git_text;
+
+        let (server, project_id, _) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        git_text(dir.path(), &["init", "-q"]).unwrap();
+        git_text(dir.path(), &["config", "user.email", "fixture@example.test"]).unwrap();
+        git_text(dir.path(), &["config", "user.name", "Synthetic fixture"]).unwrap();
+        for index in 0..4 {
+            let slug = format!("filings/notice-{index}.pdf");
+            write_tree(dir.path(), &pointer_relative(&slug), &pointer_yaml(Uuid::now_v7(), SHA));
+        }
+        git_text(dir.path(), &["add", "blobs"]).unwrap();
+        git_text(dir.path(), &["-c", "commit.gpgsign=false", "commit", "-qm", "Synthetic base"])
+            .unwrap();
+
+        for index in 0..3 {
+            let slug = format!("filings/notice-{index}.pdf");
+            let asset_id = Uuid::now_v7();
+            write_tree(dir.path(), &pointer_relative(&slug), &pointer_yaml(asset_id, SHA));
+            mount_revisions(
+                &server,
+                project_id,
+                &slug,
+                asset_id,
+                if index == 1 { OTHER_SHA } else { SHA },
+            )
+            .await;
+        }
+        write_tree(
+            dir.path(),
+            &pointer_relative("filings/untracked.pdf"),
+            &pointer_yaml(Uuid::now_v7(), SHA),
+        );
+
+        let outcome = check_changed_pointers(dir.path(), &client(&server, project_id), "HEAD")
+            .await
+            .unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        assert_eq!(outcome.errors.len(), 1, "{outcome:?}");
+        assert_eq!(outcome.errors[0].location, "blobs/filings/notice-1.pdf.yaml");
+        assert!(outcome.errors[0].message.contains("sha256 mismatch"), "{outcome:?}");
+        assert!(outcome.fixes.is_empty());
     }
 
     #[tokio::test]

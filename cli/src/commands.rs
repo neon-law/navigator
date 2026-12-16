@@ -1868,6 +1868,9 @@ pub enum ProjectsCmd {
         /// staged file is `navigator project sync`.
         #[arg(long)]
         check: bool,
+        /// Read only the tracked Pointers changed since the merge base with this ref.
+        #[arg(long, requires = "check", conflicts_with_all = ["ci", "deep"])]
+        since: Option<String>,
         /// Re-hash every stored object while `--check` is running, and hash
         /// the local bytes under `documents/` against their pointers. Bytes
         /// that differ from their pointer fail the run; bytes never
@@ -5079,6 +5082,10 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             ..
         } => projects::pinned_gate::dispatch(GateMode::TrackedFiles).await,
         ProjectsCmd::Gate {
+            since: Some(reference),
+            ..
+        } => projects::pinned_gate::dispatch(GateMode::ChangedPointers(reference)).await,
+        ProjectsCmd::Gate {
             ci,
             check,
             deep,
@@ -6913,6 +6920,32 @@ pub async fn run_document_check_gate(dir: &std::path::Path, ci: bool, deep: bool
         return ExitCode::SUCCESS;
     }
     projects::gate::live_status(dir, true).await
+}
+
+pub(crate) async fn run_changed_pointer_gate(
+    dir: &Path,
+    reference: &str,
+) -> ExitCode {
+    if let Some(refusal) = projects::gate::ci_flag_refusal(false, std::env::var("CI").ok().as_deref()) {
+        eprintln!("{refusal}");
+        return ExitCode::from(2);
+    }
+    match projects::document_check::check_since(dir, reference).await {
+        Ok(outcome) => {
+            for failure in &outcome.errors {
+                eprintln!("{}: {}", failure.location, failure.message);
+            }
+            if outcome.errors.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(error) => {
+            eprintln!("navigator: {error:#}");
+            crate::remote::exit_code_for(&error)
+        }
+    }
 }
 
 /// ENG-879: extend `--check` to resolve every `skills:` pin in this

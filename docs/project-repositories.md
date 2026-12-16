@@ -1011,6 +1011,10 @@ misleading findings. Each feeder job runs unconditionally and no-ops over a half
 whole tree: content rules and layout. It builds nothing; a Project repository carries no application to build. On a push
 to `main` the same run also checks `navigator.yaml` against the live row.
 
+Use `navigator project gate --check --since <ref>` for a read-only comparison of tracked Pointers
+changed since the merge base with the reference. Use the full document check to reconcile removed
+Pointers. CI and deep verification use the full inventory.
+
 The `documents` job runs `navigator project gate --check --ci`. `--check` (LAW-62) runs only the live document check —
 comparing committed pointers with the live record — and none of `verify`'s offline passes. The host and Project code
 come from `navigator.yaml`, and the session is minted at `POST /auth/ci/document-token`. It runs unconditionally
