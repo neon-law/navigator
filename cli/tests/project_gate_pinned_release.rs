@@ -68,6 +68,8 @@ impl Fixture {
         command
             .current_dir(&self.repository)
             .env_clear()
+            // Keep the coverage destination in the otherwise isolated environment.
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("XDG_CACHE_HOME", &self.cache)
             .env("NAVIGATOR_RELEASE_TAG", "26.10.28")

@@ -45,6 +45,8 @@ fn documented_upgrade_plan_renders_without_credentials_or_external_tools() {
     let output = Command::new(env!("CARGO_BIN_EXE_hudson"))
         .current_dir(empty.path())
         .env_clear()
+        // Keep the coverage destination in the otherwise isolated environment.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("HOME", empty.path())
         .env("PATH", empty.path())
         .args(args)

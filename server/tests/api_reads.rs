@@ -207,6 +207,10 @@ async fn seed_fixture_entity_and_brand(pg: &PostgresDb) -> Uuid {
 }
 
 async fn build_fixture() -> Fixture {
+    build_fixture_with(|_| {}).await
+}
+
+async fn build_fixture_with(configure: impl FnOnce(&mut AppState)) -> Fixture {
     let repo_guard = REPO_ENV_LOCK.lock().await;
     repo_store();
     let application_store = store::application_store::ApplicationStore::uninitialized();
@@ -283,15 +287,17 @@ async fn build_fixture() -> Fixture {
     let notation_id =
         seed_matter_content(&application_store, project.id, entity_id, client.id).await;
 
-    let state = AppState {
+    let mut state = AppState {
         sessions: SessionStore::new(KEY),
         ..portal::test_support::app_state(application_store.clone()).await
     };
+    configure(&mut state);
     let storage = state.storage.clone();
     Fixture {
         _repo_guard: repo_guard,
         storage,
-        app: server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR)),
+        app: server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR))
+            .layer(axum::Extension(pg)),
         application_store,
         project_id: project.id,
         project_code: project.code.clone(),
@@ -3450,4 +3456,49 @@ async fn archive_receipts_are_admin_requests_that_repeat_safely() {
         }
     })
     .await;
+}
+
+#[path = "common/chat_record_reads.rs"]
+mod chat_record_reads;
+#[path = "common/hearing_reads.rs"]
+mod hearing_reads;
+
+async fn create_read_test_hearing(
+    fx: &Fixture,
+    title: &str,
+    lawyer: Uuid,
+    client_lead_days: Option<i64>,
+    start: chrono::DateTime<chrono::Utc>,
+) -> store::project_deadlines::Deadline {
+    use store::project_deadlines::{self, Hearing, NewDeadline};
+
+    project_deadlines::create(
+        &fx.application_store,
+        &NewDeadline {
+            project_id: fx.project_id,
+            title: Some(title.into()),
+            description: None,
+            due_at: start.to_rfc3339(),
+            due_on: None,
+            hearing: Some(Hearing {
+                duration_minutes: std::num::NonZeroU32::new(30),
+                location: Some("Example courtroom".into()),
+                ..Hearing::default()
+            }),
+            effort_minutes: None,
+            filing: None,
+            authority_kind: "court_setting".into(),
+            authority: "Synthetic court setting".into(),
+            source: "lawyer".into(),
+            source_document_id: None,
+            owner_person_id: Some(lawyer),
+            calendar_role: "hearing".into(),
+            category: Some("hearing".into()),
+            internal_lead_days: Some(3),
+            client_lead_days,
+            replay_key: None,
+        },
+    )
+    .await
+    .unwrap()
 }

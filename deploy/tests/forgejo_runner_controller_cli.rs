@@ -4,6 +4,8 @@ use std::process::Command;
 fn runner_controller_reaches_input_validation_with_otlp_enabled() {
     let output = Command::new(env!("CARGO_BIN_EXE_hudson"))
         .env_clear()
+        // Keep the coverage destination in the otherwise isolated environment.
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path)))
         .env("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:9")
         .args([
             "ops",
