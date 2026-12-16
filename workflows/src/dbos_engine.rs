@@ -27,6 +27,7 @@ pub mod billing_canary;
 pub mod billing_digest;
 pub mod ceo_digest;
 pub mod daily;
+mod daily_time_review;
 /// The nightly Deadline-mirror reconcile schedule.
 pub mod deadline_mirror;
 pub mod dri_digest;
@@ -201,6 +202,7 @@ fn valid_executor_id(value: &str) -> bool {
 #[derive(Default)]
 pub struct Schedules {
     pub forge_parity: bool,
+    pub daily_time_review: Option<store::postgres::PostgresDb>,
     pub daily_cost_export: Option<billing::gcp_cost_daily::ExportTable>,
     pub linear_backlog: Option<linear_backlog::Context>,
     pub general_nag: Option<general_nag::Context>,
@@ -232,6 +234,7 @@ impl Schedules {
         Self {
             daily_cost_export: application.daily_cost_export,
             forge_parity: self.forge_parity,
+            daily_time_review: self.daily_time_review,
             general_nag: self.general_nag,
             dri_digest: self.dri_digest,
             billing_canary: self.billing_canary,
@@ -271,6 +274,7 @@ async fn launch_with_native_schedules(
     dbos: &dbos::DBOS,
     forge_parity_enabled: bool,
     assistant_chat_purge: Option<&assistant_chat_purge::Workflow>,
+    time_review_postgres: Option<store::postgres::PostgresDb>,
 ) -> dbos::Result<()> {
     let specs: Vec<_> = forge_parity_enabled
         .then(|| forge_parity::register(dbos))
@@ -281,6 +285,11 @@ async fn launch_with_native_schedules(
                 .map(assistant_chat_purge::schedule)
                 .transpose()?,
         )
+        .chain(register_optional(
+            dbos,
+            time_review_postgres,
+            daily_time_review::register,
+        )?)
         .collect();
     dbos.launch().await?;
     let startup = async {
@@ -612,8 +621,13 @@ impl Executor {
                 .chain(calendar)
                 .chain(contacts)
                 .chain(register_external(&dbos)?);
-        launch_with_native_schedules(&dbos, schedules.forge_parity, assistant_chat_purge.as_ref())
-            .await?;
+        launch_with_native_schedules(
+            &dbos,
+            schedules.forge_parity,
+            assistant_chat_purge.as_ref(),
+            schedules.daily_time_review,
+        )
+        .await?;
         tracing::info!(app_name = APP_NAME, "DBOS launched");
         let stop = dbos::CancellationToken::new();
         let mut loops = vec![tokio::spawn(heartbeat::schedule(beat, clock, stop.clone()))];

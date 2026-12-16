@@ -422,6 +422,16 @@ erDiagram
         int reserved_micros
         int settled_micros
     }
+    daily_time_review {
+        datetime cutoff_at
+        datetime performed_on
+    }
+    daily_time_review_total {
+        uuid attorney_id
+        int minutes
+        datetime performed_on
+        uuid project_id
+    }
     database_origin {
         json authority_contract
         string cluster_name
@@ -2892,6 +2902,9 @@ erDiagram
     person }o--|| credential : references
     firm }o--|| daily_chat_allowance : references
     person }o--|| daily_chat_allowance : references
+    daily_time_review }o--|| daily_time_review_total : references
+    person }o--|| daily_time_review_total : references
+    project }o--|| daily_time_review_total : references
     database_origin }o--|| database_origin_upgrade : references
     database_origin }o--|| database_recovery : references
     person }o--|| deadline_proposal : references

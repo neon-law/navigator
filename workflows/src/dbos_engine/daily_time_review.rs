@@ -1,0 +1,112 @@
+//! Schedule the Billing page's daily Time Entry review in DBOS.
+
+use chrono::{DateTime, Utc};
+use dbos::{ScheduleSpec, ScheduledWorkflowInput, StepOptions, DBOS};
+use serde::{Deserialize, Serialize};
+use store::postgres::PostgresDb;
+use store::time_review::TIME_ZONE;
+
+const SCHEDULE: &str = "daily-time-review";
+
+#[derive(Debug, thiserror::Error, Serialize, Deserialize)]
+#[error("the daily Time Entry review could not be captured")]
+struct CaptureError;
+
+pub(super) fn register(dbos: &DBOS, postgres: PostgresDb) -> dbos::Result<ScheduleSpec> {
+    let workflow =
+        dbos.register_workflow("DailyTimeReview", move |input: ScheduledWorkflowInput| {
+            let postgres = postgres.clone();
+            async move {
+                let cutoff = DateTime::<Utc>::from(input.scheduled_time);
+                let day = cutoff.with_timezone(&TIME_ZONE).date_naive();
+                dbos::step_with(
+                    "capture-time-review",
+                    StepOptions {
+                        max_attempts: 5,
+                        ..StepOptions::default()
+                    },
+                    move || {
+                        let postgres = postgres.clone();
+                        async move {
+                            store::time_review::capture(&postgres, day, cutoff)
+                                .await
+                                .map_err(|error| {
+                                    tracing::error!(%day, %error, "daily Time Entry review failed");
+                                    dbos::Error::Application(CaptureError)
+                                })
+                        }
+                    },
+                )
+                .await
+            }
+        })?;
+    let mut spec = ScheduleSpec::new(SCHEDULE, &workflow, "0 17 * * *", &())?;
+    spec.cron_timezone = Some(TIME_ZONE.name().to_owned());
+    spec.automatic_backfill = true;
+    Ok(spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CaptureError, SCHEDULE};
+    use chrono::{DateTime, Utc};
+    use dbos::DBOS;
+    use sqlx::postgres::{PgConnectOptions, PgSslMode};
+    use store::test_support::{postgres_test_port, PostgresFixture};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn native_schedule_captures_five_eastern_across_the_dst_change() {
+        let port = postgres_test_port();
+        let fixture = PostgresFixture::create(
+            PgConnectOptions::new()
+                .host("127.0.0.1")
+                .port(port)
+                .username("postgres")
+                .password("synthetic")
+                .database("smoke")
+                .ssl_mode(PgSslMode::Disable),
+        )
+        .await
+        .unwrap();
+        let pg = fixture.postgres();
+        let url = format!(
+            "postgres://postgres:synthetic@127.0.0.1:{port}/{}",
+            fixture.database()
+        );
+        let runtime = DBOS::new(super::super::config(&url, "synthetic-time-review"));
+        super::super::launch_with_native_schedules(&runtime, false, None, Some(pg.clone()))
+            .await
+            .unwrap();
+
+        let start = "2026-10-31T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let end = "2026-11-02T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let runs = runtime
+            .backfill_schedule::<(), CaptureError>(SCHEDULE, start.into(), end.into())
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 2);
+        for run in runs {
+            tokio::time::timeout(std::time::Duration::from_secs(20), run.result())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let cutoffs: Vec<DateTime<Utc>> =
+            sqlx::query_scalar("SELECT cutoff_at FROM daily_time_review ORDER BY performed_on")
+                .fetch_all(pg.pool())
+                .await
+                .unwrap();
+        let expected = ["2026-10-31T21:00:00Z", "2026-11-01T22:00:00Z"]
+            .map(|value| value.parse::<DateTime<Utc>>().unwrap());
+        assert_eq!(cutoffs, expected);
+        assert_eq!(
+            store::time_review::for_attorney(pg, start.date_naive(), Uuid::nil(), &[])
+                .await
+                .unwrap(),
+            Some(0)
+        );
+        runtime.shutdown().await;
+        fixture.close().await.unwrap();
+    }
+}
