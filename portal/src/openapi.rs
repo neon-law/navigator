@@ -9071,6 +9071,8 @@ pub fn documented_operations() -> Vec<(String, String)> {
 /// of reaching into `store::` on its own — an exemption opts a tool out
 /// of that pressure, so it needs a reason a reader can disagree with.
 pub const TOOLS_WITHOUT_AN_API_OPERATION: &[(&str, &str)] = &[
+    ("list_overdue_work", "Combines the existing Task and Deadline reads into one time-zone-aware connector page."),
+    ("complete_verified_work", "Combines the existing Task Resolution and overdue Deadline transitions in one explicit connector batch."),
     ("search_project_records", "Searches only within the private Assistant Chat context, which is available through the chat turn route."),
     ("read_project_document", "Reads a citation within the private Assistant Chat context, which is available through the chat turn route."),
     ("start_formation", "Opens a Project formation through the same intake engine as the website start form. The web form is outside /app/api."),

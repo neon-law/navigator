@@ -39,6 +39,7 @@ pub mod list_projects;
 pub mod list_public_pages;
 pub mod list_templates;
 pub mod list_tools;
+mod overdue;
 pub mod project_deadlines;
 pub mod project_skill_list;
 pub mod project_skill_show;
@@ -93,6 +94,7 @@ pub fn list_tools() -> Vec<Value> {
     tools.extend(formation::descriptors());
     tools.extend(chat_records::descriptors());
     tools.extend(docket::descriptors());
+    tools.extend(overdue::descriptors());
     tools.extend(time::descriptors());
     tools
 }
@@ -230,6 +232,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     chat_records::SEARCH,
     chat_records::READ,
     docket::LIST,
+    overdue::LIST,
     time::LIST,
     time::RATE,
 ];
@@ -275,6 +278,7 @@ const CONFIRMATION_EXEMPT_TOOLS: &[&str] = &[
     "cancel_deadline",
     "reopen_deadline",
     docket::RECORD,
+    overdue::COMPLETE,
     time::RECORD,
     time::EDIT,
 ];
@@ -334,6 +338,8 @@ pub fn firm_tool(name: &str) -> bool {
             | "add_matter_note"
             | docket::LIST
             | docket::RECORD
+            | overdue::LIST
+            | overdue::COMPLETE
             | time::RECORD
             | time::EDIT
             | time::LIST
@@ -346,6 +352,8 @@ pub(crate) fn firm_record_tool(name: &str) -> bool {
         name,
         docket::LIST
             | docket::RECORD
+            | overdue::LIST
+            | overdue::COMPLETE
             | time::RECORD
             | time::EDIT
             | time::LIST
@@ -436,6 +444,8 @@ async fn dispatch_firm_tool(
         time::EDIT => time::edit(application_store, identity, firm, arguments).await,
         time::LIST => time::list(application_store, identity, firm, arguments).await,
         time::RATE => time::rate(application_store, identity, firm, arguments).await,
+        overdue::LIST => overdue::list(application_store, identity, firm, arguments).await,
+        overdue::COMPLETE => overdue::complete(application_store, identity, firm, arguments).await,
         docket::LIST => docket::list(application_store, identity, firm, arguments).await,
         docket::RECORD => docket::record(application_store, identity, firm, arguments).await,
         "create_project" => {

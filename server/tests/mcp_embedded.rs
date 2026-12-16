@@ -964,10 +964,12 @@ async fn exercise_mobile_connector() {
         [
             "add_matter_note",
             "attorney_rate",
+            "complete_verified_work",
             "create_person",
             "create_project",
             "edit_time",
             "list_docket_entries",
+            "list_overdue_work",
             "list_projects",
             "list_time",
             "record_docket_entry",

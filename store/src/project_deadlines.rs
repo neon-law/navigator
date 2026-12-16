@@ -740,6 +740,8 @@ pub struct DeadlineEvent {
     pub source: Option<String>,
     /// What changed, in words: "Created", "Date changed", "Completed".
     pub changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<serde_json::Value>,
 }
 
 /// A deadline's history, oldest first.
@@ -768,6 +770,7 @@ pub async fn history(
                 occurred_at: row.try_get("occurred_at")?,
                 actor_person_id: row.try_get("actor_person_id")?,
                 source: row.try_get("source")?,
+                verification: after.get("verification").cloned(),
                 changes: describe_change(before.as_ref(), &after),
             })
         })
@@ -1679,6 +1682,13 @@ fn deadline_schedule(existing: &Deadline) -> Result<Normalized, DeadlineError> {
     })
 }
 
+struct CompletionAudit<'a> {
+    revision: &'a str,
+    actor: Uuid,
+    source: &'static str,
+    verification: Option<serde_json::Value>,
+}
+
 async fn transition(
     application_store: &ApplicationStore,
     project_id: Uuid,
@@ -1686,13 +1696,13 @@ async fn transition(
     next: &str,
     reopen_complete: bool,
     confirm_overdue: Option<bool>,
-    slack_completion: Option<(&str, Uuid)>,
+    completion: Option<CompletionAudit<'_>>,
 ) -> Result<Deadline, DeadlineError> {
     let existing = find(application_store, project_id, id)
         .await?
         .ok_or(DeadlineError::NotFound)?;
-    if let Some((revision, _)) = slack_completion {
-        if existing.updated_at != revision || existing.status != STATUS_OPEN {
+    if let Some(audit) = &completion {
+        if existing.updated_at != audit.revision || existing.status != STATUS_OPEN {
             return Err(DeadlineError::Conflict);
         }
     }
@@ -1758,22 +1768,42 @@ async fn transition(
         status: next,
         inserted_at: &existing.inserted_at,
     };
-    if let Some((_, actor)) = slack_completion {
-        use crate::postgres::{
-            matter::MatterAuthorityError as PgError, project_deadlines::persist_on,
-        };
-        let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
-        let mut tx = pg.pool().begin().await.map_err(PgError::from)?;
-        sqlx::query("SELECT set_config('navigator.actor', $1, true), set_config('navigator.change_source', 'slack', true)")
-            .bind(actor.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(PgError::from)?;
-        let deadline = persist_on(&mut tx, id, project_id, &stored, false).await?;
-        tx.commit().await.map_err(PgError::from)?;
-        return Ok(deadline);
+    if let Some(audit) = completion {
+        return persist_audited_completion(project_id, id, &stored, audit).await;
     }
     persist(application_store, id, project_id, &stored).await
+}
+
+async fn persist_audited_completion(
+    project_id: Uuid,
+    id: Uuid,
+    stored: &StoredDeadline<'_>,
+    audit: CompletionAudit<'_>,
+) -> Result<Deadline, DeadlineError> {
+    use crate::postgres::{matter::MatterAuthorityError as PgError, project_deadlines::persist_on};
+    let pg = crate::postgres::matter::authority_for("project_deadlines").await?;
+    let mut tx = pg.pool().begin().await.map_err(PgError::from)?;
+    sqlx::query("SELECT set_config('navigator.actor', $1, true), set_config('navigator.change_source', $2, true)")
+        .bind(audit.actor.to_string())
+        .bind(audit.source)
+        .execute(&mut *tx)
+        .await
+        .map_err(PgError::from)?;
+    let deadline = persist_on(&mut tx, id, project_id, stored, false).await?;
+    if let Some(verification) = audit.verification {
+        sqlx::query(
+            "UPDATE project_deadline_events SET after_state = after_state || $2 \
+            WHERE id = (SELECT id FROM project_deadline_events WHERE deadline_id = $1 \
+                ORDER BY occurred_at DESC, id DESC LIMIT 1)",
+        )
+        .bind(id)
+        .bind(serde_json::json!({"verification":verification}))
+        .execute(&mut *tx)
+        .await
+        .map_err(PgError::from)?;
+    }
+    tx.commit().await.map_err(PgError::from)?;
+    Ok(deadline)
 }
 
 /// Completed Deadlines in the caller's admitted Projects, grouped by UTC ISO week.
@@ -1824,9 +1854,74 @@ pub async fn complete_from_slack(
         STATUS_COMPLETE,
         false,
         None,
-        Some((revision, actor)),
+        Some(CompletionAudit {
+            revision,
+            actor,
+            source: "slack",
+            verification: None,
+        }),
     )
     .await
+}
+
+/// Complete an overdue Deadline from explicit connector evidence. Protected
+/// authorities still require the existing lawyer confirmation path.
+pub async fn complete_verified_overdue(
+    db: &ApplicationStore,
+    project: Uuid,
+    id: Uuid,
+    actor: Uuid,
+    note: &str,
+    document_id: Option<Uuid>,
+) -> Result<Deadline, DeadlineError> {
+    let existing = find(db, project, id)
+        .await?
+        .ok_or(DeadlineError::NotFound)?;
+    let note = note.trim();
+    if note.is_empty() || note.len() > 2000 {
+        return Err(DeadlineError::Invalid("supply a verification note".into()));
+    }
+    if existing.status == STATUS_COMPLETE {
+        return Ok(existing);
+    }
+    if let Some(document_id) = document_id {
+        let asset = crate::assets::find_by_id(db, document_id)
+            .await
+            .map_err(|_| {
+                DeadlineError::Invalid("evidence document could not be verified".into())
+            })?;
+        if !asset
+            .is_some_and(|asset| asset.project_id == Some(project) && asset.deleted_at.is_none())
+        {
+            return Err(DeadlineError::Invalid(
+                "evidence document is outside the Project".into(),
+            ));
+        }
+    }
+    let result = transition(
+        db,
+        project,
+        id,
+        STATUS_COMPLETE,
+        false,
+        Some(false),
+        Some(CompletionAudit {
+            revision: &existing.updated_at,
+            actor,
+            source: "mcp",
+            verification: Some(serde_json::json!({"note":note,"document_id":document_id})),
+        }),
+    )
+    .await;
+    if matches!(&result, Err(DeadlineError::Conflict)) {
+        if let Some(row) = find(db, project, id)
+            .await?
+            .filter(|row| row.status == STATUS_COMPLETE)
+        {
+            return Ok(row);
+        }
+    }
+    result
 }
 
 pub async fn cancel(
@@ -2421,6 +2516,36 @@ mod tests {
             assert_eq!(
                 (reopened.status.as_str(), reopened.satisfied_by_efiling_id),
                 (STATUS_OPEN, None)
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn connector_completion_keeps_one_verified_deadline_event() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = pg_project(&db).await;
+            let deadline = pg_create(&db, &sample(project)).await.unwrap();
+            let actor = Uuid::new_v4();
+            let note = "Verified against the synthetic filing receipt";
+            let complete =
+                || complete_verified_overdue(&db, project, deadline.id, actor, note, None);
+            let (first, retry) = tokio::join!(complete(), complete());
+            assert_eq!(first.unwrap().status, STATUS_COMPLETE);
+            assert_eq!(retry.unwrap().status, STATUS_COMPLETE);
+            let history = history(&db, deadline.id).await.unwrap();
+            let verified: Vec<_> = history
+                .iter()
+                .filter(|event| event.verification.is_some())
+                .collect();
+            assert_eq!(verified.len(), 1);
+            assert_eq!(verified[0].actor_person_id, Some(actor));
+            assert_eq!(verified[0].verification.as_ref().unwrap()["note"], note);
+            assert!(
+                complete_verified_overdue(&db, Uuid::new_v4(), deadline.id, actor, note, None)
+                    .await
+                    .is_err()
             );
         })
         .await;

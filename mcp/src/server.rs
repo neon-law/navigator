@@ -529,34 +529,64 @@ mod tests {
         .await;
     }
 
-    /// The wire catalog exposes only tools the MCP connection advertises.
+    async fn listed_tool_names(router: axum::Router) -> Vec<String> {
+        let (status, body) = call(
+            router,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        body["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     #[tokio::test]
     async fn tools_list_matches_the_advertised_catalog() {
         store::test_support::with_postgres(async {
             let router = build_router(state(&crate::test_fixtures::handle()));
-            let (_, body) = call(
-                router,
-                json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
-            )
-            .await;
-            let names: Vec<String> = body["result"]["tools"]
-                .as_array()
-                .unwrap()
+            let firm_record_names = [
+                "attorney_rate",
+                "complete_verified_work",
+                "edit_time",
+                "list_docket_entries",
+                "list_overdue_work",
+                "list_time",
+                "record_docket_entry",
+                "record_time",
+            ];
+            let names = listed_tool_names(router.clone()).await;
+            let expected: Vec<_> = crate::tools::list_tools()
                 .iter()
-                .filter_map(|t| t["name"].as_str().map(String::from))
-                .collect();
-
-            let expected: Vec<String> = crate::tools::list_tools()
-                .iter()
-                .filter_map(|t| t["name"].as_str())
-                .filter(|n| crate::tools::is_advertised(n))
-                .map(String::from)
+                .filter_map(|tool| tool["name"].as_str())
+                .filter(|name| crate::tools::is_advertised(name))
+                .filter(|name| !firm_record_names.contains(name))
+                .map(str::to_owned)
                 .collect();
             assert_eq!(names, expected);
             assert!(
                 crate::tools::list_tools().len() > expected.len(),
                 "the served catalog must be strictly narrower than the whole one"
             );
+
+            let mut principal = crate::Principal::new("connector@example.test");
+            principal.firm_id = Some(uuid::Uuid::new_v4());
+            let mut names = listed_tool_names(router.layer(axum::Extension(principal))).await;
+            names.sort_unstable();
+            let mut expected: Vec<_> = [
+                "add_matter_note",
+                "create_person",
+                "create_project",
+                "list_projects",
+            ]
+            .into_iter()
+            .chain(firm_record_names)
+            .collect();
+            expected.sort_unstable();
+            assert_eq!(names, expected);
         })
         .await;
     }
