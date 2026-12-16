@@ -5024,6 +5024,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/projects/{id}/docket": {
           "get": {
             "summary": "Read a Project's docket",
+            "x-mcp-tool": "list_docket_entries",
             "description": "Every Docket Entry on every case of a Project the caller participates in, case by case in insertion order, with the cases themselves. Authorization: lawyer tier and a participation row; otherwise 404.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
@@ -5036,6 +5037,7 @@ fn canonical_document(base: &str) -> Value {
           },
           "post": {
             "summary": "Record a docket entry",
+            "x-mcp-tool": "record_docket_entry",
             "description": "Record one Docket Entry and return the written row. The entry joins the case named by docket_number; a Project with no case opens one from that number on the first write. A hearing or trial requires scheduled_on; every other kind refuses it. An entry number already on the case returns the existing row. The filed document is named by document_id or by its slug.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }

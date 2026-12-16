@@ -27,6 +27,7 @@ pub mod create_notation;
 pub mod create_person;
 pub mod create_project;
 pub mod delete_closed_repository;
+mod docket;
 pub mod formation;
 pub mod glossary_list;
 pub mod glossary_show;
@@ -90,6 +91,7 @@ pub fn list_tools() -> Vec<Value> {
     ];
     tools.extend(formation::descriptors());
     tools.extend(chat_records::descriptors());
+    tools.extend(docket::descriptors());
     tools
 }
 
@@ -225,6 +227,7 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "search_legal_aid",
     chat_records::SEARCH,
     chat_records::READ,
+    docket::LIST,
 ];
 
 /// Whether a tool mutates state — writes a row, sends an email, commits
@@ -267,6 +270,7 @@ const CONFIRMATION_EXEMPT_TOOLS: &[&str] = &[
     "complete_deadline",
     "cancel_deadline",
     "reopen_deadline",
+    docket::RECORD,
 ];
 
 /// Whether running `tool_name` requires an explicit human approval —
@@ -318,7 +322,20 @@ pub async fn call_tool(
 pub fn firm_tool(name: &str) -> bool {
     matches!(
         name,
-        "list_projects" | "create_project" | "create_person" | "add_matter_note"
+        "list_projects"
+            | "create_project"
+            | "create_person"
+            | "add_matter_note"
+            | docket::LIST
+            | docket::RECORD
+    )
+}
+
+pub(crate) fn firm_record_tool(name: &str) -> bool {
+    matches!(
+        name,
+        docket::LIST
+            | docket::RECORD
     )
 }
 
@@ -343,6 +360,7 @@ pub async fn dispatch_single(
     let chat_scope = principal.filter(|principal| principal.assistant_chat.is_some());
     let authorized = known
         && within_scope
+        && (!firm_record_tool(name) || principal.is_some_and(|p| p.firm_id.is_some()))
         && (!chat_record_tool(name) || chat_scope.is_some())
         && chat_scope.map_or_else(
             || principal.and_then(|p| p.firm_id).is_none() || firm_tool(name),
@@ -400,6 +418,8 @@ async fn dispatch_firm_tool(
         return Err(ToolError::Forbidden("Firm membership is required.".into()));
     }
     match name {
+        docket::LIST => docket::list(application_store, identity, firm, arguments).await,
+        docket::RECORD => docket::record(application_store, identity, firm, arguments).await,
         "create_project" => {
             create_project::call(application_store, Some(principal), arguments).await
         }

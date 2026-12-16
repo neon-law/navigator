@@ -965,7 +965,9 @@ async fn exercise_mobile_connector() {
             "add_matter_note",
             "create_person",
             "create_project",
+            "list_docket_entries",
             "list_projects",
+            "record_docket_entry",
         ]
         .map(str::to_owned)
         .into_iter()

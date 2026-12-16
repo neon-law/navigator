@@ -268,6 +268,9 @@ async fn dispatch(
             if principal.is_some_and(|p| p.firm_id.is_some()) {
                 catalog.retain(|tool| tool["name"].as_str().is_some_and(tools::firm_tool));
             }
+            if principal.is_none_or(|p| p.firm_id.is_none()) {
+                catalog.retain(|tool| !tool["name"].as_str().is_some_and(tools::firm_record_tool));
+            }
             if personal {
                 catalog.retain(|tool| tool["name"].as_str().is_some_and(personal_tool));
                 for tool in &mut catalog {
