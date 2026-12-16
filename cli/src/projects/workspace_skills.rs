@@ -18,10 +18,12 @@
 //! them to a pass that cannot re-derive them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use toml_edit::{value, DocumentMut, Item, Table};
 
 use super::manifest;
 use super::workspace_skill_commands::Ledger;
@@ -950,6 +952,7 @@ pub(super) async fn sync_selected(
                     .is_some_and(|binding| libraries.get(slug) == Some(&binding.source()))
             })
     });
+    sync_firm_connectors(&all, &project_firms, &project_hosts, dry_run, &mut report)?;
     let mut materialized = materialize_selected(
         root,
         project_scaffold::WORKSPACE_SKILLS,
@@ -963,6 +966,156 @@ pub(super) async fn sync_selected(
     report.moves.append(&mut materialized.moves);
     report.missing.append(&mut materialized.missing);
     Ok(report)
+}
+
+fn sync_firm_connectors(
+    checkouts: &[Checkout],
+    project_firms: &BTreeMap<String, String>,
+    project_hosts: &BTreeMap<String, &str>,
+    dry_run: bool,
+    report: &mut Report,
+) -> Result<()> {
+    for checkout in checkouts
+        .iter()
+        .filter(|checkout| project_firms.contains_key(&checkout.code))
+    {
+        if let Some(host) = project_hosts.get(&checkout.code) {
+            sync_firm_connector(&checkout.dir, host, dry_run, report)?;
+        }
+    }
+    Ok(())
+}
+
+/// Register a project-local streamable HTTPS endpoint. The client handles
+/// the site's OAuth discovery and keeps its own token out of the workspace.
+fn sync_firm_connector(
+    checkout: &Path,
+    host: &str,
+    dry_run: bool,
+    report: &mut Report,
+) -> Result<()> {
+    let Some(url) = url::Url::parse(host).ok().filter(|url| {
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.host_str().is_some()
+    }) else {
+        return Ok(());
+    };
+    let url = format!("{}/mcp", url.origin().ascii_serialization());
+    let config_dir = checkout.join(".codex");
+    let config = config_dir.join("config.toml");
+    if checkout.join(".git").exists()
+        && !super::lifecycle::git(
+            checkout,
+            &["check-ignore", "-q", "--", ".codex/config.toml"],
+        )?
+        .status
+        .success()
+    {
+        report.missing.push(format!(
+            "{}: ignore the local Codex config before registering a Firm connector",
+            checkout.display()
+        ));
+        return Ok(());
+    }
+    if config_dir
+        .symlink_metadata()
+        .is_ok_and(|meta| !meta.is_dir())
+        || config.symlink_metadata().is_ok_and(|meta| !meta.is_file())
+    {
+        report.missing.push(format!(
+            "{}: local connector config is not a regular workspace file",
+            checkout.display()
+        ));
+        return Ok(());
+    }
+    let mut document = match std::fs::read_to_string(&config) {
+        Ok(contents) => {
+            let Ok(document) = contents.parse::<DocumentMut>() else {
+                report.missing.push(format!(
+                    "{}: existing Codex config is invalid TOML",
+                    checkout.display()
+                ));
+                return Ok(());
+            };
+            document
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => DocumentMut::new(),
+        Err(error) => return Err(error.into()),
+    };
+    if !document.as_table().contains_key("mcp_servers") {
+        document["mcp_servers"] = Item::Table(Table::new());
+    }
+    let Some(servers) = document["mcp_servers"].as_table_like_mut() else {
+        report.missing.push(format!(
+            "{}: existing mcp_servers config is not a table",
+            checkout.display()
+        ));
+        return Ok(());
+    };
+    if let Some(existing) = servers.get("navigator_firm") {
+        if existing
+            .as_table_like()
+            .and_then(|entry| entry.get("url"))
+            .and_then(Item::as_str)
+            != Some(url.as_str())
+        {
+            report.missing.push(format!(
+                "{}: existing Navigator connector points to a different site",
+                checkout.display()
+            ));
+        }
+        return Ok(());
+    }
+    let mut connector = Table::new();
+    connector.insert("url", value(url));
+    servers.insert("navigator_firm", Item::Table(connector));
+    report.changes.push(format!(
+        "Register the Firm MCP connector in {}",
+        config.display()
+    ));
+    if !dry_run {
+        std::fs::create_dir_all(config_dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(
+            config.parent().context("connector config has a parent")?,
+        )?;
+        temp.write_all(document.to_string().as_bytes())?;
+        temp.persist(config)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod firm_connector_tests {
+    use super::{sync_firm_connector, Report};
+
+    #[test]
+    fn connector_sync_preserves_user_config_and_does_not_save_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join(".codex");
+        std::fs::create_dir(&directory).unwrap();
+        let config = directory.join("config.toml");
+        let original = "[mcp_servers.other]\nurl = \"https://tools.example.test/mcp\"\n";
+        std::fs::write(&config, original).unwrap();
+        let mut report = Report::default();
+        sync_firm_connector(root.path(), "https://firm.example.test", true, &mut report).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
+        sync_firm_connector(root.path(), "https://firm.example.test", false, &mut report).unwrap();
+        let written = std::fs::read_to_string(&config).unwrap();
+        assert!(written.contains(original));
+        assert!(written.contains("https://firm.example.test/mcp"));
+        assert!(!written.contains("token"));
+        sync_firm_connector(
+            root.path(),
+            "https://different.example.test",
+            false,
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), written);
+        assert_eq!(report.missing.len(), 1);
+    }
 }
 
 fn selected_checkouts_by_host<'a>(
