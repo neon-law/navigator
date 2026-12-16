@@ -107,9 +107,21 @@ pub struct ProjectCostTotal {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalCostPosition {
+    pub currency: String,
+    pub incurred: String,
+    pub reimbursed: String,
+    pub outstanding: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectCostsView {
     pub rows: Vec<ProjectCostRow>,
     pub totals: Vec<ProjectCostTotal>,
+    #[serde(default)]
+    pub journal: Vec<JournalCostPosition>,
+    #[serde(default)]
+    pub journal_unavailable: bool,
     pub unavailable: bool,
 }
 
@@ -563,6 +575,19 @@ pub(crate) fn ProjectCostsSection(view: ProjectCostsView) -> Element {
     rsx! {
         section { class: "matter-section", "data-section": "project_costs",
             h2 { "Matter costs" }
+            if view.journal_unavailable {
+                p { class: "matter-section__empty", "Firm journal cost positions are temporarily unavailable." }
+            }
+            if !view.journal.is_empty() {
+                h3 { "Firm journal" }
+                ul { class: "matter-section__totals", aria_label: "Journal cost positions",
+                    for position in view.journal {
+                        li { "{position.currency}: {position.incurred} incurred · {position.reimbursed} reimbursed · "
+                            strong { "{position.outstanding} outstanding" }
+                        }
+                    }
+                }
+            }
             if view.unavailable { p { class: "matter-section__empty", "Project costs are temporarily unavailable." } }
             else if view.rows.is_empty() { p { class: "matter-section__empty", "No receipt-backed costs are recorded." } }
             else {
@@ -806,6 +831,8 @@ pub(crate) mod tests {
         let html = render(SectionView::ProjectCosts(super::ProjectCostsView {
             rows: Vec::new(),
             totals: Vec::new(),
+            journal: Vec::new(),
+            journal_unavailable: false,
             unavailable: true,
         }));
         assert!(
@@ -839,8 +866,16 @@ pub(crate) mod tests {
                     amount: "125.00".into(),
                 },
             ],
+            journal: vec![super::JournalCostPosition {
+                currency: "USD".into(),
+                incurred: "125.00".into(),
+                reimbursed: "40.00".into(),
+                outstanding: "85.00".into(),
+            }],
+            journal_unavailable: false,
             unavailable: false,
         }));
+        assert!(html.contains("85.00 outstanding"), "{html}");
         assert!(html.contains("estimated amount total (USD):"), "{html}");
         assert!(html.contains("confirmed amount total (USD):"), "{html}");
         assert!(html.contains("Synthetic filing copy charge"), "{html}");

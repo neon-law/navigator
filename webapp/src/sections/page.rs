@@ -1139,6 +1139,15 @@ pub(crate) async fn load_project_costs(
     let mut view = super::ProjectCostsView::default();
     match store::postgres::PostgresDb::from_env().await {
         Ok(pg) => {
+            if !client_lens {
+                if let Ok(positions) =
+                    store::firm_journal::project_cost_positions(&pg, project_id).await
+                {
+                    view.journal = positions.into_iter().filter_map(journal_position).collect();
+                } else {
+                    view.journal_unavailable = true;
+                }
+            }
             let costs = if client_lens {
                 store::project_costs::list_client_visible(application_store, &pg, project_id).await
             } else {
@@ -1190,6 +1199,36 @@ pub(crate) async fn load_project_costs(
         Err(_) => view.unavailable = true,
     }
     view
+}
+
+#[cfg(feature = "server")]
+fn journal_position(
+    position: store::firm_journal::CostPosition,
+) -> Option<super::JournalCostPosition> {
+    let store::firm_journal::Unit::Fiat { currency, decimals } = position.unit else {
+        return None;
+    };
+    let scale = 10u128.checked_pow(u32::from(decimals))?;
+    let format = |value: &str| -> Option<String> {
+        let number: i128 = value.parse().ok()?;
+        if decimals == 0 {
+            return Some(number.to_string());
+        }
+        let sign = if number < 0 { "-" } else { "" };
+        let magnitude = number.unsigned_abs();
+        Some(format!(
+            "{sign}{}.{:0width$}",
+            magnitude / scale,
+            magnitude % scale,
+            width = usize::from(decimals)
+        ))
+    };
+    Some(super::JournalCostPosition {
+        currency,
+        incurred: format(&position.incurred)?,
+        reimbursed: format(&position.reimbursed)?,
+        outstanding: format(&position.outstanding)?,
+    })
 }
 
 /// The deadline rows a section shows on `lens`: open deadlines, soonest
