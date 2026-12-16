@@ -8,8 +8,12 @@ port=${3:-25473}
 kubectl_cmd=(kubectl --context "$context" -n navigator)
 target=$(kubectl kustomize k8s/overlays/postgres-spike | awk '/image:/ {print $2}')
 # The extension image is the deployed digest and can lag the image recipe.
-# Start from the vanilla baseline so the replacement tests a forward upgrade.
-base="postgres:16.15-bookworm@sha256:5264710be20f409750ac6dc4e5706dcef929c87e241605463f0f9aefa932a8d9"
+# Start from the vanilla baseline the pinned image is built on, so the
+# replacement swaps images on the same major's data.
+containerfile=images/postgres/Containerfile
+pg_version=$(sed -n 's/^ARG PG_VERSION=//p' "$containerfile")
+pg_digest=$(sed -n 's/^ARG PG_DIGEST=//p' "$containerfile")
+base="postgres:${pg_version}-bookworm@${pg_digest}"
 [[ "$target" =~ @sha256:[a-f0-9]{64}$ && "$base" =~ @sha256:[a-f0-9]{64}$ ]]
 scratch=$(mktemp -d)
 worker_pid=''

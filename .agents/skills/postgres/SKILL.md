@@ -38,10 +38,10 @@ deployments use `navigator-migrate` ([tooling](../../../docs/postgres-tooling.md
 - **Decision and evidence:**
   [`postgres-compatibility-spike.html`](../../../server/public/reports/postgres-compatibility-spike.html).
 
-The image is `postgres:16.15-bookworm` (pinned by digest) plus two extensions built from checksummed source:
+The image is `postgres:18.7-bookworm` (pinned by digest) plus two extensions built from checksummed source:
 
-- **Apache AGE 1.6.0** for graph queries, which replace SurrealDB's record links and graph edges.
-- **pgvector 0.8.2** for embeddings.
+- **Apache AGE 1.8.0** for graph queries, which replace SurrealDB's record links and graph edges.
+- **pgvector 1.0.0** for embeddings.
 
 Stock PostgreSQL supplies `citext`, `pg_trgm`, and full-text search. **DBOS** is the durable-execution target. It is an
 application dependency, not part of the image.
