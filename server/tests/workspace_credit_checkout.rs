@@ -18,12 +18,7 @@ async fn checkout_retries_and_confirms_one_credit_in_the_projects_trust_account(
         let client = persons::create(&db, &NewPerson::with_role(
             "Synthetic Client", "credit@example.test", Role::Client,
         )).await.unwrap();
-        sqlx::query("INSERT INTO jurisdiction(name,code,jurisdiction_type) VALUES ('Synthetic State','NV','state') ON CONFLICT DO NOTHING")
-            .execute(pg.pool()).await.unwrap();
-        sqlx::query("INSERT INTO jurisdiction(name,code,jurisdiction_type) VALUES ('Synthetic Country','US','country') ON CONFLICT DO NOTHING")
-            .execute(pg.pool()).await.unwrap();
-        sqlx::query("INSERT INTO entity_type(name) VALUES ('Human') ON CONFLICT DO NOTHING")
-            .execute(pg.pool()).await.unwrap();
+        seed_personal_project_types(&pg).await;
         let project_id = store::personal_projects::ensure_credit_project(&pg, client.id, firm, "sample-credit").await.unwrap();
         let project = store::projects::find_by_id(&db, project_id).await.unwrap().unwrap();
 
@@ -95,4 +90,151 @@ async fn checkout_retries_and_confirms_one_credit_in_the_projects_trust_account(
         assert!(refresh(&db, &pg, &kms, &active).await.unwrap());
         assert_eq!(store::workspace_credit::balance(&pg, firm, project_id).await.unwrap().display_cents(), 1500);
     }).await;
+}
+
+async fn seed_personal_project_types(pg: &store::postgres::PostgresDb) {
+    sqlx::query("INSERT INTO jurisdiction(name,code,jurisdiction_type) VALUES ('Synthetic State','NV','state') ON CONFLICT DO NOTHING")
+        .execute(pg.pool()).await.unwrap();
+    sqlx::query("INSERT INTO jurisdiction(name,code,jurisdiction_type) VALUES ('Synthetic Country','US','country') ON CONFLICT DO NOTHING")
+        .execute(pg.pool()).await.unwrap();
+    sqlx::query("INSERT INTO entity_type(name) VALUES ('Human') ON CONFLICT DO NOTHING")
+        .execute(pg.pool())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // Follow the same profile from validation through Checkout return.
+async fn profile_top_up_does_not_credit_an_unconfirmed_checkout() {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt as _;
+
+    store::test_support::with_native_application_fixture(|db, pg| async move {
+        seed_personal_project_types(&pg).await;
+        let client = persons::create(
+            &db,
+            &NewPerson::with_role(
+                "Synthetic Client",
+                "credit-profile@example.test",
+                Role::Client,
+            ),
+        )
+        .await
+        .unwrap();
+        let firm = store::firms::firm_id_for_brand_key(&db, "neon")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut session = portal::SessionData::fresh("synthetic-subject", Role::Client);
+        session.person_id = Some(client.id);
+        let state = portal::test_support::app_state(db.clone()).await;
+        let cookie = format!(
+            "{}={}",
+            portal::session::SESSION_COOKIE_NAME,
+            state.sessions.encode(&session)
+        );
+        let router = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+        let return_path = "/portal/profile/workspace-credit/return";
+        let check_return = || {
+            router.clone().oneshot(
+                Request::get(return_path)
+                    .header("host", "www.neonlaw.com")
+                    .header("cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let submit = |dollars: &str| {
+            router.clone().oneshot(
+                Request::post("/portal/profile/workspace-credit/top-up")
+                    .header("host", "www.neonlaw.com")
+                    .header("cookie", &cookie)
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(format!(
+                        "dollars={dollars}&_csrf={}",
+                        session.csrf_token
+                    )))
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            check_return().await.unwrap().headers()["location"],
+            "/portal/profile#workspace-credit"
+        );
+        for amount in ["9", "9223372036854775807"] {
+            let response = submit(amount).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                response.headers()["location"],
+                "/portal/profile?top_up=minimum#workspace-credit"
+            );
+        }
+        assert!(
+            store::personal_projects::credit_project(&pg, client.id, firm)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // A valid amount opens the owner's Project, but this fixture Firm has no Stripe trust route.
+        assert_eq!(
+            submit("15").await.unwrap().headers()["location"],
+            "/portal/profile?top_up=unavailable#workspace-credit"
+        );
+        let project = store::personal_projects::credit_project(&pg, client.id, firm)
+            .await
+            .unwrap()
+            .unwrap();
+        let now = chrono::Utc::now();
+        let purchase = credit_top_ups::open(
+            &pg,
+            &credit_top_ups::NewTopUp {
+                person_id: client.id,
+                email: &client.email,
+                project_id: project,
+                firm_id: firm,
+                account_id: "acct_SyntheticPending",
+                top_up_cents: 1500,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+        store::purchases::record_stripe_checkout(
+            &pg,
+            purchase.id,
+            "cs_test_pending_credit",
+            "https://checkout.stripe.com/c/pay/cs_test_pending_credit",
+            now,
+        )
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            let response = check_return().await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                response.headers()["location"],
+                "/portal/profile?top_up=pending#workspace-credit"
+            );
+        }
+        assert_eq!(
+            credit_top_ups::get(&pg, purchase.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            "invoiced"
+        );
+        assert_eq!(
+            store::workspace_credit::balance(&pg, firm, project)
+                .await
+                .unwrap()
+                .display_cents(),
+            0
+        );
+    })
+    .await;
 }

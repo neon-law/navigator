@@ -907,7 +907,7 @@ new_case:
         )
         .unwrap();
         let assembly = folder.join(EVIDENCE).join("assembly");
-        let assemble = || {
+        let run_service = || {
             super::super::serve::run(super::super::serve::Request {
                 folder: &folder,
                 dry_run: true,
@@ -916,7 +916,7 @@ new_case:
                 host: None,
             })
         };
-        assert_ne!(assemble().await, ExitCode::SUCCESS);
+        assert_ne!(run_service().await, ExitCode::SUCCESS);
         assert!(!assembly.exists());
 
         for title in ["petition", "summons"] {
@@ -955,7 +955,7 @@ new_case:
             args.reviewed_sha256 = Some(sha256);
             assert_eq!(run_review(&folder, &args), ExitCode::SUCCESS);
         }
-        assert_eq!(assemble().await, ExitCode::SUCCESS);
+        assert_eq!(run_service().await, ExitCode::SUCCESS);
         for title in ["petition", "summons"] {
             let delivered = assembly.join(format!("recipient-1/{title}.pdf"));
             assert_eq!(
@@ -965,7 +965,7 @@ new_case:
         }
         let first = assembly.join("recipient-1/petition.pdf");
         let original = std::fs::read(&first).unwrap();
-        assert_ne!(assemble().await, ExitCode::SUCCESS);
+        assert_ne!(run_service().await, ExitCode::SUCCESS);
         assert_eq!(std::fs::read(first).unwrap(), original);
     }
 

@@ -268,7 +268,7 @@ new_case:
         "proposals.json",
     ];
     let write = |input: &serde_json::Value| {
-        fs::write(root.join("proposals.json"), input.to_string()).unwrap()
+        fs::write(root.join("proposals.json"), input.to_string()).unwrap();
     };
     write(&hearing);
     site.navigator(&queue)
