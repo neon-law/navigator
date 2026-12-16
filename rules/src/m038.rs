@@ -10,9 +10,9 @@ impl M038NoSpaceInCode {
 }
 
 /// One code span, as byte ranges into the whole document.
-struct Span {
+pub(super) struct Span {
     /// The whole span, opening run through closing run.
-    outer: std::ops::Range<usize>,
+    pub(super) outer: std::ops::Range<usize>,
     /// The content between the two runs.
     inner: std::ops::Range<usize>,
 }
@@ -118,42 +118,49 @@ fn blocks(contents: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
-/// Every code span in `contents`, pairing runs across line breaks but never
-/// across a blank line. A run with no closer in its own block is a literal
-/// backtick and is stepped over rather than left open.
-///
-/// Scanning the block rather than the line is what makes a wrapped span
-/// whole. `S102`'s reflow packs prose to 120 columns without regard for
-/// where a span begins, so a span routinely straddles one line break and
-/// occasionally two. Read a line at a time, such a span's *closing* run
-/// looks like an opener and the prose up to the next backtick reads as
-/// padded code — so trimming it eats the real spaces on either side.
-fn spans(contents: &str) -> Vec<Span> {
+/// Pair runs of the same length within one block, including across line breaks.
+pub(super) fn code_spans(text: &str) -> Vec<Span> {
     let mut out = Vec::new();
-    for block in blocks(contents) {
-        let text = &contents[block.clone()];
-        let bytes = text.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] != b'`' {
-                i += 1;
-                continue;
-            }
-            let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
-            let start = i + ticks;
-            let Some(offset) = close_run(&text[start..], ticks) else {
-                i = start;
-                continue;
-            };
-            let close_end = start + offset;
-            out.push(Span {
-                outer: block.start + i..block.start + close_end,
-                inner: block.start + start..block.start + close_end - ticks,
-            });
-            i = close_end;
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'`' {
+            i += 1;
+            continue;
         }
+        // Outside a span, an odd number of backslashes escapes the first tick.
+        let backslashes = bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count();
+        if backslashes % 2 != 0 {
+            i += 1;
+            continue;
+        }
+        let ticks = bytes[i..].iter().take_while(|&&b| b == b'`').count();
+        let start = i + ticks;
+        let Some(offset) = close_run(&text[start..], ticks) else {
+            i = start;
+            continue;
+        };
+        let close_end = start + offset;
+        out.push(Span {
+            outer: i..close_end,
+            inner: start..close_end - ticks,
+        });
+        i = close_end;
     }
     out
+}
+
+/// Scan each prose block so a stray delimiter cannot match across a blank
+/// line or a fence.
+fn spans(contents: &str) -> impl Iterator<Item = Span> + '_ {
+    blocks(contents).into_iter().flat_map(move |block| {
+        code_spans(&contents[block.clone()])
+            .into_iter()
+            .map(move |span| Span {
+                outer: block.start + span.outer.start..block.start + span.outer.end,
+                inner: block.start + span.inner.start..block.start + span.inner.end,
+            })
+    })
 }
 
 /// The byte offset each line starts at, for turning a span's position into
