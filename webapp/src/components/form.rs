@@ -17,7 +17,7 @@ use super::{ChoiceGroup, ChoiceGroupOption, PersonChoice, PersonPicker};
 /// Escape a string for safe inclusion as `<textarea>` RCDATA content: `&`
 /// becomes `&amp;` and `<` becomes `&lt;`, so the value can never introduce an
 /// entity ambiguity or a `</textarea>` that closes the element early.
-fn escape_rcdata(value: &str) -> String {
+pub(crate) fn escape_rcdata(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;")
 }
 

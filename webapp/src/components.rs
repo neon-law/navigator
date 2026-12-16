@@ -81,6 +81,7 @@ pub mod stat_band;
 pub mod status_strip;
 pub mod tabs;
 pub mod testimonial;
+mod time_entry_editor;
 pub mod toast;
 pub mod toggle_group;
 
@@ -114,6 +115,7 @@ pub use focus::{
 };
 #[cfg(test)]
 pub(crate) use form::assert_forms_accessible;
+pub(crate) use form::escape_rcdata;
 pub use form::{
     question_fields, Choice, Field, FieldKind, FormCard, Heading, QuestionFieldContext,
 };
@@ -156,6 +158,9 @@ pub use site_footer::{
 pub(crate) use social_mark::SocialMarkGlyph;
 pub use stat_band::{StatEntry, StatGrid};
 pub use status_strip::{StatusCell, StatusStrip};
+pub(crate) use time_entry_editor::{
+    project_edit_drawer, time_entry_edit_fields, PROJECT_EDIT_ACTIVITY_LIST,
+};
 pub use toggle_group::{ToggleGroup, ToggleOption};
 // `pub(crate)`, not `pub`: these two are reused by `crate::litigation_page`
 // for the same channel links outside the footer, but they are not part of
@@ -528,8 +533,8 @@ mod control_contract {
         ("project_list.rs", 4),
         ("redesign.rs", 6),
         ("billing_dashboard.rs", 14),
-        // 38: the rate field only a firm principal sees (Waleed, 2026-12-05).
-        ("billing_entry.rs", 38),
+        // The rate field is available to Firm principals.
+        ("billing_entry.rs", 33),
         ("billing_expenses.rs", 11),
         // 15: the Rates page, whose forms only a firm principal sees (Waleed, 2026-12-05).
         ("billing_pages.rs", 15),

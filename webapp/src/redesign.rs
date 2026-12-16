@@ -411,6 +411,11 @@ pub fn Shell(
         .as_ref()
         .map(|l| l.src.clone())
         .filter(|src| !src.is_empty());
+    #[cfg(feature = "server")]
+    let version = crate::cli_release::release_version();
+    #[cfg(not(feature = "server"))]
+    let version = env!("CARGO_PKG_VERSION");
+    let release = format!("{}/tag/{version}", crate::cli_release::RELEASES_HREF);
     let bottom = [
         ("Home", "home"),
         ("Calendar", "cal"),
@@ -456,6 +461,9 @@ pub fn Shell(
                         }
                     }
                     FirmLibraryEntry { selected: selected_firm, heading: firm_heading }
+                    a { class: "navigator-version", href: "{release}", target: "_blank", rel: "noopener",
+                        "Navigator {version}"
+                    }
                 }
                 button { class: "me", r#type: "button", "data-pop": "me-menu", "popovertarget": "me-menu", "aria-haspopup": "menu",
                     if let Some(p) = &person {

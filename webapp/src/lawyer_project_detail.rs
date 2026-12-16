@@ -859,9 +859,15 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     let (billing_annotations, billing_entries, billing_fees, billing_invoices, billing_expenses) =
         match (active_tab, pg.as_ref()) {
             (tab, Some(pg)) if tab.is_financial() => {
-                let reads =
-                    crate::project_billing::read_billing(&application_store, pg, id, person_id)
-                        .await?;
+                let reads = crate::project_billing::read_billing(
+                    &application_store,
+                    pg,
+                    &project,
+                    person_id,
+                    viewer,
+                    store_role,
+                )
+                .await?;
                 billing_rate_cents = reads.rate_cents;
                 (
                     reads.annotations,
