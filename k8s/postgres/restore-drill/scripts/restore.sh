@@ -34,6 +34,20 @@ until [ "$(psql --host=/tmp --username=postgres --dbname=postgres --no-psqlrc -A
 done
 finished="$(date -u +%s)"
 
+# Recovery stops at the first segment restore_command cannot find, so a gap in
+# the archive would otherwise promote early and pass. Replaying to the end of
+# the archive must reach its newest segment; the timeline prefix is ignored
+# because promotion starts a new one.
+if [ -z "${RECOVERY_TARGET_TIME:-}" ]; then
+  newest="$(ls /restore/wal | grep -E '^[0-9A-F]{24}$' | cut -c9- | sort | tail -n 1)"
+  replayed="$(psql --host=/tmp --username=postgres --dbname=postgres --no-psqlrc -Atc \
+    "SELECT substr(pg_walfile_name(pg_last_wal_replay_lsn()), 9)")"
+  if [ -n "$newest" ] && [ "$replayed" \< "$newest" ]; then
+    echo "restore drill: replay stopped at segment $replayed before the archive's newest $newest" >&2
+    exit 1
+  fi
+fi
+
 # Only the provisioner-owned application naming contract is selected. The
 # verifier rejects missing/foreign origin evidence for every native candidate.
 contract="$(cat /etc/navigator/postgres/drill/native-origin-contract.json)"
