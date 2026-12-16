@@ -165,13 +165,7 @@ fn only_approved_browser_distributions_are_vendored() {
                 ("Inter variable", "fonts/inter/InterVariable.woff2")
                     | ("Inter SIL Open Font License", "fonts/inter/OFL.txt")
             );
-            !(workspace_font
-                || redesign_font
-                || swagger
-                || mermaid
-                || pdfjs
-                || graph
-                || maplibre)
+            !(workspace_font || redesign_font || swagger || mermaid || pdfjs || graph || maplibre)
         })
         .map(|asset| format!("{} ({})", asset.name, asset.served_path))
         .collect::<Vec<_>>();
@@ -1211,7 +1205,11 @@ fn every_vendored_directory_serves_its_license() {
     let mut dirs: std::collections::BTreeSet<PathBuf> = manifest
         .asset
         .iter()
-        .filter_map(|asset| PathBuf::from(&asset.served_path).parent().map(PathBuf::from))
+        .filter_map(|asset| {
+            PathBuf::from(&asset.served_path)
+                .parent()
+                .map(PathBuf::from)
+        })
         .collect();
     for entry in std::fs::read_dir(public.join("fonts")).expect("read fonts") {
         let dir = entry.expect("font entry").path();
@@ -1220,7 +1218,11 @@ fn every_vendored_directory_serves_its_license() {
             .flatten()
             .any(|f| f.path().extension().is_some_and(|e| e == "woff2"));
         if has_font {
-            dirs.insert(dir.strip_prefix(&public).expect("under public").to_path_buf());
+            dirs.insert(
+                dir.strip_prefix(&public)
+                    .expect("under public")
+                    .to_path_buf(),
+            );
         }
     }
     let unlicensed: Vec<_> = dirs
