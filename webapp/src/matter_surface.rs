@@ -83,6 +83,11 @@ fn commit_not_found() {
 /// Resolve the caller\'s relationship to the matter named in the request path.
 #[server]
 pub async fn matter_viewer_kind() -> Result<MatterViewerKind, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(matter_viewer_kind_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn matter_viewer_kind_data() -> Result<MatterViewerKind, ServerFnError> {
     use store::access::MatterViewer;
 
     let role = dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<ViewerRole>, _>()

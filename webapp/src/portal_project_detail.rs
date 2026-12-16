@@ -510,8 +510,13 @@ pub(crate) fn format_usd(cents: i64) -> String {
 /// them), then gathers the invoice, notations (with per-PDF storage probes),
 /// review drafts, and documents.
 #[server]
-#[cfg_attr(feature = "server", allow(clippy::too_many_lines))]
 pub async fn get_project_detail() -> Result<ProjectDetailView, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(project_detail_data())).await
+}
+
+#[cfg(feature = "server")]
+#[allow(clippy::too_many_lines)]
+async fn project_detail_data() -> Result<ProjectDetailView, ServerFnError> {
     use std::sync::Arc;
 
     let uri = dioxus_fullstack_core::FullstackContext::extract::<axum::http::Uri, _>().await?;

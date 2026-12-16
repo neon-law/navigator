@@ -1606,10 +1606,10 @@ pub enum ProjectsCmd {
     /// across Firms because it is the matter URL. The site records a DevOps
     /// follow-up for Forgejo, the Project Folder, and the storage prefixes.
     Rename {
-        /// Project code to rename. Defaults to `project.name` in the checkout.
-        project_code: Option<String>,
-        /// The new code: lowercase letters, digits, and single hyphens.
-        new_code: String,
+        /// Current Project code, or the new code when renaming the checkout's Project.
+        code: String,
+        /// New code when the current Project code is supplied explicitly.
+        new_code: Option<String>,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -4861,10 +4861,15 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         }
         ProjectsCmd::Rename {
-            project_code,
+            code,
             new_code,
             host,
-        } => projects::rename::run(host.host.as_deref(), project_code.as_deref(), &new_code).await,
+        } => {
+            let (current, new) = new_code
+                .as_deref()
+                .map_or((None, code.as_str()), |new| (Some(code.as_str()), new));
+            projects::rename::run(host.host.as_deref(), current, new).await
+        }
         ProjectsCmd::Set {
             project_code,
             from_live,

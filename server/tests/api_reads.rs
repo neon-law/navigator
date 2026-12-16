@@ -3643,7 +3643,7 @@ async fn client_timeline_renders_shared_correspondence_and_only_invited_calendar
         let status = response.status();
         let html = response_text(response).await;
         assert_eq!(status, StatusCode::OK, "{html}");
-        assert!(html.contains("Synthetic Reply from Other Side"));
+        assert!(html.contains("Synthetic Reply from Other Side"), "{html}");
         assert!(html.contains("Synthetic Client Preparation"));
         assert!(html.contains("16:00 UTC"));
         assert!(!html.contains("Synthetic Internal Timeline Note"));

@@ -416,7 +416,7 @@ async fn self_service_profile_shows_only_the_signed_in_persons_settings() {
             "Enter a birth date",
             "Your balance updates once Stripe confirms payment.",
         ] {
-            assert!(html.contains(value), "missing {value}");
+            assert!(html.contains(value), "missing {value} in {html}");
         }
         for value in [
             "/app/profile/ssh-keys",

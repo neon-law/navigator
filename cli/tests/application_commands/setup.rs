@@ -1400,7 +1400,9 @@ async fn project_rename_updates_the_matching_manifest_only_after_the_site_accept
         .contains(&job.to_string()));
     assert_eq!(std::fs::read_to_string(&filename).unwrap(), unrelated);
     std::fs::write(&filename, &original).unwrap();
-    let ran = site.navigator(&args).await;
+    let ran = site
+        .navigator(&["project", "rename", "revised-sample"])
+        .await;
     assert!(ran
         .succeeded()
         .contains("forgejo_repository, project_folder"));

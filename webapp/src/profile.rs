@@ -540,11 +540,15 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
 /// role check here, unlike every other `get_*` loader in this crate.
 #[server]
 pub async fn get_profile() -> Result<ProfileView, ServerFnError> {
-    let role = dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<ViewerRole>, _>()
-        .await
-        .map(|axum::Extension(role)| role)
-        .unwrap_or_default();
-    load_profile(role).await
+    crate::server_store::with_request_store(Box::pin(async {
+        let role =
+            dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<ViewerRole>, _>()
+                .await
+                .map(|axum::Extension(role)| role)
+                .unwrap_or_default();
+        load_profile(role).await
+    }))
+    .await
 }
 
 /// The `/app/profile` page.
