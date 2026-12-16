@@ -16,11 +16,6 @@ use serde::{Deserialize, Serialize};
 use crate::components::{PublicShell, SocialMeta};
 use crate::public_chrome::{PublicChrome, PublicFooter, PublicHeader};
 
-/// First-party progressive enhancement for photo collages in rendered posts.
-/// It turns the existing, correctly labelled images into keyboard-operable
-/// dialog triggers without requiring hydration.
-pub const COLLAGE_LIGHTBOX_SCRIPT_HREF: &str = "/public/js/collage-lightbox.js";
-
 /// One resolved blog post — the portal pre-layer builds it from the compiled-in
 /// blog content and injects it per request; the wasm-safe carrier across the
 /// server-function boundary.
@@ -147,7 +142,6 @@ pub fn BlogPostPage(chrome: PublicChrome, content: BlogPostContent, head_title: 
             site_name: chrome.brand_name.clone(),
             image: chrome.social_image.clone(),
         }
-        document::Script { src: COLLAGE_LIGHTBOX_SCRIPT_HREF, defer: true }
         PublicShell { header, footer,
             // A post reads as a letter: the view capped the measure at
             // ~65ch and centered it. `ch` tracks the body font so the cap holds

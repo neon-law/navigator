@@ -3763,10 +3763,8 @@ pub(crate) fn light_table_content(
         .collect();
     webapp::catalog_slides::LightTableContent {
         workshop_title: m.title.clone(),
-        slug: m.slug.clone(),
         material_href: format!("{base}/{}", m.slug),
         chapters,
-        total: m.sections.len(),
         certificate_action: format!("{base}/{}/certificate", m.slug),
         csrf_token,
     }
@@ -3812,7 +3810,6 @@ pub(crate) fn step_content(
 
     Some(webapp::catalog_step::StepContent {
         workshop_title: m.title.clone(),
-        slug: m.slug.clone(),
         title: section.title.clone(),
         body_html: section.body_html.clone(),
         notes_html: section.notes_html.clone(),

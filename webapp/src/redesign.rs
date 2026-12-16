@@ -125,7 +125,7 @@ pub fn ic(name: &str) -> Element {
 const LOGO: &str = r##"<svg viewBox="0 0 32 32" role="img" aria-label="Navigator"><circle cx="16" cy="16" r="15.4" fill="#f1f8f9" stroke="#cfe2e5" stroke-width="0.8"/><g transform="translate(5.2 5.2) scale(0.9)" fill="none" stroke="#007C91" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.25"/><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><path d="m4.93 4.93 2.12 2.12m9.9 9.9 2.12 2.12m0-14.14-2.12 2.12m-9.9 9.9-2.12 2.12"/></g></svg>"##;
 
 /// The prototype's icon and label for each Navigator destination. `None` keeps a destination out of the
-/// sidebar (Profile and Sign out live in the person menu).
+/// sidebar (Purchases, Profile, and Sign out live in the person menu).
 pub(crate) fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
     Some(match label {
         "Home" => ("home", "Home"),
@@ -143,7 +143,7 @@ pub(crate) fn sidebar_entry(label: &str) -> Option<(&'static str, &str)> {
         "Content" => ("megaphone", "Content"),
         "Firm" => ("building", "Firm"),
         "Admin" => ("shield", "Admin"),
-        "Profile" | "Sign out" => return None,
+        "Purchases" | "Profile" | "Sign out" => return None,
         _ => ("layers", label),
     })
 }

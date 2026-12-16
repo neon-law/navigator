@@ -6,16 +6,10 @@
 //! sits on top and the presenter notes beneath it, like a Keynote slide with
 //! its speaker notes.
 //!
-//! Two first-party scripts do all the work this page's markup only hints at,
-//! and a Dioxus page loads only what it names:
-//!
-//! * `catalog-display.js` reads `data-catalog-step` and activates the
-//!   `data-catalog-nav` anchors on ArrowLeft/ArrowRight. Without it the arrow
-//!   keys stop moving the deck — and nothing but a real browser notices.
-//! * `workshop-progress.js` reads `data-workshop-progress="step"` and marks
-//!   this slide seen in `localStorage` (no server call, no telemetry). The
-//!   light table reads the same keys to count progress and unlock the
-//!   certificate, so dropping it here silently breaks a page over there.
+//! Navigation is ordinary links: previous and next anchors, the section menu,
+//! and a server-rendered progress bar. `catalog-display.js` is an optional
+//! shortcut layer: it reads `data-catalog-step` and activates the
+//! `data-catalog-nav` anchors on ArrowLeft/ArrowRight.
 //!
 //! The jump-to-section menu is a native `<details>` disclosure. Its
 //! predecessor was a Bootstrap dropdown (`data-bs-toggle="dropdown"`), which
@@ -26,7 +20,6 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog_slide_body::CatalogSlideBody;
-use crate::catalog_slides::WORKSHOP_PROGRESS_SCRIPT_HREF;
 use crate::components::{PublicShell, CATALOG_STYLESHEET_HREF};
 use crate::home::PracticeLink;
 use crate::public_chrome::{PublicChrome, PublicFooter, PublicHeader};
@@ -57,8 +50,6 @@ pub struct StepMenuChapter {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct StepContent {
     pub workshop_title: String,
-    /// The material slug, the key `workshop-progress.js` stores progress under.
-    pub slug: String,
     /// Back to the material hub.
     pub material_href: String,
     /// This section's title.
@@ -159,16 +150,10 @@ pub fn CatalogStepPage(
         document::Stylesheet { href: CATALOG_STYLESHEET_HREF }
         // Without this the arrow keys stop moving the deck.
         document::Script { src: CATALOG_DISPLAY_SCRIPT_HREF, defer: true }
-        // Without this the slide is never marked seen, so the light table's
-        // checks and certificate gate never arrive.
-        document::Script { src: WORKSHOP_PROGRESS_SCRIPT_HREF, defer: true }
         PublicShell { header, footer,
             article {
                 class: "workshop-step",
-                "data-workshop-progress": "step",
                 "data-catalog-step": true,
-                "data-workshop-slug": "{content.slug}",
-                "data-slide": "{content.number}",
                 StepRail { content: content.clone() }
                 // The slide face: a 16:9 canvas so the deck reads like a
                 // Keynote wide presentation.
@@ -262,11 +247,7 @@ fn SectionMenu(chapters: Vec<StepMenuChapter>) -> Element {
             summary { class: "workshop-sections__toggle", "Sections" }
             div { class: "workshop-sections__menu",
                 for chapter in chapters.iter() {
-                    p {
-                        class: "workshop-sections__header",
-                        "data-workshop-chapter": "{chapter.title}",
-                        "{chapter.number}. {chapter.title}"
-                    }
+                    p { class: "workshop-sections__header", "{chapter.number}. {chapter.title}" }
                     ul { class: "workshop-sections__list",
                         for entry in chapter.entries.iter() {
                             li {
@@ -334,7 +315,6 @@ mod tests {
     fn content() -> StepContent {
         StepContent {
             workshop_title: "Runbook".into(),
-            slug: "use-the-navigator".into(),
             material_href: "/workshops/use-the-navigator".into(),
             title: "Build the template".into(),
             body_html: "<h3>Build the template</h3><p>do it</p>".into(),
@@ -405,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn step_carries_the_hooks_both_first_party_scripts_read() {
+    fn step_carries_the_arrow_key_hooks() {
         let html = html();
         // `catalog-display.js` opts in on this attribute and navigates by
         // clicking the marked prev/next anchors.
@@ -417,20 +397,6 @@ mod tests {
         assert!(
             html.contains("data-catalog-nav=\"next\""),
             "next target: {html}"
-        );
-        // `workshop-progress.js` marks the slide seen from these.
-        assert!(
-            html.contains("data-workshop-progress=\"step\""),
-            "progress root: {html}"
-        );
-        assert!(
-            html.contains("data-workshop-slug=\"use-the-navigator\""),
-            "progress key: {html}"
-        );
-        assert!(html.contains("data-slide=\"2\""), "slide number: {html}");
-        assert!(
-            !html.contains("data-slide-seen-badge"),
-            "no seen badge: {html}"
         );
     }
 
@@ -494,14 +460,8 @@ mod tests {
             !html.contains("data-bs-toggle"),
             "no Bootstrap JavaScript: {html}"
         );
-        assert!(
-            html.contains("data-workshop-chapter=\"Intro\""),
-            "chapter header: {html}"
-        );
-        assert!(
-            html.contains("data-workshop-chapter=\"Wrap Up\""),
-            "second chapter: {html}"
-        );
+        assert!(html.contains("1. Intro"), "chapter header: {html}");
+        assert!(html.contains("2. Wrap Up"), "second chapter: {html}");
         // The step being read is marked, so a reader can see where they are in
         // the list.
         assert!(

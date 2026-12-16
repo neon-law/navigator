@@ -98,8 +98,8 @@ pub use citation_highlight::{CitationHighlight, CitationRect};
 pub use cite_check::{
     CiteCheckCitation, CiteCheckPane, CiteCheckSide, CiteCheckStatus, CiteCheckView,
 };
+pub use code::CodeBlock;
 pub(crate) use code::PlainCodeBlock;
-pub use code::{CodeBlock, COPY_CODE_SCRIPT_HREF};
 pub use color_picker::ColorPicker;
 pub use confirm_delete::ConfirmDelete;
 pub use copy_runs::{wire_runs, CopyRun, RunParagraph};

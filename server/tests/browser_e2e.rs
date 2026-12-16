@@ -58,8 +58,12 @@ mod private_chart;
 
 #[path = "common/scriptless.rs"]
 mod scriptless;
+
 #[path = "common/scriptless_workspace.rs"]
 mod scriptless_workspace;
+
+#[path = "common/scriptless_viewers.rs"]
+mod scriptless_viewers;
 
 /// Record response status and structural failure markers, never input values or raw HTML.
 async fn failure_page_context(c: &Client) -> String {

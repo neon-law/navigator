@@ -2,7 +2,7 @@
 //! the historical Posts are seeded from `store/seeds/neon/Post.yaml`. A Post
 //! stores its authored Markdown, and this module renders it when served: the
 //! CommonMark rendering with image sources routed through the asset seam, the
-//! sanitizer every body passes through, and the copy-button decoration. The
+//! sanitizer every body passes through, and the code-frame decoration. The
 //! rendering reads the deployment's asset base, which is why it happens at
 //! request time rather than when the row is written.
 
@@ -18,7 +18,7 @@ fn sanitize(html: &str) -> String {
 /// The served HTML for a Post's Markdown body.
 #[must_use]
 pub fn render_body(markdown: &str) -> String {
-    views::components::code::decorate_copy_buttons(&sanitize(
+    views::components::code::frame_code_blocks(&sanitize(
         &crate::marketing::loader::render_markdown_html(markdown),
     ))
 }
@@ -50,7 +50,25 @@ mod tests {
         assert!(html.contains("class=\"language-mermaid\""));
         assert!(html.contains("&lt;script&gt;"));
         assert!(!html.contains("<script>"));
-        assert!(html.contains("data-copy-code"));
+        assert!(html.contains("class=\"nav-code\""));
+    }
+
+    #[test]
+    fn a_collage_image_links_to_its_full_size_source_once() {
+        let html = render_body(
+            "<div class=\"blog-collage\">\n\n![Team lunch](img/a.jpg)\n\n</div>\n\n[![Linked](img/b.jpg)](/elsewhere)\n",
+        );
+        let full = views::assets::rewrite_image_src("img/a.jpg");
+        assert!(
+            html.contains(&format!("<a href=\"{full}\""))
+                && html.contains(&format!("<img src=\"{full}\" alt=\"Team lunch\"")),
+            "the tile is a link to the uncropped photo: {html}"
+        );
+        assert_eq!(
+            html.matches("<a ").count(),
+            2,
+            "an image already in a link keeps that one link: {html}"
+        );
     }
 
     #[test]

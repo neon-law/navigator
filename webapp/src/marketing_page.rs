@@ -1692,10 +1692,10 @@ mod tests {
     }
 
     #[test]
-    fn homebrew_commands_share_one_copy_button() {
+    fn homebrew_commands_share_one_code_block() {
         let out = downloads_html();
         assert_eq!(out.matches(r#"class="fm-package__command""#).count(), 1);
-        assert_eq!(out.matches(r#"data-copy-code="true""#).count(), 1);
+        assert_eq!(out.matches(r#"class="nav-code""#).count(), 1);
         assert!(
             out.contains(&crate::cli_release::HOMEBREW_COMMANDS.join("\n")),
             "the trust and install commands appear on consecutive lines: {out}"

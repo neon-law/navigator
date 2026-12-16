@@ -250,7 +250,7 @@ fn render_markdown(src: &str) -> String {
 
     let mut out = String::new();
     html::push_html(&mut out, out_events.into_iter());
-    views::components::code::decorate_copy_buttons(&out)
+    views::components::code::frame_code_blocks(&out)
 }
 
 fn markdown_file_dest(dest: &str) -> bool {

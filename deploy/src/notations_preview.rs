@@ -1120,7 +1120,7 @@ mod tests {
         let response = router(doc)
             .oneshot(
                 axum::http::Request::builder()
-                    .uri("/public/js/copy-code.js")
+                    .uri("/public/js/keyboard-shortcuts.js")
                     .body(axum::body::Body::empty())
                     .expect("request"),
             )

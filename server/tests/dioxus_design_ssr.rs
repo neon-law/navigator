@@ -547,19 +547,6 @@ async fn gallery_syntax_highlights_snippets_server_side() {
     // HTML with no client highlighter.
     assert!(html.contains("nav-code"), "renders a code block: {html}");
     assert!(
-        html.contains("data-copy-code=\"true\""),
-        "each block can be copied: {html}"
-    );
-    assert!(
-        html.contains("/public/js/copy-code.js"),
-        "the copy script is hoisted once: {html}"
-    );
-    assert_eq!(
-        html.matches("/public/js/copy-code.js").count(),
-        1,
-        "one script tag for every block on the page: {html}"
-    );
-    assert!(
         html.contains("style=\"color:"),
         "syntect-highlighted tokens: {html}"
     );
@@ -687,4 +674,83 @@ async fn the_two_headers_in_the_gallery_carry_distinct_menu_ids() {
         1,
         "the shell showcase's header holds its own state: {html}"
     );
+}
+
+/// ENG-1538: workshop slides, their diagrams, and the certificate form reach a
+/// reader as server-rendered links and source, with no script they depend on.
+#[tokio::test]
+async fn workshop_pages_navigate_and_show_diagrams_without_scripts() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("index.html"), INDEX_HTML).expect("write index.html");
+    std::env::set_var("DIOXUS_PUBLIC_PATH", dir.path());
+    let workshops = portal::workshops::loader::load_navigator(std::path::Path::new(
+        portal::DEFAULT_WORKSHOPS_DIR,
+    ))
+    .expect("workshop content");
+    let state = portal::AppState {
+        workshops: portal::WorkshopIndex::new(workshops),
+        ..portal::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await
+    };
+    let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+    let page = |path: &'static str| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let html = String::from_utf8(body.to_vec()).unwrap();
+            assert_eq!(status, StatusCode::OK, "{path}: {html}");
+            html
+        }
+    };
+
+    let step = page("/workshops/mutual-nda/step/2").await;
+    for link in [
+        r#"href="/workshops/mutual-nda/step/1""#,
+        r#"href="/workshops/mutual-nda/step/3""#,
+        r#"href="/workshops/mutual-nda/slides""#,
+    ] {
+        assert!(step.contains(link), "{link}: {step}");
+    }
+    assert!(step.contains(r#"aria-valuenow="2""#), "{step}");
+
+    let slides = page("/workshops/mutual-nda/slides").await;
+    assert!(
+        slides.contains(r#"<section class="workshop-certificate" "#)
+            && !slides.contains("data-cert-gate"),
+        "the certificate form is offered, not hidden for a script: {slides}"
+    );
+
+    let diagram = page("/presentations/agentic-lawyering/step/26").await;
+    assert!(
+        diagram.contains(r#"<code class="language-mermaid">"#),
+        "{diagram}"
+    );
+    assert!(
+        diagram.contains("--&gt;"),
+        "the source is readable: {diagram}"
+    );
+    assert_eq!(
+        diagram.matches("/public/js/mermaid-viewer.js").count(),
+        1,
+        "{diagram}"
+    );
+
+    for html in [&step, &slides, &diagram] {
+        for retired in [
+            "workshop-progress.js",
+            "mermaid-frame.js",
+            "copy-code.js",
+            "data-copy-code",
+            "notation-anchor.js",
+        ] {
+            assert!(!html.contains(retired), "{retired}");
+        }
+    }
 }
