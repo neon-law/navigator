@@ -458,6 +458,19 @@ fn row_line(text: &mut String, row: &Value) -> std::fmt::Result {
     if let Some(entry) = row["entry_id"].as_str() {
         write!(text, " · Time Entry {entry}")?;
     }
+    if let (Some(rate), Some(amount)) = (
+        row["rate_cents_per_hour"].as_i64(),
+        row["amount_cents"].as_i64(),
+    ) {
+        write!(
+            text,
+            " · ${}.{:02}/hour · ${}.{:02}",
+            rate / 100,
+            rate % 100,
+            amount / 100,
+            amount % 100
+        )?;
+    }
     writeln!(text)
 }
 

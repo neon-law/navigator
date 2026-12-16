@@ -160,18 +160,14 @@ async fn ensure_firm_side(
     }
 }
 
-async fn ensure_firm_rate_admin(state: &ApiState, session: &SessionData) -> Result<(), ApiError> {
-    if !session.role.is_admin_tier() {
-        return Err(ApiError::Forbidden);
-    }
-    let firm_id = store::firms::firm_id_for_brand_key(
+async fn rate_firm(state: &ApiState) -> Result<Uuid, ApiError> {
+    store::firms::firm_id_for_brand_key(
         &state.application_store,
         views::brand::brand_key().as_str(),
     )
     .await
     .map_err(|error| ApiError::Db(error.to_string()))?
-    .ok_or(ApiError::NotFound)?;
-    crate::api::require_firm_administration(&state.application_store, session, firm_id).await
+    .ok_or(ApiError::NotFound)
 }
 
 pub(crate) async fn postgres(
@@ -658,7 +654,7 @@ pub(crate) async fn discard_timer(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RatesQuery {
-    person_id: Uuid,
+    person_id: Option<Uuid>,
     /// When present, include this matter's overrides and firm defaults only.
     project_id: Option<Uuid>,
 }
@@ -671,33 +667,93 @@ pub(crate) async fn list_rates(
     LawyerSession(session): LawyerSession,
     Query(query): Query<RatesQuery>,
 ) -> Result<Response, ApiError> {
-    if let Some(project_id) = query.project_id {
-        ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
-    } else {
-        ensure_firm_rate_admin(&state, &session).await?;
-    }
-    let pg = match postgres("list_rates", None).await {
+    let actor = session.person_id.ok_or(ApiError::NotFound)?;
+    let person = query.person_id.unwrap_or(actor);
+    let pg = match postgres("list_rates", query.project_id).await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),
     };
-    match attorney_rates::rates_for_person(&pg, query.person_id).await {
+    let in_scope = if let Some(project_id) = query.project_id {
+        ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
+        attorney_rates::is_matter_timekeeper(&pg, project_id, person)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+    } else {
+        let firm = rate_firm(&state).await?;
+        if person != actor {
+            crate::api::require_firm_administration(&state.application_store, &session, firm)
+                .await?;
+        }
+        store::firm_principals::rate_people(firm)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .iter()
+            .any(|candidate| candidate.id == person)
+    };
+    if !in_scope {
+        return Err(ApiError::NotFound);
+    }
+    let include_default = attorney_rates::has_single_rate_firm(&pg, person)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    match attorney_rates::rates_for_person(&pg, person).await {
         Ok(mut rows) => {
-            rows.retain(|rate| match query.project_id {
-                Some(project_id) => {
-                    rate.project_id.is_none() || rate.project_id == Some(project_id)
-                }
-                None => rate.project_id.is_none(),
+            rows.retain(|rate| match rate.project_id {
+                Some(project) => query.project_id == Some(project),
+                None => include_default,
             });
-            Ok(Json(serde_json::json!({"rates": rows})).into_response())
+            let today = chrono::Utc::now().date_naive();
+            let governing = governing_rate(&rows, today);
+            Ok(
+                Json(serde_json::json!({"rates": rows, "governing_rate": governing}))
+                    .into_response(),
+            )
         }
         Err(e) => Ok(fee_error(&e)),
     }
 }
 
+fn governing_rate(
+    rates: &[attorney_rates::AttorneyRate],
+    date: NaiveDate,
+) -> Option<&attorney_rates::AttorneyRate> {
+    rates
+        .iter()
+        .filter(|rate| rate.effective_on <= date)
+        .min_by_key(|rate| {
+            (
+                rate.project_id.is_none(),
+                std::cmp::Reverse(rate.effective_on),
+            )
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn a_matter_rate_governs_over_a_newer_default_and_future_override() {
+    let project = Uuid::new_v4();
+    let person = Uuid::new_v4();
+    let rate = |project_id, day, hourly_rate_cents| attorney_rates::AttorneyRate {
+        id: Uuid::new_v4(),
+        person_id: person,
+        project_id,
+        effective_on: NaiveDate::from_ymd_opt(2026, 12, day).unwrap(),
+        hourly_rate_cents,
+    };
+    let rates = [
+        rate(Some(project), 20, 20_000),
+        rate(None, 12, 60_000),
+        rate(Some(project), 11, 10_000),
+    ];
+    let now = NaiveDate::from_ymd_opt(2026, 12, 16).unwrap();
+    assert_eq!(governing_rate(&rates, now), Some(&rates[2]));
+    assert_eq!(governing_rate(&rates[1..2], now), Some(&rates[1]));
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NewRateInput {
-    person_id: Uuid,
+    person_id: Option<Uuid>,
     /// `None` records the firm default; a matter id records the override.
     project_id: Option<Uuid>,
     hourly_rate_cents: i32,
@@ -733,11 +789,15 @@ pub(crate) async fn create_rate(
     LawyerSession(session): LawyerSession,
     Json(input): Json<NewRateInput>,
 ) -> Result<Response, ApiError> {
+    let person_id = input
+        .person_id
+        .or(session.person_id)
+        .ok_or(ApiError::NotFound)?;
     // The rate rows carry foreign keys into the mirrored identity and
     // project tables; mirror what the row names first, and refuse an
     // unknown attorney or matter with the non-disclosing 404 rather than a
     // constraint fault.
-    let person_exists = store::persons::find_by_id(&state.application_store, input.person_id)
+    let person_exists = store::persons::find_by_id(&state.application_store, person_id)
         .await
         .map_err(|e| ApiError::Db(e.to_string()))?
         .is_some();
@@ -754,13 +814,35 @@ pub(crate) async fn create_rate(
         }
         ensure_firm_side(&state, session.person_id, session.role, project_id).await?;
     }
-    ensure_rate_principal(session.person_id, input.person_id, input.project_id).await?;
+    ensure_rate_principal(session.person_id, person_id, input.project_id).await?;
     let pg = match postgres("create_rate", input.project_id).await {
         Ok(pg) => pg,
         Err(response) => return Ok(response),
     };
+    if input.project_id.is_none() {
+        let firm = rate_firm(&state).await?;
+        let actor = session.person_id.ok_or(ApiError::NotFound)?;
+        let principals = store::firm_principals::principals(firm)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+        let people = store::firm_principals::rate_people(firm)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+        if !principals.contains(&actor) || !people.iter().any(|candidate| candidate.id == person_id)
+        {
+            return Err(ApiError::NotFound);
+        }
+        if !attorney_rates::has_single_rate_firm(&pg, person_id)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+        {
+            return Ok(fee_error(&attorney_rates::FeeStructureError::Invalid(
+                "the timekeeper works for multiple Firms; set a matter-specific rate",
+            )));
+        }
+    }
     let rate = attorney_rates::NewAttorneyRate {
-        person_id: input.person_id,
+        person_id,
         project_id: input.project_id,
         hourly_rate_cents: input.hourly_rate_cents,
         effective_on: input.effective_on,
