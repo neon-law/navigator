@@ -3,10 +3,8 @@
 //!
 //! # The draft predicate lives here, in one function
 //!
-//! A deployment's reset job deletes every draft once a day. "Draft" must mean
-//! the same thing on every run and on every deployment, so [`is_draft`] is the
-//! single definition and the job never re-derives it. A Notation is a draft
-//! when all three hold:
+//! The daily reset deletes Notation drafts created before its cutoff.
+//! A Notation is a draft when all three hold:
 //!
 //! 1. its `state` ranks **below** `lawyer_review` on
 //!    [`crate::notations`]' progress table — `BEGIN` or `intake_persisted`
@@ -18,20 +16,15 @@
 //!    `notations/<id>/` storage prefix; and
 //! 3. no [`crate::signatures`] row names it.
 //!
-//! A [`crate::notation_drafts`] row — the stored, addressable, **unrun**
-//! preview — is a draft by construction: it never has a Notation, a workflow
-//! instance, or a journal, so every one of them is reset.
+//! The reset clears stored [`crate::notation_drafts`] previews separately.
 //!
 //! # The PostgreSQL delete is a transaction and re-checks the predicate
 //!
-//! The PostgreSQL [`delete_draft`] re-reads the Notation and applies [`is_draft`] again
-//! inside the delete, so a Notation that advanced to `lawyer_review` between
-//! discovery and deletion is kept. The dependents — `answer`,
-//! `notation_event`, `notation_clause`, `notation_source` — and the Notation
-//! itself go in one transaction, so a crash leaves either the whole draft or
-//! nothing. Deleting what is already gone is a no-op, which is what makes a
-//! rerun safe.
+//! PostgreSQL re-checks the draft predicate and automatic reset cutoff under
+//! a lock. One transaction removes the Notation and its dependents. A retry
+//! skips a Notation that has already been deleted.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -76,19 +69,22 @@ pub enum ResetOutcome {
     Deleted,
     /// No such Notation: a rerun after a crash, or a concurrent delete.
     AlreadyGone,
-    /// The Notation no longer satisfies [`is_draft`] and was left alone.
+    /// The Notation fails the draft predicate or the reset cutoff.
     Kept,
 }
 
-/// Every Notation id that satisfies [`is_draft`] right now. Ids only.
+/// Notation drafts created strictly before the reset cutoff. Ids only.
 ///
 /// # Errors
 ///
 /// [`NotationResetError`] when a read fails.
-pub async fn list_drafts(db: &ApplicationStore) -> Result<Vec<Uuid>, NotationResetError> {
+pub async fn list_drafts(
+    db: &ApplicationStore,
+    cutoff: DateTime<Utc>,
+) -> Result<Vec<Uuid>, NotationResetError> {
     let mut drafts = Vec::new();
     for notation in crate::notations::list_all(db).await? {
-        if !is_draft_state(&notation.state) {
+        if notation.inserted_at >= cutoff || !is_draft_state(&notation.state) {
             continue;
         }
         if draft_facts(db, notation.id, &notation.state).await? {
@@ -138,6 +134,19 @@ pub async fn delete_draft(
 ) -> Result<ResetOutcome, NotationResetError> {
     let pg = matter::authority_for(NOTATION_TABLE).await?;
     Ok(crate::postgres::notations::delete_draft(&pg, id).await?)
+}
+
+/// Delete a Notation only if it is still a draft created before the reset cutoff.
+///
+/// # Errors
+/// [`NotationResetError`] when a read or the delete fails.
+pub async fn delete_draft_before(
+    _db: &ApplicationStore,
+    id: Uuid,
+    cutoff: DateTime<Utc>,
+) -> Result<ResetOutcome, NotationResetError> {
+    let pg = matter::authority_for(NOTATION_TABLE).await?;
+    Ok(crate::postgres::notations::delete_draft_with_cutoff(&pg, id, Some(cutoff)).await?)
 }
 
 /// Delete one stored preview draft. Deleting a missing row is a no-op.

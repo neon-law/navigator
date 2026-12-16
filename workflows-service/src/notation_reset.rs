@@ -1,5 +1,4 @@
-//! The `NotationReset` Restate workflow: the daily reset that deletes every
-//! Notation draft on a deployment and says so in Slack.
+//! The `NotationReset` adapter discovers Notation drafts before the reset cutoff.
 //!
 //! Keyed on the UTC date, so a second fire on the same day attaches to the
 //! first; the Cron schedules console starts it on demand under a
@@ -16,7 +15,6 @@
 //! matter, or a Project code.
 
 use crate::workflow_step_error::WorkflowStepError;
-#[cfg(test)]
 use chrono::{DateTime, Utc};
 
 use serde::{Deserialize, Serialize};
@@ -51,11 +49,12 @@ fn validate_configuration(channel_id: &str, slack_enabled: bool) -> Result<(), W
     Ok(())
 }
 
-/// Every draft id on the deployment, Notations and stored previews.
+/// Notation drafts before the cutoff and stored preview drafts.
 pub async fn discover_drafts(
     application_store: &ApplicationStore,
+    cutoff: DateTime<Utc>,
 ) -> Result<DraftRoster, WorkflowStepError> {
-    workflows::notation_reset::discover_drafts(application_store)
+    workflows::notation_reset::discover_drafts(application_store, cutoff)
         .await
         .map_err(|error| WorkflowStepError::terminal(error.to_string()))
 }

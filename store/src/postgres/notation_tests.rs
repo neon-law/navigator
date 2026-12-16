@@ -346,6 +346,66 @@ async fn notation_accessors_refuse_provisional_rows_before_scope_completion() {
 }
 
 #[tokio::test]
+async fn automatic_reset_keeps_notation_drafts_at_or_after_the_cutoff() {
+    use crate::notation_reset::{self, ResetOutcome};
+    use chrono::{DateTime, TimeDelta, Utc};
+
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let (_, older, _) = workflow_fixture(&pg).await;
+    let (_, exact, _) = workflow_fixture(&pg).await;
+    let (_, newer, _) = workflow_fixture(&pg).await;
+    let cutoff: DateTime<Utc> = "2026-12-15T04:20:00Z".parse().unwrap();
+    let tick = TimeDelta::microseconds(1);
+    for (id, inserted_at) in [
+        (older, cutoff - tick),
+        (exact, cutoff),
+        (newer, cutoff + tick),
+    ] {
+        sqlx::query("UPDATE notation SET inserted_at = $1 WHERE id = $2")
+            .bind(inserted_at)
+            .bind(id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+    }
+    crate::postgres::fixtures::activate_family(&pg, Family::Notation).await;
+    let db = crate::application_store::ApplicationStore::uninitialized();
+    with_test_db(pg.clone(), async {
+        assert_eq!(
+            notation_reset::list_drafts(&db, cutoff).await.unwrap(),
+            vec![older]
+        );
+        for id in [exact, newer] {
+            assert_eq!(
+                notation_reset::delete_draft_before(&db, id, cutoff)
+                    .await
+                    .unwrap(),
+                ResetOutcome::Kept
+            );
+            assert!(crate::notations::find_by_id(&db, id)
+                .await
+                .unwrap()
+                .is_some());
+        }
+        assert_eq!(
+            notation_reset::delete_draft_before(&db, older, cutoff)
+                .await
+                .unwrap(),
+            ResetOutcome::Deleted
+        );
+        assert!(crate::notations::find_by_id(&db, older)
+            .await
+            .unwrap()
+            .is_none());
+    })
+    .await;
+    pg.pool().close().await;
+}
+
+#[tokio::test]
 async fn reset_rolls_back_children_on_failure_then_retries_without_cross_notation_deletion() {
     use crate::notation_reset::{delete_draft, ResetOutcome};
     use crate::{
