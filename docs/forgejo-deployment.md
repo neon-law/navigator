@@ -1,10 +1,10 @@
 # Forgejo beside Navigator
 
 The opt-in `k8s/forgejo/` StatefulSet runs Forgejo 17.0.2, rootless, pinned to the published multi-platform image
-digest. It connects to the existing `navigator-postgres` service: the PostgreSQL 16.15 / AGE 1.6.0 / pgvector 0.8.7
-image documented in [PostgreSQL Kubernetes](postgres-kubernetes.md). Forgejo owns a separate `forgejo` database and
-login. It never uses Navigator's database or bootstrap superuser. Limit its connection pool to ten. Forgejo manages its
-own schema migrations; Navigator's future Rails-style migrations must not own those tables.
+digest. It connects to the existing `navigator-postgres` service: the PostgreSQL 18.7 / AGE 1.8.0 / pgvector 1.0.0 image
+documented in [PostgreSQL Kubernetes](postgres-kubernetes.md). Forgejo owns a separate `forgejo` database and login. It
+never uses Navigator's database or bootstrap superuser. Limit its connection pool to ten. Forgejo manages its own schema
+migrations; Navigator's future Rails-style migrations must not own those tables.
 
 The local KIND tier runs the same manifests, plus an Actions runner, through `hudson dev forgejo up`; see [Forgejo on
 KIND](forgejo-kind.md). GKE release workflows deploy PostgreSQL, converge its client roles and Navigator migrations,

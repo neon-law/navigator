@@ -8,3 +8,12 @@ images:
   - name: navigator/postgres
     newName: ghcr.io/neon-law/navigator/postgres
     digest: sha256:e541244b527f48d0737be89b7a70f682f94a1cb104c38bbdf3e068f9049b1471
+# Backups of each PostgreSQL major live under their own archive: a physical
+# backup or WAL segment restores only into the major that wrote it. A major
+# upgrade moves this name together with the image pin.
+configMapGenerator:
+  - name: navigator-postgres-archive
+    literals:
+      - name=navigator-postgres-pg18
+    options:
+      disableNameSuffixHash: true

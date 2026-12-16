@@ -43,63 +43,27 @@ sql "$old" -c "COMMENT ON DATABASE navigator IS 'synthetic major upgrade fixture
 identity="SELECT oid, shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = current_database()"
 extensions="SELECT extname, extversion FROM pg_extension WHERE extname IN ('age','vector','postgis') ORDER BY extname"
 before=$(sql "$old" -Atc "$identity")
-checksums=$(sql "$old" -Atc "SHOW data_checksums")
-settings=$(sql "$old" -Atc "
-  SELECT datlocprovider, datcollate, datctype, pg_encoding_to_char(encoding)
-  FROM pg_database WHERE datname = 'template0'")
-IFS='|' read -r provider locale ctype encoding <<< "$settings"
-if [[ "$provider" != c ]]; then
-  echo 'The PostgreSQL rehearsal requires a libc source cluster.' >&2
-  exit 1
-fi
-source_extensions=$(sql "$old" -Atc "SELECT json_object_agg(extname, extversion) FROM pg_extension WHERE extname IN ('age','vector','postgis')")
 sql "$old" -Atc "$extensions"
 docker stop "$old" >/dev/null
 
-docker run --rm --user postgres --entrypoint sh -e "CHECKSUMS=$checksums" \
-    -e "SOURCE_COLLATE=$locale" -e "SOURCE_CTYPE=$ctype" -e "SOURCE_ENCODING=$encoding" \
-    -e "SOURCE_EXTENSIONS=$source_extensions" -v "$PWD:/checks:ro" \
-    -v "$volume:/upgrade" -w /upgrade "$name" -ec '
-    checksum_flag=--no-data-checksums
-    if [ "$CHECKSUMS" = on ]; then checksum_flag=--data-checksums; fi
-    options="-c listen_addresses= -c unix_socket_directories=/tmp -c archive_mode=off"
-    /usr/lib/postgresql/18/bin/initdb -D new --locale-provider=libc \
-      --lc-collate="$SOURCE_COLLATE" --lc-ctype="$SOURCE_CTYPE" --encoding="$SOURCE_ENCODING" \
-      --auth-host=scram-sha-256 "$checksum_flag"
-    /usr/lib/postgresql/18/bin/pg_ctl -D new -l /upgrade/new.log -w -o "$options" start
-    /usr/lib/postgresql/18/bin/psql -X -h /tmp -d postgres -v ON_ERROR_STOP=1 \
-      -v "source_extensions=$SOURCE_EXTENSIONS" -f /checks/extension-upgrade-paths.sql
-    /usr/lib/postgresql/18/bin/pg_ctl -D new -m fast -w stop
-
-    cp -a source old
-    /usr/lib/postgresql/16/bin/pg_ctl -D old -l /upgrade/old.log -w -o "$options" start
-    /usr/lib/postgresql/16/bin/psql -X -h /tmp -d navigator -v ON_ERROR_STOP=1 -f /checks/age-prepare-major.sql
-    /usr/lib/postgresql/16/bin/pg_ctl -D old -m fast -w stop
-    upgrade() {
-      /usr/lib/postgresql/18/bin/pg_upgrade \
-        --old-bindir=/usr/lib/postgresql/16/bin --new-bindir=/usr/lib/postgresql/18/bin \
-        --old-datadir=/upgrade/old --new-datadir=/upgrade/new --socketdir=/tmp "$@"
-    }
-    upgrade --check
-    upgrade --copy
-    cmp source/PG_VERSION old/PG_VERSION
-'
-start "$new" new "$target"
+# The cluster Job runs this same script; the bridge image carries both majors.
+docker run --rm --user postgres --entrypoint bash -e CHECKS=/checks \
+    -v "$PWD/../../../k8s/postgres/major-upgrade:/checks:ro" \
+    -v "$volume:/upgrade" "$name" /checks/upgrade.sh /upgrade source
+start "$new" source "$target"
 [[ "$before" == "$(sql "$new" -Atc "$identity")" ]]
 [[ $(sql "$new" -Atc "SELECT current_setting('server_version_num')::int / 10000") == 18 ]]
 sql "$new" -Atc "$extensions"
+sql "$new" < ../../../k8s/postgres/major-upgrade/finish.sql
 roles "$new"
-sql "$new" -c "SELECT ag_catalog.age_finish_pg_upgrade()"
 sql "$new" -Atc "$extensions"
 docker exec -i -e PGPASSWORD=synthetic "$new" psql -X -v ON_ERROR_STOP=1 \
   -h 127.0.0.1 -U navigator_app -d navigator < extension-upgrade-check.sql
 
-# Prove the unchanged source is still a valid rollback target.
-docker start "$old" >/dev/null
-for _ in $(seq 1 60); do
-  if docker exec "$old" pg_isready -h 127.0.0.1 -U postgres -d navigator >/dev/null 2>&1; then break; fi
-  sleep 1
-done
+# Prove the untouched source, kept as source16, is still a valid rollback target.
+docker stop "$new" >/dev/null
+docker rm -f "$old" >/dev/null
+start "$old" source16 "$source"
 [[ "$before" == "$(sql "$old" -Atc "$identity")" ]]
 [[ $(sql "$old" -Atc "SELECT ST_SRID(location) FROM public.extension_smoke") == 4326 ]]
 

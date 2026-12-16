@@ -3,7 +3,7 @@
 # `receive` streams WAL over verify-full TLS as the REPLICATION-only
 # `navigator_backup` login into a retained spool claim; `upload` copies each
 # finished segment, and the in-progress one every interval, to
-# gs://<bucket>/<namespace>/navigator-postgres/wal/. The bucket name comes from
+# gs://<bucket>/<namespace>/<archive>/wal/. The bucket name comes from
 # the operator-provisioned `navigator-postgres-backup-target` ConfigMap, so no
 # storage coordinate is committed here.
 apiVersion: apps/v1
@@ -33,7 +33,7 @@ spec:
       terminationGracePeriodSeconds: 60
       containers:
         - name: receive
-          image: navigator/postgres:16.16-age1.6.0-vector1.0.0
+          image: navigator/postgres:18.7-age1.8.0-vector1.0.0
           imagePullPolicy: IfNotPresent
           command:
             - /bin/sh
@@ -100,6 +100,11 @@ spec:
                 configMapKeyRef:
                   name: navigator-postgres-backup-target
                   key: bucket
+            - name: POSTGRES_ARCHIVE
+              valueFrom:
+                configMapKeyRef:
+                  name: navigator-postgres-archive
+                  key: name
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:

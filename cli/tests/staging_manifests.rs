@@ -873,6 +873,26 @@ fn postgres_overlays_archive_wal_and_take_daily_base_backups() {
                 .as_str(),
             Some("navigator-postgres-backup-target")
         );
+        assert_eq!(
+            base["spec"]["suspend"].as_bool(),
+            Some(false),
+            "each release resumes the schedule a major upgrade suspends"
+        );
+        // Physical backups and WAL restore only into the major that wrote
+        // them, so each major archives under the server overlay's one name.
+        let archive_name = resource(&resources, "ConfigMap", "navigator-postgres-archive")["data"]
+            ["name"]
+            .as_str()
+            .expect("archive name");
+        assert!(archive_name.starts_with("navigator-postgres-pg"));
+        for (workload, container) in [(archive, "upload"), (base, "upload")] {
+            assert_eq!(
+                pod_env(workload, container, "POSTGRES_ARCHIVE")["valueFrom"]["configMapKeyRef"]
+                    ["name"]
+                    .as_str(),
+                Some("navigator-postgres-archive")
+            );
+        }
         assert!(job_spec(base)["activeDeadlineSeconds"].as_u64().is_some());
 
         let scripts =
@@ -970,7 +990,14 @@ fn postgres_restore_drill_recovers_from_backups_without_touching_the_live_server
         assert!(restore.contains("^navigator_native_[0-9a-f]{32}$"));
         assert!(!restore.contains("--dbname=navigator \\"));
         assert!(verify.contains("READ ONLY"));
+        assert_eq!(
+            pod_env(drill, "fetch", "POSTGRES_ARCHIVE")["valueFrom"]["configMapKeyRef"]["name"]
+                .as_str(),
+            Some("navigator-postgres-archive"),
+            "the drill reads the archive of the major it restores into"
+        );
         let fetch = data["fetch-backup.sh"].as_str().expect("fetch-backup.sh");
+        assert!(fetch.contains("${POSTGRES_ARCHIVE}"));
         assert!(fetch.contains("chmod -R g+rX /restore/base /restore/wal"));
         assert!(fetch.contains("chmod g+w /restore/wal"));
         assert!(verify.contains("pg_last_xact_replay_timestamp()"));
@@ -1041,6 +1068,8 @@ fn postgres_operational_scripts_parse() {
         ("bash", "k8s/postgres/backup/scripts/upload-base-backup.sh"),
         ("bash", "k8s/postgres/restore-drill/scripts/fetch-backup.sh"),
         ("sh", "k8s/postgres/restore-drill/scripts/restore.sh"),
+        ("bash", "k8s/postgres/major-upgrade/upgrade.sh"),
+        ("bash", "scripts/postgres-major-upgrade.sh"),
     ] {
         let status = Command::new(shell)
             .args(["-n", script])
@@ -1348,13 +1377,15 @@ fn postgres_image_is_published_weekly_from_this_repository_and_pinned_back() {
     assert_eq!(schedules.len(), 1);
     assert_eq!(schedules[0]["cron"].as_str(), Some("55 5 * * 0"));
     let scheduled_main = "github.event_name == 'schedule' && github.ref == 'refs/heads/main'";
+    // A manual dispatch from main publishes like the schedule; pull requests never do.
+    let published_main = "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'";
     assert_eq!(
         workflow["env"]["PUBLISH"].as_str(),
-        Some(format!("${{{{ {scheduled_main} }}}}").as_str())
+        Some(format!("${{{{ {published_main} }}}}").as_str())
     );
     assert_eq!(
         workflow["jobs"]["publish"]["if"].as_str(),
-        Some(scheduled_main)
+        Some(published_main)
     );
     assert_eq!(
         workflow["jobs"]["bump"]["if"].as_str(),
@@ -1484,4 +1515,55 @@ fn the_runner_controller_kustomization_ships_the_standing_org_scoped_controller(
         Some("enforced"),
         "the runner namespace's egress isolation is recorded"
     );
+}
+
+/// `scripts/postgres-major-upgrade.sh` substitutes the live server's image for
+/// the source placeholder and upgrades the retained claim with the pinned
+/// image, so both must render exactly where it looks for them.
+#[test]
+fn the_major_upgrade_job_upgrades_the_retained_claim_with_the_pinned_image() {
+    let Some(resources) = render("k8s/postgres/major-upgrade") else {
+        return;
+    };
+    let Some(server) = render("k8s/postgres") else {
+        return;
+    };
+    let pinned = resource(&server, "StatefulSet", "navigator-postgres")["spec"]["template"]["spec"]
+        ["containers"][0]["image"]
+        .as_str()
+        .expect("pinned image")
+        .to_owned();
+    let job = resource(&resources, "Job", "navigator-postgres-major-upgrade");
+    assert_eq!(job["spec"]["backoffLimit"].as_u64(), Some(0));
+    let images: Vec<(&str, &str)> = pod_containers(job)
+        .into_iter()
+        .map(|container| {
+            (
+                container["name"].as_str().expect("name"),
+                container["image"].as_str().expect("image"),
+            )
+        })
+        .collect();
+    assert!(images.contains(&("source-binaries", "navigator/postgres-source:live-server")));
+    assert!(images.contains(&("target-binaries", pinned.as_str())));
+    assert!(images.contains(&("upgrade", pinned.as_str())));
+    let claim = job["spec"]["template"]["spec"]["volumes"]
+        .as_sequence()
+        .expect("volumes")
+        .iter()
+        .find(|volume| volume["name"].as_str() == Some("data"))
+        .expect("data volume");
+    assert_eq!(
+        claim["persistentVolumeClaim"]["claimName"].as_str(),
+        Some("data-navigator-postgres-0")
+    );
+    let scripts = &resource(&resources, "ConfigMap", "navigator-postgres-major-upgrade")["data"];
+    for file in [
+        "upgrade.sh",
+        "age-prepare-major.sql",
+        "extension-upgrade-paths.sql",
+        "finish.sql",
+    ] {
+        assert!(scripts[file].as_str().is_some(), "the Job mounts {file}");
+    }
 }

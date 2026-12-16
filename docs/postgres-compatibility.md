@@ -1,7 +1,7 @@
 # PostgreSQL compatibility evidence
 
-The PostgreSQL persistence workflow uses the immutable image pinned by the KIND overlay. The matrix is PostgreSQL 16.16,
-Apache AGE 1.6.0, pgvector 1.0.0, SQLx 0.9.0, and the native DBOS 0.6.0 synthetic test application in
+The PostgreSQL persistence workflow uses the immutable image pinned by the KIND overlay. The matrix is PostgreSQL 18.7,
+Apache AGE 1.8.0, pgvector 1.0.0, SQLx 0.9.0, and the native DBOS 0.6.0 synthetic test application in
 [`images/postgres/tests/dbos`](../images/postgres/tests/dbos). The image is built and published weekly from
 [`images/postgres`](../images/postgres/README.md). The image workflow tests candidate builds on amd64 and arm64. The
 persistence workflow checks claims, TLS, application roles and recovery on storage-related pull requests and by manual

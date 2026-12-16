@@ -111,8 +111,8 @@ Worktrees with a recorded historical database use the compatibility deployment a
 
 ### PostgreSQL and Apache AGE image
 
-`ghcr.io/neon-law/navigator/postgres:16.16-age1.6.0-vector1.0.0` is PostgreSQL 16.16 with Apache AGE 1.6.0 and pgvector
-0.8.7, built from `images/postgres/Containerfile`. The manifests under `k8s/postgres/` pin it by digest.
+`ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0` is PostgreSQL 18.7 with Apache AGE 1.8.0 and pgvector
+1.0.0, built from `images/postgres/Containerfile`. The manifests under `k8s/postgres/` pin it by digest.
 [`postgres-compatibility.md`](postgres-compatibility.md) lists the tested matrix.
 
 ## PostgreSQL and SQL migrations
