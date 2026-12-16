@@ -14,6 +14,15 @@ configMapGenerator:
       - scripts/upload-base-backup.sh
     options:
       disableNameSuffixHash: true
+  # Backups of each PostgreSQL major live under their own archive: a physical
+  # backup or WAL segment restores only into the major that wrote it. The
+  # restore drill reads the same ConfigMap. A major upgrade moves this name
+  # together with the image pin.
+  - name: navigator-postgres-archive
+    literals:
+      - name=navigator-postgres-pg18
+    options:
+      disableNameSuffixHash: true
 images:
   - name: navigator/postgres
     newName: ghcr.io/neon-law/navigator/postgres

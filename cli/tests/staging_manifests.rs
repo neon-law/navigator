@@ -879,7 +879,7 @@ fn postgres_overlays_archive_wal_and_take_daily_base_backups() {
             "each release resumes the schedule a major upgrade suspends"
         );
         // Physical backups and WAL restore only into the major that wrote
-        // them, so each major archives under the server overlay's one name.
+        // them, so each major archives under the backup overlay's one name.
         let archive_name = resource(&resources, "ConfigMap", "navigator-postgres-archive")["data"]
             ["name"]
             .as_str()

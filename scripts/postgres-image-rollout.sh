@@ -95,6 +95,15 @@ snapshot() {
 # across a major, including an attempted rollback across that boundary.
 live_major=$(sql postgres -Atc "SELECT current_setting('server_version_num')::int / 10000")
 [[ "$live_major" == "$major" ]] || { echo "Run the PostgreSQL major-upgrade procedure first"; exit 1; }
+# The recipe's major moves before the pin that publishes it. Read the pinned
+# image's own major so a recipe change never rolls an older pin onto newer data.
+pinned_major=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' | jq -r '
+  [.. | objects | select(has("Labels")) | .Labels["org.opencontainers.image.description"]] | first' |
+  sed -nE 's/^PostgreSQL ([0-9]+)\..*/\1/p')
+[[ "$pinned_major" == "$major" ]] || {
+  echo "The pin is PostgreSQL ${pinned_major:-unknown}, not $major; land the published pin first" >&2
+  exit 1
+}
 # A failed workflow attempt can leave a Job running after its caller exits.
 # Reuse that attempt's objects when rerunning the same GitHub workflow.
 active_run=$(kube get jobs -o json | jq -r '
