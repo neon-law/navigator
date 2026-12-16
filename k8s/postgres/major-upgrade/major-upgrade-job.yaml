@@ -4,8 +4,9 @@
 # taking a final base backup, and scaling the StatefulSet to zero. It replaces
 # `navigator/postgres-source` with the live server's image. The two `binaries`
 # init containers gather both majors' server binaries and extension files,
-# which `pg_upgrade` needs side by side. `upgrade.sh` works on a copy and keeps
-# the source directory on the same claim for rollback.
+# which `pg_upgrade` needs side by side. They copy each entry, not the directory
+# itself: a non-root user cannot set the times of the mount point. `upgrade.sh`
+# works on a copy and keeps the source directory on the same claim for rollback.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -31,7 +32,7 @@ spec:
       initContainers:
         - name: source-binaries
           image: navigator/postgres-source:live-server
-          command: [/bin/sh, -ec, 'cp -a /usr/lib/postgresql/. /out/lib/ && cp -a /usr/share/postgresql/. /out/share/']
+          command: [/bin/sh, -ec, 'cp -a /usr/lib/postgresql/* /out/lib/ && cp -a /usr/share/postgresql/* /out/share/']
           securityContext: &restricted
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -44,7 +45,7 @@ spec:
               mountPath: /out/share
         - name: target-binaries
           image: navigator/postgres:18.7-age1.8.0-vector1.0.0
-          command: [/bin/sh, -ec, 'cp -a /usr/lib/postgresql/. /out/lib/ && cp -a /usr/share/postgresql/. /out/share/']
+          command: [/bin/sh, -ec, 'cp -a /usr/lib/postgresql/* /out/lib/ && cp -a /usr/share/postgresql/* /out/share/']
           securityContext: *restricted
           volumeMounts:
             - name: lib
