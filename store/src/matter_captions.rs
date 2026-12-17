@@ -187,6 +187,7 @@ mod tests {
                 appears_for: "Plaintiff A CORP".into(),
                 pro_per: false,
             },
+            ..Matter::default()
         }
     }
 

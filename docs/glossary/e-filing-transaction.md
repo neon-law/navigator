@@ -25,6 +25,18 @@ what a notification-only email produces — one that names the transaction but n
 in to the EFSP to read it. A report without a decision (`submitted`, `unknown`) never replaces a recorded `accepted` or
 `rejected`.
 
+**Read from the portal.** Some providers' emails name only the transaction: a Journal Technologies "Filing Confirmation"
+or "Filing Notification" says the status changed, not to what. The lawyer reads the outcome in the portal's filing list
+and records it with `efiling record --portal-status accepted --accepted-on <date>` or
+`--portal-status rejected --reason "<the clerk's words>"`; the reason is stored as the row's `note`, word for word.
+Recording never creates a [Docket Entry](docket-entry.md). A rejection lists every other transaction in the same case
+that is still `submitted` or `unknown`, or already `accepted`, because it may depend on the rejected paper: a proof of
+service can be accepted while the paper it proves is rejected.
+
+**Per-party service.** `party_service` records, per party as the portal names it, whether the portal electronically
+served the filing (`--portal-served` and `--portal-not-served`). A later read replaces only the parties it names. Any
+party served makes `service_status` `served`; the envelope's own row never carries it.
+
 **Filed is not accepted.** `filed_on` is the date the court deems the document filed; `accepted_on` is the date the
 clerk accepted it. A court can deem a document filed on the day it was received even when acceptance comes later, so the
 two are stored separately. Both, and the [Conformed Copy](conformed-copy.md), are refused unless the status is

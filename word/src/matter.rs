@@ -29,6 +29,29 @@ pub struct Party {
     pub role: String,
 }
 
+/// A cross-complaint's own caption block: its parties, each with only its
+/// role in the cross-action (`Cross-Complainant`, `Cross-Defendant`), and
+/// its fictitious cross-defendants. A party in both actions is listed in
+/// both, under the role it has in each.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrossAction {
+    #[serde(default)]
+    pub parties: Vec<Party>,
+    /// `ROES 1 through 20, inclusive`, printed after the last
+    /// cross-defendant.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fictitious: String,
+}
+
+impl CrossAction {
+    /// Whether the matter declares no cross-action.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// The lawyer of record, or the party appearing for themselves.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +113,13 @@ pub struct Matter {
     pub in_re: String,
     #[serde(default)]
     pub parties: Vec<Party>,
+    /// The main action's fictitious defendants, `DOES 1 through 50,
+    /// inclusive`, printed after the last named defendant.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fictitious: String,
+    /// A cross-complaint, captioned as its own block under a rule.
+    #[serde(default, skip_serializing_if = "CrossAction::is_empty")]
+    pub cross_action: CrossAction,
     #[serde(default)]
     pub counsel: Counsel,
     /// The court's clerk wants the total page count at the top left of
@@ -305,6 +335,19 @@ impl Matter {
                 && self.parties.len() >= 2,
             "parties",
         );
+        let cross = &self.cross_action;
+        if !cross.is_empty() {
+            need(
+                cross
+                    .parties
+                    .iter()
+                    .all(|p| !blank(&p.name) && !blank(&p.role))
+                    && cross.parties.len() >= 2,
+                "cross_action.parties",
+            );
+        }
+        need(single_line(&self.fictitious), "fictitious");
+        need(single_line(&cross.fictitious), "cross_action.fictitious");
         let c = &self.counsel;
         need(!blank(&c.name), "counsel.name");
         need(!blank(&c.appears_for), "counsel.appears_for");
@@ -422,7 +465,36 @@ fn office_lines(counsel: &Counsel) -> Vec<String> {
     lines
 }
 
-fn party_lines(parties: &[Party], versus: &str, short: bool) -> Vec<String> {
+/// A role as the court prints it for more than one party: each role of a
+/// combined one (`Plaintiff and Cross-Defendant`) takes its own plural, on
+/// its head noun (`Real Parties in Interest`).
+fn plural(role: &str) -> String {
+    role.split(" and ")
+        .map(|part| {
+            let (head, tail) = part
+                .split_once(" in ")
+                .map_or((part, ""), |(h, _)| (h, &part[h.len()..]));
+            let noun = if let Some(stem) = head
+                .strip_suffix('y')
+                .filter(|stem| !stem.ends_with(['a', 'e', 'i', 'o', 'u']))
+            {
+                format!("{stem}ies")
+            } else if head.ends_with(['s', 'x']) || head.ends_with("ch") || head.ends_with("sh") {
+                format!("{head}es")
+            } else {
+                format!("{head}s")
+            };
+            format!("{noun}{tail}")
+        })
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
+/// One action's side of the caption: each run of a role, its members, then
+/// the role (plural for more than one), with `versus` between the runs.
+/// `fictitious` parties (`DOES 1 through 50, inclusive`) follow the last
+/// run's members, which makes that role plural.
+fn party_lines(parties: &[Party], versus: &str, short: bool, fictitious: &str) -> Vec<String> {
     let mut groups: Vec<(&str, Vec<&Party>)> = Vec::new();
     for party in parties {
         match groups.last_mut() {
@@ -430,17 +502,27 @@ fn party_lines(parties: &[Party], versus: &str, short: bool) -> Vec<String> {
             _ => groups.push((party.role.as_str(), vec![party])),
         }
     }
+    let fictitious = fictitious.trim();
     let last = groups.len().saturating_sub(1);
     let mut lines = Vec::new();
     for (index, (role, members)) in groups.iter().enumerate() {
-        if short && members.len() > 1 {
+        let does = index == last && !fictitious.is_empty();
+        let count = members.len() + usize::from(does);
+        if short && count > 1 {
             lines.push(format!("{}, et al.,", members[0].name));
         } else {
             lines.extend(members.iter().map(|party| format!("{},", party.name)));
+            if does {
+                lines.push(format!("and {fictitious},"));
+            }
         }
-        let plural = if members.len() > 1 { "s" } else { "" };
+        let role = if count > 1 {
+            plural(role)
+        } else {
+            (*role).to_string()
+        };
         let stop = if index == last { "." } else { "," };
-        lines.push(format!("{role}{plural}{stop}"));
+        lines.push(format!("{role}{stop}"));
         if index != last {
             lines.push(versus.to_string());
         }
@@ -526,14 +608,15 @@ pub fn compose(matter: &Matter, filing: &Filing, style: CaptionStyle) -> Caption
     } else {
         "v."
     };
-    let parties = if blank(&matter.in_re) {
-        party_lines(
-            &matter.parties,
-            versus,
-            style == CaptionStyle::California && filing.short_caption,
+    let short = style == CaptionStyle::California && filing.short_caption;
+    let (parties, cross_parties) = if blank(&matter.in_re) {
+        let cross = &matter.cross_action;
+        (
+            party_lines(&matter.parties, versus, short, &matter.fictitious),
+            party_lines(&cross.parties, versus, short, &cross.fictitious),
         )
     } else {
-        in_re_lines(&matter.in_re, &matter.parties)
+        (in_re_lines(&matter.in_re, &matter.parties), Vec::new())
     };
     let (mut counsel, office) = match style {
         CaptionStyle::California | CaptionStyle::Trial | CaptionStyle::Nevada => {
@@ -549,6 +632,7 @@ pub fn compose(matter: &Matter, filing: &Filing, style: CaptionStyle) -> Caption
         counsel,
         court: matter.court.clone(),
         parties,
+        cross_parties,
         case,
         footer: Some(filing.footer_title.trim().to_string()),
         office,
@@ -586,6 +670,8 @@ mod tests {
                 party("B CORP", "Defendant"),
                 party("C CORP", "Defendant"),
             ],
+            fictitious: String::new(),
+            cross_action: CrossAction::default(),
             counsel: Counsel {
                 name: "Pat Sample".into(),
                 bar_jurisdiction: "California".into(),
@@ -606,6 +692,258 @@ mod tests {
             footer_title: "NOTICE".into(),
             ..Filing::default()
         }
+    }
+
+    /// A synthetic case with a cross-complaint: two plaintiffs, four
+    /// defendants and their DOES, one cross-complainant, and four
+    /// cross-defendants and their ROES.
+    pub(crate) fn cross_complaint_matter() -> Matter {
+        Matter {
+            parties: vec![
+                party("ALPHA SAMPLE", "Plaintiff"),
+                party("BETA SAMPLE", "Plaintiff"),
+                party("GAMMA CORP", "Defendant"),
+                party("DELTA CORP", "Defendant"),
+                party("EPSILON LLC", "Defendant"),
+                party("ZETA SAMPLE", "Defendant"),
+            ],
+            fictitious: "DOES 1 through 20, inclusive".into(),
+            cross_action: CrossAction {
+                parties: vec![
+                    party("GAMMA CORP", "Cross-Complainant"),
+                    party("ALPHA SAMPLE", "Cross-Defendant"),
+                    party("BETA SAMPLE", "Cross-Defendant"),
+                    party("KAPPA SAMPLE", "Cross-Defendant"),
+                    party("THETA LLC", "Cross-Defendant"),
+                ],
+                fictitious: "ROES 1 through 20, inclusive".into(),
+            },
+            ..matter()
+        }
+    }
+
+    /// LAW-738: each action is its own block, each party carries only its
+    /// role in that block, and each role takes its own correct plural.
+    #[test]
+    fn a_cross_complaint_captions_as_its_own_block_word_for_word() {
+        let caption = compose(
+            &cross_complaint_matter(),
+            &filing(),
+            CaptionStyle::California,
+        );
+        assert_eq!(
+            caption.parties,
+            [
+                "ALPHA SAMPLE,",
+                "BETA SAMPLE,",
+                "Plaintiffs,",
+                "v.",
+                "GAMMA CORP,",
+                "DELTA CORP,",
+                "EPSILON LLC,",
+                "ZETA SAMPLE,",
+                "and DOES 1 through 20, inclusive,",
+                "Defendants.",
+            ]
+        );
+        assert_eq!(
+            caption.cross_parties,
+            [
+                "GAMMA CORP,",
+                "Cross-Complainant,",
+                "v.",
+                "ALPHA SAMPLE,",
+                "BETA SAMPLE,",
+                "KAPPA SAMPLE,",
+                "THETA LLC,",
+                "and ROES 1 through 20, inclusive,",
+                "Cross-Defendants.",
+            ]
+        );
+        let all = caption.parties.join(" ") + " " + &caption.cross_parties.join(" ");
+        assert!(!all.contains(" and Cross-"), "{all}");
+        let reparsed = crate::paper::parse(&format!("{}# Answer\n", caption.to_fence()))
+            .unwrap()
+            .caption
+            .unwrap();
+        assert_eq!(reparsed.cross_parties, caption.cross_parties);
+    }
+
+    /// LAW-738 in `notation word`: one left cell holds both blocks in order,
+    /// the rule is a bottom border on `Defendants.`, the party column widens
+    /// to 5400 of 9360 twips, and the caption row fits page 1 unsplit.
+    #[test]
+    fn the_word_caption_rules_off_the_cross_complaint_and_fits_page_one() {
+        use std::io::Read;
+
+        let caption = compose(
+            &cross_complaint_matter(),
+            &filing(),
+            CaptionStyle::California,
+        );
+        let frame = crate::PleadingFrame {
+            face: "Tinos",
+            type_size_half_points: 29,
+            top_margin_twips: 1440,
+            first_page_clearance_twips: 0,
+            bottom_margin_twips: 960,
+            left_margin_twips: 2160,
+            right_margin_twips: 720,
+            line_pitch_twips: 480,
+            rail_lines: Some(28),
+        };
+        let package = crate::render::render_notation(
+            &format!("{}# ANSWER\n\nThe body begins.\n", caption.to_fence()),
+            None,
+            &crate::RenderOptions {
+                pleading: Some(frame),
+                ..crate::RenderOptions::default()
+            },
+        )
+        .unwrap();
+        let mut document = String::new();
+        zip::ZipArchive::new(std::io::Cursor::new(package))
+            .unwrap()
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut document)
+            .unwrap();
+        let table = document
+            .split("<w:tbl>")
+            .find(|table| table.contains("Cross-Defendants."))
+            .unwrap();
+        assert!(
+            table.contains(r#"<w:gridCol w:w="5400"/><w:gridCol w:w="3960"/>"#),
+            "{table}"
+        );
+        assert!(
+            table.contains("<w:cantSplit/>"),
+            "the caption row splits off page 1"
+        );
+        let left = &table[..table.find("</w:tc>").unwrap()];
+        let paragraphs: Vec<&str> = left.split("<w:p>").skip(1).collect();
+        let text = |paragraph: &str| {
+            let start = paragraph.find(r#"<w:t xml:space="preserve">"#).unwrap() + 26;
+            paragraph[start..paragraph.find("</w:t>").unwrap()].to_string()
+        };
+        let lines: Vec<String> = paragraphs.iter().map(|p| text(p)).collect();
+        let expected: Vec<String> = caption
+            .parties
+            .iter()
+            .chain(&caption.cross_parties)
+            .cloned()
+            .collect();
+        assert_eq!(lines, expected);
+        let ruled: Vec<String> = paragraphs
+            .iter()
+            .filter(|p| p.contains("<w:pBdr><w:bottom"))
+            .map(|p| text(p))
+            .collect();
+        assert_eq!(ruled, ["Defendants."]);
+    }
+
+    #[test]
+    fn a_short_cross_complaint_caption_abbreviates_each_side() {
+        let short = Filing {
+            short_caption: true,
+            ..filing()
+        };
+        let caption = compose(&cross_complaint_matter(), &short, CaptionStyle::California);
+        assert_eq!(
+            caption.cross_parties,
+            [
+                "GAMMA CORP,",
+                "Cross-Complainant,",
+                "v.",
+                "ALPHA SAMPLE, et al.,",
+                "Cross-Defendants.",
+            ]
+        );
+    }
+
+    /// A combined role pluralizes each of its roles, and the fictitious
+    /// parties count toward the plural and toward a short caption's et al.
+    #[test]
+    fn party_lines_pluralize_combined_roles_and_count_fictitious_parties() {
+        let parties = [
+            party("ALPHA SAMPLE", "Plaintiff and Cross-Defendant"),
+            party("BETA SAMPLE", "Plaintiff and Cross-Defendant"),
+            party("GAMMA CORP", "Defendant"),
+        ];
+        assert_eq!(
+            party_lines(&parties, "v.", false, "DOES 1 through 5"),
+            [
+                "ALPHA SAMPLE,",
+                "BETA SAMPLE,",
+                "Plaintiffs and Cross-Defendants,",
+                "v.",
+                "GAMMA CORP,",
+                "and DOES 1 through 5,",
+                "Defendants.",
+            ]
+        );
+        assert_eq!(
+            party_lines(&parties, "v.", true, "DOES 1 through 5"),
+            [
+                "ALPHA SAMPLE, et al.,",
+                "Plaintiffs and Cross-Defendants,",
+                "v.",
+                "GAMMA CORP, et al.,",
+                "Defendants.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_role_takes_the_plural_of_its_head_noun() {
+        for (role, expected) in [
+            ("Plaintiff", "Plaintiffs"),
+            ("Cross-Defendant", "Cross-Defendants"),
+            (
+                "Plaintiff and Cross-Defendant",
+                "Plaintiffs and Cross-Defendants",
+            ),
+            ("Real Party in Interest", "Real Parties in Interest"),
+            ("Attorney", "Attorneys"),
+            ("Witness", "Witnesses"),
+        ] {
+            assert_eq!(plural(role), expected);
+        }
+    }
+
+    #[test]
+    fn a_matter_without_a_cross_action_captions_no_second_block() {
+        let caption = compose(&matter(), &filing(), CaptionStyle::California);
+        assert!(caption.cross_parties.is_empty());
+        assert!(!caption.to_fence().contains("cross_parties"));
+    }
+
+    #[test]
+    fn y019_checks_the_cross_action_parties_too() {
+        let mut matter = cross_complaint_matter();
+        assert!(matter.missing().is_empty(), "{:?}", matter.missing());
+        matter.cross_action.parties.truncate(1);
+        assert_eq!(matter.missing(), ["matter.cross_action.parties"]);
+        matter.cross_action.parties = vec![party("", "Cross-Complainant"), party("X", "")];
+        assert_eq!(matter.missing(), ["matter.cross_action.parties"]);
+    }
+
+    #[test]
+    fn a_manifest_without_a_cross_action_still_parses_and_serializes_unchanged() {
+        let old = serde_json::json!({"parties": [
+            {"name": "A", "role": "Plaintiff"},
+            {"name": "B", "role": "Defendant"},
+        ]});
+        let parsed: Matter = serde_json::from_value(old).unwrap();
+        assert!(parsed.cross_action.is_empty() && parsed.fictitious.is_empty());
+        let json = serde_json::to_value(&parsed).unwrap();
+        assert!(json.get("cross_action").is_none() && json.get("fictitious").is_none());
+        let cross = serde_json::json!({"cross_action": {
+            "parties": [{"name": "C", "role": "Cross-Complainant"}],
+            "fictitious": "ROES 1 through 5",
+        }});
+        let parsed: Matter = serde_json::from_value(cross).unwrap();
+        assert_eq!(parsed.cross_action.fictitious, "ROES 1 through 5");
     }
 
     #[test]

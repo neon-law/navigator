@@ -335,3 +335,136 @@ async fn pairing_without_a_filed_date_is_refused_before_any_request() {
 
     assert!(harness.server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_portal_rejection_records_the_clerks_reason_and_flags_the_case_companions() {
+    let harness = harness(json!([
+        {"transaction_id": "2612020101", "status": "accepted", "case_number": "26EXCV00701"},
+        {"transaction_id": "2612020103", "status": "submitted", "case_number": "26EXCV00701"},
+        {"transaction_id": "2612020104", "status": "accepted", "case_number": "26EXCV00702"},
+    ]))
+    .await;
+    let stored = json!({
+        "transaction_id": "2612020102", "status": "rejected", "case_number": "26EXCV00701"
+    });
+    harness.mount_record(&stored).await;
+    let email = fixture("journal-notification.eml");
+    let reason = "The caption on page 1 does not match the case title.  Correct and resubmit.";
+
+    let output = harness
+        .run(&[
+            "project",
+            "efiling",
+            "record",
+            email.to_str().unwrap(),
+            "--efsp",
+            "Journal Technologies",
+            "--case-number",
+            "26EXCV00701",
+            "--portal-status",
+            "rejected",
+            "--reason",
+            reason,
+        ])
+        .success()
+        .get_output()
+        .clone();
+
+    let records = harness.posted("/efilings").await;
+    assert_eq!(
+        records,
+        vec![json!({
+            "transaction_id": "2612020102",
+            "status": "rejected",
+            "served": false,
+            "efsp": "Journal Technologies",
+            "case_number": "26EXCV00701",
+            "note": reason,
+        })]
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("no Docket Entry: transaction 2612020102 was rejected"));
+    assert!(stderr.contains("flag: transaction 2612020101 in case 26EXCV00701 is already accepted"));
+    assert!(stderr.contains("flag: transaction 2612020103 in case 26EXCV00701 is still waiting"));
+    assert!(!stderr.contains("2612020104"), "{stderr}");
+    let requests = harness.server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.url.path().contains("docket")),
+        "a rejection creates no Docket Entry"
+    );
+    harness.server.verify().await;
+}
+
+#[tokio::test]
+async fn a_portal_acceptance_records_its_date_and_each_partys_portal_service() {
+    let harness = harness(json!([])).await;
+    harness
+        .mount_record(&json!({"transaction_id": "2612020101", "status": "accepted"}))
+        .await;
+    let email = fixture("journal-confirmation.eml");
+
+    let output = harness
+        .run(&[
+            "project",
+            "efiling",
+            "record",
+            email.to_str().unwrap(),
+            "--portal-status",
+            "accepted",
+            "--accepted-on",
+            "2026-12-03",
+            "--portal-served",
+            "Plaintiff Alpha",
+            "--portal-not-served",
+            "Defendant Beta",
+        ])
+        .success()
+        .get_output()
+        .clone();
+
+    let records = harness.posted("/efilings").await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["status"], "accepted");
+    assert_eq!(records[0]["accepted_on"], "2026-12-03");
+    assert!(records[0].get("note").is_none());
+    assert_eq!(
+        records[0]["party_service"],
+        json!([
+            {"party": "Plaintiff Alpha", "served": true},
+            {"party": "Defendant Beta", "served": false},
+        ])
+    );
+    assert!(!String::from_utf8(output.stderr).unwrap().contains("flag:"));
+    assert!(harness.posted("/documents").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_portal_decision_without_its_reason_or_date_is_refused_before_any_request() {
+    let harness = harness(json!([])).await;
+    let email = fixture("journal-notification.eml");
+    for args in [
+        &["--portal-status", "rejected"][..],
+        &["--portal-status", "accepted"],
+        &[
+            "--portal-status",
+            "accepted",
+            "--accepted-on",
+            "2026-12-03",
+            "--reason",
+            "x",
+        ],
+        &[
+            "--portal-served",
+            "Party One",
+            "--portal-not-served",
+            "party one",
+        ],
+    ] {
+        let mut full = vec!["project", "efiling", "record", email.to_str().unwrap()];
+        full.extend(args);
+        harness.run(&full).failure();
+    }
+    assert!(harness.server.received_requests().await.unwrap().is_empty());
+}

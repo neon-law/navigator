@@ -29,9 +29,9 @@ pub enum TaskCmd {
         /// Optional details for the Task.
         #[arg(long)]
         body: Option<String>,
-        /// Person UUID of a participant on the Project.
-        #[arg(long)]
-        assignee: Option<Uuid>,
+        /// The participant to assign: an email address, `me` for the signed-in lawyer, or a Person UUID.
+        #[arg(long, value_parser = parse_assignee)]
+        assignee: Option<Assignee>,
         #[command(flatten)]
         filing: FilingOpts,
     },
@@ -61,9 +61,9 @@ pub enum TaskCmd {
     Assign {
         /// Task UUID from the list.
         id: Uuid,
-        /// Person UUID of a participant on the Project.
-        #[arg(long, required_unless_present = "clear", conflicts_with = "clear")]
-        assignee: Option<Uuid>,
+        /// The participant to assign: an email address, `me` for the signed-in lawyer, or a Person UUID.
+        #[arg(long, value_parser = parse_assignee, required_unless_present = "clear", conflicts_with = "clear")]
+        assignee: Option<Assignee>,
         /// Clear the current assignment.
         #[arg(long)]
         clear: bool,
@@ -101,6 +101,117 @@ pub enum TaskCmd {
         #[arg(long)]
         clear: bool,
     },
+}
+
+/// Whom `--assignee` names. Every form resolves to a Person who participates on the Project.
+#[derive(Clone, Debug)]
+pub enum Assignee {
+    /// The signed-in lawyer.
+    Me,
+    Email(String),
+    Person(Uuid),
+}
+
+fn parse_assignee(raw: &str) -> Result<Assignee, String> {
+    if raw == "me" {
+        return Ok(Assignee::Me);
+    }
+    if let Ok(id) = raw.parse() {
+        return Ok(Assignee::Person(id));
+    }
+    if raw.contains('@') {
+        return Ok(Assignee::Email(raw.to_owned()));
+    }
+    Err(format!(
+        "`{raw}` is not an email address, `me`, or a Person UUID"
+    ))
+}
+
+impl std::fmt::Display for Assignee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Me => f.write_str("me"),
+            Self::Email(email) => f.write_str(email),
+            Self::Person(id) => write!(f, "{id}"),
+        }
+    }
+}
+
+impl Assignee {
+    fn id(&self) -> Result<Uuid> {
+        match self {
+            Self::Person(id) => Ok(*id),
+            _ => bail!("`{self}` is not resolved to a Person"),
+        }
+    }
+
+    /// The Person UUID of the participant on the Project at `route` this names, or a refusal naming `project`.
+    async fn resolve(
+        &self,
+        client: &reqwest::Client,
+        route: &str,
+        token: &str,
+        project: &str,
+    ) -> Result<Uuid> {
+        let base = &route[..route
+            .find("/app/api/projects/")
+            .context("read the Project route")?];
+        let email = match self {
+            Self::Person(_) => None,
+            Self::Email(email) => Some(email.clone()),
+            Self::Me => Some(
+                crate::login::fetch_whoami(base, token)
+                    .await?
+                    .email
+                    .context("the signed-in session names no email address")?,
+            ),
+        };
+        let id = match email {
+            None => self.id()?,
+            Some(email) => {
+                let request = client
+                    .post(format!("{base}/app/api/people/resolve"))
+                    .json(&json!({"email": email}));
+                match read(request, token).await? {
+                    Some(person) => person["id"]
+                        .as_str()
+                        .and_then(|id| id.parse().ok())
+                        .context("the Person response has no id")?,
+                    None => bail!("`{self}` is not a participant on Project {project}"),
+                }
+            }
+        };
+        let participants = read(client.get(format!("{route}/participants")), token)
+            .await?
+            .context("the Project participants are not readable")?;
+        let participating = participants
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["person_id"] == json!(id)));
+        if !participating {
+            bail!("`{self}` is not a participant on Project {project}");
+        }
+        Ok(id)
+    }
+}
+
+/// Send an authenticated read; `None` when the site answers 404.
+async fn read(request: reqwest::RequestBuilder, token: &str) -> Result<Option<Value>> {
+    let response = request
+        .bearer_auth(token)
+        .send()
+        .await
+        .context("resolve the assignee")?;
+    let status = response.status();
+    if status == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let body = response.text().await.context("read the assignee lookup")?;
+    if !status.is_success() {
+        bail!("{}", remote::server_error(status, &body));
+    }
+    serde_json::from_str(&body)
+        .map(Some)
+        .context("parse the assignee lookup")
 }
 
 /// A Task's Resolution: why it is done and the records on the same Project that show it.
@@ -223,6 +334,7 @@ impl TaskCmd {
                 assignee,
                 filing,
             } => {
+                let assignee = assignee.as_ref().map(Assignee::id).transpose()?;
                 let mut task = json!({"title": title, "due_on": due_on, "body": body, "assignee_id": assignee});
                 if let Some(filing) = filing.field(false)? {
                     task["filing"] = filing;
@@ -261,7 +373,7 @@ impl TaskCmd {
             Self::Assign { id, assignee, .. } => (
                 Method::POST,
                 format!("tasks/{id}/assign"),
-                Some(json!({"assignee_id": assignee})),
+                Some(json!({"assignee_id": assignee.as_ref().map(Assignee::id).transpose()?})),
             ),
             Self::Start { id } => (
                 Method::POST,
@@ -327,14 +439,26 @@ pub async fn run(host: Option<&str>, project: Option<&str>, action: TaskCmd) -> 
 pub(super) async fn execute(
     host: Option<&str>,
     project: Option<&str>,
-    action: TaskCmd,
+    mut action: TaskCmd,
 ) -> Result<Value> {
     let (route, token, _) = legal_plans::project_route(host, project).await?;
-    let (method, path, body) = action.request()?;
-    let url = format!("{route}/{path}");
     let client = remote::authenticated_client_builder(&route)?
         .timeout(Duration::from_secs(30))
         .build()?;
+    if let TaskCmd::Create {
+        assignee: Some(assignee),
+        ..
+    }
+    | TaskCmd::Assign {
+        assignee: Some(assignee),
+        ..
+    } = &mut action
+    {
+        let (_, code) = super::project_target(host, project)?;
+        *assignee = Assignee::Person(assignee.resolve(&client, &route, &token, &code).await?);
+    }
+    let (method, path, body) = action.request()?;
+    let url = format!("{route}/{path}");
     let mut request = client.request(method, url);
     if let Some(body) = body {
         request = request.json(&body);

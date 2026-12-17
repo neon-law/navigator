@@ -13,11 +13,12 @@ work lists.
 
 **CLI.** Run `navigator project task list` from a Project checkout, or supply `--project` with the Project code or UUID.
 Create work with `navigator project task create --title "Draft motion" --due-on 2026-12-03`. To work with an existing
-Task, pass its UUID to `task show`, `task update`, or `task delete`. Use `task assign`, `task start`, and `task
-complete` for assignment and progress. Add `--outcome`, `--explanation`, and one `--evidence KIND:UUID` per record to
-`task complete` to record a Resolution, and use `task resolve` with the same flags to correct one. Use `task block
---note "..." --next-action "..."` to record a blocker, and `task block --clear` to remove it. The commands use the
-signed-in Navigator site and print JSON.
+Task, pass its UUID to `task show`, `task update`, or `task delete`. Use `task assign`, `task start`, and
+`task complete` for assignment and progress. `--assignee` on `task create` and `task assign` takes an email address,
+`me` for the signed-in lawyer, or a Person UUID, and refuses anyone who is not a participant on the Project. Add
+`--outcome`, `--explanation`, and one `--evidence KIND:UUID` per record to `task complete` to record a Resolution, and
+use `task resolve` with the same flags to correct one. Use `task block --note "..." --next-action "..."` to record a
+blocker, and `task block --clear` to remove it. The commands use the signed-in Navigator site and print JSON.
 
 **Filing.** A Task that prepares a paper for the court may carry a `filing` record, the same one a
 [Deadline](deadline.md) carries: `efiling_system`, `filing_code`, and `court_skill`. The

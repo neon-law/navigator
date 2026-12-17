@@ -29,6 +29,8 @@ pub(crate) struct RecordEfilingRequest {
     #[serde(default)]
     served: bool,
     filed_at: Option<String>,
+    #[serde(default)]
+    party_service: Vec<efiling::PartyService>,
 }
 
 async fn require_participant(
@@ -112,6 +114,7 @@ pub(crate) async fn record_efiling(
             envelope: input.envelope,
             served: input.served,
             filed_at: input.filed_at,
+            party_service: input.party_service,
         },
         input.fee_receipt_document_id,
     )

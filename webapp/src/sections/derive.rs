@@ -906,6 +906,7 @@ mod tests {
                 appears_for: "Plaintiff GAMMA LLC".into(),
                 ..word::matter::Counsel::default()
             },
+            ..word::matter::Matter::default()
         }
     }
 
@@ -1083,6 +1084,7 @@ mod tests {
             envelope: None,
             service_status: "pending".to_string(),
             filed_at: None,
+            party_service: Vec::new(),
         };
         let lawyer = receipts(std::slice::from_ref(&tx), &[], false);
         assert_eq!(lawyer[0].submitted, "2026-03-04");

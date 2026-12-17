@@ -24,8 +24,9 @@ use uuid::Uuid;
 
 use crate::application_store::ApplicationStore;
 pub use model::efiling_transactions::{
-    lead_transaction_id, normalize_transaction_id, SERVICE_PENDING, SERVICE_SERVED,
-    STATUS_ACCEPTED, STATUS_REJECTED, STATUS_SUBMITTED, STATUS_UNKNOWN,
+    lead_transaction_id, merge_party_service, normalize_transaction_id, PartyService,
+    SERVICE_PENDING, SERVICE_SERVED, STATUS_ACCEPTED, STATUS_REJECTED, STATUS_SUBMITTED,
+    STATUS_UNKNOWN,
 };
 
 pub mod fees;
@@ -77,6 +78,11 @@ pub struct EfilingTransaction {
     /// The court-local filing time exactly as the provider printed it.
     #[serde(default)]
     pub filed_at: Option<String>,
+    /// Per party, whether the provider's portal electronically served this
+    /// filing, as read from the portal. Any party served makes the row
+    /// `served`.
+    #[serde(default)]
+    pub party_service: Vec<PartyService>,
 }
 
 fn service_pending() -> String {
@@ -128,6 +134,9 @@ pub struct EfilingReport {
     /// The provider reported this filing served. Service is never withdrawn.
     pub served: bool,
     pub filed_at: Option<String>,
+    /// Per-party portal service read from the portal; a named party's answer
+    /// replaces its stored one, every other party keeps its answer.
+    pub party_service: Vec<PartyService>,
 }
 
 /// Whether a status records the court's decision.
@@ -332,6 +341,24 @@ fn merged_envelope(
     Ok(envelope.or(stored))
 }
 
+/// The per-party portal service after this report, and whether the filing is
+/// served: reported served, any party served, or already served. Service is
+/// never withdrawn.
+fn merged_service(
+    report: &EfilingReport,
+    existing: Option<&EfilingTransaction>,
+) -> Result<(Vec<PartyService>, bool), EfilingError> {
+    let party_service = merge_party_service(
+        existing.map_or(&[][..], |row| row.party_service.as_slice()),
+        &report.party_service,
+    )
+    .map_err(EfilingError::Invalid)?;
+    let served = report.served
+        || party_service.iter().any(|party| party.served)
+        || existing.is_some_and(|row| row.service_status == SERVICE_SERVED);
+    Ok((party_service, served))
+}
+
 /// Fold one report into the stored row (or a new one), enforcing that only an
 /// accepted transaction carries a filed date, acceptance date or conformed
 /// copy, and that a notice without a decision keeps a recorded decision.
@@ -367,10 +394,9 @@ fn merge(
         .filter(|value| !value.is_empty())
         .or_else(|| existing.and_then(|row| row.filed_at.clone()));
     let envelope = merged_envelope(report, &transaction_id, existing)?;
-    let served = report.served || existing.is_some_and(|row| row.service_status == SERVICE_SERVED);
-    if envelope.as_deref() == Some(transaction_id.as_str())
-        && (is_decision(&status) || served || conformed_document_id.is_some())
-    {
+    let (party_service, served) = merged_service(report, existing)?;
+    let lead_fact = served || !party_service.is_empty() || conformed_document_id.is_some();
+    if envelope.as_deref() == Some(transaction_id.as_str()) && (is_decision(&status) || lead_fact) {
         return Err(EfilingError::Invalid(format!(
             "envelope {transaction_id} keeps its receipt and fee; record acceptance, return and service on its lead filings"
         )));
@@ -438,6 +464,7 @@ fn merge(
         }
         .to_owned(),
         filed_at,
+        party_service,
     })
 }
 

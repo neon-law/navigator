@@ -50,6 +50,11 @@ async fn task_commands_use_the_authenticated_project_task_api() {
         ])))
         .mount(&server)
         .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/app/api/projects/{project}/participants")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"person_id": assignee}])))
+        .mount(&server)
+        .await;
 
     let operations = [
         (vec!["list"], "GET", route.clone(), None, 200, tasks),
@@ -274,4 +279,125 @@ async fn task_list_filters_across_participating_projects_and_reports_a_failed_re
         .unwrap()
         .iter()
         .all(|row| row["project_code"] == "first"));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One site stands behind every accepted and refused --assignee form.
+async fn an_assignee_is_an_email_me_or_a_uuid_of_a_project_participant() {
+    let server = MockServer::start().await;
+    let host = server.uri();
+    let dir = tempfile::tempdir().unwrap();
+    let credentials = dir.path().join("credentials.json");
+    std::fs::write(
+        &credentials,
+        json!({"hosts": {(&host): {"token": "test-token", "role": "lawyer", "expires_at": i64::MAX}}})
+            .to_string(),
+    )
+    .unwrap();
+    let project = Uuid::now_v7();
+    let task = Uuid::now_v7();
+    let lawyer = Uuid::now_v7();
+    let paralegal = Uuid::now_v7();
+    let stranger = Uuid::now_v7();
+    let route = format!("/app/api/projects/{project}");
+    Mock::given(method("GET"))
+        .and(path("/app/api/projects"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": project, "code": "sample-litigation"}
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/auth/cli/whoami"))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"email": "lawyer@example.com", "role": "lawyer", "exp": i64::MAX}),
+        ))
+        .mount(&server)
+        .await;
+    for (email, person) in [
+        ("lawyer@example.com", Some(lawyer)),
+        ("paralegal@example.com", Some(paralegal)),
+        ("outsider@example.com", None),
+    ] {
+        let reply = person.map_or_else(
+            || ResponseTemplate::new(404),
+            |id| ResponseTemplate::new(200).set_body_json(json!({"id": id, "email": email})),
+        );
+        Mock::given(method("POST"))
+            .and(path("/app/api/people/resolve"))
+            .and(header("authorization", "Bearer test-token"))
+            .and(body_json(json!({"email": email})))
+            .respond_with(reply)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path(format!("{route}/participants")))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"person_id": lawyer, "participation": "lawyer"},
+            {"person_id": paralegal, "participation": "paralegal"}
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{route}/tasks")))
+        .and(body_json(json!({"title": "Draft motion", "body": null,
+            "assignee_id": paralegal, "due_on": "2027-01-04"})))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"assignee_id": paralegal})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    for person in [lawyer, paralegal] {
+        Mock::given(method("POST"))
+            .and(path(format!("{route}/tasks/{task}/assign")))
+            .and(body_json(json!({"assignee_id": person})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"assignee_id": person})))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let run = |args: &[&str]| {
+        Command::cargo_bin("navigator")
+            .unwrap()
+            .current_dir(dir.path())
+            .env("NAVIGATOR_CREDENTIALS_FILE", &credentials)
+            .args([
+                "project",
+                "task",
+                "--project",
+                "sample-litigation",
+                "--host",
+                &host,
+            ])
+            .args(args)
+            .assert()
+    };
+    let task_arg = task.to_string();
+    run(&[
+        "create",
+        "--title",
+        "Draft motion",
+        "--due-on",
+        "2027-01-04",
+        "--assignee",
+        "paralegal@example.com",
+    ])
+    .success();
+    run(&["assign", &task_arg, "--assignee", "me"]).success();
+    run(&["assign", &task_arg, "--assignee", &paralegal.to_string()]).success();
+    for refused in ["outsider@example.com", &stranger.to_string()] {
+        run(&["assign", &task_arg, "--assignee", refused])
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "`{refused}` is not a participant on Project sample-litigation"
+            )));
+    }
+    run(&["assign", &task_arg, "--assignee", "Paralegal"])
+        .failure()
+        .stderr(predicate::str::contains(
+            "an email address, `me`, or a Person UUID",
+        ));
+    server.verify().await;
 }

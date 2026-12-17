@@ -707,6 +707,34 @@ fn caption_lines(lines: &[String]) -> String {
 
 use std::fmt::Write as _;
 
+/// The caption's left cell: the main action, then any cross-action under a
+/// rule drawn beneath the main action's last line (`Defendants.`).
+fn party_cell(caption: &word::paper::Caption) -> String {
+    if caption.cross_parties.is_empty() {
+        return caption_lines(&caption.parties);
+    }
+    format!(
+        "#block(width: 100%, stroke: (bottom: 0.5pt), inset: (bottom: 3pt), below: 6pt)[{}]{}",
+        caption_lines(&caption.parties),
+        caption_lines(&caption.cross_parties),
+    )
+}
+
+/// The left column's width: half the text (or the page's center on
+/// California paper), widened to 15/26 of the text — 5400 of 9360 twips on
+/// a 6.5in column — when two actions' parties share it.
+fn party_column(variant: Variant, caption: &word::paper::Caption, page_center: f64) -> String {
+    if !caption.cross_parties.is_empty() {
+        let text =
+            (8.5 - variant.left_margin_inches() - variant.right_margin_inches()) * POINTS_PER_INCH;
+        format!("{}pt", text * 15.0 / 26.0)
+    } else if caption.california {
+        format!("{page_center}pt")
+    } else {
+        "1fr".into()
+    }
+}
+
 fn caption_typst(variant: Variant, caption: &word::paper::Caption, roman: bool) -> String {
     let cal = variant.calibration();
     let grid = cal.grid_unit;
@@ -814,7 +842,7 @@ fn write_washoe_caption(
          )]",
         caption_lines(&caption.counsel),
         caption_lines(&caption.court),
-        caption_lines(&caption.parties),
+        party_cell(caption),
         caption_lines(&caption.case),
     );
 }
@@ -857,18 +885,14 @@ fn write_caption_columns(
     gap: f64,
 ) {
     let grid = variant.calibration().grid_unit;
-    let left = if caption.california {
-        format!("{page_center}pt")
-    } else {
-        "1fr".into()
-    };
+    let left = party_column(variant, caption, page_center);
     let compact = format!(
         "[#set par(leading: {CAPTION_LEADING_POINTS}pt, spacing: {CAPTION_LEADING_POINTS}pt)\n\
          #grid(columns: ({left}, 1fr),\n\
          grid.cell(stroke: (right: 0.5pt, bottom: 0.5pt), inset: (right: 8pt, bottom: 8pt))[{}],\n\
          grid.cell(inset: (left: 8pt))[{}],\n\
          )]",
-        caption_lines(&caption.parties),
+        party_cell(caption),
         caption_lines(&caption.case),
     );
     if caption.california && variant.has_rail() {
@@ -889,9 +913,21 @@ fn write_caption_columns(
                 * POINTS_PER_INCH
         );
         let mut cells = String::from("grid.vline(x: 1, stroke: 0.5pt),\n");
-        let rows = caption.parties.len().max(caption.case.len());
+        let parties: Vec<&String> = caption
+            .parties
+            .iter()
+            .chain(&caption.cross_parties)
+            .collect();
+        if !caption.cross_parties.is_empty() {
+            let _ = writeln!(
+                cells,
+                "grid.hline(y: {}, start: 0, end: 1, stroke: 0.5pt),",
+                caption.parties.len()
+            );
+        }
+        let rows = parties.len().max(caption.case.len());
         for index in 0..rows {
-            let party = caption.parties.get(index).map_or("", String::as_str);
+            let party = parties.get(index).map_or("", |line| line.as_str());
             let case = caption.case.get(index).map_or("", String::as_str);
             let last = index + 1 == rows;
             let _ = writeln!(
