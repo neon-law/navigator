@@ -693,6 +693,19 @@ async fn build_page_context(
             })
             .collect();
     }
+    if lens == PageLens::Lawyer
+        && page
+            .sections_for(rules::dashboard::Lens::Lawyer)
+            .is_some_and(|sections| {
+                sections.contains(&rules::dashboard::Section::OpenFacts)
+                    || sections.contains(&rules::dashboard::Section::ClaimsAndDefenses)
+            })
+    {
+        let storage = consume_context::<std::sync::Arc<dyn cloud::StorageService>>();
+        context.draft_overview = super::draft_overview::load(application_store, &storage, project)
+            .await
+            .map_err(ServerFnError::new)?;
+    }
     context.private_chart = private_chart_context(project.id, lens, preview).await;
     Ok(context)
 }

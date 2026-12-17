@@ -58,6 +58,7 @@ pub struct LoadContext {
     /// The exhibits grouped by the claim each bears on (LAW-185); filled on
     /// the lawyer lens only — firm working state a client page never carries.
     pub evidence: EvidenceIndexView,
+    pub draft_overview: super::DraftOverview,
     /// The matter's parties and the conflict-check graph's edges among
     /// them; filled on the lawyer lens only.
     pub graph: GraphView,
@@ -127,6 +128,7 @@ impl LoadContext {
                 cards: Vec::new(),
             },
             evidence: EvidenceIndexView::default(),
+            draft_overview: super::DraftOverview::default(),
             graph: GraphView::default(),
             estate: super::estate::EstateViews::default(),
             closing: super::transactional::ClosingViews::default(),
@@ -204,6 +206,10 @@ fn lawyer_only<T: Default>(cx: &LoadContext, build: impl FnOnce(&LoadContext) ->
 /// The view for `section`, built from `cx`. Exhaustive over [`Section`]: a
 /// new section does not compile until it has a view here.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the exhaustive Section-to-view mapping together."
+)]
 pub fn load(section: Section, cx: &LoadContext) -> SectionView {
     match section {
         Section::AstrologyChart => SectionView::AstrologyChart(cx.private_chart.clone()),
@@ -238,6 +244,18 @@ pub fn load(section: Section, cx: &LoadContext) -> SectionView {
         Section::AuthorityTable => SectionView::AuthorityTable(cx.authorities.clone()),
         Section::EvidenceIndex => {
             SectionView::EvidenceIndex(lawyer_only(cx, |cx| cx.evidence.clone()))
+        }
+        Section::OpenFacts => SectionView::OpenFacts(lawyer_only(cx, |cx| super::DraftOverview {
+            facts: cx.draft_overview.facts.clone(),
+            unavailable: cx.draft_overview.unavailable,
+            ..super::DraftOverview::default()
+        })),
+        Section::ClaimsAndDefenses => {
+            SectionView::ClaimsAndDefenses(lawyer_only(cx, |cx| super::DraftOverview {
+                outline: cx.draft_overview.outline.clone(),
+                unavailable: cx.draft_overview.unavailable,
+                ..super::DraftOverview::default()
+            }))
         }
         Section::DiscoveryPairs => SectionView::DiscoveryPairs(cx.discovery.clone()),
         Section::ArgumentExchange => {
@@ -343,6 +361,38 @@ mod tests {
             UNLOADED,
             "a section now loads data (or a new one loads none): update UNLOADED"
         );
+    }
+
+    #[test]
+    fn open_facts_and_claims_are_lawyer_only() {
+        let mut context = super::LoadContext::empty(super::PageLens::Lawyer);
+        let row = crate::sections::DraftFinding {
+            label: "Synthetic draft finding".into(),
+            source: "Draft line 5".into(),
+            href: None,
+            detail: "Lawyer answer needed".into(),
+        };
+        context.draft_overview.facts = vec![row.clone()];
+        context.draft_overview.outline = vec![row];
+        for (lens, len) in [
+            (super::PageLens::Lawyer, 1),
+            (super::PageLens::Client, 0),
+            (super::PageLens::Clerk, 0),
+        ] {
+            context.lens = lens;
+            let super::SectionView::OpenFacts(view) =
+                super::load(super::Section::OpenFacts, &context)
+            else {
+                panic!("expected open facts")
+            };
+            assert_eq!(view.facts.len(), len);
+            let super::SectionView::ClaimsAndDefenses(view) =
+                super::load(super::Section::ClaimsAndDefenses, &context)
+            else {
+                panic!("expected claims and defenses")
+            };
+            assert_eq!(view.outline.len(), len);
+        }
     }
 
     #[test]

@@ -169,6 +169,10 @@ pub enum Section {
     /// The evidence index (LAW-185): exhibits grouped by the claim each
     /// bears on, with dates and provenance. Lawyer-only.
     EvidenceIndex,
+    /// Unresolved drafting markers and unanswered questionnaire states.
+    OpenFacts,
+    /// Claims and defenses laid out by Draft provision.
+    ClaimsAndDefenses,
     /// An issued invoice as a record.
     Invoice,
     /// Third-party Project costs and their receipt Documents.
@@ -256,7 +260,11 @@ pub const UNIVERSAL: &[Section] = &[Section::BoundaryNote, Section::ProvenanceSt
 /// them: [`Skeleton::permits`] keeps them on the lawyer lens whatever a
 /// kind's [`Skeleton::lawyer_only`] lists, so no client or clerk face and no
 /// Litigation Pitch can ever declare one.
-pub const FIRM_WORK_PRODUCT: &[Section] = &[Section::OutcomeProjection];
+pub const FIRM_WORK_PRODUCT: &[Section] = &[
+    Section::OutcomeProjection,
+    Section::OpenFacts,
+    Section::ClaimsAndDefenses,
+];
 
 impl Section {
     /// Every section type, in declaration order.
@@ -286,6 +294,8 @@ impl Section {
         Section::DownloadList,
         Section::EngagementLetter,
         Section::EvidenceIndex,
+        Section::OpenFacts,
+        Section::ClaimsAndDefenses,
         Section::Invoice,
         Section::ProjectCosts,
         Section::PrebillReview,
@@ -352,6 +362,8 @@ impl Section {
             Section::DownloadList => "download_list",
             Section::EngagementLetter => "engagement_letter",
             Section::EvidenceIndex => "evidence_index",
+            Section::OpenFacts => "open_facts",
+            Section::ClaimsAndDefenses => "claims_and_defenses",
             Section::Invoice => "invoice",
             Section::ProjectCosts => "project_costs",
             Section::PrebillReview => "prebill_review",
@@ -427,6 +439,8 @@ impl Section {
             Section::EvidenceIndex => {
                 "The exhibits filed on the matter, grouped by the claim each bears on, with dates and provenance"
             }
+            Section::OpenFacts => "Unresolved Draft markers and questionnaire states",
+            Section::ClaimsAndDefenses => "Draft claim and defense provisions with open-fact counts",
             Section::Invoice => "An issued invoice as a record",
             Section::ProjectCosts => "Receipt-backed costs recorded for this Project",
             Section::PrebillReview => "Prebill review with per-entry findings",
@@ -577,9 +591,16 @@ pub fn skeleton(kind: Kind) -> Option<Skeleton> {
                 S::NotationChecklist,
                 S::CapTable,
                 S::EvidenceIndex,
+                S::OpenFacts,
+                S::ClaimsAndDefenses,
                 S::OutcomeProjection,
             ],
-            lawyer_only: &[S::EvidenceIndex, S::OutcomeProjection],
+            lawyer_only: &[
+                S::EvidenceIndex,
+                S::OpenFacts,
+                S::ClaimsAndDefenses,
+                S::OutcomeProjection,
+            ],
         },
         // The litigation board: the deadlines spine, with the case caption,
         // its fact strip, and the docket timeline beside it.

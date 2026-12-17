@@ -34,6 +34,9 @@ pub mod records;
 pub mod timeline;
 pub mod transactional;
 
+mod draft_overview;
+pub use draft_overview::{DraftFinding, DraftOverview};
+
 pub use argument_exchange::{ArgumentExchange, ArgumentExchangeView, ArgumentTurn};
 pub use authorities::{AuthorityCard, AuthorityQuote, AuthorityView};
 pub use checklist::ChecklistStep;
@@ -169,6 +172,8 @@ pub enum SectionView {
     CommentRail(Vec<SectionRow>),
     AuthorityTable(AuthorityView),
     EvidenceIndex(EvidenceIndexView),
+    OpenFacts(DraftOverview),
+    ClaimsAndDefenses(DraftOverview),
     DiscoveryPairs(DiscoveryView),
     StageList(Vec<SectionRow>),
     ArgumentExchange(ArgumentExchangeView),
@@ -236,6 +241,8 @@ impl SectionView {
             Self::CommentRail(_) => "comment_rail",
             Self::AuthorityTable(_) => "authority_table",
             Self::EvidenceIndex(_) => "evidence_index",
+            Self::OpenFacts(_) => "open_facts",
+            Self::ClaimsAndDefenses(_) => "claims_and_defenses",
             Self::DiscoveryPairs(_) => "discovery_pairs",
             Self::StageList(_) => "stage_list",
             Self::ArgumentExchange(_) => "argument_exchange",
@@ -303,6 +310,8 @@ impl SectionView {
             Self::CommentRail(Vec::new()),
             Self::AuthorityTable(AuthorityView::default()),
             Self::EvidenceIndex(EvidenceIndexView::default()),
+            Self::OpenFacts(DraftOverview::default()),
+            Self::ClaimsAndDefenses(DraftOverview::default()),
             Self::DiscoveryPairs(DiscoveryView::default()),
             Self::StageList(Vec::new()),
             Self::ArgumentExchange(ArgumentExchangeView::default()),
@@ -706,6 +715,12 @@ pub fn SectionBody(view: SectionView) -> Element {
         SectionView::CommentRail(rows) => rsx! { CommentRailSection { rows } },
         SectionView::AuthorityTable(view) => rsx! { authorities::AuthorityTableSection { view } },
         SectionView::EvidenceIndex(view) => rsx! { EvidenceIndexSection { view } },
+        SectionView::OpenFacts(view) => {
+            rsx! { draft_overview::DraftOverviewSection { view, outline: false } }
+        }
+        SectionView::ClaimsAndDefenses(view) => {
+            rsx! { draft_overview::DraftOverviewSection { view, outline: true } }
+        }
         SectionView::DiscoveryPairs(view) => rsx! { discovery::DiscoveryPairsSection { view } },
         SectionView::StageList(rows) => rsx! { StageListSection { rows } },
         SectionView::ArgumentExchange(view) => {
@@ -775,7 +790,7 @@ pub(crate) mod tests {
     /// wasm build of this crate never links `rules`; the server-side test
     /// below proves the two agree.
     fn rules_section_count() -> usize {
-        60
+        62
     }
 
     pub(super) fn render(view: SectionView) -> String {
