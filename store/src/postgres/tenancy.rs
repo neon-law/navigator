@@ -502,9 +502,6 @@ async fn change_membership(
         }
         _ => return Err(firms::FirmError::NotAuthorized),
     };
-    if membership == Admin && current.membership != Admin && !actor_role.is_owner() {
-        return Err(firms::FirmError::NotAuthorized);
-    }
     if current.is_dri
         && status.as_deref() == Some("active")
         && membership != firms::FirmMembership::Admin
@@ -517,6 +514,9 @@ async fn change_membership(
         require_admin_dri_to_remove_admin(&mut tx, actor_person_id, person_id, firm_id).await?;
     }
     if !actor_role.is_owner() {
+        if membership == Admin && current.membership != Admin {
+            return Err(firms::FirmError::NotAuthorized);
+        }
         let role: String = sqlx::query_scalar("SELECT role FROM person WHERE id=$1 FOR SHARE")
             .bind(person_id)
             .fetch_one(&mut *tx)

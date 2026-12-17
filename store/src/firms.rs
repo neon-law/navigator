@@ -847,12 +847,12 @@ pub async fn memberships_for_firm(
 }
 
 /// Change a person's `membership` at a Firm. Owner, or that Firm's own Admin
-/// membership, only (`authorize_manage_firm`). Leaves `is_dri` untouched — a
+/// membership, only (`authorize_manage_firm`). Only Owner grants Admin
+/// membership or changes an Owner's membership. Leaves `is_dri` untouched — a
 /// membership form must never write that marker; only [`appoint_admin_dri`]
 /// does. Refused with [`FirmError::WouldLeaveFirmWithoutAdminDri`] when the
 /// person is the Firm's current sole Admin DRI and `membership` is not
-/// `admin`. Only Owner grants Admin membership or changes an Owner's membership.
-/// Removing another Admin’s privileges requires the Firm’s Admin DRI.
+/// `admin`. Removing another Admin’s privileges requires the Firm’s Admin DRI.
 pub async fn update_membership(
     _application_store: &ApplicationStore,
     actor_role: Role,

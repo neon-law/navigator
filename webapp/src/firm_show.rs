@@ -1152,6 +1152,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                                                         input { r#type: "hidden", name: "_csrf", value: "{fields.csrf_token}" }
                                                         input { r#type: "hidden", name: "person_id", value: "{member.person_id}" }
                                                         select {
+                                                            class: "nav-select",
                                                             name: "membership",
                                                             required: true,
                                                             "aria-label": "New Firm role for {member.name}",

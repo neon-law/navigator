@@ -10,8 +10,7 @@ It does not replace `person.role`. Clients do not get a row here — they reach 
 participation. `owner` is not a membership value: the deployment-wide Owner identity stays on `person.role`.
 
 From **People** on the Firm page, an Admin can switch a member between Clerk and Lawyer. Only Owner can grant Admin
-membership or change an Owner's membership. Removing Admin privileges requires the Firm's Admin DRI. The changes apply
-to the selected Firm membership.
+membership or change an Owner's membership. The changes apply to the selected Firm membership.
 
 The command validates both referenced rows before writing. PostgreSQL foreign keys also enforce their existence.
 
