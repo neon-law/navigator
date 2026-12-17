@@ -304,6 +304,44 @@ async fn a_portal_outcome_for_a_different_transaction_is_refused_before_recordin
 }
 
 #[tokio::test]
+async fn a_portal_outcome_cannot_replace_the_transactions_case_court_or_provider() {
+    let harness = harness(json!([{
+        "transaction_id": "EX-20261005-0044",
+        "status": "unknown",
+        "efsp": "Journal Technologies",
+        "court": "Example Superior Court",
+        "case_number": "EXAMPLE-42",
+    }]))
+    .await;
+    let email = fixture("notification.eml");
+    for (flag, value, diagnostic) in [
+        ("--case-number", "EXAMPLE-99", "recorded in case EXAMPLE-42"),
+        ("--court", "Other Court", "has a different court"),
+        ("--efsp", "Other Provider", "has a different efsp"),
+    ] {
+        harness
+            .run(&[
+                "project",
+                "efiling",
+                "record",
+                email.to_str().unwrap(),
+                "--portal-status",
+                "accepted",
+                "--portal-transaction",
+                "EX-20261005-0044",
+                "--accepted-on",
+                "2026-10-05",
+                flag,
+                value,
+            ])
+            .failure()
+            .stderr(predicates::str::contains(diagnostic));
+    }
+    assert!(harness.posted("/efilings").await.is_empty());
+    assert!(harness.posted("/documents").await.is_empty());
+}
+
+#[tokio::test]
 async fn a_filed_date_on_a_pending_email_is_refused_before_any_request() {
     let harness = harness(json!([])).await;
     let email = fixture("notification.eml");

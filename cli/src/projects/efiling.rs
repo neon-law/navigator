@@ -1053,12 +1053,11 @@ async fn file_email_copy(
     attachment: &Attachment,
     filed_on: &str,
     overrides: &Overrides,
+    existing: Option<&Value>,
 ) -> Result<Uuid> {
-    let existing = find_row(at, transaction_id).await?;
-    require_linkable(existing.as_ref(), overrides.submitted, transaction_id)?;
+    require_linkable(existing, overrides.submitted, transaction_id)?;
     let submitted = overrides.submitted.map(|id| id.to_string()).or_else(|| {
         existing
-            .as_ref()
             .and_then(|row| row["submitted_document_id"].as_str())
             .map(str::to_string)
     });
@@ -1129,10 +1128,30 @@ async fn record_email(
     }
 
     let at = coordinates(host, project).await?;
+    let check_scope = overrides.portal_status.is_some()
+        && [&overrides.case_number, &overrides.court, &overrides.efsp]
+            .iter()
+            .any(|value| value.is_some());
+    let existing = if check_scope || conformed.is_some() {
+        find_row(&at, &transaction_id).await?
+    } else {
+        None
+    };
+    if check_scope {
+        require_same_portal_scope(existing.as_ref(), &overrides)?;
+    }
     let conformed_id = match (conformed, filed_on.as_deref()) {
-        (Some(attachment), Some(filed_on)) => {
-            Some(file_email_copy(&at, &transaction_id, attachment, filed_on, &overrides).await?)
-        }
+        (Some(attachment), Some(filed_on)) => Some(
+            file_email_copy(
+                &at,
+                &transaction_id,
+                attachment,
+                filed_on,
+                &overrides,
+                existing.as_ref(),
+            )
+            .await?,
+        ),
         _ => None,
     };
 
@@ -1331,6 +1350,25 @@ fn require_same_case(existing: Option<&Value>, case_number: Option<&str>) -> Res
         )),
         _ => Ok(()),
     }
+}
+
+fn require_same_portal_scope(existing: Option<&Value>, overrides: &Overrides) -> Result<()> {
+    let Some(row) = existing else {
+        return Ok(());
+    };
+    require_same_case(Some(row), overrides.case_number.as_deref())?;
+    for (field, supplied) in [
+        ("court", overrides.court.as_deref()),
+        ("efsp", overrides.efsp.as_deref()),
+    ] {
+        if let (Some(recorded), Some(supplied)) = (row[field].as_str(), supplied) {
+            anyhow::ensure!(
+                recorded.trim().is_empty() || recorded.trim().eq_ignore_ascii_case(supplied.trim()),
+                "the recorded transaction has a different {field}"
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn pair_file(
