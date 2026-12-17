@@ -883,6 +883,7 @@ fn dispatch_with_dns_provider(
         crate::Command::Dev(crate::DevCmd::Up { path }) => up(path.as_deref(), &cfg),
         crate::Command::Dev(crate::DevCmd::Down { path }) => down(path.as_deref(), &cfg),
         crate::Command::Dev(crate::DevCmd::Env) => print_env(&cfg),
+        crate::Command::Dev(crate::DevCmd::SlackSimulator { port }) => slack_simulator(port),
         crate::Command::Dev(crate::DevCmd::Status) => {
             status(&cfg);
             Ok(())
@@ -3943,4 +3944,17 @@ mod devx_render_tests {
             ]
         );
     }
+}
+
+fn slack_simulator(port: u16) -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let listener =
+                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+            println!("http://{}", listener.local_addr()?);
+            axum::serve(listener, cloud::slack::simulator::router()).await?;
+            Ok(())
+        })
 }

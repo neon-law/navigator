@@ -4,6 +4,7 @@
 //! an email address or a client participation row into a Slack invite.
 
 mod notes;
+pub mod simulator;
 pub use notes::NoteReceipt;
 
 use std::collections::{BTreeMap, BTreeSet};
