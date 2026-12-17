@@ -74,7 +74,6 @@ pub const CALENDAR_ROLES: &[&str] = CalendarRole::VARIANTS;
 /// feed, and Deadline work blocks all render this one template.
 pub struct EventDetails<'a> {
     pub project_code: &'a str,
-    pub deadline_id: &'a str,
     pub title: Option<&'a str>,
     pub authority_kind: &'a str,
     pub authority: &'a str,
@@ -97,9 +96,10 @@ impl EventDetails<'_> {
     }
 
     /// One fixed order, so any event reads the same way at a glance: what is
-    /// due, why the date binds, when, the lawyer's notes, the source document,
-    /// the matter page, and the id. Every line says something about this
-    /// Deadline; a line with nothing to say is left out.
+    /// due, why the date binds, when, the lawyer's notes, the source document
+    /// by its matter-folder path, and the matter page. Nothing else: the event
+    /// carries the lawyer's own text and the Deadline's facts in words a
+    /// lawyer reads, with no generated filler and no bare ids.
     #[must_use]
     pub fn description(&self) -> String {
         let mut lines = vec![format!("What: {}", self.what())];
@@ -115,14 +115,9 @@ impl EventDetails<'_> {
         } else {
             lines.push(format!("Binds: Hard — {kind}: {authority}"));
         }
-        let due = self.due_on.map_or_else(
-            || {
-                self.due_at
-                    .format("%A, %-d %b %Y at %-I:%M %p (UTC%:z)")
-                    .to_string()
-            },
-            DueOn::display_date,
-        );
+        let due = self
+            .due_on
+            .map_or_else(|| readable_instant(self.due_at, None), DueOn::display_date);
         lines.push(format!("Due: {due}"));
         if let Some(notes) = self.notes.map(str::trim).filter(|notes| !notes.is_empty()) {
             lines.push(format!("Notes: {notes}"));
@@ -136,9 +131,125 @@ impl EventDetails<'_> {
                 self.project_code
             ));
         }
-        lines.push(format!("Deadline: {}", self.deadline_id));
         lines.join("\n")
     }
+}
+
+/// United States zones by the name a lawyer says aloud. The first zone listed for a name is the one an instant with
+/// no recorded zone is read in, when its offset matches.
+const NAMED_ZONES: [(Tz, &str); 11] = [
+    (chrono_tz::America::New_York, "Eastern Time"),
+    (chrono_tz::America::Detroit, "Eastern Time"),
+    (chrono_tz::America::Indiana::Indianapolis, "Eastern Time"),
+    (chrono_tz::America::Chicago, "Central Time"),
+    (chrono_tz::America::Denver, "Mountain Time"),
+    (chrono_tz::America::Boise, "Mountain Time"),
+    (chrono_tz::America::Phoenix, "Mountain Time"),
+    (chrono_tz::America::Los_Angeles, "Pacific Time"),
+    (chrono_tz::America::Anchorage, "Alaska Time"),
+    (chrono_tz::Pacific::Honolulu, "Hawaii Time"),
+    (chrono_tz::UTC, "UTC"),
+];
+
+/// A time zone as a lawyer says it: `Eastern Time`, `Pacific Time`; elsewhere the zone's city, `London time`.
+#[must_use]
+pub fn zone_name(zone: Tz) -> String {
+    NAMED_ZONES
+        .iter()
+        .find(|(named, _)| *named == zone)
+        .map_or_else(
+            || {
+                let city = zone.name().rsplit('/').next().unwrap_or(zone.name());
+                format!("{} time", city.replace('_', " "))
+            },
+            |(_, name)| (*name).to_string(),
+        )
+}
+
+/// A date as a lawyer reads it: `Monday, November 2, 2026`.
+#[must_use]
+pub fn readable_date(date: NaiveDate) -> String {
+    date.format("%A, %B %-d, %Y").to_string()
+}
+
+/// A clock time as a lawyer reads it: `8 p.m.`, `4:45 p.m.`.
+#[must_use]
+pub fn readable_time(time: NaiveTime) -> String {
+    let hour = match time.hour() % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    let half = if time.hour() < 12 { "a.m." } else { "p.m." };
+    if time.minute() == 0 {
+        format!("{hour} {half}")
+    } else {
+        format!("{hour}:{:02} {half}", time.minute())
+    }
+}
+
+/// The zone an instant reads in: the recorded one, else the United States zone whose offset matches at that instant.
+fn reading_zone(at: DateTime<FixedOffset>, zone: Option<Tz>) -> Option<Tz> {
+    zone.or_else(|| {
+        NAMED_ZONES
+            .iter()
+            .map(|(named, _)| *named)
+            .find(|named| at.with_timezone(named).fixed_offset().offset() == at.offset())
+    })
+}
+
+/// An instant as a lawyer reads it, in its matter's zone: `Monday, November 2, 2026 at 8 p.m. Eastern Time`.
+#[must_use]
+pub fn readable_instant(at: DateTime<FixedOffset>, zone: Option<Tz>) -> String {
+    match reading_zone(at, zone) {
+        Some(zone) => {
+            let local = at.with_timezone(&zone);
+            format!(
+                "{} at {} {}",
+                readable_date(local.date_naive()),
+                readable_time(local.time()),
+                zone_name(zone)
+            )
+        }
+        None => format!(
+            "{} at {} (UTC{})",
+            readable_date(at.date_naive()),
+            readable_time(at.time()),
+            at.format("%:z")
+        ),
+    }
+}
+
+/// The event line naming the internal submit-by target.
+#[must_use]
+pub fn submit_by_line(at: DateTime<FixedOffset>, zone: Option<Tz>) -> String {
+    format!("Submit by: {}", readable_instant(at, zone))
+}
+
+/// The event line naming an appearance's start and the Busy time held around it.
+#[must_use]
+pub fn appearance_line(
+    start: DateTime<FixedOffset>,
+    from: DateTime<FixedOffset>,
+    until: DateTime<FixedOffset>,
+    zone: Option<Tz>,
+) -> String {
+    let local = |at: DateTime<FixedOffset>| match reading_zone(start, zone) {
+        Some(zone) => at.with_timezone(&zone).naive_local(),
+        None => at.naive_local(),
+    };
+    let time = |at: DateTime<FixedOffset>| {
+        if local(at).date() == local(start).date() {
+            readable_time(local(at).time())
+        } else {
+            readable_instant(at, zone)
+        }
+    };
+    format!(
+        "Starts {}. Busy from {} until {}.",
+        readable_instant(start, zone),
+        time(from),
+        time(until)
+    )
 }
 
 /// Whether a new or rescheduled event requires reviewed court evidence.
@@ -678,10 +789,14 @@ pub struct DueOn {
 impl DueOn {
     #[must_use]
     pub fn display_date(&self) -> String {
-        let day = self.date.format("%A, %-d %b %Y");
+        let day = readable_date(self.date);
         match self.cutoff {
-            Some(time) => format!("{day} · {time} {}", self.timezone),
-            None => day.to_string(),
+            Some(time) => format!(
+                "{day} at {} {}",
+                readable_time(time),
+                zone_name(self.timezone)
+            ),
+            None => day,
         }
     }
 

@@ -10,8 +10,9 @@ use uuid::Uuid;
 use crate::application_store::ApplicationStore;
 use crate::postgres::project_deadlines::{Normalized, StoredDeadline};
 pub use model::project_deadlines::{
-    optional_category, AuthorityKind, CalendarRole, Category, Due, DueOn, DueOnInput, EffortSource,
-    FilingRecord, Hearing, SchedulingPolicy, AUTHORITY_KINDS, CALENDAR_ROLES, CATEGORIES,
+    optional_category, readable_date, zone_name, AuthorityKind, CalendarRole, Category, Due, DueOn,
+    DueOnInput, EffortSource, FilingRecord, Hearing, SchedulingPolicy, AUTHORITY_KINDS,
+    CALENDAR_ROLES, CATEGORIES,
 };
 
 pub const STATUS_OPEN: &str = "open";
@@ -968,16 +969,6 @@ async fn persist_reviewed(
 }
 
 /// [`persist`], naming the lawyer who confirmed it, so an appearance publishes its preparation Tasks.
-async fn persist_with_actor(
-    application_store: &ApplicationStore,
-    id: Uuid,
-    project_id: Uuid,
-    stored: &StoredDeadline<'_>,
-    actor: Option<Uuid>,
-) -> Result<Deadline, DeadlineError> {
-    persist_as(application_store, id, project_id, stored, false, actor).await
-}
-
 async fn persist_as(
     _application_store: &ApplicationStore,
     id: Uuid,
@@ -1156,6 +1147,21 @@ pub async fn create_as(
     new: &NewDeadline,
     actor: Option<Uuid>,
 ) -> Result<Deadline, DeadlineError> {
+    create_reviewed(application_store, new, actor, false).await
+}
+
+/// [`create_as`], with `reviewed` set when an attorney enters the Deadline directly: a court date is then on the
+/// calendar at once, with no Court date review (Rule 1: an attorney can always edit anything). An agent's or clerk's
+/// court date still goes through a Deadline Proposal.
+///
+/// # Errors
+/// As [`create_as`].
+pub async fn create_reviewed(
+    application_store: &ApplicationStore,
+    new: &NewDeadline,
+    actor: Option<Uuid>,
+    reviewed: bool,
+) -> Result<Deadline, DeadlineError> {
     let mut normalized = normalize(&DeadlineInput {
         title: new.title.as_deref(),
         description: new.description.as_deref(),
@@ -1198,7 +1204,7 @@ pub async fn create_as(
                     existing.id, existing.id
                 )));
             }
-            return persist_with_actor(
+            return persist_as(
                 application_store,
                 existing.id,
                 new.project_id,
@@ -1211,6 +1217,7 @@ pub async fn create_as(
                     status: &existing.status,
                     inserted_at: &existing.inserted_at,
                 },
+                reviewed,
                 actor,
             )
             .await;
@@ -1233,7 +1240,7 @@ pub async fn create_as(
             uuid::Builder::from_custom_bytes(bytes).into_uuid()
         });
     let inserted_at = chrono::Utc::now().to_rfc3339();
-    persist_with_actor(
+    persist_as(
         application_store,
         id,
         new.project_id,
@@ -1246,6 +1253,7 @@ pub async fn create_as(
             status: STATUS_OPEN,
             inserted_at: &inserted_at,
         },
+        reviewed,
         actor,
     )
     .await
@@ -1554,7 +1562,11 @@ pub async fn update_by_lawyer(
     update_as(application_store, project_id, id, patch, true).await
 }
 
-async fn update_as(
+/// [`update_by_lawyer`] when `lawyer`, else [`update`].
+///
+/// # Errors
+/// As [`update`].
+pub async fn update_as(
     application_store: &ApplicationStore,
     project_id: Uuid,
     id: Uuid,

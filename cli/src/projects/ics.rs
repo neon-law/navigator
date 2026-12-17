@@ -81,7 +81,8 @@ struct Event {
     authority_kind: String,
     authority: String,
     calendar_role: String,
-    source_document_id: Option<String>,
+    /// The source document's path in the matter folder; the export names no source document without it.
+    source_document_name: Option<String>,
     internal_lead_days: Option<i64>,
 }
 
@@ -139,7 +140,7 @@ impl Event {
             authority_kind: text("authority_kind"),
             authority: text("authority"),
             calendar_role: text("calendar_role"),
-            source_document_id: row["source_document_id"].as_str().map(str::to_string),
+            source_document_name: row["source_document_name"].as_str().map(str::to_string),
             internal_lead_days: row["internal_lead_days"].as_i64(),
         })
     }
@@ -265,14 +266,13 @@ impl Out {
         let base = calendar.base_url.trim_end_matches('/');
         let mut description = model::project_deadlines::EventDetails {
             project_code: calendar.project_code,
-            deadline_id: &event.id,
             title: Some(&event.title),
             authority_kind: &event.authority_kind,
             authority: &event.authority,
             due_at: event.due,
             due_on: event.due_on.as_ref(),
             notes: Some(&event.description),
-            source_document: event.source_document_id.as_deref(),
+            source_document: event.source_document_name.as_deref(),
             origin: (!base.is_empty()).then_some(base),
         }
         .description();
@@ -280,7 +280,14 @@ impl Out {
             .then(|| policy.submit_by(event.due, event.due_on.as_ref()))
             .flatten();
         if let Some(at) = submit_by {
-            let _ = write!(description, "\nSubmit by {}", at.to_rfc3339());
+            let _ = write!(
+                description,
+                "\n{}",
+                model::project_deadlines::submit_by_line(
+                    at,
+                    event.due_on.as_ref().map(|on| on.timezone)
+                )
+            );
         }
         self.line(&format!("DESCRIPTION:{}", escape(&description)));
         self.line(if event.status == "cancelled" {
@@ -390,6 +397,7 @@ mod tests {
             "authority_kind": "court_order",
             "authority": "Order setting briefing, entered 2026-10-05",
             "source_document_id": "0190a000-0000-7000-8000-0000000000aa",
+            "source_document_name": "Docket Filings/2026.10.01_order-setting-briefing.pdf",
             "status": "open",
             "calendar_role": "firm",
             "internal_lead_days": 7,
@@ -416,7 +424,7 @@ mod tests {
         assert!(result.contains("DTSTART;VALUE=DATE:20280712\r\n"));
         assert!(result
             .replace("\r\n ", "")
-            .contains("Due: Wednesday\\, 12 Jul 2028 · 23:59:00 America/Los_Angeles"));
+            .contains("Due: Wednesday\\, July 12\\, 2028 at 11:59 p.m. Pacific Time"));
         assert!(result.contains("SUMMARY:sample: File response"));
         assert!(result.contains("TRIGGER;VALUE=DATE-TIME:20280713T064400Z"));
         // A filing deadline's defaults: 1 week, 4 days and 1 day before.
@@ -474,9 +482,9 @@ mod tests {
         }
         assert!(text.contains("PRODID:"));
         let unfolded = text.replace("\r\n ", "");
-        assert!(unfolded.contains("\\nSource document: 0190a000-0000-7000-8000-0000000000aa\\nMatter page: https://navigator.example.test/app/projects/acme\\nDeadline: 0190a000"), "{unfolded}");
-        assert!(!unfolded.contains("paste into Claude"), "{unfolded}");
-        assert!(unfolded.contains("\\nDeadline: 0190a000-0000-7000-8000-000000000001\\nSubmit by 2026-11-02T16:45:00-08:00\r\n"), "{unfolded}");
+        assert!(unfolded.contains("\\nSource document: Docket Filings/2026.10.01_order-setting-briefing.pdf\\nMatter page: https://navigator.example.test/app/projects/acme\\nSubmit by: Monday\\, November 2\\, 2026 at 4:45 p.m. Pacific Time\r\n"), "{unfolded}");
+        assert!(!unfolded.contains("Catch up"), "{unfolded}");
+        assert!(!unfolded.contains("Deadline: 0190a000"), "{unfolded}");
         assert!(unfolded.contains("Binds: Hard — "), "{unfolded}");
     }
 

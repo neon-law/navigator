@@ -98,6 +98,10 @@ pub struct MirrorReport {
     pub deleted: Vec<String>,
     /// Deadlines whose event already matched the row.
     pub in_sync: usize,
+    /// Calendar event ids left exactly as they are because they hold someone else's meeting material (a conference
+    /// link, attachments, outside guests), which Navigator never writes over or removes. Not a failure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
     /// One line per row that could not be mirrored, naming the deadline id
     /// and cause; the pass continues past a bad row.
     pub failures: Vec<String>,
@@ -248,10 +252,11 @@ async fn reconcile_rows(
         .await
         .unwrap_or(chrono_tz::America::New_York);
     // The sync runs both ways (Waleed, 2026-12-08). Where an event and its deadline differ, the later edit wins: a
-    // date, time, title or note changed in Google is applied to the deadline, then the pass writes Navigator's
-    // rendering back over the event. An event deleted in Google cancels its deadline, with a note saying so.
-    // A dry run settles the same way without changing any deadline, so it plans the writes an applied pass makes.
-    let changed = settle_google_changes(
+    // date, time, title or note changed in Google is applied to the deadline, and a description the lawyer rewrote in
+    // Google stays on the event as written (Rule 1). An event deleted in Google cancels its deadline, with a note
+    // saying so. A dry run settles the same way without changing any deadline, so it plans the writes an applied
+    // pass makes.
+    let (changed, edited_descriptions) = settle_google_changes(
         application_store,
         project,
         &rows,
@@ -342,6 +347,7 @@ async fn reconcile_rows(
         }
         chosen_reminders.insert(row.id, google);
     }
+    let document_names = source_document_names(application_store, &rows).await?;
     let mut slots = BTreeSet::new();
     let mut live: BTreeSet<String> = BTreeSet::new();
     let invitations = project_calendar::invitation_policy(&db, project)
@@ -408,6 +414,9 @@ async fn reconcile_rows(
             base_url,
             policy,
             chosen_reminders.get(&deadline.id).map(Vec::as_slice),
+            document_names
+                .get(&deadline.source_document_id.unwrap_or_default())
+                .map(String::as_str),
         ) {
             Ok(event) => event,
             Err(error) => {
@@ -416,6 +425,17 @@ async fn reconcile_rows(
                 continue;
             }
         };
+        keep_lawyer_description(
+            &mut event,
+            deadline,
+            existing,
+            edited_descriptions.get(&deadline.id).map(String::as_str),
+        );
+        keep_lawyer_look(
+            &mut event,
+            existing,
+            edited_descriptions.contains_key(&deadline.id),
+        );
         if !slots.insert(slot_key(&event, deadline, &project.code)) {
             continue;
         }
@@ -543,10 +563,11 @@ struct Mirror<'a> {
 }
 
 /// Settle each event that changed in Google Calendar, or that Navigator wrote before it recorded its writes, against
-/// its deadline: the later edit wins (Waleed, 2026-12-08). When Google's is later, its date, time, title and notes
-/// are applied to the deadline; either way the pass then writes Navigator's rendering over the event. An event Navigator
-/// wrote before it recorded its writes gives up only its date, since no one can tell its old description from a
-/// lawyer's notes. Someone else's meeting material is never written. Returns whether any deadline changed.
+/// its deadline: the later edit wins (Waleed, 2026-12-08). When Google's is later, its date, time, title and notes are
+/// applied to the deadline. Every such event is then claimed, whatever its deadline's state, so the pass updates or
+/// removes it instead of refusing it (Rule 1: no sync baseline blocks or strands an attorney's edit). Someone else's
+/// meeting material is never written. Returns whether any deadline changed, and the description Google holds for each
+/// deadline whose event a lawyer edited there, for [`keep_lawyer_description`].
 async fn settle_google_changes(
     application_store: &ApplicationStore,
     project: &Project,
@@ -554,57 +575,61 @@ async fn settle_google_changes(
     stored: &mut [StoredEvent],
     policy: SchedulingPolicy,
     report: &mut MirrorReport,
-) -> bool {
+) -> (bool, BTreeMap<Uuid, String>) {
     let mut applied = false;
+    let mut descriptions = BTreeMap::new();
+    let ambiguous = calendar_links::ambiguous_sources(stored, source_id);
     for event in stored.iter_mut() {
         let state = event.sync_state();
-        if state == SyncState::Untouched {
+        let source = source_id(event);
+        if state == SyncState::Untouched || source.is_some_and(|id| ambiguous.contains(&id)) {
             continue;
         }
-        let Some(row) = source_id(event).and_then(|id| rows.iter().find(|row| row.id == id)) else {
-            continue;
-        };
-        if row.status != project_deadlines::STATUS_OPEN || row.calendar_review_pending {
+        let writable = event.claimed();
+        if !writable.can_write() {
             continue;
         }
-        let Some(current) = event.in_google().cloned() else {
-            continue;
-        };
-        let navigator = DateTime::parse_from_rfc3339(row.updated_at.trim())
-            .ok()
-            .map(|at| at.to_utc());
-        if !report.dry_run && calendar_links::google_is_newer(event.updated(), navigator) {
-            let change = GoogleChange {
-                edit: &current,
-                read_notes: state == SyncState::ChangedInGoogle,
-                notes: event.google_description().and_then(deadline_notes),
-                date_only: state == SyncState::Unknown,
-            };
-            match apply_google_edit(application_store, project, row, &change, policy).await {
-                Ok(changed) => applied |= changed,
-                Err(error) => {
-                    report.failures.push(format!(
-                        "deadline {}: change from Google Calendar: {error}",
-                        row.id
-                    ));
-                    continue;
+        let row = source.and_then(|id| rows.iter().find(|row| row.id == id));
+        let editable = row.filter(|row| {
+            row.status != project_deadlines::STATUS_CANCELLED && !row.calendar_review_pending
+        });
+        if let (Some(row), Some(current)) = (editable, event.in_google().cloned()) {
+            let navigator = DateTime::parse_from_rfc3339(row.updated_at.trim())
+                .ok()
+                .map(|at| at.to_utc());
+            if !report.dry_run && calendar_links::google_is_newer(event.updated(), navigator) {
+                let change = GoogleChange {
+                    edit: &current,
+                    notes: event.google_description().and_then(deadline_notes),
+                };
+                match apply_google_edit(application_store, project, row, &change, policy).await {
+                    Ok(changed) => applied |= changed,
+                    Err(error) => {
+                        report.failures.push(format!(
+                            "deadline {}: change from Google Calendar: {error}",
+                            row.id
+                        ));
+                        continue;
+                    }
+                }
+                if state == SyncState::ChangedInGoogle && event.google_edit().is_none() {
+                    descriptions.insert(
+                        row.id,
+                        event.google_description().unwrap_or_default().to_string(),
+                    );
                 }
             }
         }
-        *event = event.claimed();
+        *event = writable;
     }
-    applied
+    (applied, descriptions)
 }
 
 /// What changed on an event in Google Calendar.
 struct GoogleChange<'a> {
     edit: &'a cloud::calendar::GoogleEdit,
-    /// Whether Google's notes can be read apart from Navigator's own lines, so [`Self::notes`] counts.
-    read_notes: bool,
     /// The notes Google holds.
     notes: Option<String>,
-    /// Only the date can be trusted: Navigator wrote the event before it recorded its writes.
-    date_only: bool,
 }
 
 /// The lawyer's notes in a deadline event's description: every line but the ones Navigator writes itself.
@@ -629,11 +654,13 @@ fn navigator_line(line: &str) -> bool {
         "Due: ",
         "Source document: ",
         "Matter page: ",
+        "Hearing: ",
         "Deadline: ",
-        // Written before 2026-12-17; still read as Navigator's own on events not yet re-rendered.
-        "Catch up (paste into Claude):",
     ];
-    if OWN.iter().any(|own| line.starts_with(own)) {
+    if OWN.iter().any(|own| line.starts_with(own)) || retired_line(line) {
+        return true;
+    }
+    if line.starts_with("Submit by: ") {
         return true;
     }
     if let Some(rest) = line.strip_prefix("Submit by ") {
@@ -642,9 +669,115 @@ fn navigator_line(line: &str) -> bool {
     line.starts_with("Starts ") && line.contains(". Busy from ")
 }
 
-/// Apply a date, time, title or notes changed in Google Calendar. A timed event keeps the offset between its start and
-/// the deadline's own time (a hearing's travel buffer); a hearing moved to another day keeps its time of day. Returns
-/// whether the deadline changed.
+/// A line Navigator once wrote and no longer does: the generated catch-up prompt (LAW-736). Events written before it
+/// was retired still carry it, so it is never read as a lawyer's notes nor kept on an event.
+fn retired_line(line: &str) -> bool {
+    line.trim_start()
+        .starts_with("Catch up (paste into Claude):")
+}
+
+/// The fingerprint [`cloud::calendar::KEPT_DESCRIPTION`] records: the deadline's notes when the lawyer's description
+/// was kept.
+fn notes_fingerprint(deadline: &Deadline) -> String {
+    use sha2::Digest as _;
+    let notes = deadline.description.as_deref().map_or("", str::trim);
+    sha2::Sha256::digest(notes.as_bytes())
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+/// The description lines that carry meaning: trimmed, without blanks.
+fn meaningful_lines(description: &str) -> Vec<String> {
+    calendar_links::plain_text(description)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether two descriptions say the same thing, whatever the order of their lines.
+fn same_lines(one: &str, other: &str) -> bool {
+    let sorted = |text| {
+        let mut lines = meaningful_lines(text);
+        lines.sort();
+        lines
+    };
+    sorted(one) == sorted(other)
+}
+
+/// Keep the description a lawyer wrote in Google Calendar on the event (Rule 1: an attorney can always edit anything).
+/// A fresh edit that reads differently from Navigator's rendering of the updated deadline, in any order (the lawyer
+/// changed or removed Navigator's own lines, not only the notes) is kept as written, and stays kept on later passes until the
+/// deadline's notes change in Navigator: then the later edit, Navigator's, wins. A line Navigator retired is dropped.
+fn keep_lawyer_description(
+    event: &mut CalendarEvent,
+    deadline: &Deadline,
+    existing: Option<&StoredEvent>,
+    edited: Option<&str>,
+) {
+    let notes = notes_fingerprint(deadline);
+    let rendered = event.description.as_deref().unwrap_or_default();
+    let kept = match edited {
+        Some(google) => (!same_lines(google, rendered)).then_some(google),
+        None => existing
+            .filter(|stored| {
+                stored
+                    .private_properties
+                    .get(cloud::calendar::KEPT_DESCRIPTION)
+                    == Some(&notes)
+            })
+            .and_then(StoredEvent::google_description),
+    };
+    let Some(kept) = kept else {
+        return;
+    };
+    let kept = if meaningful_lines(kept).iter().any(|line| retired_line(line)) {
+        meaningful_lines(kept)
+            .into_iter()
+            .filter(|line| !retired_line(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        kept.to_string()
+    };
+    event.description = Some(kept);
+    event
+        .private_properties
+        .insert(cloud::calendar::KEPT_DESCRIPTION.into(), notes);
+}
+
+/// Keep a location or color a lawyer set on the event in Google Calendar (Rule 1). A fresh edit that differs from what
+/// Navigator would write is kept, and stays kept on later passes until Navigator's own value changes: then the later
+/// edit, Navigator's, wins. The marker records Navigator's value at the time.
+fn keep_lawyer_look(event: &mut CalendarEvent, existing: Option<&StoredEvent>, edited: bool) {
+    use cloud::calendar::{KEPT_COLOR, KEPT_LOCATION};
+    let Some(stored) = existing else {
+        return;
+    };
+    for (key, ours, google) in [
+        (KEPT_LOCATION, &mut event.location, stored.google_location()),
+        (KEPT_COLOR, &mut event.color_id, stored.google_color()),
+    ] {
+        let marker = ours.clone().unwrap_or_default();
+        let keep = if edited {
+            google != ours.as_deref()
+        } else {
+            stored.private_properties.get(key) == Some(&marker)
+        };
+        if keep {
+            *ours = google.map(str::to_owned);
+            event.private_properties.insert(key.into(), marker);
+        }
+    }
+}
+
+/// Apply a date, time, title or notes changed in Google Calendar, on an event written before Navigator recorded its
+/// writes as on any other. A timed event keeps the offset between its start and the deadline's own time (a hearing's
+/// travel buffer); a hearing moved to another day keeps its time of day. Returns whether the deadline changed.
 async fn apply_google_edit(
     application_store: &ApplicationStore,
     project: &Project,
@@ -657,12 +790,12 @@ async fn apply_google_edit(
     use project_deadlines::{DeadlineIdentity, DeadlinePatch};
 
     let edit = change.edit;
-    let rendered =
-        event_with_policy(row, &project.code, None, policy, None).map_err(|e| e.to_string())?;
+    let rendered = event_with_policy(row, &project.code, None, policy, None, None)
+        .map_err(|e| e.to_string())?;
     let due_at = DateTime::parse_from_rfc3339(row.due_at.trim()).map_err(|e| e.to_string())?;
     let category = row.category.as_deref().and_then(|value| value.parse().ok());
     let mut patch = DeadlinePatch::default();
-    if !change.date_only && edit.summary.trim() != rendered.summary.trim() {
+    if edit.summary.trim() != rendered.summary.trim() {
         let prefix = format!("{}:", project.code);
         let title = edit.summary.trim();
         let title = title.strip_prefix(&prefix).unwrap_or(title).trim();
@@ -671,23 +804,18 @@ async fn apply_google_edit(
             patch.title = Some(Some(title.to_string()));
         }
     }
-    if change.read_notes {
-        let notes = &change.notes;
-        let saved = row
-            .description
-            .as_deref()
-            .map(str::trim)
-            .filter(|notes| !notes.is_empty());
-        if notes.as_deref() != saved {
-            patch.description = Some(notes.clone());
-        }
+    let saved = row
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|notes| !notes.is_empty());
+    if change.notes.as_deref() != saved {
+        patch.description = Some(change.notes.clone());
     }
     let zone = projects::calendar_timezone(application_store, project)
         .await
         .map_err(|e| e.to_string())?;
-    let due = if change.date_only {
-        moved_day(row, &rendered, edit.start, due_at, zone)?
-    } else {
+    let due = {
         match &edit.start {
             EventStart::Date(day) if rendered.timing != EventTiming::AllDay(*day) => {
                 if is_appearance(&row.calendar_role, category) {
@@ -851,48 +979,6 @@ async fn forget_link(target: &Mirror<'_>, event_id: &str, report: &mut MirrorRep
     }
 }
 
-/// A new due date to move only the day: the deadline keeps its own time and form.
-type NewDue = Option<(Option<String>, Option<model::project_deadlines::DueOnInput>)>;
-
-fn moved_day(
-    row: &Deadline,
-    rendered: &CalendarEvent,
-    start: cloud::calendar::EventStart,
-    due_at: DateTime<chrono::FixedOffset>,
-    zone: chrono_tz::Tz,
-) -> Result<NewDue, String> {
-    use chrono::TimeZone as _;
-    use cloud::calendar::{EventStart, EventTiming};
-    let rendered_day = match rendered.timing {
-        EventTiming::AllDay(day) => day,
-        _ => rendered.start.date_naive(),
-    };
-    let google_day = match start {
-        EventStart::Date(day) => day,
-        EventStart::Time(start) => start.with_timezone(rendered.start.offset()).date_naive(),
-    };
-    let shift = google_day - rendered_day;
-    if shift.is_zero() {
-        return Ok(None);
-    }
-    if let Some(on) = &row.due_on {
-        return Ok(Some((
-            None,
-            Some(model::project_deadlines::DueOnInput {
-                date: on.date + shift,
-                timezone: Some(on.timezone),
-                cutoff: on.cutoff,
-            }),
-        )));
-    }
-    let local = due_at.with_timezone(&zone).naive_local() + shift;
-    let at = zone
-        .from_local_datetime(&local)
-        .earliest()
-        .ok_or("that time does not exist on the new day")?;
-    Ok(Some((Some(at.to_rfc3339()), None)))
-}
-
 fn source_id(event: &StoredEvent) -> Option<Uuid> {
     event.private_properties.get(DEADLINE_ID_KEY)?.parse().ok()
 }
@@ -967,11 +1053,7 @@ async fn remove_stale_events(
                 .failures
                 .push(format!("event {}: ambiguous calendar copies", event.id));
         } else if !event.can_write() {
-            report.failures.push(format!(
-                "event {}: {}",
-                event.id,
-                CalendarError::UnverifiedEvent
-            ));
+            report.kept.push(event.id.clone());
         } else if report.dry_run {
             report.deleted.push(event.id.clone());
         } else if let Err(error) = calendar.delete_event(calendar_id, &event).await {
@@ -996,19 +1078,22 @@ async fn reconcile_event(
     report: &mut MirrorReport,
 ) -> Option<StoredEvent> {
     if let Some(stored) = existing {
-        let unchanged = matches_source(stored, event) && stored.matches_project_guests(event);
-        if unchanged
-            && (stored.can_write() || (!stored.has_baseline() && !stored.has_project_guests()))
-        {
+        let unchanged = matches_source(stored, event)
+            && stored.matches_project_guests(event)
+            && [
+                cloud::calendar::KEPT_DESCRIPTION,
+                cloud::calendar::KEPT_LOCATION,
+                cloud::calendar::KEPT_COLOR,
+            ]
+            .iter()
+            .all(|key| stored.private_properties.get(*key) == event.private_properties.get(*key));
+        if unchanged {
             report.in_sync += 1;
             return None;
         }
         if !stored.can_write() {
-            report.failures.push(format!(
-                "event {}: {}",
-                stored.id,
-                CalendarError::UnverifiedEvent
-            ));
+            // Someone else's meeting material, which Navigator never writes over: the event stays as it is.
+            report.kept.push(stored.id.clone());
             return None;
         }
     }
@@ -1067,6 +1152,7 @@ async fn plan_rows(
             base_url,
             policy,
             chosen_reminders.get(&deadline.id).map(Vec::as_slice),
+            None,
         ) {
             Ok(event) if slots.insert(slot_key(&event, deadline, &project.code)) => {
                 report.upserted.push(deadline.id);
@@ -1140,6 +1226,7 @@ impl MirrorReport {
             upserted: Vec::new(),
             deleted: Vec::new(),
             in_sync: 0,
+            kept: Vec::new(),
             failures: Vec::new(),
             event_review: Vec::new(),
             tasks: crate::task_calendar::TaskMirrorCounts::default(),
@@ -1158,6 +1245,9 @@ pub fn report_line(report: &MirrorReport) -> String {
         report.in_sync,
         report.deleted.len(),
     );
+    if !report.kept.is_empty() {
+        let _ = write!(line, " kept={}", report.kept.len());
+    }
     if let Some(problem) = &report.calendar_problem {
         let _ = write!(line, " {problem}");
     }
@@ -1279,6 +1369,32 @@ pub fn category_color(category: Option<&str>, authority_kind: &str) -> &'static 
     ItemKind::of_deadline(category, authority_kind).google_color()
 }
 
+/// Each source document's path in the matter folder, by document id: what a calendar event names instead of an id.
+///
+/// # Errors
+/// The document read fails.
+pub async fn source_document_names(
+    application_store: &ApplicationStore,
+    rows: &[Deadline],
+) -> Result<BTreeMap<Uuid, String>, MirrorError> {
+    let ids: Vec<Uuid> = rows
+        .iter()
+        .filter_map(|row| row.source_document_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    Ok(crate::assets::find_by_ids(application_store, &ids)
+        .await
+        .map_err(|error| MirrorError::Db(error.to_string()))?
+        .into_iter()
+        .map(|asset| (asset.id, asset.documents_path()))
+        .filter(|(_, path)| !path.is_empty())
+        .collect())
+}
+
 /// The event a Deadline renders to, on the ICS feed's field basis.
 ///
 /// # Errors
@@ -1294,15 +1410,18 @@ pub fn deadline_event(
         base_url,
         SchedulingPolicy::default(),
         None,
+        None,
     )
 }
 
+/// `document` is the source document's path in the matter folder, from [`source_document_names`].
 fn event_with_policy(
     deadline: &Deadline,
     project_code: &str,
     base_url: Option<&str>,
     policy: SchedulingPolicy,
     chosen: Option<&[i64]>,
+    document: Option<&str>,
 ) -> Result<CalendarEvent, MirrorError> {
     let start = DateTime::parse_from_rfc3339(deadline.due_at.trim()).map_err(|error| {
         MirrorError::InvalidDeadline(deadline.id, format!("unreadable due_at: {error}"))
@@ -1322,16 +1441,16 @@ fn event_with_policy(
     // 2026-12-06): the hearing's name, notes and courtroom, not a redacted stand-in.
     let (summary, mut description) = (
         event_summary(deadline, project_code),
-        event_description(deadline, project_code, base_url),
+        event_description(deadline, project_code, base_url, document),
     );
     if let Some((from, until)) = window {
         push_line(
             &mut description,
-            &format!(
-                "Starts {}. Busy from {} until {}.",
-                start.to_rfc3339(),
-                from.to_rfc3339(),
-                until.to_rfc3339()
+            &model::project_deadlines::appearance_line(
+                start,
+                from,
+                until,
+                deadline.due_on.as_ref().map(|on| on.timezone),
             ),
         );
     }
@@ -1339,7 +1458,10 @@ fn event_with_policy(
     if let Some(target) = submit_by {
         push_line(
             &mut description,
-            &format!("Submit by {}", target.to_rfc3339()),
+            &model::project_deadlines::submit_by_line(
+                target,
+                deadline.due_on.as_ref().map(|on| on.timezone),
+            ),
         );
         if deadline.due_on.is_none() {
             reminders.push(policy.buffer_minutes());
@@ -1377,7 +1499,7 @@ fn event_with_policy(
             (DEADLINE_ID_KEY.to_string(), deadline.id.to_string()),
             (
                 BODY_SHA_KEY.to_string(),
-                body_sha_with_policy(deadline, project_code, base_url, policy, chosen),
+                body_sha_with_policy(deadline, project_code, base_url, policy, chosen, document),
             ),
             (
                 crate::reminders::EVENT_KEY.to_string(),
@@ -1411,8 +1533,9 @@ pub fn event_description(
     deadline: &Deadline,
     project_code: &str,
     base_url: Option<&str>,
+    document: Option<&str>,
 ) -> String {
-    let mut description = event_details(deadline, project_code, base_url, |details| {
+    let mut description = event_details(deadline, project_code, base_url, document, |details| {
         details.description()
     });
     if let Some(link) = hearing_page_url(deadline, base_url) {
@@ -1432,27 +1555,27 @@ fn hearing_page_url(deadline: &Deadline, base_url: Option<&str>) -> Option<Strin
     ))
 }
 
-/// Borrow a stored row as the shared event details.
+/// Borrow a stored row as the shared event details. `document` is the source document's path in the matter folder;
+/// without it the event names no source document, never a bare id.
 pub fn event_details<T>(
     deadline: &Deadline,
     project_code: &str,
     base_url: Option<&str>,
+    document: Option<&str>,
     render: impl FnOnce(&model::project_deadlines::EventDetails<'_>) -> T,
 ) -> T {
-    let id = deadline.id.to_string();
-    let document = deadline.source_document_id.map(|id| id.to_string());
+    let document = document.filter(|_| deadline.source_document_id.is_some());
     let origin = calendar_origin(base_url);
     let due_at = DateTime::parse_from_rfc3339(deadline.due_at.trim()).unwrap_or_default();
     render(&model::project_deadlines::EventDetails {
         project_code,
-        deadline_id: &id,
         title: deadline.title.as_deref(),
         authority_kind: &deadline.authority_kind,
         authority: &deadline.authority,
         due_at,
         due_on: deadline.due_on.as_ref(),
         notes: deadline.description.as_deref(),
-        source_document: document.as_deref(),
+        source_document: document,
         origin: origin.as_deref(),
     })
 }
@@ -1522,13 +1645,19 @@ fn reminder_minutes(deadline: &Deadline, chosen: Option<&[i64]>) -> Result<Vec<i
 /// reconcile compares it against the recorded sha to tell drift from a
 /// stale cache.
 #[must_use]
-pub fn body_sha(deadline: &Deadline, project_code: &str, base_url: Option<&str>) -> String {
+pub fn body_sha(
+    deadline: &Deadline,
+    project_code: &str,
+    base_url: Option<&str>,
+    document: Option<&str>,
+) -> String {
     body_sha_with_policy(
         deadline,
         project_code,
         base_url,
         SchedulingPolicy::default(),
         None,
+        document,
     )
 }
 
@@ -1538,6 +1667,7 @@ fn body_sha_with_policy(
     base_url: Option<&str>,
     policy: SchedulingPolicy,
     chosen: Option<&[i64]>,
+    document: Option<&str>,
 ) -> String {
     let mut payload = serde_json::json!({
         "title": deadline.title,
@@ -1552,6 +1682,10 @@ fn body_sha_with_policy(
         "internal_lead_days": deadline.internal_lead_days,
         "project_code": project_code,
         "base_url": calendar_origin(base_url),
+        "source_document": document,
+        // The description dropped its generated catch-up prompt and names the source document by its matter-folder
+        // path (LAW-736): every event rewrites once.
+        "description_template": 2,
     });
     if let Some(link) = hearing_page_url(deadline, base_url) {
         payload["hearing_page"] = serde_json::json!(link);
@@ -2245,6 +2379,9 @@ mod tests {
             );
             let event = calendar.events(&calendar_id).remove(0);
             assert!(event.can_write() && event.google_edit().is_none());
+            assert!(event
+                .google_description()
+                .is_some_and(|description| description.starts_with("What: Opening brief due")));
             let again = reconcile(db, &calendar, project_id, None, false)
                 .await
                 .unwrap();
@@ -2348,7 +2485,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_event_written_before_the_baseline_gives_up_only_its_date() {
+    async fn an_event_written_before_the_baseline_gives_up_its_date_and_title() {
         with_project(async |db, project_id| {
             let deadline = previously_published(db, &sample(project_id)).await;
             let calendar = FakeCalendar::default();
@@ -2371,8 +2508,9 @@ mod tests {
                 .unwrap();
             assert_eq!(row.due_on.as_ref().map(|on| on.date), Some(moved));
             assert_eq!(
-                row.title, deadline.title,
-                "an old event's title is not trusted"
+                row.title.as_deref(),
+                Some("Something else"),
+                "a lawyer's title edit holds on an event from before the baseline too"
             );
             assert!(calendar.events(&calendar_id).remove(0).can_write());
         })
@@ -2972,7 +3110,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_events_wait_for_review_when_the_source_changes() {
+    async fn legacy_events_are_settled_when_the_source_changes() {
         with_project(async |db, project_id| {
             let row = previously_published(db, &sample(project_id)).await;
             let calendar = FakeCalendar::default();
@@ -3000,9 +3138,241 @@ mod tests {
             let changed = reconcile(db, &calendar, project_id, None, false)
                 .await
                 .unwrap();
-            assert_eq!(changed.failures.len(), 1);
-            assert!(changed.deleted.is_empty());
-            assert_eq!(calendar.events(calendar_id)[0].id, id);
+            assert!(changed.failures.is_empty(), "{:?}", changed.failures);
+            assert_eq!(changed.deleted, vec![id]);
+            assert!(calendar.events(calendar_id).is_empty());
+        })
+        .await;
+    }
+
+    /// Rule 1: a description the lawyer rewrote in Google Calendar is what the event shows, through later passes and
+    /// later Navigator changes to other fields, until the lawyer changes the notes in Navigator.
+    #[tokio::test]
+    async fn a_description_rewritten_in_google_stays_on_the_event() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            let (_, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            let mine = "Bring the binder.\nConfirm the courtroom the day before.";
+            calendar.set_event_description(&calendar_id, &event.id, mine);
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            let row = project_deadlines::find(db, project_id, deadline.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.description.as_deref(), Some(mine));
+            let shown = || {
+                calendar
+                    .events(&calendar_id)
+                    .remove(0)
+                    .google_description()
+                    .map(str::to_owned)
+            };
+            assert_eq!(shown().as_deref(), Some(mine));
+            let again = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(
+                again.upserted.is_empty() && again.failures.is_empty(),
+                "{again:?}"
+            );
+            assert_eq!(shown().as_deref(), Some(mine));
+            // A later Navigator change to another field leaves the lawyer's description alone.
+            project_deadlines::update_by_lawyer(
+                db,
+                project_id,
+                deadline.id,
+                &project_deadlines::DeadlinePatch {
+                    title: Some(Some("Reply brief due".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let retitled = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert_eq!(retitled.upserted, vec![deadline.id]);
+            let event = calendar.events(&calendar_id).remove(0);
+            assert!(event
+                .in_google()
+                .unwrap()
+                .summary
+                .ends_with("Reply brief due"));
+            assert_eq!(event.google_description(), Some(mine));
+            // The lawyer then changes the notes in Navigator: the later edit wins.
+            project_deadlines::update_by_lawyer(
+                db,
+                project_id,
+                deadline.id,
+                &project_deadlines::DeadlinePatch {
+                    description: Some(Some("Binder filed.".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let renoted = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(renoted.failures.is_empty(), "{:?}", renoted.failures);
+            let shown = shown().unwrap();
+            assert!(shown.contains("Notes: Binder filed."), "{shown}");
+            assert!(shown.starts_with("What: Reply brief due"), "{shown}");
+        })
+        .await;
+    }
+
+    /// A notes-only edit made in Google reads the same as Navigator's rendering of the updated deadline, so the
+    /// event keeps following the deadline instead of freezing its old facts.
+    #[tokio::test]
+    async fn a_notes_only_edit_in_google_keeps_the_event_following_the_deadline() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            let (_, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            let description = event
+                .google_description()
+                .unwrap()
+                .lines()
+                .flat_map(|line| {
+                    if line.starts_with("Due: ") {
+                        vec![line, "Notes: Call chambers first."]
+                    } else {
+                        vec![line]
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            calendar.set_event_description(&calendar_id, &event.id, &description);
+            reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            let event = calendar.events(&calendar_id).remove(0);
+            assert!(!event
+                .private_properties
+                .contains_key(cloud::calendar::KEPT_DESCRIPTION));
+            project_deadlines::update_by_lawyer(
+                db,
+                project_id,
+                deadline.id,
+                &project_deadlines::DeadlinePatch {
+                    title: Some(Some("Reply brief due".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            let shown = calendar.events(&calendar_id).remove(0);
+            let shown = shown.google_description().unwrap();
+            assert!(shown.starts_with("What: Reply brief due"), "{shown}");
+            assert!(shown.contains("Notes: Call chambers first."), "{shown}");
+        })
+        .await;
+    }
+
+    /// Rule 1: a location or color the lawyer set in Google Calendar stays on the event through later passes and
+    /// Navigator changes to other fields.
+    #[tokio::test]
+    async fn a_location_and_color_set_in_google_stay_on_the_event() {
+        with_project(async |db, project_id| {
+            let deadline = previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            let (_, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            calendar.set_event_look(
+                &calendar_id,
+                &event.id,
+                Some("Dept. 5, second floor"),
+                Some("2"),
+            );
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            project_deadlines::update_by_lawyer(
+                db,
+                project_id,
+                deadline.id,
+                &project_deadlines::DeadlinePatch {
+                    title: Some(Some("Reply brief due".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            let retitled = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert_eq!(retitled.upserted, vec![deadline.id]);
+            let event = calendar.events(&calendar_id).remove(0);
+            assert!(event
+                .in_google()
+                .unwrap()
+                .summary
+                .ends_with("Reply brief due"));
+            assert_eq!(event.google_location(), Some("Dept. 5, second floor"));
+            assert_eq!(event.google_color(), Some("2"));
+            let again = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(
+                again.upserted.is_empty() && again.failures.is_empty(),
+                "{again:?}"
+            );
+        })
+        .await;
+    }
+
+    /// Rule 1: an event the lawyer edited is settled whatever its deadline's state. A completed deadline takes the
+    /// edit; a cancelled one loses its event. Neither is refused, and the pass reports no failure.
+    #[tokio::test]
+    async fn edited_events_of_finished_deadlines_are_settled_not_refused() {
+        with_project(async |db, project_id| {
+            let done = previously_published(db, &sample(project_id)).await;
+            let dropped = previously_published(db, &internal_task(project_id)).await;
+            let calendar = FakeCalendar::default();
+            reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            let project = crate::projects::find_by_id(db, project_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let calendar_id = project.calendar_id.clone().unwrap();
+            project_deadlines::complete(db, project_id, done.id)
+                .await
+                .unwrap();
+            project_deadlines::cancel(db, project_id, dropped.id)
+                .await
+                .unwrap();
+            for event in calendar.events(&calendar_id) {
+                calendar.set_event_description(&calendar_id, &event.id, "Edited by hand.");
+            }
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            let left = calendar.events(&calendar_id);
+            assert_eq!(left.len(), 1, "the cancelled deadline's event is removed");
+            assert_eq!(left[0].google_description(), Some("Edited by hand."));
+            let row = project_deadlines::find(db, project_id, done.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.description.as_deref(), Some("Edited by hand."));
+            let again = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(
+                again.failures.is_empty() && again.upserted.is_empty(),
+                "{again:?}"
+            );
         })
         .await;
     }
@@ -3349,17 +3719,18 @@ mod tests {
             // A filing deadline's defaults: 1 week, 4 days and 1 day before.
             assert_eq!(event.reminder_minutes, vec![10080, 5760, 1440]);
             let description = event.description.as_deref().unwrap();
-            let (details, target) = description.rsplit_once("\nSubmit by ").unwrap();
+            let (details, target) = description.rsplit_once("\nSubmit by: ").unwrap();
             assert!(
                 details.starts_with("What: Answering brief due\nBinds: Hard"),
                 "{details}"
             );
-            assert!(details.contains("\nMatter page: https://law.test/app/projects/mirror-code\n"));
-            assert!(details.ends_with(&format!("\nDeadline: {}", created.id)));
-            assert_eq!(
-                DateTime::parse_from_rfc3339(target).unwrap(),
-                DateTime::parse_from_rfc3339("2026-11-02T16:45:00-08:00").unwrap()
+            assert!(details.ends_with("\nMatter page: https://law.test/app/projects/mirror-code"));
+            assert!(
+                !description.contains(&created.id.to_string()),
+                "{description}"
             );
+            // The submit-by target reads in the matter's own time zone (New York here).
+            assert_eq!(target, "Monday, November 2, 2026 at 7:45 p.m. Eastern Time");
             assert_eq!(
                 event.private_properties.get(MARKER_KEY),
                 Some(&MARKER_VALUE.to_string())
@@ -3373,7 +3744,8 @@ mod tests {
                 Some(&body_sha(
                     &created,
                     "mirror-code",
-                    Some("https://law.test/")
+                    Some("https://law.test/"),
+                    None
                 ))
             );
         })
@@ -3472,21 +3844,31 @@ mod tests {
     use super::{event_description, recorded_calendar_id, MirrorOutcome};
 
     /// Every event reads in one fixed order: what, why it binds, when, notes,
-    /// source document, matter page, the catch-up prompt, and the id.
+    /// source document and matter page.
     #[test]
     fn event_description_reads_in_one_fixed_order_about_the_deadline() {
         let mut row = stored(sample(Uuid::now_v7()));
         row.title = Some("Answering brief".into());
         row.description = Some("Briefing schedule attached.".into());
         row.source_document_id = Some(Uuid::now_v7());
-        let description = event_description(&row, "ACME", Some("https://www.example.com/"));
+        let description = event_description(
+            &row,
+            "ACME",
+            Some("https://www.example.com/"),
+            Some("Docket Filings/2026.10.01_order-setting-briefing.pdf"),
+        );
         assert_eq!(
-            event_description(&row, "ACME", Some("www.example.com")),
+            event_description(
+                &row,
+                "ACME",
+                Some("www.example.com"),
+                Some("Docket Filings/2026.10.01_order-setting-briefing.pdf")
+            ),
             description
         );
         assert_eq!(
-            body_sha(&row, "ACME", Some("www.example.com")),
-            body_sha(&row, "ACME", Some("https://www.example.com"))
+            body_sha(&row, "ACME", Some("www.example.com"), None),
+            body_sha(&row, "ACME", Some("https://www.example.com"), None)
         );
         let lines: Vec<&str> = description.lines().collect();
         assert_eq!(lines[0], "What: Answering brief");
@@ -3501,24 +3883,32 @@ mod tests {
         assert_eq!(lines[3], "Notes: Briefing schedule attached.");
         assert_eq!(
             lines[4],
-            format!("Source document: {}", row.source_document_id.unwrap())
+            "Source document: Docket Filings/2026.10.01_order-setting-briefing.pdf"
         );
         assert_eq!(
             lines[5],
             "Matter page: https://www.example.com/app/projects/ACME"
         );
-        assert_eq!(lines[6], format!("Deadline: {}", row.id));
-        assert_eq!(lines.len(), 7, "{description}");
-        assert!(!description.contains("paste into Claude"));
-        let without_base = event_description(&row, "ACME", None);
+        assert_eq!(lines.len(), 6, "{description}");
+        assert!(!description.contains(&row.id.to_string()), "{description}");
+        assert!(!description.contains("Catch up"), "{description}");
+        let without_base = event_description(&row, "ACME", None, None);
         assert!(!without_base.contains("Matter page:"));
-        assert_eq!(event_description(&row, "ACME", Some("   ")), without_base);
+        assert!(
+            !without_base.contains("Source document:")
+                && !without_base.contains(&row.source_document_id.unwrap().to_string()),
+            "a source document with no name in the matter folder is left out, never shown as an id"
+        );
+        assert_eq!(
+            event_description(&row, "ACME", Some("   "), None),
+            without_base
+        );
         let mut bare = stored(sample(Uuid::now_v7()));
         bare.title = None;
         bare.description = None;
         bare.authority = String::new();
         bare.authority_kind = "internal".into();
-        let bare = event_description(&bare, "ACME", None);
+        let bare = event_description(&bare, "ACME", None, None);
         assert!(bare.starts_with("What: Matter deadline\nBinds: Soft — internal target\nDue: "));
         assert!(!bare.contains("Notes:") && !bare.contains("Context:"));
     }
@@ -3528,12 +3918,12 @@ mod tests {
         let mut row = stored(sample(Uuid::now_v7()));
         row.calendar_role = "hearing".into();
         row.category = Some("hearing".into());
-        let description = event_description(&row, "ACME", Some("https://example.test"));
+        let description = event_description(&row, "ACME", Some("https://example.test"), None);
         assert!(description.contains(&format!(
             "Hearing: https://example.test/app/hearings/{}",
             row.id
         )));
-        assert!(!event_description(&row, "ACME", None).contains("Hearing:"));
+        assert!(!event_description(&row, "ACME", None, None).contains("Hearing:"));
     }
 
     /// A Project row with only its calendar id varied — the one field
@@ -3631,6 +4021,7 @@ mod tests {
             None,
             model::project_deadlines::SchedulingPolicy::default(),
             Some(&[1440]),
+            None,
         )
         .unwrap();
         assert_eq!(chosen.reminder_minutes, vec![1440, 15]);
@@ -3703,30 +4094,30 @@ mod tests {
     #[test]
     fn body_sha_changes_with_any_rendered_field_and_ignores_a_blank_base_url() {
         let row = stored(sample(Uuid::now_v7()));
-        let base = body_sha(&row, "ACME", Some("https://www.example.com"));
+        let base = body_sha(&row, "ACME", Some("https://www.example.com"), None);
         assert_eq!(
             base,
-            body_sha(&row, "ACME", Some("https://www.example.com"))
+            body_sha(&row, "ACME", Some("https://www.example.com"), None)
         );
         // A real base URL is part of the digest; a blank one normalizes to
         // the unset case.
         assert_eq!(
-            body_sha(&row, "ACME", Some("  ")),
-            body_sha(&row, "ACME", None)
+            body_sha(&row, "ACME", Some("  "), None),
+            body_sha(&row, "ACME", None, None)
         );
-        assert_ne!(base, body_sha(&row, "ACME", None));
+        assert_ne!(base, body_sha(&row, "ACME", None, None));
 
         let mut retitled = stored(sample(Uuid::now_v7()));
         retitled.id = row.id;
         retitled.title = Some("Reply brief due".into());
         assert_ne!(
-            body_sha(&retitled, "ACME", Some("https://www.example.com")),
+            body_sha(&retitled, "ACME", Some("https://www.example.com"), None),
             base
         );
 
         // A different matter code changes the digest.
         assert_ne!(
-            body_sha(&row, "OTHER", Some("https://www.example.com")),
+            body_sha(&row, "OTHER", Some("https://www.example.com"), None),
             base
         );
         // The digest is a 64-character lowercase hex string.

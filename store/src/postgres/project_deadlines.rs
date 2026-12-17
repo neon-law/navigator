@@ -491,7 +491,9 @@ pub(crate) async fn persist_on(
         .bind(project).bind(requested_id).bind(&n.replay_key).bind(&n.due_at)
         .fetch_optional(&mut *conn).await.map_err(PgError::from)?;
     let (old, same_due) = old.map_or((None, false), |(row, same_due)| (Some(row), same_due));
-    if stored.status != STATUS_CANCELLED
+    // An attorney's own edit (`reviewed`) still reaches a Deadline a Task disposition closed (Rule 1).
+    if !reviewed
+        && stored.status != STATUS_CANCELLED
         && old
             .as_ref()
             .is_some_and(|row| !row["task_disposition"].is_null())

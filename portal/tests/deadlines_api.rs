@@ -12,6 +12,8 @@ use store::test_support::with_postgres;
 use tower::ServiceExt;
 use uuid::Uuid;
 
+#[path = "deadlines_api/attorney_control.rs"]
+mod attorney_control;
 #[path = "deadlines_api/forgejo.rs"]
 mod forgejo;
 #[path = "deadlines_api/hearing_brief.rs"]
@@ -25,6 +27,16 @@ struct Fixture {
     other_project_id: Uuid,
     participant: portal::SessionData,
     outsider: portal::SessionData,
+}
+
+impl Fixture {
+    /// The same participant signed in as a firm principal (Owner), whom Rule 1 gives unfettered control.
+    fn principal(&self) -> portal::SessionData {
+        portal::SessionData {
+            person_id: self.participant.person_id,
+            ..portal::SessionData::fresh("deadline-lawyer@example.com", Role::Owner)
+        }
+    }
 }
 
 async fn fixture() -> Fixture {
@@ -479,8 +491,9 @@ async fn a_participant_creates_lists_updates_and_completes() {
     .await;
 }
 
+/// A court date from anyone but a principal still goes to the review queue.
 #[tokio::test]
-async fn a_court_date_submitted_directly_requires_lawyer_review() {
+async fn a_court_date_from_a_non_principal_requires_lawyer_review() {
     with_postgres(async {
         let fixture = fixture().await;
         let uri = format!("/app/api/projects/{}/deadlines", fixture.project_id);

@@ -101,6 +101,12 @@ impl Role {
         matches!(self, Self::Owner | Self::Admin | Self::Lawyer)
     }
 
+    /// `true` for the principal tiers, `Owner` and `Admin`.
+    #[must_use]
+    pub fn is_principal(self) -> bool {
+        matches!(self, Self::Owner | Self::Admin)
+    }
+
     /// `true` when this role is the explicit non-lawyer Clerk tier.
     #[must_use]
     pub fn is_clerk(self) -> bool {

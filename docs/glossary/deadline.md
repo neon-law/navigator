@@ -113,10 +113,15 @@ its alarm or appearance window. An automated write is refused when an appearance
 daily hearing cap; a lawyer's own write is recorded, since the court sets the date.
 
 **Calendar description.** Google Calendar, the ICS export, and focus blocks render one description in a fixed order:
-*What*, *Binds* (hard with its authority, or soft for an internal target), *Due*, *Notes*, the source document, the
-matter page, and the Deadline id. A line with nothing to say, such as *Notes* on a Deadline without notes, is left out.
-The next sync re-renders events already on a calendar. Invitations use a generic event title and omit the authority
-citation, notes, source-document link, and location. The matter page carries those details.
+*What*, *Binds* (hard with its authority, or soft for an internal target), *Due*, *Notes*, the source document by its
+path in the matter folder, the matter page, and the *Submit by* target or an appearance's Busy time. Every line is
+readable English: dates and times read month first with the zone in plain English ("Monday, November 2, 2026 at 8 p.m.
+Eastern Time"), and no line shows a bare id or generated filler. A description a lawyer edits in Google Calendar is the
+event's description from then on: its notes become the Deadline's *Notes*, and when the lawyer also changed or removed
+Navigator's lines, the sync keeps the lawyer's text on the event as written until the *Notes* change again in Navigator.
+A location or color the lawyer sets in Google Calendar stays the same way until Navigator's own value changes.
+Invitations use a generic event title and omit the authority citation, notes, source-document link, and location. The
+matter page carries those details.
 
 **Effort and capacity.** Use `--effort 30m`, `--effort 4h`, `--effort 3d`, or `--effort 0` on creation or update. A day
 represents eight hours of effort. Firm Settings supplies the court, discovery, internal, and tickler defaults when work

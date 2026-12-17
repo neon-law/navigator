@@ -1363,13 +1363,13 @@ mod tests {
             ..Default::default()
         };
         let text = render("", &projects, &[], &filters, now, zone, false);
-        assert!(text.contains("Wednesday, 12 Jul 2028"));
+        assert!(text.contains("Wednesday, July 12, 2028"));
         assert!(!text.contains("2028-07-13"));
         let report: Value =
             serde_json::from_str(&render("", &projects, &[], &filters, now, zone, true)).unwrap();
         assert_eq!(
             report["views"]["Today"][0]["due_local"],
-            "Wednesday, 12 Jul 2028 · 23:59:00 America/Los_Angeles"
+            "Wednesday, July 12, 2028 at 11:59 p.m. Pacific Time"
         );
     }
 

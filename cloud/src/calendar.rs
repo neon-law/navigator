@@ -134,6 +134,15 @@ pub struct CalendarEvent {
 
 const INVITED_GUEST_PREFIX: &str = "nv_invited_";
 const PROJECT_GUESTS: &str = "nv_project_guests";
+/// Marks an event whose description is the lawyer's own text from Google Calendar, kept as written: its value is a
+/// fingerprint of the item's notes when the lawyer wrote it. The mirrors keep that text until the notes change in
+/// Navigator, so a lawyer's edit is never written over (Rule 1: an attorney can always edit anything).
+pub const KEPT_DESCRIPTION: &str = "nv_description_kept";
+/// Marks an event whose location a lawyer set in Google Calendar: its value is what Navigator would write there. The
+/// mirrors keep the lawyer's location until Navigator's own changes (Rule 1).
+pub const KEPT_LOCATION: &str = "nv_location_kept";
+/// Marks an event whose color a lawyer set in Google Calendar, as [`KEPT_LOCATION`] does for its location.
+pub const KEPT_COLOR: &str = "nv_color_kept";
 
 /// A missing event entry inherits the Project setting. A present, empty entry suppresses participant invitations.
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
@@ -238,9 +247,11 @@ pub struct StoredEvent {
     current: Option<GoogleEdit>,
     /// The event's description as Google holds it now.
     description: Option<String>,
-    /// Meeting material (a conference link, attachments, outside guests) on an event Navigator never stamped, so it may
-    /// be someone else's meeting: never written over. A lawyer's own additions to a stamped event are kept by every
-    /// write instead.
+    /// The event's location as Google holds it now.
+    location: Option<String>,
+    /// The event's color id as Google holds it now.
+    color_id: Option<String>,
+    /// Meeting material on an unstamped event may belong to someone else.
     meeting_material: bool,
     /// Google reports the event deleted.
     cancelled: bool,
@@ -296,6 +307,18 @@ impl StoredEvent {
     #[must_use]
     pub fn google_description(&self) -> Option<&str> {
         self.description.as_deref()
+    }
+
+    /// The event's location as Google holds it now.
+    #[must_use]
+    pub fn google_location(&self) -> Option<&str> {
+        self.location.as_deref()
+    }
+
+    /// The event's color id as Google holds it now.
+    #[must_use]
+    pub fn google_color(&self) -> Option<&str> {
+        self.color_id.as_deref()
     }
 
     /// When the event last changed in Google.
@@ -1863,11 +1886,11 @@ impl CalendarService for GoogleCalendar {
             }
             body["attendees"] = attendees.into();
         }
-        for key in previous
-            .private_properties
-            .keys()
-            .filter(|key| key.starts_with(INVITED_GUEST_PREFIX) || key.as_str() == PROJECT_GUESTS)
-        {
+        for key in previous.private_properties.keys().filter(|key| {
+            key.starts_with(INVITED_GUEST_PREFIX)
+                || key.as_str() == PROJECT_GUESTS
+                || [KEPT_DESCRIPTION, KEPT_LOCATION, KEPT_COLOR].contains(&key.as_str())
+        }) {
             if !event.private_properties.contains_key(key) {
                 body["extendedProperties"]["private"][key] = serde_json::Value::Null;
             }
@@ -2668,6 +2691,11 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
             .map(|at| at.to_utc()),
         current: google_edit_of(resource),
         description: resource["description"].as_str().map(str::to_owned),
+        location: resource["location"]
+            .as_str()
+            .filter(|location| !location.is_empty())
+            .map(str::to_owned),
+        color_id: resource["colorId"].as_str().map(str::to_owned),
         meeting_material: foreign_material,
         cancelled: resource["status"] == "cancelled",
         attendees: resource["attendees"]
@@ -2974,6 +3002,28 @@ impl FakeCalendar {
             .and_then(|events| events.get_mut(event_id))
         {
             event.description = Some(description.to_string());
+            state.touched.insert(event_id.to_string(), now);
+        }
+    }
+
+    /// Change an event's location and color outside Navigator, as a lawyer could in Google Calendar.
+    pub fn set_event_look(
+        &self,
+        calendar_id: &str,
+        event_id: &str,
+        location: Option<&str>,
+        color_id: Option<&str>,
+    ) {
+        let mut guard = self.state.lock().expect("fake calendar mutex poisoned");
+        let state = &mut *guard;
+        let now = fake_now(state);
+        if let Some(event) = state
+            .events
+            .get_mut(calendar_id)
+            .and_then(|events| events.get_mut(event_id))
+        {
+            event.location = location.map(str::to_owned);
+            event.color_id = color_id.map(str::to_owned);
             state.touched.insert(event_id.to_string(), now);
         }
     }
@@ -5031,6 +5081,8 @@ mod tests {
             updated: None,
             current: None,
             description: None,
+            location: None,
+            color_id: None,
             meeting_material: false,
             cancelled: false,
         }
