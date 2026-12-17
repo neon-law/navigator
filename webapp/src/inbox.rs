@@ -37,6 +37,11 @@ pub struct InboxWorkView {
     pub receipt_tags: Vec<String>,
     pub needs_review: bool,
     pub review_revision: i64,
+    #[serde(default)]
+    pub done: bool,
+    /// When a snoozed Conversation returns, as the list prints dates (UTC).
+    #[serde(default)]
+    pub snoozed_until: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +95,13 @@ fn work_view(work: &store::inbox::work::InboxWork) -> InboxWorkView {
         receipt_tags: work.receipt_tags.clone(),
         needs_review: work.needs_review,
         review_revision: work.review_revision,
+        done: work.done,
+        snoozed_until: {
+            let now = chrono::Utc::now();
+            work.snoozed_until
+                .filter(|_| work.snoozed_at(now))
+                .map(|until| format!("{} UTC", until.format("%b %-d, %-I:%M %p")))
+        },
     }
 }
 
@@ -1243,9 +1255,12 @@ async fn selected_inbox_work() -> WorkQuery {
     let mailbox_filter = query
         .mailbox
         .filter(|value| value == "firm" || value.parse::<uuid::Uuid>().is_ok());
-    let work_queue = query
-        .work
-        .filter(|value| matches!(value.as_str(), "mine" | "unassigned" | "review"));
+    let work_queue = query.work.filter(|value| {
+        matches!(
+            value.as_str(),
+            "mine" | "unassigned" | "review" | "snoozed" | "done"
+        )
+    });
     WorkQuery {
         mailbox: mailbox_filter,
         work: work_queue,
@@ -2745,7 +2760,8 @@ fn mailbox_navigation(page: &InboxPage) -> Element {
         }
         nav { class: "actions", aria_label: "Inbox work queues",
             for (key, label) in [(None, "All work"), (Some("mine"), "Assigned to me"),
-                (Some("unassigned"), "Unassigned"), (Some("review"), "Needs review")] {
+                (Some("unassigned"), "Unassigned"), (Some("review"), "Needs review"),
+                (Some("snoozed"), "Snoozed"), (Some("done"), "Done")] {
                 a { class: "btn",
                     aria_current: (page.work_queue.as_deref() == key).then_some("page"),
                     href: Filters { work_queue: key, ..filters }.href(&page.base_href),
@@ -2840,6 +2856,40 @@ fn gmail_archive_control(page: &InboxThreadPage) -> Element {
     }
 }
 
+/// Done and Snooze: each takes the Conversation out of the Inbox until a new inbound Message,
+/// or until the snooze time passes.
+fn status_controls(page: &InboxThreadPage, action: &str) -> Element {
+    let status = if page.work.done {
+        Some("Done".to_string())
+    } else {
+        page.work
+            .snoozed_until
+            .as_ref()
+            .map(|until| format!("Snoozed until {until}"))
+    };
+    rsx! {
+        if let Some(status) = status {
+            p { role: "status", "{status}" }
+        }
+        form { action: "{action}", method: "post", class: "inbox-mailbox-form",
+            input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
+            if page.work.done || page.work.snoozed_until.is_some() {
+                button { class: "nav-btn", r#type: "submit", name: "action", value: "reopen", "Move to Inbox" }
+            }
+            if !page.work.done {
+                button { class: "nav-btn", r#type: "submit", name: "action", value: "done", "Done" }
+            }
+        }
+        form { action: "{action}", method: "post", class: "inbox-mailbox-form", aria_label: "Snooze",
+            input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
+            input { r#type: "hidden", name: "action", value: "snooze" }
+            for (value, label) in [("later", "Snooze 3 hours"), ("tomorrow", "Snooze until tomorrow"), ("week", "Snooze a week")] {
+                button { class: "nav-btn", r#type: "submit", name: "snooze", value, "{label}" }
+            }
+        }
+    }
+}
+
 fn work_controls(page: &InboxThreadPage) -> Element {
     let Some(id) = page.workspace_conversation.as_ref() else {
         return rsx! {};
@@ -2859,6 +2909,7 @@ fn work_controls(page: &InboxThreadPage) -> Element {
     rsx! {
         section { class: "card", aria_label: "Inbox work",
             p { "Work owner: {owner}" }
+            {status_controls(page, &action)}
             form { action: "{action}", method: "post", class: "inbox-mailbox-form",
                 input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
                 button { class: "nav-btn", r#type: "submit", name: "action", value: "claim", "Claim" }
@@ -3671,6 +3722,26 @@ mod tests {
         page.gmail_archive.as_mut().unwrap().all_archived = true;
         assert!(render(&page).contains("Archived in Gmail"));
         assert!(!render(&page).contains("Archive in Gmail"));
+    }
+
+    #[test]
+    fn status_controls_offer_done_snooze_and_the_way_back() {
+        let mut page = base_thread();
+        let render = |page: &InboxThreadPage| {
+            dioxus_ssr::render_element(status_controls(page, "/app/inbox/example/work"))
+        };
+        let open = render(&page);
+        assert!(open.contains(r#"value="done""#));
+        assert!(open.contains("Snooze until tomorrow"));
+        assert!(!open.contains("Move to Inbox"));
+        page.work.snoozed_until = Some("Dec 17, 9:00 AM UTC".into());
+        let snoozed = render(&page);
+        assert!(snoozed.contains("Snoozed until Dec 17, 9:00 AM UTC"));
+        assert!(snoozed.contains("Move to Inbox"));
+        page.work.done = true;
+        let done = render(&page);
+        assert!(done.contains(">Done</p>"));
+        assert!(!done.contains(r#"value="done""#));
     }
 
     fn base_thread() -> InboxThreadPage {

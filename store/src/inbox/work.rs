@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -12,14 +13,42 @@ pub struct InboxWork {
     pub receipt_tags: Vec<String>,
     pub needs_review: bool,
     pub review_revision: i64,
+    /// Marked Done: hidden from the Inbox until a new inbound Message.
+    pub done: bool,
+    /// Hidden from the Inbox until this time, or until a new inbound Message.
+    pub snoozed_until: Option<DateTime<Utc>>,
+}
+
+impl InboxWork {
+    /// Snoozed now: the time is still ahead and the Conversation is not Done.
+    #[must_use]
+    pub fn snoozed_at(&self, now: DateTime<Utc>) -> bool {
+        !self.done && self.snoozed_until.is_some_and(|until| until > now)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum WorkChange {
-    Assign { person_id: Option<Uuid> },
-    ReceiptTag { tag: String, enabled: bool },
-    Review { needs_review: bool, revision: i64 },
+    Assign {
+        person_id: Option<Uuid>,
+    },
+    ReceiptTag {
+        tag: String,
+        enabled: bool,
+    },
+    Review {
+        needs_review: bool,
+        revision: i64,
+    },
+    /// Mark Done, or return to the Inbox. Either clears a snooze.
+    Done {
+        done: bool,
+    },
+    /// Hide until a time, or return now with `None`.
+    Snooze {
+        until: Option<DateTime<Utc>>,
+    },
 }
 
 pub(crate) fn recognize_receipt(subject: Option<&str>) -> Vec<&'static str> {
@@ -69,6 +98,16 @@ pub async fn update_work(
               ) ELSE array_remove(receipt_tags, $3) END, receipt_tags_overridden = true", "")
         }
         WorkChange::Review { .. } => ("needs_review = $3", " AND c.review_revision = $4"),
+        WorkChange::Done { .. } => (
+            "done_at = CASE WHEN $3 THEN now() END, snoozed_until = NULL",
+            "",
+        ),
+        WorkChange::Snooze { until } => {
+            if until.is_some_and(|until| until <= Utc::now()) {
+                return Err(InboxError::Invalid("Choose a snooze time in the future.".into()));
+            }
+            ("snoozed_until = $3, done_at = NULL", "")
+        }
     };
     let sql = format!(
         "UPDATE inbox_conversation c SET {change_sql}, work_updated_by = $2, work_updated_at = now()
@@ -84,6 +123,8 @@ pub async fn update_work(
             needs_review,
             revision,
         } => query.bind(needs_review).bind(revision),
+        WorkChange::Done { done } => query.bind(done),
+        WorkChange::Snooze { until } => query.bind(until),
     };
     let changed = query
         .execute(pg.pool())
