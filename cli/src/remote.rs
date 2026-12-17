@@ -20,6 +20,7 @@
 //! | `notation preview` | `POST /app/projects/{project_code}/notations/draft` |
 //! | `navigator site import` | `POST /app/api/seed` (optional `POST /auth/ci/seed-token`) |
 
+use std::io::{IsTerminal, Write};
 use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -4435,6 +4436,87 @@ pub async fn matter_reopen(
         Ok(())
     })
     .await
+}
+
+pub async fn matter_delete(host: Option<&str>, project_code: &str, dry_run: bool) -> ExitCode {
+    run(async {
+        let stdin = std::io::stdin();
+        anyhow::ensure!(
+            dry_run || stdin.is_terminal(),
+            "Project deletion requires an interactive terminal. Use --dry-run to preview."
+        );
+        delete_pitch(host, project_code, dry_run, || {
+            let mut answer = String::new();
+            stdin.read_line(&mut answer)?;
+            Ok(answer)
+        })
+        .await
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct PitchDeletionPreview {
+    code: String,
+    closed_at: String,
+    deadlines: i64,
+    tasks: i64,
+}
+
+async fn delete_pitch(
+    host: Option<&str>,
+    project_code: &str,
+    dry_run: bool,
+    confirm: impl FnOnce() -> std::io::Result<String>,
+) -> Result<()> {
+    let (base, token) = resolve(host)?;
+    let id = visible_projects_on(&base, &token)
+        .await?
+        .into_iter()
+        .find_map(|(id, code)| (code == project_code).then_some(id))
+        .ok_or_else(|| anyhow!("no visible matter with code `{project_code}`"))?;
+    let url = format!("{base}/app/api/projects/{id}/pitch-deletion");
+    let client = authenticated_client_builder(&base)?.build()?;
+    let body = send_for_body(
+        client.get(&url),
+        &token,
+        &format!("GET {url}"),
+        "preview Project deletion",
+    )
+    .await?;
+    let preview: PitchDeletionPreview =
+        serde_json::from_str(&body).context("parse Project deletion preview")?;
+    println!(
+        "Project `{}` on {base} closed {}. Deletion removes its portal, {} Deadline(s), and {} live Task(s).",
+        preview.code, preview.closed_at, preview.deadlines, preview.tasks
+    );
+    if dry_run {
+        return Ok(());
+    }
+    print!(
+        "Type the Project code `{}` to permanently delete it: ",
+        preview.code
+    );
+    std::io::stdout().flush()?;
+    let answer = confirm()?;
+    anyhow::ensure!(
+        answer.trim_end_matches(['\r', '\n']) == preview.code,
+        "Project deletion cancelled."
+    );
+    send_for_body(
+        client.delete(&url).json(&serde_json::json!({
+            "code": preview.code,
+            "closed_at": preview.closed_at,
+            "deadlines": preview.deadlines,
+            "tasks": preview.tasks,
+        })),
+        &token,
+        &format!("DELETE {url}"),
+        "delete Project",
+    )
+    .await?;
+    println!("Deleted Project `{project_code}`.");
+    Ok(())
 }
 
 async fn post_project_transition(
@@ -10591,6 +10673,63 @@ mod tests {
             .await,
             ExitCode::SUCCESS
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn matter_delete_previews_and_requires_the_exact_project_code() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        let _env = CredentialsEnv::new(&uri);
+        let id = Uuid::now_v7();
+        let endpoint = format!("/app/api/projects/{id}/pitch-deletion");
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": id, "code": "test-pitch"}
+            ])))
+            .expect(3)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(&endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": "test-pitch", "closed_at": "2026-11-01T12:00:00Z", "deadlines": 2, "tasks": 1
+            })))
+            .expect(3)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path(&endpoint))
+            .and(body_json(serde_json::json!({
+                "code": "test-pitch",
+                "closed_at": "2026-11-01T12:00:00Z",
+                "deadlines": 2,
+                "tasks": 1,
+            })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert!(delete_pitch(Some(&uri), "test-pitch", true, || panic!(
+            "dry run requested confirmation"
+        ))
+        .await
+        .is_ok());
+        assert!(delete_pitch(Some(&uri), "test-pitch", false, || Ok(
+            "another-project\n".into()
+        ))
+        .await
+        .is_err());
+        assert!(delete_pitch(
+            Some(&uri),
+            "test-pitch",
+            false,
+            || Ok("test-pitch\n".into())
+        )
+        .await
+        .is_ok());
     }
 
     #[tokio::test(flavor = "current_thread")]

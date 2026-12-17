@@ -42,6 +42,8 @@ use axum::routing::MethodRouter;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use store::project_collaboration::CollaborationConnections;
+
+use store::projects::PITCH_OFFBOARDING_FILENAME;
 use store::relationship_logs::scoped as graph_logs;
 use uuid::Uuid;
 
@@ -1424,6 +1426,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ("POST", "/app/api/projects", post(open_project)),
         ("PATCH", "/app/api/projects/{id}", patch(update_project)),
         ("DELETE", "/app/api/projects/{id}", delete(delete_project)),
+        (
+            "GET",
+            "/app/api/projects/{id}/pitch-deletion",
+            get(preview_closed_pitch_deletion),
+        ),
+        (
+            "DELETE",
+            "/app/api/projects/{id}/pitch-deletion",
+            delete(delete_closed_pitch),
+        ),
         ("POST", "/app/api/projects/{id}/close", post(close_matter)),
         (
             "POST",
@@ -5940,8 +5952,6 @@ enum LifecycleReason {
     Reopen(store::projects::ReopenReason),
 }
 
-const PITCH_OFFBOARDING_FILENAME: &str = "pitch-offboarding-letter.pdf";
-
 /// File the short closing letter required for an unengaged pitch. This runs
 /// only for the initial close; later administrative corrections to `closed_at`
 /// retain the original letter as the historical closure artifact.
@@ -6301,6 +6311,40 @@ async fn delete_project(
 ) -> Result<Json<store::projects::Project>, ApiError> {
     let deleted = store::projects::delete_project(&state.application_store, id).await?;
     Ok(Json(deleted))
+}
+
+async fn preview_closed_pitch_deletion(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+) -> Result<Json<store::projects::ClosedPitchDeletion>, ApiError> {
+    let actor = closed_pitch_deletion_actor(&state, &lawyer, id).await?;
+    Ok(Json(
+        store::projects::delete_closed_pitch(&state.application_store, id, actor, None).await?,
+    ))
+}
+
+async fn delete_closed_pitch(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(id): Path<Uuid>,
+    Json(confirmation): Json<store::projects::ClosedPitchDeletion>,
+) -> Result<StatusCode, ApiError> {
+    let actor = closed_pitch_deletion_actor(&state, &lawyer, id).await?;
+    store::projects::delete_closed_pitch(&state.application_store, id, actor, Some(confirmation))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn closed_pitch_deletion_actor(
+    state: &ApiState,
+    lawyer: &LawyerSession,
+    id: Uuid,
+) -> Result<Uuid, ApiError> {
+    if !participates_as_firm(state, lawyer, id).await {
+        return Err(ApiError::NotFound);
+    }
+    lawyer.0.person_id.ok_or(ApiError::NotFound)
 }
 
 /// Request body for `POST /app/api/projects/{id}/participants` — add a person to a

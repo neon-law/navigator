@@ -1773,6 +1773,16 @@ pub enum ProjectsCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Permanently delete a closed pitch Project after preview and confirmation.
+    Delete {
+        /// Project code, resolved against Projects visible to the login.
+        project_code: String,
+        /// Preview deletion without changing the Project.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Verify this machine and a Project workspace before Navigator creates
     /// anything: the active deployment, its Google Workspace, Shared Drive
     /// and Projects root, an optional local Drive mount, the stored site
@@ -5123,6 +5133,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             )
             .await
         }
+        ProjectsCmd::Delete {
+            project_code,
+            dry_run,
+            host,
+        } => remote::matter_delete(host.host.as_deref(), &project_code, dry_run).await,
         ProjectsCmd::Doctor { host, project } => {
             projects::doctor::run(host.host.as_deref(), project.as_deref()).await
         }

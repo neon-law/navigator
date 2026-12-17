@@ -1094,6 +1094,15 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+# Closed Pitch deletion checks firm-side Project participation in the handlers.
+route_allow if {
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "pitch-deletion"
+    count(input.path) == 5
+    input.method in {"GET", "DELETE"}
+    is_lawyer(input.session)
+}
+
 # Legal-files-only handoffs: GET and POST /app/api/projects/{id}/handoffs (lawyer tier)
 # and GET .../handoffs/{handoff} and .../handoffs/{handoff}/bundle (any
 # authenticated session; the handler admits only a lawyer on the matter or the

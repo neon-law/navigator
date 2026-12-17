@@ -39,6 +39,19 @@ With PostgreSQL lifecycle authority, `navigator project reopen <code> --reason n
 date and reason, preserves previous entries and filed repository archives, and leaves unarchiving to the operator.
 `navigator project status` shows the transition history.
 
+A participating lawyer can permanently remove a Project closed for a pitch reason. To preview, run the command below.
+
+```bash
+navigator project delete example-pitch --dry-run
+```
+
+To delete it, drop `--dry-run` and type the Project code in an interactive terminal. Deletion removes the portal mount
+and Deadlines, retires Tasks from the live workspace, and keeps the immutable Task Events. A linked calendar must finish
+[Project Calendar Retirement](project-calendar-retirement.md) first. If Navigator generated an offboarding letter, a
+Firm administrator must preserve it in a [Project Recovery Archive](project-recovery-archive.md) before deletion. Legal
+Holds and references from retained records block deletion. The command works without a source repository and leaves
+object-storage archives in place.
+
 **`source_state`** is a *derived* read-only signal on the lifecycle projection (`GET /app/api/projects/lifecycle`),
 never a stored column — [`store::project_surfaces::source_state`](../../store/src/project_surfaces.rs) computes it
 purely from `repository_url`, `forge_provisioned_at`, and `git_initialized_at`. `not_enabled` (no repository requested),

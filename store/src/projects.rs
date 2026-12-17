@@ -3024,28 +3024,22 @@ async fn update_project_inner(
     .await
 }
 
+mod pitch_deletion;
+pub use pitch_deletion::{delete_closed_pitch, ClosedPitchDeletion};
+
+/// Filename of the automatic offboarding document filed at pitch close.
+pub const PITCH_OFFBOARDING_FILENAME: &str = "pitch-offboarding-letter.pdf";
+
 /// A reference probe could not be answered. The matter is left alone: a
 /// guard that cannot read is not a guard that passed.
 fn probe_failed(error: impl std::fmt::Display) -> ProjectCommandError {
     ProjectCommandError::Db(error.to_string())
 }
 
-/// Delete a matter after validating the records in the projects cluster.
-/// Nothing in the engine refuses a delete that strands a reference, so the
-/// check belongs at this command seam. The matter's participation rows,
-/// Lawyer DRI included, go with it: a lawyer deletes a matter on purpose
-/// (compliance, a client who disengages), and no participant is left to
-/// strand.
-pub async fn delete_project(
+async fn check_project_deletion_references(
     application_store: &ApplicationStore,
     id: Uuid,
-) -> Result<Project, ProjectCommandError> {
-    let project = find_by_id(application_store, id)
-        .await
-        .map_err(|error| ProjectCommandError::Db(error.to_string()))?
-        .ok_or(ProjectCommandError::NotFound)?;
-    // `notations` is Surreal-resident, so its reference check runs against
-    // that engine.
+) -> Result<(), ProjectCommandError> {
     if crate::notations::exists_for_project(application_store, id)
         .await
         .map_err(|error| ProjectCommandError::Db(error.to_string()))?
@@ -3059,11 +3053,6 @@ pub async fn delete_project(
     {
         return Err(ProjectCommandError::Referenced("matter_invoice".into()));
     }
-    // The remaining five reference checks, each asked of the module that
-    // owns the table. All five moved to SurrealDB — `templates` and
-    // `assets` with ENG-121, `communications`, `expunge_requests`, and
-    // `expunge_records` with ENG-160 — so each answer comes from the engine
-    // that actually holds the rows.
     if crate::templates::exists_for_project(application_store, id)
         .await
         .map_err(probe_failed)?
@@ -3088,6 +3077,24 @@ pub async fn delete_project(
     {
         return Err(ProjectCommandError::Referenced("expunge_records".into()));
     }
+    Ok(())
+}
+
+/// Delete a matter after validating the records in the projects cluster.
+/// Nothing in the engine refuses a delete that strands a reference, so the
+/// check belongs at this command seam. The matter's participation rows,
+/// Lawyer DRI included, go with it: a lawyer deletes a matter on purpose
+/// (compliance, a client who disengages), and no participant is left to
+/// strand.
+pub async fn delete_project(
+    application_store: &ApplicationStore,
+    id: Uuid,
+) -> Result<Project, ProjectCommandError> {
+    let project = find_by_id(application_store, id)
+        .await
+        .map_err(|error| ProjectCommandError::Db(error.to_string()))?
+        .ok_or(ProjectCommandError::NotFound)?;
+    check_project_deletion_references(application_store, id).await?;
     if crate::assets::exists_for_project(application_store, id)
         .await
         .map_err(probe_failed)?
