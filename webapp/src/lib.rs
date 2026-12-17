@@ -164,6 +164,8 @@ pub mod projected_cash;
 pub mod public_chrome;
 pub mod purchases;
 pub mod reask;
+#[cfg(feature = "server")]
+pub mod record_citation_review;
 pub mod redesign;
 pub mod retainer_start;
 pub mod review;

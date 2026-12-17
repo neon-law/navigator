@@ -310,6 +310,260 @@ pub fn locate(pdf: &[u8], quote: &str, ordinal: usize) -> Result<PassageLocation
     })
 }
 
+/// A position that a citation to the record names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordPosition {
+    /// A whole source page, one based.
+    Page(u32),
+    /// A range of printed pleading-paper line numbers on a source page.
+    Lines { page: u32, first: u32, last: u32 },
+    /// A range of numbered paragraphs in a declaration or pleading.
+    Paragraphs { first: u32, last: u32 },
+}
+
+/// A page of the source PDF and the exact regions supported by its text layer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordPassage {
+    pub page: u32,
+    pub rectangles: Vec<NormalisedRect>,
+    pub excerpt: String,
+}
+
+/// Resolve page, line or paragraph coordinates against the cited PDF revision.
+/// An absent number, ambiguous marker or unsupported page geometry is unresolved.
+pub fn record_passage(
+    pdf: &[u8],
+    position: RecordPosition,
+) -> Result<Option<RecordPassage>, PassageError> {
+    let document = load(pdf)?;
+    let pages = document.get_pages();
+    if let RecordPosition::Page(page) = position {
+        return Ok(pages.contains_key(&page).then(|| RecordPassage {
+            page,
+            rectangles: vec![NormalisedRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            }],
+            excerpt: String::new(),
+        }));
+    }
+    let extracted = extract(&document);
+    if let Some(font) = extracted.unmeasurable_fonts.first() {
+        return Err(PassageError::UnmeasurableFont { font: font.clone() });
+    }
+    let located = match position {
+        RecordPosition::Page(_) => unreachable!(),
+        RecordPosition::Lines { page, first, last } => {
+            let Some(index) = page
+                .checked_sub(1)
+                .and_then(|index| usize::try_from(index).ok())
+            else {
+                return Ok(None);
+            };
+            rail_passage(&extracted, index, first, last)
+        }
+        RecordPosition::Paragraphs { first, last } => paragraphs(&extracted, first, last),
+    };
+    Ok(located.filter(|passage| {
+        pages
+            .get(&passage.page)
+            .is_some_and(|id| standard_overlay_box(&document, *id))
+    }))
+}
+
+/// Rectangles use the unrotated `MediaBox`. Decline geometry PDF.js could display in a different frame.
+fn standard_overlay_box(document: &Document, id: ObjectId) -> bool {
+    let mut node = document.get_dictionary(id).ok();
+    let media = media_box(document, id);
+    let mut crop = None;
+    let mut rotate = None;
+    let mut visited = std::collections::HashSet::new();
+    while let Some(dictionary) = node {
+        crop = crop.or_else(|| {
+            dictionary
+                .get(b"CropBox")
+                .ok()
+                .and_then(|value| numbers(document, value))
+        });
+        rotate = rotate.or_else(|| dictionary.get(b"Rotate").ok().and_then(integer));
+        node = dictionary
+            .get(b"Parent")
+            .and_then(Object::as_reference)
+            .ok()
+            .filter(|id| visited.insert(*id))
+            .and_then(|parent| document.get_dictionary(parent).ok());
+    }
+    crop.is_none_or(|array| array == [media.x0, media.y0, media.x1, media.y1])
+        && rotate.is_none_or(|rotation| rotation % 360 == 0)
+}
+
+fn visual_lines(text: &ExtractedText) -> Vec<&[Glyph]> {
+    text.glyphs
+        .chunk_by(|left, right| left.page == right.page && left.line == right.line)
+        .collect()
+}
+
+fn positioned_text(glyphs: &[Glyph]) -> String {
+    let mut text = String::new();
+    for (index, glyph) in glyphs.iter().enumerate() {
+        if index > 0 && glyph.x0 - glyphs[index - 1].x1 > (glyph.top - glyph.bottom) * 0.2 {
+            text.push(' ');
+        }
+        text.push_str(&glyph.text);
+    }
+    text
+}
+
+fn rail_passage(text: &ExtractedText, page: usize, first: u32, last: u32) -> Option<RecordPassage> {
+    if first == 0 || first > last || last > 32 {
+        return None;
+    }
+    let page_box = text.boxes.get(page)?;
+    let lines: Vec<_> = visual_lines(text)
+        .into_iter()
+        .filter(|glyphs| glyphs[0].page == page)
+        .filter_map(|glyphs| rail_marker(glyphs, *page_box))
+        .collect();
+    // A rail needs several consistent labels. One leftmost number in prose is not a rail.
+    let (first_marker, second_marker) = (
+        lines.iter().find(|(n, _, _)| *n == 1)?,
+        lines.iter().find(|(n, _, _)| *n == 2)?,
+    );
+    if (first_marker.1 - second_marker.1).abs() > page_box.width() * 0.04 {
+        return None;
+    }
+    let mut picked = Vec::new();
+    for target in first..=last {
+        let mut hits = lines.iter().filter(|(number, offset, _)| {
+            *number == target && (*offset - first_marker.1).abs() <= page_box.width() * 0.04
+        });
+        let (_, _, glyphs) = hits.next()?;
+        if hits.next().is_some() {
+            return None;
+        }
+        picked.push(*glyphs);
+    }
+    passage_from_lines(text, &picked)
+}
+
+fn rail_marker(glyphs: &[Glyph], frame: PageBox) -> Option<(u32, f64, &[Glyph])> {
+    let first = glyphs.first()?;
+    if first.x0 - frame.x0 > frame.width() * 0.19 {
+        return None;
+    }
+    let prefix_end = glyphs.iter().enumerate().position(|(index, glyph)| {
+        !glyph.text.chars().all(|c| c.is_ascii_digit())
+            || (index > 0 && glyph.x0 - glyphs[index - 1].x1 > frame.width() * 0.035)
+    })?;
+    let prefix = &glyphs[..prefix_end];
+    let last_digit = prefix.last()?;
+    let first_word = glyphs[prefix_end..]
+        .iter()
+        .position(|glyph| !glyph.text.trim().is_empty())?
+        + prefix_end;
+    if glyphs[first_word].x0 - last_digit.x1 <= frame.width() * 0.035 {
+        return None;
+    }
+    let number = positioned_text(prefix).parse().ok()?;
+    Some((number, first.x0, &glyphs[first_word..]))
+}
+
+fn paragraph_marker(line: &str) -> Option<u32> {
+    let line = line.trim_start();
+    if let Some(number) = line.strip_prefix('¶') {
+        return number
+            .trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .ok();
+    }
+    let index = line.find(|character: char| !character.is_ascii_digit())?;
+    let (number, suffix) = line.split_at(index);
+    let punctuation = suffix.strip_prefix(['.', ')'])?;
+    if punctuation.starts_with(char::is_whitespace) {
+        number.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn paragraphs(text: &ExtractedText, first: u32, last: u32) -> Option<RecordPassage> {
+    if first == 0 || first > last || last - first > 30 {
+        return None;
+    }
+    let lines = visual_lines(text);
+    let markers = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            paragraph_marker(&positioned_text(line)).map(|number| (index, number))
+        })
+        .collect::<Vec<_>>();
+    let mut picked = Vec::new();
+    for target in first..=last {
+        let mut hits = markers
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, number))| *number == target);
+        let (marker_index, (start, _)) = hits.next()?;
+        if hits.next().is_some() {
+            return None;
+        }
+        let page = lines[*start][0].page;
+        let end = markers
+            .get(marker_index + 1)
+            .map_or(lines.len(), |(next, _)| *next);
+        picked.extend(
+            lines[*start..end]
+                .iter()
+                .copied()
+                .take_while(|line| line[0].page == page)
+                .filter(|line| {
+                    line[0].bottom >= text.boxes[page].y0 + text.boxes[page].height() * 0.05
+                }),
+        );
+    }
+    passage_from_lines(text, &picked)
+}
+
+fn passage_from_lines(text: &ExtractedText, lines: &[&[Glyph]]) -> Option<RecordPassage> {
+    let page = lines.first()?.first()?.page;
+    let mut excerpt = Vec::new();
+    let mut rectangles = Vec::new();
+    for line in lines {
+        let first = line.first()?;
+        if first.page != page {
+            return None;
+        }
+        let last = line.last()?;
+        let bottom = line
+            .iter()
+            .map(|glyph| glyph.bottom)
+            .fold(f64::INFINITY, f64::min);
+        let top = line
+            .iter()
+            .map(|glyph| glyph.top)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let rect = text
+            .normalise_rect(page, first.x0, bottom, last.x1, top)
+            .rect;
+        if rect.width <= 0.0 || rect.height <= 0.0 {
+            return None;
+        }
+        rectangles.push(rect);
+        excerpt.push(positioned_text(line));
+    }
+    Some(RecordPassage {
+        page: u32::try_from(page + 1).ok()?,
+        rectangles,
+        excerpt: excerpt.join("\n"),
+    })
+}
+
 /// Lift page `page_index` (zero-based) out of `pdf` as a self-contained
 /// single-page PDF, carrying only the objects that page reaches.
 ///

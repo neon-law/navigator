@@ -519,3 +519,59 @@ fn a_known_font_cannot_measure_a_token_after_an_unknown_advance() {
     assert_eq!(anchors[1].text, "nlsig-measured-date-1");
     assert!(anchors[1].rect.is_some());
 }
+
+#[test]
+fn cited_rail_lines_use_the_printed_numbers_and_body_geometry() {
+    use pdf::passage::{record_passage, RecordPosition};
+    let bytes = pdf::render(
+        r#"
+#set page(paper: "us-letter", margin: 0pt)
+#place(top + left, dx: 28pt, dy: 60pt)[1]
+#place(top + left, dx: 90pt, dy: 60pt)[First synthetic line.]
+#place(top + left, dx: 28pt, dy: 82pt)[2]
+#place(top + left, dx: 90pt, dy: 82pt)[Second synthetic line.]
+"#,
+    )
+    .unwrap();
+    let selected = record_passage(
+        &bytes,
+        RecordPosition::Lines {
+            page: 1,
+            first: 2,
+            last: 2,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(selected.page, 1);
+    assert_eq!(selected.excerpt, "Second synthetic line.");
+    assert_eq!(selected.rectangles.len(), 1);
+    assert!(selected.rectangles[0].x > 0.13);
+    assert!(record_passage(
+        &bytes,
+        RecordPosition::Lines {
+            page: 1,
+            first: 3,
+            last: 3
+        }
+    )
+    .unwrap()
+    .is_none());
+}
+
+#[test]
+fn an_ambiguous_paragraph_number_is_unresolved() {
+    use pdf::passage::{record_passage, RecordPosition};
+    let bytes = pdf::render(
+        r"
+#place(top + left, dy: 50pt)[2. First synthetic paragraph.]
+#place(top + left, dy: 72pt)[2. Second synthetic paragraph.]
+",
+    )
+    .unwrap();
+    assert!(
+        record_passage(&bytes, RecordPosition::Paragraphs { first: 2, last: 2 })
+            .unwrap()
+            .is_none()
+    );
+}

@@ -363,6 +363,17 @@ fn review_heading(data: &IntakeReviewData, phase: Phase) -> &str {
         .unwrap_or_else(|| phase.heading())
 }
 
+fn review_navigation(notation_id: &str, preview_digest: Option<&str>) -> Element {
+    rsx! {
+        p { a { href: "/app/lawyer/notations/{notation_id}/run", "Follow this Notation's run" } }
+        p { a { href: "/app/lawyer/notations/{notation_id}/cite-check", "Check record citations" } }
+        if let Some(digest) = preview_digest {
+            p { role: "status", "Counsel preview. Publish the Draft and open a new Notation to approve or send it." }
+            p { "Draft SHA-256 " code { "{digest}" } }
+        }
+    }
+}
+
 fn review_body(view: &IntakeReviewView) -> Element {
     let data = &view.data;
     let phase = Phase::of(&data.workflow_state, data.signature_request_id.as_deref());
@@ -386,11 +397,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
         div { id: "intake-review", tabindex: "-1", class: "nav-theme",
             h1 { "{heading}" }
             { crate::notation_run::matter_header(data.header.as_ref(), data.reviewer.as_ref()) }
-            p { a { href: "/app/lawyer/notations/{notation_id}/run", "Follow this Notation's run" } }
-            if let Some(digest) = &data.counsel_preview_digest {
-                p { role: "status", "Counsel preview. Publish the Draft and open a new Notation to approve or send it." }
-                p { "Draft SHA-256 " code { "{digest}" } }
-            }
+            { review_navigation(&notation_id, data.counsel_preview_digest.as_deref()) }
             if can_approve {
                 p { class: "nav-muted",
                     "Intake is complete and the matter parks here for an attorney — no "
