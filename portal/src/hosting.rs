@@ -816,10 +816,15 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     let invoice_kms = rt.state.runtime_kms.clone();
     let dispatch = Arc::new(std::sync::OnceLock::new());
     let registered_dispatch = dispatch.clone();
+    let docket_service = Arc::new(std::sync::OnceLock::new());
+    let registered_docket_service = docket_service.clone();
+    let docket_store = application_store.clone();
     let register_application = move |dbos: &dbos::DBOS| {
         let workflow =
             crate::matter_invoice_api::dispatch::register(dbos, invoice_store, invoice_kms)?;
         assert!(registered_dispatch.set(workflow).is_ok());
+        let service = crate::docket_service_list::register(dbos, docket_store)?;
+        assert!(registered_docket_service.set(service).is_ok());
         Ok(())
     };
     let router = crate::bootstrap(
@@ -860,14 +865,22 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     // serving together when the signal or either host fails.
     let stop = dbos::CancellationToken::new();
     let server_stop = stop.clone();
-    let serve = move |dbos| async move {
-        let snapshot = crate::readiness::monitor(application_store, dbos);
+    let serve = move |readiness| async move {
+        let docket_service = docket_service
+            .get()
+            .context("docket service-list workflow is unavailable")?;
+        docket_service
+            .start_queue()
+            .await
+            .context("register docket service-list queue")?;
+        let snapshot = crate::readiness::monitor(application_store, readiness);
         let workflow = dispatch
             .get()
             .context("invoice dispatch was not registered")?;
         let router = router
             .layer(axum::Extension(snapshot))
-            .layer(axum::Extension(workflow.clone()));
+            .layer(axum::Extension(workflow.clone()))
+            .layer(axum::Extension(docket_service.clone()));
         let mut servers = tokio::task::JoinSet::new();
         for listener in listeners {
             let router = router.clone();

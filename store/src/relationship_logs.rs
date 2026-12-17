@@ -154,6 +154,36 @@ pub async fn record(
     Ok(record_on(&pg.0, id, input).await?)
 }
 
+/// Append one source-addressed audit entry. Retries return without changing
+/// the recorded event, even when the first write completed before a crash.
+///
+/// # Errors
+/// Propagates database failures.
+pub async fn record_once(
+    _db: &ApplicationStore,
+    id: Uuid,
+    input: &NewRelationshipLog,
+) -> Result<(), RelationshipLogError> {
+    let pg = authority().await?;
+    sqlx::query(
+        "INSERT INTO relationship_log (id, actor_person_id, subject_type, subject_id, \
+         action, detail, project_id) SELECT $1, $2, $3, $4, $5, $6, $7 \
+         WHERE NOT EXISTS (SELECT 1 FROM relationship_log WHERE subject_type = $3 AND subject_id = $4 \
+             AND action = $5 AND detail = $6 AND project_id IS NOT DISTINCT FROM $7) \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(input.actor_person_id)
+    .bind(&input.subject_type)
+    .bind(input.subject_id)
+    .bind(&input.action)
+    .bind(&input.detail)
+    .bind(input.project_id)
+    .execute(&pg.0)
+    .await?;
+    Ok(())
+}
+
 /// Whether an entry identical to `input` — same actor-independent subject,
 /// action, and detail — is already on the trail. The seed import uses it to
 /// keep a re-run from appending the same event twice.

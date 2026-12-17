@@ -232,7 +232,7 @@ async fn resolve_case(
 
 /// The entry, when it sits on one of this Project's cases; otherwise the
 /// non-disclosing 404.
-async fn entry_on_project(
+pub(crate) async fn entry_on_project(
     state: &ApiState,
     project_id: Uuid,
     entry_id: Uuid,

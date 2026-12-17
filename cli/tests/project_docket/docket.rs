@@ -170,11 +170,14 @@ async fn apply_mode_downloads_once_files_the_document_and_stages_its_pointer() {
         .mount(&server)
         .await;
 
+    let entry_id = uuid::Uuid::now_v7();
+    let queue_path = format!("/app/api/projects/{project_id}/docket/{entry_id}/service-list");
     Mock::given(method("POST"))
-        .and(path("/app/api/seed"))
+        .and(path(&queue_path))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "model": "person", "created": 3, "updated": 0, "unchanged": 0, "records": []
+            "enqueued": 3, "already_queued": 0
         })))
+        .expect(2)
         .mount(&server)
         .await;
     // One docket entry per notice, through the docket door; a re-run reads
@@ -182,7 +185,7 @@ async fn apply_mode_downloads_once_files_the_document_and_stages_its_pointer() {
     Mock::given(method("POST"))
         .and(path(format!("/app/api/projects/{project_id}/docket")))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
-            "id": uuid::Uuid::now_v7(),
+            "id": entry_id,
             "entry_number": "29",
             "kind": "other"
         })))
@@ -230,15 +233,27 @@ async fn apply_mode_downloads_once_files_the_document_and_stages_its_pointer() {
     .unwrap();
     assert!(second.status.success(), "{second:?}");
 
-    let seeds: Vec<serde_json::Value> = server
-        .received_requests()
-        .await
-        .unwrap()
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests
         .iter()
-        .filter(|request| request.url.path() == "/app/api/seed")
+        .all(|request| request.url.path() != "/app/api/seed"));
+    let jobs: Vec<serde_json::Value> = requests
+        .iter()
+        .filter(|request| request.url.path() == queue_path)
         .map(|request| serde_json::from_slice(&request.body).unwrap())
         .collect();
-    assert!(!seeds.is_empty(), "the service list is persisted");
+    assert_eq!(
+        jobs.len(),
+        2,
+        "each run names the same recorded Docket Entry"
+    );
+    assert_eq!(
+        jobs[0], jobs[1],
+        "a replay sends the same stable service contacts"
+    );
+    assert!(jobs[0]["contacts"]
+        .as_array()
+        .is_some_and(|contacts| !contacts.is_empty()));
     let entries: Vec<serde_json::Value> = server
         .received_requests()
         .await
@@ -254,13 +269,6 @@ async fn apply_mode_downloads_once_files_the_document_and_stages_its_pointer() {
         stdout(&first).contains("recorded docket entry D.I. 29"),
         "{first:?}"
     );
-    assert!(
-        seeds
-            .iter()
-            .all(|seed| seed["model"] == "person" || seed["model"] == "relationship_log"),
-        "a service-list person never gets a person_project_role: {seeds:?}"
-    );
-    assert!(seeds.iter().all(|seed| seed["overwrite"] == false));
     assert!(
         stdout(&second).contains(&format!("already filed as {filed}")),
         "{second:?}"

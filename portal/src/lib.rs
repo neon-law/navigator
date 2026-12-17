@@ -104,6 +104,7 @@ pub mod deployment_keys;
 #[cfg(debug_assertions)]
 mod dev_reload;
 pub(crate) mod docket_api;
+mod docket_service_list;
 pub(crate) mod efilings_api;
 mod ephemeris_reference;
 pub(crate) mod expense_forms;

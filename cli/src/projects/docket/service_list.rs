@@ -1,0 +1,164 @@
+//! Queue one durable background contact per numbered Docket Entry.
+
+use std::{collections::BTreeMap, process::ExitCode};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+use super::{entries::Coordinates, nef::Notice};
+use crate::projects::deadline;
+
+#[derive(Debug, Serialize)]
+struct Contact {
+    name: String,
+    email: String,
+    represented_party: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Lists(BTreeMap<(String, String), NoticeContacts>);
+
+#[derive(Debug)]
+struct NoticeContacts {
+    case_number: String,
+    contacts: BTreeMap<String, Contact>,
+}
+
+#[derive(Default, Deserialize)]
+pub(super) struct Counts {
+    pub enqueued: usize,
+    pub already_queued: usize,
+}
+
+impl Counts {
+    pub fn add(&mut self, other: Self) {
+        self.enqueued += other.enqueued;
+        self.already_queued += other.already_queued;
+    }
+}
+
+impl Lists {
+    pub fn from_notices<'a>(notices: impl Iterator<Item = (&'a str, &'a Notice)>) -> Self {
+        let mut lists = Self::default();
+        for (docket, notice) in notices {
+            let Some(number) = notice.doc_no.as_deref() else {
+                continue;
+            };
+            if notice.service_list.is_empty() {
+                continue;
+            }
+            let observed = lists
+                .0
+                .entry((docket.to_owned(), number.to_owned()))
+                .or_insert_with(|| NoticeContacts {
+                    case_number: notice.case_no.clone(),
+                    contacts: BTreeMap::new(),
+                });
+            for recipient in &notice.service_list {
+                if let Some(email) = recipient.primary_email() {
+                    observed
+                        .contacts
+                        .entry(email.to_owned())
+                        .or_insert_with(|| Contact {
+                            name: recipient.name.clone(),
+                            email: email.to_owned(),
+                            represented_party: recipient.party.clone(),
+                        });
+                }
+            }
+        }
+        lists
+    }
+
+    pub fn print(&self) {
+        if self.0.is_empty() {
+            return;
+        }
+        let count = self
+            .0
+            .values()
+            .map(|group| group.contacts.len())
+            .sum::<usize>();
+        println!("service list: {count} person(s), {count} relationship log row(s)");
+        for ((_, number), group) in &self.0 {
+            for contact in group.contacts.values() {
+                let detail = contact.represented_party.as_deref().map_or_else(
+                    || format!("is on the service list in {}", group.case_number),
+                    |party| format!("appears for {party} in {}", group.case_number),
+                );
+                println!(
+                    "  {} · {} {detail}, per D.I. {number}",
+                    contact.email, contact.name
+                );
+            }
+        }
+    }
+
+    pub async fn enqueue(
+        &self,
+        coordinates: &Coordinates,
+        entry: &serde_json::Value,
+        saved: &serde_json::Value,
+    ) -> Result<Counts> {
+        let (Some(case), Some(number)) = (
+            entry["docket_number"].as_str(),
+            entry["entry_number"].as_str(),
+        ) else {
+            return Ok(Counts::default());
+        };
+        let Some(list) = self.0.get(&(case.to_owned(), number.to_owned())) else {
+            return Ok(Counts::default());
+        };
+        let id: Uuid = serde_json::from_value(saved["id"].clone())
+            .context("read the recorded Docket Entry id before queueing its service list")?;
+        let url = format!(
+            "{}/app/api/projects/{}/docket/{id}/service-list",
+            coordinates.base, coordinates.project_id
+        );
+        let contacts = list.contacts.values().collect::<Vec<_>>();
+        let mut counts = Counts::default();
+        for chunk in contacts.chunks(1000) {
+            let response = deadline::call(
+                reqwest::Client::new()
+                    .post(&url)
+                    .bearer_auth(&coordinates.token)
+                    .json(&json!({"case_number": list.case_number, "contacts": chunk})),
+                "queue service list",
+            )
+            .await?;
+            counts.add(
+                serde_json::from_value(response).context("read the service-list queue receipt")?,
+            );
+        }
+        Ok(counts)
+    }
+}
+
+pub async fn status(host: Option<&str>, project: Option<&str>) -> ExitCode {
+    let result = async {
+        let at = super::entries::coordinates(host, project).await?;
+        deadline::call(
+            reqwest::Client::new()
+                .get(format!(
+                    "{}/app/api/projects/{}/docket/service-list",
+                    at.base, at.project_id
+                ))
+                .bearer_auth(at.token),
+            "read docket service-list queue",
+        )
+        .await
+    }
+    .await;
+    match result {
+        Ok(counts) => {
+            println!("{counts}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("navigator project docket service-list-status: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

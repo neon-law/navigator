@@ -5119,6 +5119,50 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/docket/{entry_id}/service-list": {
+          "post": {
+            "summary": "Queue a numbered Docket Entry's court service contacts",
+            "description": "Queue one durable Person and Relationship Log write per contact from the saved court notice. Replaying a contact for the same entry returns its existing job. A service-list observation grants no role or access.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["case_number", "contacts"], "additionalProperties": false,
+              "properties": {
+                "case_number": { "type": "string", "maxLength": 160 },
+                "contacts": { "type": "array", "maxItems": 1000, "items": {
+                  "type": "object", "required": ["name", "email"], "additionalProperties": false,
+                  "properties": {
+                    "name": { "type": "string", "maxLength": 300 },
+                    "email": { "type": "string", "format": "email", "maxLength": 254 },
+                    "represented_party": { "type": ["string", "null"], "maxLength": 600 }
+                  }
+                } }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "New and existing jobs", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "400": { "description": "Invalid service list or unnumbered entry" },
+              "401": { "description": "No authenticated session" },
+              "404": { "description": "No in-scope Docket Entry" }
+            }
+          }
+        },
+        "/app/api/projects/{id}/docket/service-list": {
+          "get": {
+            "summary": "Count a Project's docket service-list jobs",
+            "description": "Return written, pending, and failed counts for the participating lawyer's Project, without exposing contact data.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "responses": {
+              "200": { "description": "The job counts", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "401": { "description": "No authenticated session" },
+              "404": { "description": "No in-scope Project" }
+            }
+          }
+        },
         "/app/api/projects/{id}/docket/{entry_id}/link-document": {
           "post": {
             "summary": "Link a filed document to a docket entry",

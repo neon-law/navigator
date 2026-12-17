@@ -2412,6 +2412,14 @@ pub enum DocketCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Count written, pending, and failed service-list contacts for a Project.
+    ServiceListStatus {
+        /// Project code. Defaults to project.name in navigator.yaml.
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List the cases and docket entries stored on a Project.
     List {
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -3972,6 +3980,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             )
             .await
         }
+        ProjectsCmd::Docket {
+            action: DocketCmd::ServiceListStatus { project, host },
+        } => projects::docket::service_list::status(host.host.as_deref(), project.as_deref()).await,
         ProjectsCmd::Docket {
             action:
                 DocketCmd::Renumber {
