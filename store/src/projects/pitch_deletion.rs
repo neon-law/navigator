@@ -40,39 +40,9 @@ async fn delete_on(
     actor: Uuid,
     confirmation: Option<ClosedPitchDeletion>,
 ) -> Result<ClosedPitchDeletion, ProjectCommandError> {
-    use ProjectCommandError::{Invalid, NotFound};
+    use ProjectCommandError::Invalid;
     let mut tx = pg.pool().begin().await.map_err(probe_failed)?;
-    let row = sqlx::query(
-        "SELECT p.code, p.status, p.closed_at, p.closure_reason, p.calendar_id
-         FROM project p
-         JOIN person_project_role r ON (r.project_id,r.person_id)=(p.id,$2)
-         JOIN person a ON a.id=r.person_id
-         WHERE p.id=$1 AND a.role IN ('owner','admin','lawyer') AND a.is_admitted
-           AND a.deactivated_at IS NULL AND r.participation IN ('owner','admin','lawyer')
-           AND (a.role <> 'admin' OR EXISTS (SELECT FROM person_firm_role f
-               WHERE f.person_id=a.id AND f.firm_id=p.firm_id AND f.membership='admin' FOR SHARE))
-         FOR UPDATE OF p,r FOR SHARE OF a",
-    )
-    .bind(id)
-    .bind(actor)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(probe_failed)?
-    .ok_or(NotFound)?;
-    let status: String = row.try_get("status").map_err(probe_failed)?;
-    let code: String = row.try_get("code").map_err(probe_failed)?;
-    let reason: Option<String> = row.try_get("closure_reason").map_err(probe_failed)?;
-    let closed_at: Option<String> = row.try_get("closed_at").map_err(probe_failed)?;
-    let calendar_id: Option<String> = row.try_get("calendar_id").map_err(probe_failed)?;
-    let Some(closed_at) = closed_at.filter(|_| {
-        status == "closed"
-            && reason
-                .as_deref()
-                .and_then(|reason| reason.parse::<ClosureReason>().ok())
-                .is_some_and(ClosureReason::is_pitch)
-    }) else {
-        return Err(Invalid("Only a closed pitch Project can be deleted."));
-    };
+    let (code, closed_at) = lock_closed_pitch(&mut tx, id, actor).await?;
     if confirmation
         .as_ref()
         .is_some_and(|saved| saved.code != code || saved.closed_at != closed_at)
@@ -81,12 +51,6 @@ async fn delete_on(
             "The Project changed after preview. Preview it again.",
         ));
     }
-    if calendar_id.is_some_and(|id| !id.trim().is_empty()) {
-        return Err(Invalid(
-            "The Project Calendar must complete retirement before deletion.",
-        ));
-    }
-
     remove_retired_calendar_backups(&mut tx, id).await?;
     sqlx::query(
         "SELECT set_config('navigator.deleting_pitch',$1,true),
@@ -152,6 +116,52 @@ async fn delete_on(
         deadlines,
         tasks,
     })
+}
+
+async fn lock_closed_pitch(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    actor: Uuid,
+) -> Result<(String, String), ProjectCommandError> {
+    use ProjectCommandError::{Invalid, NotFound};
+    let row = sqlx::query(
+        "SELECT p.code, p.status, p.closed_at, p.closure_reason, p.calendar_id
+         FROM project p
+         JOIN person_project_role r ON (r.project_id,r.person_id)=(p.id,$2)
+         JOIN person a ON a.id=r.person_id
+         WHERE p.id=$1 AND a.role IN ('owner','admin','lawyer') AND a.is_admitted
+           AND a.deactivated_at IS NULL AND r.participation IN ('owner','admin','lawyer')
+           AND (a.role <> 'admin' OR EXISTS (SELECT FROM person_firm_role f
+               WHERE f.person_id=a.id AND f.firm_id=p.firm_id AND f.membership='admin' FOR SHARE))
+         FOR UPDATE OF p,r FOR SHARE OF a",
+    )
+    .bind(id)
+    .bind(actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(probe_failed)?
+    .ok_or(NotFound)?;
+    let status: String = row.try_get("status").map_err(probe_failed)?;
+    let code: String = row.try_get("code").map_err(probe_failed)?;
+    let reason: Option<String> = row.try_get("closure_reason").map_err(probe_failed)?;
+    let closed_at: Option<String> = row.try_get("closed_at").map_err(probe_failed)?;
+    let calendar_id: Option<String> = row.try_get("calendar_id").map_err(probe_failed)?;
+    let Some(closed_at) = closed_at.filter(|_| {
+        status == "closed"
+            && reason
+                .as_deref()
+                .and_then(|reason| reason.parse::<ClosureReason>().ok())
+                .is_some_and(ClosureReason::is_pitch)
+    }) else {
+        return Err(Invalid("Only a closed pitch Project can be deleted."));
+    };
+    if calendar_id.is_some_and(|id| !id.trim().is_empty()) {
+        return Err(Invalid(
+            "The Project Calendar must complete retirement before deletion.",
+        ));
+    }
+
+    Ok((code, closed_at))
 }
 
 async fn remove_archived_offboarding(
