@@ -12,9 +12,29 @@ if [ -z "$base" ]; then
   echo "no completed base backup under $root/base" >&2
   exit 1
 fi
-gcloud storage cat "$root/base/$base/_COMPLETE" > /dev/null
+marker=$(gcloud storage cat "$root/base/$base/_COMPLETE")
+checksum_prefix="$base"$'\n'sha256:
+case "$marker" in
+  "$base") manifest_hash="" ;; # Older backups recorded only the stamp.
+  "$checksum_prefix"*)
+    manifest_hash="${marker#"$checksum_prefix"}"
+    [[ "$manifest_hash" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid base backup checksum" >&2; exit 1; }
+    ;;
+  *) echo "invalid base backup completion marker" >&2; exit 1 ;;
+esac
 mkdir -p /restore/base /restore/wal
 gcloud storage cp --recursive --quiet "$root/base/$base/*" /restore/base/
+if [ -n "$manifest_hash" ]; then
+  (
+    cd /restore/base
+    printf '%s  SHA256SUMS\n' "$manifest_hash" | sha256sum --check --strict -
+    if [ ! -s SHA256SUMS ] || grep -Eqv '^[0-9a-f]{64}  [[:alnum:]][[:alnum:]_.-]*$' SHA256SUMS; then
+      echo "invalid base backup checksum inventory" >&2
+      exit 1
+    fi
+    sha256sum --check --strict SHA256SUMS
+  )
+fi
 if wal_objects="$(gcloud storage ls "$root/wal/" 2>/dev/null)"; then
   # The receiver replaces .partial generations while it streams. Read completed
   # objects in bulk, then fetch any missing tail by name so a refresh can retry.

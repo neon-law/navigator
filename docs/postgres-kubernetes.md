@@ -169,12 +169,14 @@ Workload Identity annotation; setup grants the KSA principal object admin on tha
   replication slot `navigator_wal_archive` into a retained spool claim. Its uploader copies each finished segment to
   `wal/`, and the in-progress `.partial` segment whenever it changes, every 60 seconds. The server caps WAL held for a
   stalled slot at `max_slot_wal_keep_size=4GB`. Past that cap PostgreSQL invalidates the slot
-  (`pg_replication_slots.wal_status = 'lost'`), the receiver cannot restart on it, and archiving stops until an operator
-  drops the slot, empties the spool's `.partial`, restarts the receiver, and takes a base backup; WAL from before that
-  backup has a gap.
+  (`pg_replication_slots.wal_status = 'lost'`). The receiver emits `postgres_wal_slot_invalidated` and stops. An
+  operator drops the slot, empties the spool's `.partial`, restarts the receiver, and takes a base backup. WAL from
+  before that backup has a gap.
 - **Base backups.** `navigator-postgres-base-backup` runs daily at 09:30 UTC. It takes a compressed tar backup with
   streamed WAL (`pg_basebackup --wal-method=stream`), uploads it to `base/<UTC stamp>/`, and writes `_COMPLETE` last.
-  Restores ignore a backup without that marker.
+  Every base object and its marker require a new object key. An existing object stops publication. The marker binds a
+  SHA-256 inventory of the base files. The drill verifies the inventory and files before recovery. Older backups with a
+  stamp-only marker remain readable. A backup without a completion marker is incomplete.
 - **Scratch sizes.** The base backup's per-run 50 GiB claim holds the gzip-compressed backup, not the 100 GiB volume,
   and the 10 GiB WAL spool sits above the 4 GB slot cap. Grow the backup claim when a compressed backup nears 50 GiB;
   the restore drill's 100 GiB claim holds the download and the restored data, so grow it then too.

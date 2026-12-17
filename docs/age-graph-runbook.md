@@ -110,14 +110,14 @@ If the problem is the AGE *data* rather than the relational rows, the fix is a r
 (step 3). The projection is a derived copy; a wholesale rebuild is the deduplicator of last resort, and the conflict
 check reads edges by id, which a rebuild renumbers.
 
-## 6. Upgrades: logical dump/restore, never `pg_upgrade`
+## 6. PostgreSQL major upgrades
 
-AGE 1.6.0's system tables carry OID references that do not survive a major-version `pg_upgrade`. Upgrading PostgreSQL is
-a logical dump/restore into a fresh cluster of the target major version, followed by the steps of this runbook from
-section 2 onward: the roles Job (section 1) if the cluster is new, migrations, and a full graph backfill. The retained
-StatefulSet's restore drill carries the database half; treat the graph rebuild as part of the drill's success criteria.
-The [design document](https://app.obvious.ai/p/surreal-graph-migration-PD4XHRyh) records this constraint; do not "fix"
-it by attempting `pg_upgrade` on a staging cluster to see — the probe documents that it is unsupported.
+Use the [major-upgrade runbook](postgres-kubernetes.md#postgresql-major-upgrades) in copy mode with AGE 1.8.0. Prepare
+AGE in each graph database before `pg_upgrade` , then run the release's finish SQL. `age_finish_pg_upgrade()` resolves
+target catalog OIDs. Keep the source directory for rollback until database, extension, and graph verification pass.
+
+Native logical recovery checks the target's label IDs before copying raw graph rows. A target with different label IDs
+requires a verified remap.
 
 ## 7. What this runbook does not do
 

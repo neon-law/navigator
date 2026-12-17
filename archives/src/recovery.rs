@@ -9,7 +9,7 @@ use arrow_array58::{Array as _, BooleanArray, Int32Array, Int64Array, RecordBatc
 use cloud::StorageService;
 use futures::{StreamExt as _, TryStreamExt as _};
 use sqlx::{AssertSqlSafe, Postgres, Transaction};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use store::postgres::native_origin::recovery::PendingRecovery;
 use store::postgres::native_origin::recovery_plan::RecoveryPlan;
 
@@ -93,6 +93,14 @@ pub async fn rehydrate(
     let actual = crate::coverage::inventory(&mut tx).await?;
     db.coverage.verify_source(&actual, true)?;
     let entries = ordered_entries(&mut tx, db, plan).await?;
+    let context = RestoreContext {
+        db,
+        storage,
+        base,
+        generation: manifest.generation,
+        plan,
+    };
+    context.verify_age_label_identity(&mut tx).await?;
     let role: String = sqlx::query_scalar("SELECT current_user::text")
         .fetch_one(&mut *tx)
         .await?;
@@ -109,13 +117,6 @@ pub async fn rehydrate(
             .execute(&mut *tx)
             .await?;
     }
-    let context = RestoreContext {
-        db,
-        storage,
-        base,
-        generation: manifest.generation,
-        plan,
-    };
     for ((entry, schema), metadata) in entries {
         context
             .restore_relation(&mut tx, entry, schema, metadata, &mut largeobjects)
@@ -189,6 +190,81 @@ struct RestoreContext<'a> {
 }
 
 impl RestoreContext<'_> {
+    async fn verify_age_label_identity(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+        if !self
+            .db
+            .schemas
+            .iter()
+            .any(|schema| schema.relation.schema == "ag_catalog")
+        {
+            return Ok(());
+        }
+        let graphs = self.age_catalog("ag_graph", ["graphid", "name"]).await?;
+        let labels = self
+            .age_catalog("ag_label", ["graph", "name", "id", "kind"])
+            .await?;
+        let source = archive_age_labels(graphs, labels)?;
+        let target: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT g.name::text, l.name::text, l.id::text, l.kind::text
+             FROM ag_catalog.ag_label l
+             JOIN ag_catalog.ag_graph g ON l.graph = g.graphid",
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        verify_age_labels(
+            &source,
+            target
+                .into_iter()
+                .map(|(graph, name, id, kind)| [graph, name, id, kind]),
+        )
+    }
+
+    async fn age_catalog<const N: usize>(
+        &self,
+        relation: &str,
+        names: [&str; N],
+    ) -> Result<Vec<[String; N]>> {
+        let index = self
+            .db
+            .schemas
+            .iter()
+            .position(|schema| {
+                schema.relation.schema == "ag_catalog" && schema.relation.name == relation
+            })
+            .context("missing archived AGE catalog")?;
+        let mut batches = read_table(
+            self.db,
+            &self.db.tables[index],
+            &self.db.iceberg_metadata_keys[index],
+            self.storage,
+            self.base,
+            self.generation,
+        )
+        .await?;
+        let mut rows = Vec::new();
+        while let Some(batch) = batches.try_next().await? {
+            let mut columns = Vec::with_capacity(N);
+            for name in names {
+                let column = batch
+                    .column_by_name(name)
+                    .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+                    .context("unexpected AGE catalog column")?;
+                ensure!(column.null_count() == 0, "null AGE catalog identifier");
+                columns.push(column);
+            }
+            for row in 0..batch.num_rows() {
+                rows.push(std::array::from_fn(|column| {
+                    columns[column].value(row).to_owned()
+                }));
+            }
+        }
+        ensure!(
+            rows.len() == self.db.tables[index].rows,
+            "AGE catalog row count differs"
+        );
+        Ok(rows)
+    }
+
     async fn restore_relation(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -274,6 +350,44 @@ impl RestoreContext<'_> {
         }
         Ok(())
     }
+}
+
+fn archive_age_labels(
+    graphs: Vec<[String; 2]>,
+    labels: Vec<[String; 4]>,
+) -> Result<BTreeSet<[String; 4]>> {
+    let mut graph_names = BTreeMap::new();
+    for [id, name] in graphs {
+        ensure!(
+            graph_names.insert(id, name).is_none(),
+            "duplicate AGE graph identifier"
+        );
+    }
+    let mut values = BTreeSet::new();
+    for [graph_id, name, id, kind] in labels {
+        let graph = graph_names
+            .get(&graph_id)
+            .context("AGE label references an unknown graph")?;
+        ensure!(
+            values.insert([graph.clone(), name, id, kind]),
+            "duplicate AGE label"
+        );
+    }
+    Ok(values)
+}
+
+fn verify_age_labels(
+    source: &BTreeSet<[String; 4]>,
+    target: impl IntoIterator<Item = [String; 4]>,
+) -> Result<()> {
+    // The upper bits in a raw graphid identify its label. The graph's
+    // physical OID can change, but copying raw graphids requires the same
+    // label IDs or a separately verified remap.
+    ensure!(
+        *source == target.into_iter().collect(),
+        "AGE label identifiers differ; raw graph rows require verified label remapping"
+    );
+    Ok(())
 }
 
 struct RelationTarget<'a> {
@@ -651,4 +765,34 @@ async fn validate_source_staging(
         "decoded SQLx source evidence differs"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{archive_age_labels, verify_age_labels};
+
+    #[test]
+    fn recovery_refuses_shifted_label_ids_before_copying_raw_graphids() {
+        let archived = archive_age_labels(
+            vec![["16384", "synthetic_graph"].map(str::to_owned)],
+            vec![
+                ["16384", "Person", "3", "v"].map(str::to_owned),
+                ["16384", "HAS_ROLE", "4", "e"].map(str::to_owned),
+            ],
+        )
+        .unwrap();
+        let independently_created = [
+            ["synthetic_graph", "Person", "3", "v"].map(str::to_owned),
+            ["synthetic_graph", "HAS_ROLE", "4", "e"].map(str::to_owned),
+        ];
+        verify_age_labels(&archived, independently_created.clone()).unwrap();
+
+        let mut shifted = independently_created;
+        shifted[0][2] = "4".into();
+        shifted[1][2] = "3".into();
+        assert!(verify_age_labels(&archived, shifted)
+            .unwrap_err()
+            .to_string()
+            .contains("label remapping"));
+    }
 }
