@@ -2412,6 +2412,14 @@ pub enum DocketCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Count written, pending, and failed service-list contacts for a Project.
+    ServiceListStatus {
+        /// Project code. Defaults to project.name in navigator.yaml.
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List the cases and docket entries stored on a Project.
     List {
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -3280,6 +3288,13 @@ pub enum EfilingCmd {
         #[arg(required = true)]
         pdfs: Vec<std::path::PathBuf>,
     },
+    /// Preflight a lead PDF and print the envelope fields for lawyer review.
+    Prepare {
+        #[command(flatten)]
+        preparation: projects::efiling::Preparation,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List the e-filing transactions recorded on a Project.
     List {
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -3293,8 +3308,8 @@ pub enum EfilingCmd {
     /// When the email names the transaction but not its outcome (a Journal
     /// Technologies "Filing Confirmation" or "Filing Notification"), read the
     /// outcome in the portal and pass --portal-status with --accepted-on or
-    /// --reason. Recording never creates a Docket Entry; a rejection lists the
-    /// case's other waiting or accepted transactions on stderr.
+    /// --reason. A verified accepted copy can link to a Docket Entry. A
+    /// rejection lists the case's other waiting or accepted transactions on stderr.
     Record {
         /// The EFSP status email, saved as `.eml`.
         email: std::path::PathBuf,
@@ -3305,6 +3320,9 @@ pub enum EfilingCmd {
         /// when the email carries no decision.
         #[arg(long, value_enum)]
         portal_status: Option<PortalStatus>,
+        /// Transaction ID read beside the disposition, checked against the notice.
+        #[arg(long, requires = "portal_status")]
+        portal_transaction: Option<String>,
         /// The clerk's rejection reason, word for word. Required with
         /// --portal-status rejected.
         #[arg(long)]
@@ -3320,6 +3338,12 @@ pub enum EfilingCmd {
         /// A party the portal did not serve, repeatable.
         #[arg(long = "portal-not-served", value_name = "PARTY")]
         portal_not_served: Vec<String>,
+        /// Complete this reviewed filing Deadline only after recording an acceptance.
+        #[arg(long)]
+        complete_deadline: Option<uuid::Uuid>,
+        /// Confirm completion of a court or contract Deadline.
+        #[arg(long, requires = "complete_deadline")]
+        confirm_deadline: bool,
         #[command(flatten)]
         details: EfilingDetails,
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -3956,6 +3980,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             )
             .await
         }
+        ProjectsCmd::Docket {
+            action: DocketCmd::ServiceListStatus { project, host },
+        } => projects::docket::service_list::status(host.host.as_deref(), project.as_deref()).await,
         ProjectsCmd::Docket {
             action:
                 DocketCmd::Renumber {
@@ -4696,6 +4723,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 .await
             }
             EfilingCmd::Files { pdfs } => projects::efiling::files(&pdfs),
+            EfilingCmd::Prepare { preparation, host } => {
+                projects::efiling::prepare(host.host.as_deref(), preparation).await
+            }
             EfilingCmd::List { host, project } => {
                 projects::efiling::list(host.host.as_deref(), project.as_deref()).await
             }
@@ -4703,10 +4733,13 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 email,
                 fee_receipt,
                 portal_status,
+                portal_transaction,
                 reason,
                 accepted_on,
                 portal_served,
                 portal_not_served,
+                complete_deadline,
+                confirm_deadline,
                 details,
                 project,
                 host,
@@ -4729,9 +4762,12 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     projects::efiling::Overrides {
                         fee_receipt,
                         portal_status: portal_status.map(PortalStatus::as_status),
+                        portal_transaction,
                         reason,
                         accepted_on,
                         party_service,
+                        complete_deadline,
+                        confirm_deadline,
                         ..details.into_overrides()
                     },
                 )

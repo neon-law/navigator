@@ -816,10 +816,15 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     let invoice_kms = rt.state.runtime_kms.clone();
     let dispatch = Arc::new(std::sync::OnceLock::new());
     let registered_dispatch = dispatch.clone();
+    let docket_service = Arc::new(std::sync::OnceLock::new());
+    let registered_docket_service = docket_service.clone();
+    let docket_store = application_store.clone();
     let register_application = move |dbos: &dbos::DBOS| {
         let workflow =
             crate::matter_invoice_api::dispatch::register(dbos, invoice_store, invoice_kms)?;
         assert!(registered_dispatch.set(workflow).is_ok());
+        let service = crate::docket_service_list::register(dbos, docket_store)?;
+        assert!(registered_docket_service.set(service).is_ok());
         Ok(())
     };
     let router = crate::bootstrap(
@@ -852,38 +857,25 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
         listeners.push(listener);
     }
 
-    // One `axum::serve` task per bound listener, all serving the same
-    // router: a request's brand comes from its `Host:` header (`portal`'s
-    // `resolve_brand_and_enforce_host`), not from which listener accepted
-    // it, so every listener shares this one composed router. Each task
-    // drains on the shared cancellation token, so every bound port stops
-    // serving together when the signal or either host fails.
     let stop = dbos::CancellationToken::new();
     let server_stop = stop.clone();
-    let serve = move |dbos| async move {
-        let snapshot = crate::readiness::monitor(application_store, dbos);
+    let serve = move |readiness| async move {
+        let docket_service = docket_service
+            .get()
+            .context("docket service-list workflow is unavailable")?;
+        docket_service
+            .start_queue()
+            .await
+            .context("register docket service-list queue")?;
+        let snapshot = crate::readiness::monitor(application_store, readiness);
         let workflow = dispatch
             .get()
             .context("invoice dispatch was not registered")?;
         let router = router
             .layer(axum::Extension(snapshot))
-            .layer(axum::Extension(workflow.clone()));
-        let mut servers = tokio::task::JoinSet::new();
-        for listener in listeners {
-            let router = router.clone();
-            let stop = server_stop.clone();
-            servers.spawn(async move {
-                axum::serve(listener, router)
-                    .with_graceful_shutdown(stop.cancelled_owned())
-                    .await
-            });
-        }
-        while let Some(result) = servers.join_next().await {
-            result
-                .context("server task panicked")?
-                .context("axum serve")?;
-        }
-        anyhow::Ok(())
+            .layer(axum::Extension(workflow.clone()))
+            .layer(axum::Extension(docket_service.clone()));
+        serve_listeners(listeners, router, server_stop).await
     };
     let served = Box::pin(cohost::run(
         dbos_schedules,
@@ -895,6 +887,35 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     .await;
     telemetry_guard.shutdown();
     served
+}
+
+/// One `axum::serve` task per bound listener, all serving the same
+/// router: a request's brand comes from its `Host:` header (`portal`'s
+/// `resolve_brand_and_enforce_host`), not from which listener accepted
+/// it, so every listener shares this one composed router. Each task
+/// drains on the shared cancellation token, so every bound port stops
+/// serving together when the signal or either host fails.
+async fn serve_listeners(
+    listeners: Vec<tokio::net::TcpListener>,
+    router: Router,
+    stop: dbos::CancellationToken,
+) -> anyhow::Result<()> {
+    let mut servers = tokio::task::JoinSet::new();
+    for listener in listeners {
+        let router = router.clone();
+        let stop = stop.clone();
+        servers.spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(stop.cancelled_owned())
+                .await
+        });
+    }
+    while let Some(result) = servers.join_next().await {
+        result
+            .context("server task panicked")?
+            .context("axum serve")?;
+    }
+    Ok(())
 }
 
 /// Register the archive crate's DBOS schedules this host enabled, returning

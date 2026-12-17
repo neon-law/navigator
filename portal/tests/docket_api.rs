@@ -8,10 +8,41 @@ use store::persons::{NewPerson, Role};
 use store::test_support::{seed_project_on_firm, with_postgres};
 use tower::ServiceExt;
 
+fn docket_api(state: &portal::AppState) -> Router {
+    portal::api::routes().with_state(ApiState {
+        jev: None,
+        application_store: state.application_store.clone(),
+        email: state.email.clone(),
+        bootstrap_owner_email: state.bootstrap_owner_email.clone(),
+        bootstrap_company: "Synthetic Firm".into(),
+        questionnaire_runtime: state.questionnaire_runtime.clone(),
+        storage: state.storage.clone(),
+        workflow_runtime: state.workflow_runtime.clone(),
+        assets_storage: state.assets_storage.clone(),
+        forms_registry: state.forms_registry.clone(),
+        signature_provider: state.signature_provider.clone(),
+        contract_reviewer: state.contract_reviewer.clone(),
+        integration_providers: state.integration_providers.clone(),
+        billing_provider: state.billing_provider.clone(),
+        canonical_base_url: None,
+    })
+}
+
 async fn docket(
     app: &Router,
     session: &portal::SessionData,
     project: uuid::Uuid,
+    method: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let uri = format!("/app/api/projects/{project}/docket");
+    project_request(app, session, &uri, method, body).await
+}
+
+async fn project_request(
+    app: &Router,
+    session: &portal::SessionData,
+    uri: &str,
     method: &str,
     body: Value,
 ) -> (StatusCode, Value) {
@@ -20,7 +51,7 @@ async fn docket(
         .oneshot(
             Request::builder()
                 .method(method)
-                .uri(format!("/app/api/projects/{project}/docket"))
+                .uri(uri)
                 .header(header::CONTENT_TYPE, "application/json")
                 .extension(session.clone())
                 .body(Body::from(body.to_string()))
@@ -64,23 +95,7 @@ async fn replaying_a_numbered_docket_entry_links_its_first_filed_copy() {
         let project = seed_project_on_firm(&source, None, "Synthetic docket project").await;
         let lawyer = participate_as_lawyer(&source, project.id).await;
         let state = portal::test_support::app_state(source.clone()).await;
-        let app = portal::api::routes().with_state(ApiState {
-            jev: None,
-            application_store: source.clone(),
-            email: state.email.clone(),
-            bootstrap_owner_email: state.bootstrap_owner_email.clone(),
-            bootstrap_company: "Synthetic Firm".into(),
-            questionnaire_runtime: state.questionnaire_runtime.clone(),
-            storage: state.storage.clone(),
-            workflow_runtime: state.workflow_runtime.clone(),
-            assets_storage: state.assets_storage.clone(),
-            forms_registry: state.forms_registry.clone(),
-            signature_provider: state.signature_provider.clone(),
-            contract_reviewer: state.contract_reviewer.clone(),
-            integration_providers: state.integration_providers.clone(),
-            billing_provider: state.billing_provider.clone(),
-            canonical_base_url: None,
-        });
+        let app = docket_api(&state);
         let session = portal::SessionData {
             person_id: Some(lawyer.id),
             ..portal::SessionData::fresh("synthetic-docket-lawyer", Role::Lawyer)
@@ -151,6 +166,250 @@ async fn replaying_a_numbered_docket_entry_links_its_first_filed_copy() {
             readback["entries"][0]["document_asset_id"],
             json!(asset.asset_id)
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_accepted_copy_links_only_the_matching_case_and_keeps_one_docket_entry() {
+    with_postgres(async {
+        let source = store::test_support::uninitialized_store();
+        let project = seed_project_on_firm(&source, None, "Synthetic court filing").await;
+        let lawyer = participate_as_lawyer(&source, project.id).await;
+        let state = portal::test_support::app_state(source.clone()).await;
+        let app = docket_api(&state);
+        let session = portal::SessionData {
+            person_id: Some(lawyer.id),
+            ..portal::SessionData::fresh("synthetic-docket-lawyer", Role::Lawyer)
+        };
+        let case_number = "SAMPLE-42";
+        let case = store::cases::ensure_case(
+            &source,
+            &store::cases::NewCase {
+                project_id: project.id,
+                caption: "Synthetic case",
+                forum: None,
+                jurisdiction: None,
+                docket_number: Some(case_number),
+                judge: None,
+                posture: "unknown",
+            },
+        )
+        .await
+        .unwrap();
+
+        let bytes = pdf::render("Case SAMPLE-42 Document 17 Filed 12/04/26 Page 1 of 1").unwrap();
+        let conformed = store::documents::ingest_bytes(
+            &source,
+            &state.storage,
+            &IngestArgs {
+                project_id: project.id,
+                source: "upload",
+                filename: "2026.12.04_synthetic-filing.pdf",
+                kind: "filing",
+                content_type: "application/pdf",
+                description: None,
+                visibility: store::documents::visibility::CLIENT,
+                secondary_storage_key: None,
+            },
+            &bytes,
+        )
+        .await
+        .unwrap();
+        let body = |transaction_id: &str, case_number: &str| {
+            json!({
+                "transaction_id": transaction_id,
+                "status": "accepted",
+                "case_number": case_number,
+                "court": "Synthetic Court",
+                "filed_on": "2026-12-04",
+                "conformed_document_id": conformed.asset_id,
+            })
+        };
+        let url = format!("/app/api/projects/{}/efilings", project.id);
+        let (status, result) =
+            project_request(&app, &session, &url, "POST", body("bad", "OTHER-42")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["docket"]["outcome"], "needs_review");
+        let (status, result) =
+            project_request(&app, &session, &url, "POST", body("same", case_number)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["docket"]["outcome"], "linked");
+        assert_eq!(result["docket"]["number_pending"], false);
+        let (_, replay) =
+            project_request(&app, &session, &url, "POST", body("same", case_number)).await;
+        assert_eq!(replay["docket"]["entry_id"], result["docket"]["entry_id"]);
+        let entries = store::cases::docket(&source, case.id).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].entry_number.as_deref(), Some("17"));
+        assert_eq!(entries[0].document_asset_id, Some(conformed.asset_id));
+        assert_eq!(entries[0].stamp_case_number.as_deref(), Some(case_number));
+    })
+    .await;
+}
+
+async fn court_copy(
+    state: &portal::AppState,
+    project: uuid::Uuid,
+    kind: &str,
+    filename: &str,
+    text: &str,
+) -> uuid::Uuid {
+    let bytes = pdf::render(text).unwrap();
+    store::documents::ingest_bytes(
+        &state.application_store,
+        &state.storage,
+        &IngestArgs {
+            project_id: project,
+            source: "upload",
+            filename,
+            kind,
+            content_type: "application/pdf",
+            description: None,
+            visibility: store::documents::visibility::INTERNAL,
+            secondary_storage_key: None,
+        },
+        &bytes,
+    )
+    .await
+    .unwrap()
+    .asset_id
+}
+
+async fn assert_unverified_copies_stay_under_review(
+    app: &Router,
+    session: &portal::SessionData,
+    url: &str,
+    base: &Value,
+    wrong_kind: uuid::Uuid,
+    wrong_case: uuid::Uuid,
+) {
+    for (transaction, field, value, reason) in [
+        (
+            "missing-copy",
+            "conformed_document_id",
+            Value::Null,
+            "pair the stamped copy",
+        ),
+        (
+            "received-order",
+            "needs_entered_order",
+            json!(true),
+            "obtain the entered order",
+        ),
+        (
+            "wrong-court",
+            "court",
+            json!("Another Synthetic Court"),
+            "different court",
+        ),
+        (
+            "wrong-kind",
+            "conformed_document_id",
+            json!(wrong_kind),
+            "not an active filing PDF",
+        ),
+        (
+            "wrong-case",
+            "conformed_document_id",
+            json!(wrong_case),
+            "does not identify the recorded case",
+        ),
+    ] {
+        let mut body = base.clone();
+        body["transaction_id"] = json!(transaction);
+        body[field] = value;
+        let (status, result) = project_request(app, session, url, "POST", body).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["docket"]["outcome"], "needs_review");
+        assert!(
+            result["docket"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{result}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn accepted_copy_waits_for_verified_evidence_and_links_an_unnumbered_filing_once() {
+    with_postgres(async {
+        let source = store::test_support::uninitialized_store();
+        let project = seed_project_on_firm(&source, None, "Synthetic unnumbered filing").await;
+        let lawyer = participate_as_lawyer(&source, project.id).await;
+        let state = portal::test_support::app_state(source.clone()).await;
+        let app = docket_api(&state);
+        let session = portal::SessionData {
+            person_id: Some(lawyer.id),
+            ..portal::SessionData::fresh("synthetic-docket-lawyer", Role::Lawyer)
+        };
+        let case_number = "SAMPLE-52";
+        let court = "Synthetic Filing Court";
+        let case = store::cases::ensure_case(
+            &source,
+            &store::cases::NewCase {
+                project_id: project.id,
+                caption: "Synthetic unnumbered case",
+                forum: Some(court),
+                jurisdiction: None,
+                docket_number: Some(case_number),
+                judge: None,
+                posture: "unknown",
+            },
+        )
+        .await
+        .unwrap();
+        let good = court_copy(
+            &state,
+            project.id,
+            "filing",
+            "2026.12.04_unnumbered.pdf",
+            "Court filing for case SAMPLE-52",
+        )
+        .await;
+        let wrong_kind = court_copy(
+            &state,
+            project.id,
+            "letter",
+            "2026.12.04_private.pdf",
+            "Private synthetic correspondence for case SAMPLE-52",
+        )
+        .await;
+        let wrong_case = court_copy(
+            &state,
+            project.id,
+            "filing",
+            "2026.12.04_unrelated.pdf",
+            "Court filing for case OTHER-52",
+        )
+        .await;
+
+        let url = format!("/app/api/projects/{}/efilings", project.id);
+        let base = json!({"status":"accepted","case_number":case_number,"court":court,
+            "filed_on":"2026-12-04","conformed_document_id":good});
+        assert_unverified_copies_stay_under_review(
+            &app, &session, &url, &base, wrong_kind, wrong_case,
+        )
+        .await;
+        assert!(store::cases::docket(&source, case.id)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let mut body = base;
+        body["transaction_id"] = json!("verified-unnumbered");
+        let (status, result) = project_request(&app, &session, &url, "POST", body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["docket"]["outcome"], "linked");
+        assert_eq!(result["docket"]["number_pending"], true);
+        let (status, replay) = project_request(&app, &session, &url, "POST", body).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay["docket"]["entry_id"], result["docket"]["entry_id"]);
+        let entries = store::cases::docket(&source, case.id).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].entry_number.is_none());
+        assert_eq!(entries[0].document_asset_id, Some(good));
     })
     .await;
 }

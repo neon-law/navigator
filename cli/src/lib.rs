@@ -75,6 +75,7 @@ pub mod firm_admin;
 pub mod firm_forgejo;
 mod form_command;
 mod form_washington;
+mod form_washoe_d4;
 pub mod forms_render;
 pub mod notation_import;
 pub mod notation_kinds;

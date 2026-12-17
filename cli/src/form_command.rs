@@ -26,6 +26,12 @@ pub(crate) enum FormCmd {
         /// Local PDF path. If omitted, write a private temporary file.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Official Washoe D-4 blank PDF for a local review fill.
+        #[arg(long, requires = "answers_file")]
+        source: Option<PathBuf>,
+        /// Confirmed private Answers for the Washoe D-4 review fill.
+        #[arg(long, requires = "source")]
+        answers_file: Option<PathBuf>,
     },
     /// List statewide Washington dissolution forms and the supplied local filing configuration.
     WaPlan(crate::form_washington::Plan),
@@ -44,7 +50,26 @@ pub(crate) enum FormCmd {
 
 pub(crate) async fn run(action: FormCmd) -> ExitCode {
     let result = match action {
-        FormCmd::Fill { form, project, out } => fill(&form, &project, out.as_deref()).await,
+        FormCmd::Fill {
+            form,
+            project,
+            out,
+            source,
+            answers_file,
+        } => match (
+            crate::form_washoe_d4::is_d4(&form),
+            source.as_deref(),
+            answers_file.as_deref(),
+        ) {
+            (true, Some(source), Some(answers)) => {
+                crate::form_washoe_d4::run(&project, source, answers, out.as_deref())
+            }
+            (true, _, _) => Err(anyhow!("Washoe D-4 requires --source and --answers-file")),
+            (false, None, None) => fill(&form, &project, out.as_deref()).await,
+            (false, _, _) => Err(anyhow!(
+                "--source and --answers-file are available for Washoe D-4"
+            )),
+        },
         FormCmd::WaPlan(plan) => plan.render(),
         FormCmd::Check {
             form,
@@ -145,16 +170,16 @@ async fn fill(form: &str, project: &str, out: Option<&Path>) -> Result<String> {
     let blank = crate::forms_render::fetch_from_site(MC050, client.base(), client.token()).await?;
     form.verify(&blank)?;
     let pdf = review_copy(&blank, &answers)?;
-    let path = write_review_copy(out, &pdf)?;
+    let path = write_review_copy("mc-050-", out, &pdf)?;
     Ok(format!(
         "Wrote flattened MC-050 signature page to {}",
         path.display()
     ))
 }
 
-fn write_review_copy(out: Option<&Path>, pdf: &[u8]) -> Result<PathBuf> {
+pub(crate) fn write_review_copy(prefix: &str, out: Option<&Path>, pdf: &[u8]) -> Result<PathBuf> {
     let mut file = tempfile::Builder::new();
-    file.prefix("mc-050-").suffix(".pdf");
+    file.prefix(prefix).suffix(".pdf");
     let mut temp = if let Some(out) = out {
         file.tempfile_in(
             out.parent()
@@ -539,10 +564,10 @@ mod tests {
     fn write_review_copy_persists_bytes_to_the_named_path() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("mc-050.pdf");
-        let path = write_review_copy(Some(&out), b"%PDF-review").unwrap();
+        let path = write_review_copy("mc-050-", Some(&out), b"%PDF-review").unwrap();
         assert_eq!(path, out);
         assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-review");
-        let scratch = write_review_copy(None, b"%PDF-temp").unwrap();
+        let scratch = write_review_copy("mc-050-", None, b"%PDF-temp").unwrap();
         assert!(scratch.extension().is_some_and(|ext| ext == "pdf"));
         assert_eq!(std::fs::read(&scratch).unwrap(), b"%PDF-temp");
         let _ = std::fs::remove_file(scratch);
@@ -573,6 +598,8 @@ mod tests {
             form: "fl-100".into(),
             project: "sample-matter".into(),
             out: None,
+            source: None,
+            answers_file: None,
         })
         .await;
         assert_eq!(code, ExitCode::FAILURE);

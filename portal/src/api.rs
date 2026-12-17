@@ -1277,6 +1277,16 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::docket_api::supersede_entry),
         ),
         (
+            "POST",
+            "/app/api/projects/{id}/docket/{entry_id}/service-list",
+            post(crate::docket_service_list::enqueue),
+        ),
+        (
+            "GET",
+            "/app/api/projects/{id}/docket/service-list",
+            get(crate::docket_service_list::status),
+        ),
+        (
             "GET",
             "/app/api/projects/{id}/service",
             get(crate::service_api::list_service),

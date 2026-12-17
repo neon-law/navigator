@@ -72,3 +72,7 @@ the case number is not an entry number, and the DKT name refuses it.
 The table is `case_docket_entry`.
 
 Schema: [`case_docket_entry`](../../store/postgres/schema.sql).
+
+Docket ingest queues each person on a saved court notice's service list after recording the numbered Docket Entry. A
+retry reuses the entry's contact job. Run `navigator project docket service-list-status` for written, pending, and
+failed counts. The job writes a Person and a Relationship Log observation without granting Project access.

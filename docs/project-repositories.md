@@ -574,15 +574,22 @@ the write without making it. Lawyer or Admin only; the API audit records the act
 email from an e-filing service provider, uses the transaction id or its envelope-number fallback, and records the status
 (`submitted`, `accepted`, `rejected`, or `unknown`) on the Project. An email that names the transaction but not its
 status records `unknown`, with a note to log in to the provider, never `accepted`; after reading the outcome in the
-portal, pass `--portal-status accepted --accepted-on <date>` or
-`--portal-status rejected --reason "<the clerk's words>"`, and `--portal-served` or `--portal-not-served` per party. A
-rejection creates no Docket Entry and lists the case's other waiting or accepted transactions. When an acceptance email
-attaches the court-stamped PDF, the command files it as kind `filing` under `efilings/<transaction id>.pdf`, then
-records its asset id, the court-filed date, and the acceptance date on the transaction. The filed date and the
-acceptance date are kept apart, and both are refused on a transaction that is not accepted. Filing a stamped copy needs
-the submitted revision: pass `--submitted <asset_id>` the first time, or the command refuses before uploading.
-`navigator project efiling list` prints the recorded transactions. See [E-Filing
+portal, pass `--portal-transaction <id>` to check the displayed identifier against the notice. Use `--portal-status
+accepted --accepted-on <date>` or `--portal-status rejected --reason "<the clerk's words>"`, and `--portal-served` or
+`--portal-not-served` per party. A rejection creates no Docket Entry and lists the case's other waiting or accepted
+transactions. When an acceptance email attaches the court-stamped PDF, the command files it as kind `filing` under
+`efilings/<transaction id>.pdf`, then records its asset id, the court-filed date, and the acceptance date on the
+transaction. The filed date and the acceptance date are kept apart, and both are refused on a transaction that is not
+accepted. Filing a stamped copy needs the submitted revision: pass `--submitted <asset_id>` the first time, or the
+command refuses before uploading. `navigator project efiling list` prints the recorded transactions. See [E-Filing
 Transaction](glossary/e-filing-transaction.md).
+
+`navigator project efiling prepare <pdf>` preflights a file-ready lead, reads its Project caption and latest saved court
+service notice, and prints the filing fields from a supported court's skill. The notice must name the same court case.
+The lawyer reviews the service contacts and portal Summary before submitting. Once the court accepts, `record
+--complete-deadline <uuid>` can complete the named filing Deadline after recording that acceptance. Review a court-order
+or contract Deadline and pass `--confirm-deadline` when completing it. If the completion step is refused, review the
+Deadline and retry the same transaction.
 
 **A hand-downloaded stamped copy is paired, not uploaded.** When the provider's email carries no PDF, the attorney
 downloads the stamped copy in their own signed-in browser and runs `navigator project efiling pair <pdf> --transaction

@@ -23,6 +23,7 @@ use super::case_timeline;
 use super::claims_agent::{self, AgentFetch, ClaimsNotice};
 use super::efilenv::{self, ServiceNotice};
 use super::nef::{self, entry_kind, Notice};
+use super::service_list::{Counts, Lists};
 use crate::projects::manifest;
 
 /// Where every docket document lands below `documents/`.
@@ -889,12 +890,14 @@ pub async fn ingest(
         .collect();
     let service_list = if options.skip_service_list {
         println!("service list: skipped");
-        ServiceList::default()
+        Lists::default()
     } else {
-        let list = ServiceList::from_notices(
-            &scope.code,
-            accepted.iter().filter_map(|accepted| accepted.parsed.nef()),
-        );
+        let list = Lists::from_notices(accepted.iter().filter_map(|accepted| {
+            accepted
+                .parsed
+                .nef()
+                .map(|notice| (accepted.docket.as_str(), notice))
+        }));
         list.print();
         list
     };
@@ -939,19 +942,15 @@ pub async fn ingest(
     }
     let entries = entry_bodies(&accepted, &filed);
     if !entries.is_empty() {
-        record_entries(root, host, &scope.code, &entries, &mut report).await;
-    }
-    if !service_list.is_empty() {
-        match service_list.persist(host).await {
-            Ok((people, entries)) => println!(
-                "service list: {} new person(s), {} new relationship log row(s)",
-                people.created, entries.created
-            ),
-            Err(error) => {
-                eprintln!("service list: {error:#}");
-                report.failures += 1;
-            }
-        }
+        record_entries(
+            root,
+            host,
+            &scope.code,
+            &entries,
+            &service_list,
+            &mut report,
+        )
+        .await;
     }
     Ok(report)
 }
@@ -1098,6 +1097,7 @@ async fn record_entries(
     host: Option<&str>,
     code: &str,
     entries: &[serde_json::Value],
+    services: &Lists,
     report: &mut Report,
 ) {
     let client = match crate::remote::DocumentClient::connect(host, code).await {
@@ -1114,6 +1114,7 @@ async fn record_entries(
         project_id: client.project_id(),
         project_code: code.to_string(),
     };
+    let mut queued = Counts::default();
     for entry in entries {
         let recorded = async {
             let row = super::entries::post_entry(&coordinates, entry).await?;
@@ -1124,6 +1125,13 @@ async fn record_entries(
         .await;
         match recorded {
             Ok(row) => {
+                match services.enqueue(&coordinates, entry, &row).await {
+                    Ok(receipt) => queued.add(&receipt),
+                    Err(error) => {
+                        eprintln!("service list for {}: {error:#}", entry_label(entry));
+                        report.failures += 1;
+                    }
+                }
                 report.entries += 1;
                 println!(
                     "recorded docket entry {} ({})",
@@ -1136,6 +1144,12 @@ async fn record_entries(
                 report.failures += 1;
             }
         }
+    }
+    if queued.enqueued + queued.already_queued != 0 {
+        println!(
+            "service list: {} job(s) enqueued, {} already recorded or queued",
+            queued.enqueued, queued.already_queued
+        );
     }
 }
 
@@ -1177,108 +1191,6 @@ async fn file_planned(
         report.filed, report.duplicates
     );
     Ok(())
-}
-
-/// Everyone the accepted notices were mailed to, as the two seed documents
-/// that record them: a Person per primary email, and a Relationship Log row
-/// per person per filing. Firm-wide conflicts data — each log row names the
-/// Project whose filing produced it, and nothing grants a role on it.
-#[derive(Debug, Default)]
-struct ServiceList {
-    people: Vec<serde_json::Value>,
-    entries: Vec<serde_json::Value>,
-}
-
-impl ServiceList {
-    fn from_notices<'a>(project: &str, notices: impl Iterator<Item = &'a Notice>) -> Self {
-        let mut emails = BTreeSet::new();
-        let mut rows = BTreeSet::new();
-        let mut list = Self::default();
-        for notice in notices {
-            let source = match &notice.doc_no {
-                Some(doc_no) => format!("per D.I. {doc_no}"),
-                None => match notice.filed_at {
-                    Some(date) => format!("per the notice filed {date}"),
-                    None => "per a notice of electronic filing".to_string(),
-                },
-            };
-            for entry in &notice.service_list {
-                let Some(email) = entry.primary_email() else {
-                    continue;
-                };
-                if emails.insert(email.to_string()) {
-                    list.people.push(serde_json::json!({
-                        "email": email,
-                        "name": entry.name,
-                    }));
-                }
-                let (action, detail) = match &entry.party {
-                    Some(party) => (
-                        "appears_for",
-                        format!(
-                            "{} appears for {party} in {}, {source}",
-                            entry.name, notice.case_no
-                        ),
-                    ),
-                    None => (
-                        "on_service_list",
-                        format!(
-                            "{} is on the service list in {}, {source}",
-                            entry.name, notice.case_no
-                        ),
-                    ),
-                };
-                if rows.insert((email.to_string(), detail.clone())) {
-                    list.entries.push(serde_json::json!({
-                        "subject": { "email": email },
-                        "action": action,
-                        "detail": detail,
-                        "project": { "code": project },
-                    }));
-                }
-            }
-        }
-        list
-    }
-
-    fn is_empty(&self) -> bool {
-        self.people.is_empty()
-    }
-
-    fn print(&self) {
-        if self.is_empty() {
-            return;
-        }
-        println!(
-            "service list: {} person(s), {} relationship log row(s)",
-            self.people.len(),
-            self.entries.len()
-        );
-        for entry in &self.entries {
-            println!(
-                "  {} · {}",
-                entry["subject"]["email"].as_str().unwrap_or_default(),
-                entry["detail"].as_str().unwrap_or_default()
-            );
-        }
-    }
-
-    /// People first, so every log row's subject exists when it is written.
-    async fn persist(
-        &self,
-        host: Option<&str>,
-    ) -> Result<(crate::remote::SeedCounts, crate::remote::SeedCounts)> {
-        let people =
-            crate::remote::import_records(host, "person", &["email"], &self.people).await?;
-        let entries = crate::remote::import_records(
-            host,
-            "relationship_log",
-            &["subject_id", "action", "detail"],
-            &self.entries,
-        )
-        .await?;
-        Ok((people, entries))
-    }
 }
 
 /// Write `bytes` beside `path` and rename into place, so an interrupted run
@@ -1447,7 +1359,7 @@ mod tests {
 
     use crate::credentials::{self, Credentials, HostCredential};
     use uuid::Uuid;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// The flat Docket Filings name the bankruptcy fixture files under.
@@ -1782,10 +1694,15 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path("/app/api/seed"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "model": "person", "created": 1, "updated": 0, "unchanged": 0, "records": []
-            })))
+            .and(path_regex(format!(
+                r"^/app/api/projects/{project_id}/docket/[a-f0-9-]+/service-list$"
+            )))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "enqueued": body["contacts"].as_array().unwrap().len(), "already_queued": 0
+                }))
+            })
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -1813,24 +1730,6 @@ mod tests {
             .iter()
             .filter(|request| request.url.path().ends_with("/docket"))
             .map(|request| serde_json::from_slice(&request.body).unwrap())
-            .collect()
-    }
-
-    /// The seed documents a run posted, as `(model, yaml)`.
-    async fn seeds(server: &MockServer) -> Vec<(String, String)> {
-        server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.path() == "/app/api/seed")
-            .map(|request| {
-                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-                (
-                    body["model"].as_str().unwrap().to_string(),
-                    body["yaml"].as_str().unwrap().to_string(),
-                )
-            })
             .collect()
     }
 
@@ -1885,22 +1784,29 @@ mod tests {
         assert_eq!(uploads[0]["slug"], FILED);
         assert_eq!(uploads[0]["content_type"], "application/pdf");
 
-        let posted = seeds(&server).await;
-        let models: Vec<&str> = posted.iter().map(|(model, _)| model.as_str()).collect();
-        assert_eq!(models, vec!["person", "relationship_log"]);
-        assert!(posted[0].1.contains("email: quentin.quill@example.com"));
-        assert!(posted[1].1.contains(
-            "Quentin Quill appears for Creditor Harbor Recovery Fund in 26-10042-ZZZ, per D.I. 29"
-        ));
-        assert!(
-            !posted[0].1.contains("acme"),
-            "the person seed never names the Project"
-        );
-        assert!(
-            posted[1].1.contains("project:\n    code: acme"),
-            "each relationship_log row names the Project it came from: {}",
-            posted[1].1
-        );
+        let requests = server.received_requests().await.unwrap();
+        let recorded = requests
+            .iter()
+            .position(|request| request.url.path().ends_with("/docket"))
+            .unwrap();
+        let (queued, request) = requests
+            .iter()
+            .enumerate()
+            .find(|(_, request)| request.url.path().ends_with("/service-list"))
+            .unwrap();
+        assert!(recorded < queued);
+        let payload: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(payload["case_number"], "26-10042-ZZZ");
+        let contacts = payload["contacts"].as_array().unwrap();
+        assert_eq!(contacts.len(), 3);
+        assert!(contacts.contains(&serde_json::json!({
+            "name": "Quentin Quill",
+            "email": "quentin.quill@example.com",
+            "represented_party": "Creditor Harbor Recovery Fund",
+        })));
+        assert!(requests
+            .iter()
+            .all(|request| request.url.path() != "/app/api/seed"));
 
         let rerun = ingest(dir.path(), &options, &free_look, &NO_AGENT)
             .await

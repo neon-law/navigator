@@ -232,7 +232,7 @@ async fn resolve_case(
 
 /// The entry, when it sits on one of this Project's cases; otherwise the
 /// non-disclosing 404.
-async fn entry_on_project(
+pub(crate) async fn entry_on_project(
     state: &ApiState,
     project_id: Uuid,
     entry_id: Uuid,
@@ -251,6 +251,46 @@ async fn entry_on_project(
     } else {
         Err(ApiError::NotFound)
     }
+}
+
+/// Capture one CM/ECF stamp from the exact linked PDF revision.
+pub(crate) async fn capture_stamp(
+    state: &ApiState,
+    project: Uuid,
+    entry: DocketEntry,
+) -> Result<DocketEntry, ApiError> {
+    let Some(asset_id) = entry.document_asset_id else {
+        return Ok(entry);
+    };
+    let Some(asset) = store::assets::find_by_id(&state.application_store, asset_id)
+        .await
+        .map_err(ApiError::Asset)?
+        .filter(|asset| {
+            asset.project_id == Some(project)
+                && asset.deleted_at.is_none()
+                && asset.content_type == "application/pdf"
+        })
+    else {
+        return Ok(entry);
+    };
+    let Ok(object) = state.storage.get(&asset.storage_key).await else {
+        return Ok(entry);
+    };
+    if pdf::validate_pdf(&object.bytes).is_err() {
+        return Ok(entry);
+    }
+    let stamp = pdf::passage::read_text(&object.bytes)
+        .ok()
+        .and_then(|text| store::cm_ecf_stamp::extract(&text));
+    let Some(stamp) = stamp else {
+        return Ok(entry);
+    };
+    Ok(
+        store::cases::record_linked_stamp(&state.application_store, entry.id, asset_id, &stamp)
+            .await
+            .map_err(map_case)?
+            .unwrap_or(entry),
+    )
 }
 
 /// `GET /app/api/projects/{id}/docket`
@@ -333,7 +373,8 @@ pub(crate) async fn record_entry(
         });
     if let Some(existing) = existing.as_ref() {
         if existing.document_asset_id.is_some() || document_asset_id.is_none() {
-            return Ok((StatusCode::OK, Json(existing)).into_response());
+            let saved = capture_stamp(&state, id, existing.clone()).await?;
+            return Ok((StatusCode::OK, Json(saved)).into_response());
         }
     }
     let row = store::cases::ensure_entry(
@@ -358,7 +399,8 @@ pub(crate) async fn record_entry(
     } else {
         StatusCode::CREATED
     };
-    Ok((status, Json(row)).into_response())
+    let saved = capture_stamp(&state, id, row).await?;
+    Ok((status, Json(saved)).into_response())
 }
 
 /// `POST /app/api/projects/{id}/docket/{entry_id}/link-document`
@@ -378,7 +420,7 @@ pub(crate) async fn link_document(
     let row = store::cases::link_document(&state.application_store, entry_id, document)
         .await
         .map_err(map_case)?;
-    Ok(Json(row).into_response())
+    Ok(Json(capture_stamp(&state, id, row).await?).into_response())
 }
 
 /// `POST /app/api/projects/{id}/docket/{entry_id}/supersede`
@@ -408,5 +450,6 @@ pub(crate) async fn supersede_entry(
     )
     .await
     .map_err(map_case)?;
-    Ok((StatusCode::CREATED, Json(row)).into_response())
+    let saved = capture_stamp(&state, id, row).await?;
+    Ok((StatusCode::CREATED, Json(saved)).into_response())
 }

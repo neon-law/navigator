@@ -169,6 +169,14 @@ pub fn page_count(pdf: &[u8]) -> Result<usize, PassageError> {
     Ok(load(pdf)?.get_pages().len())
 }
 
+/// Read the decoded text layer in reading order, with normalized whitespace.
+///
+/// # Errors
+/// Returns a PDF parse failure.
+pub fn read_text(pdf: &[u8]) -> Result<String, PassageError> {
+    Ok(extract(&load(pdf)?).chars.into_iter().collect())
+}
+
 /// How many times `quote` appears in the document's text layer.
 /// Whitespace is normalised on both sides; nothing else is.
 ///

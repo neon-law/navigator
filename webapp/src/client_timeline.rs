@@ -54,6 +54,7 @@ pub struct ClientTimelineInputs<'a> {
     pub project_id: uuid::Uuid,
     pub code: &'a str,
     pub entries: &'a [store::cases::DocketEntry],
+    pub cases: &'a [store::cases::Case],
     pub assets: &'a [store::assets::Asset],
     /// The client-visible thread (`store::communications::for_project_client_visible`).
     pub communications: &'a [store::communications::Communication],
@@ -77,6 +78,16 @@ fn docket_row(
             .is_some_and(|stamp| stamp != number)
     {
         return None;
+    }
+    if let Some(stamped) = entry.stamp_case_number.as_deref() {
+        let docket = inputs.cases.iter().find(|case| case.id == entry.case_id)?;
+        if !docket
+            .docket_number
+            .as_deref()
+            .is_some_and(|case| store::cases::same_docket_number(case, stamped))
+        {
+            return None;
+        }
     }
     let id = entry.document_asset_id?;
     inputs.assets.iter().find(|asset| {
@@ -195,6 +206,9 @@ pub async fn load(
     client: Option<uuid::Uuid>,
 ) -> Result<Vec<ClientTimelineRow>, String> {
     let error = |e: &dyn std::fmt::Display| e.to_string();
+    let cases = store::cases::for_project(application_store, project_id)
+        .await
+        .map_err(|e| error(&e))?;
     let entries = store::cases::docket_for_project(application_store, project_id)
         .await
         .map_err(|e| error(&e))?;
@@ -239,6 +253,7 @@ pub async fn load(
         project_id,
         code,
         entries: &entries,
+        cases: &cases,
         assets: &assets,
         communications: &communications,
         counterparties: &counterparties,
@@ -346,6 +361,7 @@ mod tests {
             project_id: uuid::Uuid::nil(),
             code: "acme",
             entries: &entries,
+            cases: &[],
             assets: &[],
             communications: &communications,
             counterparties: &[(opponent, "opp@example.test".to_owned())],
@@ -405,6 +421,8 @@ mod tests {
         pending.entry_number = None;
         let mut wrong_number = linked("10", &assets[0]);
         wrong_number.stamp_entry_number = Some("11".into());
+        let mut wrong_case = linked("11", &assets[0]);
+        wrong_case.stamp_case_number = Some("SYNTHETIC-FOREIGN".into());
         let entries = [
             linked("4", &assets[0]),
             linked("5", &assets[1]),
@@ -413,12 +431,14 @@ mod tests {
             mismatch,
             pending,
             wrong_number,
+            wrong_case,
             linked("4-1", &assets[4]),
         ];
         let rows = rows(&ClientTimelineInputs {
             project_id,
             code: "sample",
             entries: &entries,
+            cases: &[],
             assets: &assets,
             communications: &[],
             counterparties: &[],

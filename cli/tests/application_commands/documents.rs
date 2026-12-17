@@ -73,6 +73,73 @@ fn filing_pdf(text: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn efiling_prepares_a_review_only_envelope_for_the_verified_project_case() {
+    let site = Site::start().await;
+    let host = site.server.uri();
+    site.answer("GET", &site.door("deadlines"), 200, json!([]))
+        .await;
+    put(
+        &site,
+        "navigator.yaml",
+        r"
+project:
+  name: sample
+  host: navigator.example.test
+matter:
+  court: [Eighth Judicial District Court, Clark County, Nevada]
+  case_number: D-26-EXAMPLE
+  counsel:
+    name: Synthetic Attorney
+    appears_for: Sample Petitioner
+",
+    );
+    let ready = "2026.12.04_synthetic-notice.pdf";
+    put(&site, ready, filing_pdf("Case No. D-26-EXAMPLE\nSynthetic Notice\nDated: December 4, 2026\nDate of service: December 4, 2026"));
+    let notice = "notice.eml";
+    put(&site, notice, "From: Provider <notices@example.com>\r\nSubject: Notification of Service\r\n\r\neFileNV\r\nCase Number: D-26-OTHER\r\nService Contact: counsel@example.com\r\n");
+    let args = [
+        "project",
+        "efiling",
+        "prepare",
+        ready,
+        "--code",
+        "NCFN",
+        "--description",
+        "Synthetic Notice",
+        "--submission-date",
+        "2026-12-04",
+        "--service-notice",
+        notice,
+        "--host",
+        &host,
+    ];
+    let mismatched = site.navigator(&args).await;
+    assert!(mismatched.code.is_some_and(|code| code != 0));
+    assert!(mismatched
+        .stderr
+        .contains("does not identify the same court case"));
+    put(&site, notice, "From: Provider <notices@example.com>\r\nSubject: Notification of Service\r\n\r\neFileNV\r\nCase Number: D-26-EXAMPLE\r\nService Contacts: counsel@example.com, filing@example.com\r\n");
+    let result = site.navigator(&args).await;
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let plan: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(plan["case_number"], "D-26-EXAMPLE");
+    assert_eq!(plan["filing_code"], "NCFN");
+    assert_eq!(plan["filing_type"], "eFile and Serve");
+    assert_eq!(plan["location"], "Clark District Family Domestic");
+    assert_eq!(
+        plan["service_contacts"],
+        json!(["counsel@example.com", "filing@example.com"])
+    );
+    assert!(site
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+}
+
+#[tokio::test]
 async fn filing_preflight_checks_the_pdf_and_only_its_projects_open_internal_conditions() {
     let site = Site::start().await;
     let host = site.server.uri();

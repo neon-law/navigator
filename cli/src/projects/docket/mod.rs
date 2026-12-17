@@ -11,6 +11,7 @@ pub mod claims_agent;
 mod efilenv;
 pub mod entries;
 pub mod ingest;
+pub mod service_list;
 // CLI docket ingestion and Inbox processing share one notice parser.
 pub use model::nef;
 pub mod renumber;
