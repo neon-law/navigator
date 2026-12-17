@@ -729,6 +729,29 @@ async fn firm_membership_wrappers_authorize_and_guard_tenancy() {
             .await
             .unwrap();
             assert!(matches!(demoted.membership, FirmMembership::Clerk));
+            let promoted = tenancy::update_membership(
+                Role::Admin,
+                Some(seed.dri),
+                seed.lawyer,
+                firm.id,
+                FirmMembership::Lawyer,
+            )
+            .await
+            .unwrap();
+            assert_eq!(promoted.membership, FirmMembership::Lawyer);
+            assert_eq!(promoted.id, demoted.id);
+            assert_eq!(promoted.inserted_at, demoted.inserted_at);
+            assert!(matches!(
+                tenancy::update_membership(
+                    Role::Admin,
+                    Some(seed.dri),
+                    seed.lawyer,
+                    firm.id,
+                    FirmMembership::Admin,
+                )
+                .await,
+                Err(FirmError::NotAuthorized)
+            ));
             let denied_edit = tenancy::update_membership(
                 crate::persons::Role::Lawyer,
                 None,

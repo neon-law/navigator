@@ -851,7 +851,8 @@ pub async fn memberships_for_firm(
 /// membership form must never write that marker; only [`appoint_admin_dri`]
 /// does. Refused with [`FirmError::WouldLeaveFirmWithoutAdminDri`] when the
 /// person is the Firm's current sole Admin DRI and `membership` is not
-/// `admin`. Removing another Admin’s privileges requires the Firm’s Admin DRI.
+/// `admin`. Only Owner grants Admin membership or changes an Owner's membership.
+/// Removing another Admin’s privileges requires the Firm’s Admin DRI.
 pub async fn update_membership(
     _application_store: &ApplicationStore,
     actor_role: Role,

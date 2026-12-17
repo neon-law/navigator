@@ -37,7 +37,7 @@ pub struct FirmShowQuery {
     pub summary_saved: Option<String>,
     #[serde(default)]
     pub summary_revoked: Option<String>,
-    /// Why a Remove or Remove admin request was refused.
+    /// Why a Firm membership action was refused.
     #[serde(default)]
     pub member_error: Option<String>,
     #[serde(default)]
@@ -87,7 +87,7 @@ pub struct SummaryApprovalEventRow {
 }
 
 /// One person's membership on this Firm.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct MemberRow {
     pub person_id: String,
     pub name: String,
@@ -97,6 +97,8 @@ pub struct MemberRow {
     /// The Admin-DRI marker — read-only here; only
     /// `store::firms::appoint_admin_dri` writes it (ENG-499).
     pub is_dri: bool,
+    #[serde(default)]
+    pub is_owner: bool,
     /// When they joined, and who added them when that was recorded: "Dec 5, 2026 by Waleed Amer".
     #[serde(default)]
     pub added: String,
@@ -207,6 +209,8 @@ pub struct FirmFields {
     pub can_edit: bool,
     #[serde(default)]
     pub can_remove_admin: bool,
+    #[serde(default)]
+    pub can_grant_admin: bool,
     /// The Firm's integration-secret metadata (ENG-491) — populated only when
     /// `FirmCapability::ViewIntegrationSecretMetadata` resolves `Allowed` for
     /// this caller (Owner, or the Firm's own Admin DRI). Empty for anyone
@@ -467,6 +471,7 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
             email: person.email,
             membership: row.membership.as_str().to_string(),
             is_dri: row.is_dri,
+            is_owner: person.role.is_owner(),
             added: record.map(member_added).unwrap_or_default(),
             last_sign_in: record
                 .and_then(|record| record.last_signed_in_at)
@@ -791,6 +796,7 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
             members,
             can_edit,
             can_remove_admin,
+            can_grant_admin: store_role(role).is_owner(),
             secrets,
             docusign_review,
             can_view_secrets,
@@ -1137,15 +1143,26 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                                                         }
                                                     }
                                                 }
-                                                if member.membership == "admin" && !member.is_dri && fields.can_remove_admin {
+                                                if can_change_member_role(fields, &member) {
                                                     form {
                                                         class: "nav-form",
                                                         method: "post",
-                                                        action: "/app/admin/firms/{view.id}/members/remove-admin",
-                                                        "aria-label": "Remove admin from {member.name}",
+                                                        action: "/app/admin/firms/{view.id}/members/role",
+                                                        "aria-label": "Change role for {member.name}",
                                                         input { r#type: "hidden", name: "_csrf", value: "{fields.csrf_token}" }
                                                         input { r#type: "hidden", name: "person_id", value: "{member.person_id}" }
-                                                        button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Remove admin" }
+                                                        select {
+                                                            name: "membership",
+                                                            required: true,
+                                                            "aria-label": "New Firm role for {member.name}",
+                                                            option { value: "", selected: true, disabled: true, "Choose role" }
+                                                            for (value, label) in [("clerk", "Clerk"), ("lawyer", "Lawyer"), ("admin", "Admin")] {
+                                                                if value != member.membership && (value != "admin" || fields.can_grant_admin) {
+                                                                    option { value, "{label}" }
+                                                                }
+                                                            }
+                                                        }
+                                                        button { class: "nav-btn nav-btn--secondary", r#type: "submit", "Save role" }
                                                     }
                                                 }
                                                 if can_remove_member(fields, &member) {
@@ -1172,6 +1189,13 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
         }
         }
     }
+}
+
+fn can_change_member_role(fields: &FirmFields, member: &MemberRow) -> bool {
+    fields.can_edit
+        && !member.is_dri
+        && (!member.is_owner || fields.can_grant_admin)
+        && (member.membership != "admin" || fields.can_remove_admin)
 }
 
 /// Whether the People table offers to remove `member` from the Firm, mirroring
@@ -1479,6 +1503,7 @@ mod tests {
                     email: "nick@neonlaw.com".to_string(),
                     membership: "admin".to_string(),
                     is_dri: true,
+                    is_owner: false,
                     added: "Nov 1, 2026".to_string(),
                     last_sign_in: "Dec 6, 2026".to_string(),
                     intake: "Admin".to_string(),
@@ -1490,6 +1515,7 @@ mod tests {
                     email: "pat@example.com".to_string(),
                     membership: "lawyer".to_string(),
                     is_dri: false,
+                    is_owner: false,
                     added: "Dec 5, 2026 by Nick Shook".to_string(),
                     last_sign_in: "None recorded".to_string(),
                     intake: "No".to_string(),
@@ -1515,8 +1541,6 @@ mod tests {
         assert!(html.contains("/members/intake"), "{html}");
         assert!(html.contains(r#"href="https://www.neonlaw.com""#), "{html}");
         assert!(html.contains("Pat Lawyer"), "{html}");
-        // Only a non-DRI admin gets the demotion button.
-        assert_eq!(html.matches("Remove admin").count(), 0, "{html}");
         assert!(html.contains(r#"id="firm-show""#), "{html}");
         assert!(
             html.contains(r#"href="/app/admin/firms/firm-1/edit""#),
@@ -1568,31 +1592,46 @@ mod tests {
     }
 
     #[test]
-    fn offers_remove_admin_for_a_non_dri_admin_only() {
+    fn offers_only_firm_membership_changes_the_caller_can_make() {
+        let member = |membership: &str, is_dri, is_owner| MemberRow {
+            person_id: membership.to_string(),
+            name: membership.to_string(),
+            membership: membership.to_string(),
+            is_dri,
+            is_owner,
+            ..Default::default()
+        };
         let mut fields = FirmFields {
-            members: vec![MemberRow {
-                person_id: "p-3".to_string(),
-                name: "Dana Admin".to_string(),
-                email: "dana@example.com".to_string(),
-                membership: "admin".to_string(),
-                is_dri: false,
-                added: String::new(),
-                last_sign_in: String::new(),
-                intake: String::new(),
-                intake_grant: None,
-            }],
+            members: vec![
+                member("clerk", false, false),
+                member("lawyer", false, false),
+                member("admin", false, false),
+            ],
             can_edit: true,
-            can_remove_admin: true,
             ..Default::default()
         };
         let html = render(Some(fields.clone()));
-        assert!(
-            html.contains("/app/admin/firms/firm-1/members/remove-admin"),
-            "{html}"
-        );
-        assert!(html.contains("Remove admin"), "{html}");
+        assert!(html.contains("/app/admin/firms/firm-1/members/role"));
+        assert!(html.contains("Change role for clerk"));
+        assert!(html.contains("Change role for lawyer"));
+        assert!(!html.contains("Change role for admin"));
+        assert!(!html.contains(r#"<option value="admin""#));
+
+        fields.can_remove_admin = true;
+        assert!(render(Some(fields.clone())).contains("Change role for admin"));
+        fields.members[2].is_owner = true;
+        assert!(!render(Some(fields.clone())).contains("Change role for admin"));
+
+        fields.can_grant_admin = true;
+        let html = render(Some(fields.clone()));
+        assert!(html.contains(r#"<option value="admin">Admin</option>"#));
+        assert!(html.contains("Change role for admin"));
+        fields.members[2].is_dri = true;
+        assert!(!render(Some(fields.clone())).contains("Change role for admin"));
+
+        fields.can_edit = false;
         fields.can_remove_admin = false;
-        assert!(!render(Some(fields)).contains("/members/remove-admin"));
+        assert!(!render(Some(fields)).contains("/members/role"));
     }
 
     /// Every member but the Admin DRI gets Remove: a lawyer or clerk under
@@ -1605,6 +1644,7 @@ mod tests {
             email: format!("{id}@example.com"),
             membership: membership.to_string(),
             is_dri,
+            is_owner: false,
             added: String::new(),
             last_sign_in: String::new(),
             intake: String::new(),
