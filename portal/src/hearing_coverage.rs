@@ -92,6 +92,9 @@ pub(crate) async fn load(
     let hearing_work = store::hearing_work::read(&pg, &deadline_ids)
         .await
         .map_err(db_error)?;
+    let published_zones = store::deadline_proposals::published_timezones(&pg, &deadline_ids)
+        .await
+        .map_err(db_error)?;
     let proposals = store::deadline_proposals::pending_for_projects(&pg, &project_ids)
         .await
         .map_err(db_error)?;
@@ -111,10 +114,35 @@ pub(crate) async fn load(
         let mut active = cases.iter().filter(|case| case.status != "closed");
         let case = active.next().filter(|_| active.next().is_none());
         let mut proposed_invites = HashMap::new();
-        for deadline in deadlines.iter().filter(|row| row.project_id == project.id) {
-            if let Some(mut row) = deadline_row(project, deadline, zone) {
+        let project_deadlines = deadlines.iter().filter(|row| row.project_id == project.id);
+        let assets = if project_deadlines.clone().any(|deadline| {
+            hearing_work
+                .get(&deadline.id)
+                .is_some_and(|work| work.brief.is_some())
+        }) {
+            store::assets::for_project(db, project.id)
+                .await
+                .map_err(db_error)?
+        } else {
+            Vec::new()
+        };
+        for deadline in project_deadlines {
+            let court_zone = published_zones.get(&deadline.id).copied().unwrap_or(zone);
+            if let Some(mut row) = deadline_row(project, deadline, court_zone) {
                 if let Some(work) = hearing_work.get(&deadline.id) {
                     row.objectives_written = !work.objectives.is_empty();
+                    if let Some(brief) = work
+                        .current_brief(row.starts_at, deadline.calendar_sequence)
+                        .filter(|brief| brief_source(&assets, brief.details.source_document_id))
+                    {
+                        row.client_confirmed = brief.details.client_confirmed;
+                        let papers = &brief.details.paper_ids;
+                        row.papers_ready = (!papers.is_empty()).then(|| {
+                            papers
+                                .iter()
+                                .all(|id| file_ready_paper(&assets, *id).is_some())
+                        });
+                    }
                     if let Some(offer) = work.current_coverage(
                         deadline.owner_person_id,
                         deadline.calendar_sequence,
@@ -387,6 +415,13 @@ pub(crate) async fn show(
     let zone = store::projects::calendar_timezone(db, &project)
         .await
         .map_err(db_error)?;
+    let pg = crate::court_dates_api::database().await?;
+    let zone = store::deadline_proposals::published_timezones(&pg, &[id])
+        .await
+        .map_err(db_error)?
+        .get(&id)
+        .copied()
+        .unwrap_or(zone);
     let Some(row) = deadline_row(&project, &deadline, zone) else {
         return Ok(None);
     };
@@ -397,7 +432,7 @@ pub(crate) async fn show(
     let case = active.next().filter(|_| active.next().is_none());
     let lawyer = lens.is_firm_side();
     let work = if lawyer || client {
-        store::hearing_work::read(&crate::court_dates_api::database().await?, &[id])
+        store::hearing_work::read(&pg, &[id])
             .await
             .map_err(db_error)?
             .remove(&id)

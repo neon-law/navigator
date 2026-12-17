@@ -13,7 +13,7 @@ async fn the_responsible_lawyer_records_a_brief_against_the_current_setting() {
             "request_id":Uuid::new_v4(),
             "draft":{"kind":"signed_order","title":"Synthetic brief hearing",
               "calendar_role":"hearing","category":"hearing","due_at":HEARING_START,
-              "evidence":[order]}
+              "timezone":"America/Los_Angeles","evidence":[order]}
         });
         approve_setting(&fixture, &pg, &format!("{project}/court-date-proposals"), &draft).await;
         let (_, rows) = send(&fixture.app, "GET", &format!("{project}/deadlines"), &fixture.participant, Vec::new()).await;
@@ -23,7 +23,7 @@ async fn the_responsible_lawyer_records_a_brief_against_the_current_setting() {
         let mut brief = json!({
             "action":"brief",
             "revision":{"starts_at":HEARING_START,"calendar_sequence":deadline["calendar_sequence"]},
-            "brief":{"source_document_id":foreign["id"],"department":" Department A "}
+            "brief":{"source_document_id":foreign["id"],"department":" Department A ","client_confirmed":true}
         });
         let post = |body: &Value| send(&fixture.app, "POST", &route, &fixture.participant, serde_json::to_vec(body).unwrap());
         let (status, _) = post(&brief).await;
@@ -44,6 +44,16 @@ async fn the_responsible_lawyer_records_a_brief_against_the_current_setting() {
         let (status, replay) = post(&brief).await;
         assert_eq!(status, 200, "{replay}");
         assert_eq!(saved, replay);
+        let hearing_id = deadline["id"].as_str().unwrap();
+        let board = hearing_board_row(&fixture, &fixture.participant, hearing_id).await.unwrap();
+        assert_eq!(board["zone"], "America/Los_Angeles");
+        assert_eq!(board["starts_at"], "2030-07-16T07:00:00-07:00");
+        assert_eq!(board["papers_ready"], true);
+        assert_eq!(board["client_confirmed"], true);
+
+        assert_eq!(store::assets::set_folder(&db, fixture.project_id, id, Some("Pretrial/Drafts")).await.unwrap(), Some(true));
+        let board = hearing_board_row(&fixture, &fixture.participant, hearing_id).await.unwrap();
+        assert_eq!(board["papers_ready"], false);
 
         brief["revision"]["starts_at"] = json!("2030-07-17T10:00:00-04:00");
         let (status, _) = post(&brief).await;
