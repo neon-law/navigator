@@ -952,17 +952,27 @@ async fn remove_stale_events(
     report: &mut MirrorReport,
 ) {
     let complete = report.failures.is_empty();
+    let ambiguous: BTreeSet<_> = report
+        .event_review
+        .iter()
+        .filter(|copy| copy.verification == MirrorVerification::Ambiguous)
+        .filter_map(|copy| copy.deadline_id)
+        .collect();
     for event in stored {
         let Some(deadline_id) = event.private_properties.get(DEADLINE_ID_KEY) else {
             continue;
         };
-        if live.contains(deadline_id)
-            || (!complete && !source_id(&event).is_some_and(|id| retired_internal.contains(&id)))
-            || source_id(&event).is_none()
-        {
+        let Some(source) = source_id(&event) else {
+            continue;
+        };
+        if live.contains(deadline_id) || (!complete && !retired_internal.contains(&source)) {
             continue;
         }
-        if !event.can_write() {
+        if ambiguous.contains(&source) {
+            report
+                .failures
+                .push(format!("event {}: ambiguous calendar copies", event.id));
+        } else if !event.can_write() {
             report.failures.push(format!(
                 "event {}: {}",
                 event.id,
@@ -2752,6 +2762,131 @@ mod tests {
                 .unwrap();
             assert_eq!(report.upserted, vec![created.id]);
             assert_eq!(report.in_sync, 0);
+        })
+        .await;
+    }
+
+    async fn seed_verified_minute_copy(
+        calendar: &FakeCalendar,
+        source: &str,
+        code: &str,
+        row: &project_deadlines::Deadline,
+        duplicate: bool,
+    ) -> cloud::calendar::StoredEvent {
+        use cloud::calendar::EventTiming;
+
+        let stored = calendar
+            .events(source)
+            .into_iter()
+            .find(|event| super::source_id(event) == Some(row.id))
+            .unwrap();
+        let mut minute = deadline_event(row, code, None).unwrap();
+        minute.start = DateTime::parse_from_rfc3339(&row.due_at).unwrap();
+        minute.timing = EventTiming::BusyUntil(minute.start + chrono::TimeDelta::minutes(1));
+        // A historical Navigator write carries its own verified provider baseline.
+        let saved = calendar
+            .patch_event(source, &stored, &minute)
+            .await
+            .unwrap();
+        assert!(saved.can_write());
+        if duplicate {
+            let second = calendar.insert_event(source, &minute).await.unwrap();
+            assert!(second.can_write());
+        }
+        saved
+    }
+
+    #[tokio::test]
+    async fn verified_retired_copies_release_booking_time_and_ambiguous_copies_stay() {
+        use crate::attorney_calendars::booking;
+        with_project(async |db, project_id| {
+            let retired = project_deadlines::create(
+                db,
+                &NewDeadline {
+                    title: Some("Retired one-minute reminder".into()),
+                    due_at: "2099-11-03T09:00:00-08:00".into(),
+                    ..internal_task(project_id)
+                },
+            )
+            .await
+            .unwrap();
+            let ambiguous = project_deadlines::create(
+                db,
+                &NewDeadline {
+                    title: Some("Ambiguous reminder".into()),
+                    due_at: "2099-11-05T09:00:00-08:00".into(),
+                    ..internal_task(project_id)
+                },
+            )
+            .await
+            .unwrap();
+            let calendar = FakeCalendar::default();
+            reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            let project = super::find_project(db, project_id).await.unwrap();
+            let source = project.calendar_id.as_deref().unwrap();
+            let booking_target = calendar.create_calendar("Booking", "UTC").await.unwrap().id;
+            let mut retired_event_id = String::new();
+            for row in [&retired, &ambiguous] {
+                let copy = seed_verified_minute_copy(
+                    &calendar,
+                    source,
+                    &project.code,
+                    row,
+                    row.id == ambiguous.id,
+                )
+                .await;
+                if row.id == retired.id {
+                    retired_event_id = copy.id;
+                }
+                project_deadlines::cancel(db, project_id, row.id)
+                    .await
+                    .unwrap();
+            }
+            let begin = DateTime::parse_from_rfc3339(&retired.due_at).unwrap();
+            let end = begin + chrono::TimeDelta::minutes(2);
+            let snapshot = || calendar.events_in_window(source, begin, end);
+            assert_eq!(
+                booking::reconcile(&calendar, &booking_target, snapshot().await.unwrap(), true)
+                    .await
+                    .unwrap(),
+                1
+            );
+            let preview = reconcile(db, &calendar, project_id, None, true)
+                .await
+                .unwrap();
+            assert_eq!(preview.deleted, [retired_event_id.clone()], "{preview:?}");
+            assert_eq!(calendar.events(&booking_target).len(), 1);
+            let applied = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert_eq!(applied.deleted, [retired_event_id]);
+            let retained = calendar.events(source);
+            assert_eq!(retained.len(), 2);
+            assert!(retained
+                .iter()
+                .all(|event| super::source_id(event) == Some(ambiguous.id)));
+            assert_eq!(
+                applied
+                    .event_review
+                    .iter()
+                    .filter(|event| event.verification == super::MirrorVerification::Ambiguous)
+                    .count(),
+                2
+            );
+            assert_eq!(
+                booking::reconcile(&calendar, &booking_target, snapshot().await.unwrap(), true)
+                    .await
+                    .unwrap(),
+                0
+            );
+            assert!(calendar.events(&booking_target).is_empty());
+            let replay = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(replay.upserted.is_empty() && replay.deleted.is_empty());
+            assert_eq!(calendar.events(source), retained);
         })
         .await;
     }
