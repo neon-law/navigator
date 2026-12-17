@@ -1,5 +1,6 @@
 name: neon-law/navigator-rust-models
 version: 0.0.1
+library: true
 extensionTargets:
   codeql/rust-all: "*"
 dataExtensions:

@@ -4,4 +4,6 @@ extensions:
       extensible: barrierModel
     data:
       # The verifier returns the exact bytes only after the size and HMAC checks.
+      # Both the Result and its Ok payload are barriers: `?` reads the Result.
+      - ["portal::forgejo_webhook::verify_webhook_request", "ReturnValue", "unsafe-deserialization", "manual"]
       - ["portal::forgejo_webhook::verify_webhook_request", "ReturnValue.Field[core::result::Result::Ok(0)]", "unsafe-deserialization", "manual"]
