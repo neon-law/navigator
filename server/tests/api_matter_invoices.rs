@@ -1,5 +1,9 @@
-//! A reviewed advance creates one unsent state-account draft without recording work.
-use std::{path::Path, sync::Arc};
+//! Stripe draft routing and replay through the mounted invoice API.
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     body::Body,
@@ -11,7 +15,7 @@ use store::{
     firm_secrets,
     persons::{self, NewPerson, Role},
     postgres::PostgresDb,
-    projects,
+    project_costs, projects, time_entries,
 };
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -21,7 +25,7 @@ use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
 mod bearer_common;
 
 #[tokio::test]
-async fn a_reviewed_advance_creates_one_unsent_state_account_draft_without_work() {
+async fn stripe_drafts_keep_the_reviewed_route_and_resume_reserved_work() {
     store::test_support::with_postgres(exercise_advance()).await;
 }
 
@@ -96,6 +100,20 @@ async fn exercise_advance() {
     )
     .await
     .unwrap();
+    firm_secrets::put(
+        &db,
+        firm_secrets::SecretPutRequest {
+            actor_role: Role::Admin,
+            actor_person_id: Some(actor),
+            firm_id: firm,
+            provider: firm_secrets::IntegrationProvider::Stripe,
+            kind: firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
+            value: "rk_test_example",
+        },
+        kms.as_ref(),
+    )
+    .await
+    .unwrap();
     let request_id = Uuid::new_v4();
     mount_synthetic_stripe(&stripe, request_id, client.id).await;
 
@@ -164,6 +182,229 @@ async fn exercise_advance() {
         (StatusCode::OK, deleted)
     );
     stripe.verify().await;
+    stripe.reset().await;
+    let cost = confirmed_cost(&pg, project.id, actor).await;
+    exercise_batch_replay(&pg, &router, &stripe, project.id, actor, client.id, cost).await;
+}
+
+async fn confirmed_cost(pg: &PostgresDb, project: Uuid, actor: Uuid) -> Uuid {
+    let storage = portal::test_support::fs_storage().await;
+    project_costs::create_hand_entered(
+        &ApplicationStore::uninitialized(),
+        &storage,
+        pg,
+        project,
+        actor,
+        &project_costs::HandExpense {
+            key: Uuid::new_v4(),
+            occurred_on: "2026-01-02".parse().unwrap(),
+            payee: "Synthetic court",
+            category: store::documents::ExpenseCategory::CourtFilingFee,
+            description: "Synthetic filing fee",
+            amount_cents: 2500,
+            filename: "synthetic-receipt.pdf",
+            content_type: "application/pdf",
+            bytes: b"%PDF-1.7\n% Synthetic filing receipt\n",
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+async fn exercise_batch_replay(
+    pg: &PostgresDb,
+    router: &axum::Router,
+    stripe: &MockServer,
+    project: Uuid,
+    actor: Uuid,
+    client: Uuid,
+    cost: Uuid,
+) {
+    for (day, minutes) in [("2026-01-02", 20), ("2026-01-03", 40)] {
+        time_entries::create(
+            pg,
+            project,
+            actor,
+            &time_entries::NewTimeEntry {
+                attorney_id: actor,
+                performed_on: day.parse().unwrap(),
+                minutes,
+                description: "Synthetic review".into(),
+                activity: None,
+                billable: true,
+                rate_cents_per_hour: 9000,
+                source: time_entries::TimeEntrySource::Manual,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let writes = mount_replay_stripe(stripe, client, cost).await;
+    let url = format!("/app/api/projects/{project}/invoices");
+    let auth = bearer_common::bearer(actor, Role::Admin);
+    let (status, refused) = draft(router, &url, &auth, &json!({})).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{refused}");
+    assert_eq!(refused["reason"], "provider_refused");
+    let pending = store::billing_batches::pending_for_project(pg, project)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pending.stripe_invoice_id.is_none());
+    assert_eq!(pending.entry_ids.len(), 2);
+    assert_eq!(pending.cost_ids, [cost]);
+    assert_project_cost_link(pg, cost, "reserved", None).await;
+    let reserved_invoice: Uuid = sqlx::query_scalar(
+        "SELECT id FROM matter_invoice WHERE project_id = $1
+          AND request_id = $2 AND status = 'pending'",
+    )
+    .bind(project)
+    .bind(pending.id)
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    let reserved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM time_entry WHERE id = ANY($1)
+           AND billing_status = 'reserved' AND matter_invoice_id IS NULL",
+    )
+    .bind(&pending.entry_ids)
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(reserved, 2);
+
+    let (status, receipt) = draft(router, &url, &auth, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["stripe_invoice_id"], "in_BatchFixture");
+    assert_eq!(receipt["consumed_time_entries"], 2);
+    assert_eq!(receipt["consumed_costs"], 1);
+    assert_eq!(receipt["total_cents"], 11500);
+    let invoice: Uuid = serde_json::from_value(receipt["matter_invoice_id"].clone()).unwrap();
+    assert_eq!(invoice, reserved_invoice);
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM time_entry WHERE id = ANY($1)
+           AND billing_status = 'invoiced' AND matter_invoice_id = $2",
+    )
+    .bind(&pending.entry_ids)
+    .bind(invoice)
+    .fetch_one(pg.pool())
+    .await
+    .unwrap();
+    assert_eq!(linked, 2);
+    assert_project_cost_link(pg, cost, "invoiced", Some(invoice)).await;
+    let settled: (String, Uuid) =
+        sqlx::query_as("SELECT status, matter_invoice_id FROM matter_billing_batch WHERE id = $1")
+            .bind(pending.id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    assert_eq!(settled, ("completed".into(), invoice));
+    let keys = writes.lock().unwrap();
+    assert_eq!(
+        *keys,
+        BTreeSet::from([
+            format!("{}/invoice", pending.id),
+            format!("{}/item/0", pending.id),
+            format!("{}/item/1", pending.id),
+            format!("{}/item/2", pending.id),
+        ])
+    );
+}
+
+async fn assert_project_cost_link(
+    pg: &PostgresDb,
+    cost: Uuid,
+    status: &str,
+    invoice: Option<Uuid>,
+) {
+    let row: (String, Option<Uuid>) =
+        sqlx::query_as("SELECT billing_status, matter_invoice_id FROM project_costs WHERE id = $1")
+            .bind(cost)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+    assert_eq!(row, (status.to_owned(), invoice));
+}
+
+async fn mount_replay_stripe(
+    stripe: &MockServer,
+    client: Uuid,
+    cost: Uuid,
+) -> Arc<Mutex<BTreeSet<String>>> {
+    let writes = Arc::new(Mutex::new(BTreeSet::new()));
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/v1/account"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"acct_BatchFixture"})))
+        .mount(stripe)
+        .await;
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/customers"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"cus_BatchFixture","livemode":false})),
+        )
+        .expect(1)
+        .mount(stripe)
+        .await;
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/v1/customers/cus_BatchFixture"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"cus_BatchFixture", "livemode":false, "name":"Synthetic Client",
+            "email":"advance@example.test", "metadata":{"navigator_person_id":client}
+        })))
+        .expect(1)
+        .mount(stripe)
+        .await;
+    let invoices = Arc::clone(&writes);
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/invoices"))
+        .and(matchers::body_string_contains("auto_advance=false"))
+        .respond_with(move |request: &wiremock::Request| {
+            invoices.lock().unwrap().insert(stripe_write_key(request));
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"in_BatchFixture","livemode":false}))
+        })
+        .expect(2)
+        .mount(stripe)
+        .await;
+    let items = Arc::clone(&writes);
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path("/v1/invoiceitems"))
+        .respond_with(move |request: &wiremock::Request| {
+            let key = stripe_write_key(request);
+            let first_write = items.lock().unwrap().insert(key.clone());
+            if key.ends_with("/item/2") {
+                let form = String::from_utf8_lossy(&request.body);
+                assert!(form.contains(&format!("metadata%5Bproject_cost_id%5D={cost}")));
+                assert!(form.contains("amount=2500"));
+                // The provider records the expense item but the caller loses its response.
+                if first_write {
+                    return ResponseTemplate::new(500);
+                }
+            }
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"ii_BatchFixture","livemode":false}))
+        })
+        .expect(6)
+        .mount(stripe)
+        .await;
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/v1/invoices/in_BatchFixture"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"in_BatchFixture","livemode":false,"auto_advance":false,
+            "status":"draft","currency":"usd","total":11500,"subtotal":11500
+        })))
+        .expect(1)
+        .mount(stripe)
+        .await;
+    writes
+}
+
+fn stripe_write_key(request: &wiremock::Request) -> String {
+    request.headers["idempotency-key"]
+        .to_str()
+        .unwrap()
+        .to_owned()
 }
 
 async fn draft(router: &axum::Router, url: &str, auth: &str, input: &Value) -> (StatusCode, Value) {
