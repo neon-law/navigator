@@ -403,3 +403,28 @@ fn the_pr_body_names_eng_931_and_links_to_no_client_content() {
          public today and the App that opens it must never narrate more than the mechanical bump"
     );
 }
+
+/// `gh pr checks --watch --required` exits 1 when no required check has
+/// registered yet, which is the state of a PR opened seconds earlier.
+#[test]
+fn the_merge_step_waits_for_required_checks_to_register_before_watching() {
+    let merge = job("merge");
+    let script = merge["steps"]
+        .as_sequence()
+        .expect("merge declares steps")
+        .iter()
+        .find(|step| step["name"].as_str() == Some("wait for the required check, then merge"))
+        .expect("merge declares the merging step")["run"]
+        .as_str()
+        .expect("the merging step runs a script");
+    let register = script
+        .find("--required --json name --jq length")
+        .expect("the step must count registered required checks");
+    let watch = script
+        .find("--watch --required")
+        .expect("the step must watch the required checks");
+    assert!(
+        register < watch && script[register..watch].contains("sleep"),
+        "the step must poll until a required check registers before it watches"
+    );
+}

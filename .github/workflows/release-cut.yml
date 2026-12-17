@@ -179,6 +179,13 @@ jobs:
           NUMBER: ${{ needs.cut.outputs.pr-number }}
         run: |
           set -euo pipefail
+          # A PR opened seconds ago has no required check yet, and `--watch`
+          # exits 1 on "no required checks reported". Wait for one to register.
+          for _ in $(seq 1 20); do
+              registered="$(gh pr checks "${NUMBER}" --required --json name --jq length 2>/dev/null || true)"
+              [ "${registered:-0}" -gt 0 ] && break
+              sleep 30
+          done
           gh pr checks "${NUMBER}" --watch --required --interval 30
           gh api -X PUT "repos/${GITHUB_REPOSITORY}/pulls/${NUMBER}/merge" -f merge_method=squash
 
