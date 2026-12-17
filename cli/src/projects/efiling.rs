@@ -445,6 +445,8 @@ pub struct Overrides {
     /// The decision the lawyer read in the provider's portal: `accepted` or
     /// `rejected`. Wins over an email that reports no decision.
     pub portal_status: Option<&'static str>,
+    /// The transaction identifier displayed beside the portal decision.
+    pub portal_transaction: Option<String>,
     /// The clerk's rejection reason, word for word, as the portal shows it.
     pub reason: Option<String>,
     /// The date the portal shows the clerk accepted the filing.
@@ -1006,6 +1008,14 @@ async fn record_email(
     model::efiling_transactions::merge_party_service(&[], &overrides.party_service)
         .map_err(|error| anyhow!(error))?;
     let (transaction_id, envelope) = parsed.key(overrides.lead.as_deref())?;
+    if let Some(portal_transaction) = overrides.portal_transaction.as_deref() {
+        let observed = model::efiling_transactions::normalize_transaction_id(portal_transaction)
+            .map_err(|error| anyhow!(error))?;
+        anyhow::ensure!(
+            observed == transaction_id,
+            "portal transaction does not match the notification"
+        );
+    }
     let envelope = overrides.envelope.clone().or(envelope);
     let accepted = parsed.status == STATUS_ACCEPTED;
     let filed_on = overrides.filed_on.clone().or(parsed.filed_on.clone());

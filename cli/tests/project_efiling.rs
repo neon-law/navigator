@@ -203,6 +203,36 @@ async fn a_notification_only_email_records_unknown_and_uploads_nothing() {
 }
 
 #[tokio::test]
+async fn a_portal_outcome_for_a_different_transaction_is_refused_before_recording() {
+    let harness = harness(json!([])).await;
+    let email = fixture("notification.eml");
+    harness
+        .run(&[
+            "project",
+            "efiling",
+            "record",
+            email.to_str().unwrap(),
+            "--portal-status",
+            "accepted",
+            "--portal-transaction",
+            "EX-OTHER-0001",
+            "--accepted-on",
+            "2026-10-05",
+            "--efsp",
+            "Journal Technologies",
+            "--court",
+            "Example Superior Court",
+            "--case-number",
+            "EXAMPLE-42",
+        ])
+        .failure()
+        .stderr(predicates::str::contains(
+            "portal transaction does not match the notification",
+        ));
+    assert!(harness.posted("/efilings").await.is_empty());
+}
+
+#[tokio::test]
 async fn a_filed_date_on_a_pending_email_is_refused_before_any_request() {
     let harness = harness(json!([])).await;
     let email = fixture("notification.eml");

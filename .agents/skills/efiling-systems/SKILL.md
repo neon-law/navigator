@@ -47,6 +47,8 @@ Each entry reads: system (vendor), how the lawyer opens the account, whether the
   `northern-district-california-ecf`.
 - **`california-efsp`** (`tyler`, `journal-technologies`): an account with one provider from the court's own approved
   list. Which provider the Firm uses is a Firm fact. Serves through the provider. `california-court-filing`.
+- **`journal-technologies`** (`journal-technologies`): the Journal Technologies provider account. Read the transaction
+  disposition under **My EFSP Filings** when the status email only gives an identifier. `los-angeles-superior-efiling`.
 - **`efilenv`** (`tyler`): the lawyer's own Odyssey eFileNV account with a saved Payment Account. Serves with File and
   Serve. `clark-county-nv-efiling`.
 - **`eflex`** (`tybera`): each court's own eFlex site. Washoe takes a user agreement and Request an Account, up to 3

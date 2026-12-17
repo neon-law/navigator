@@ -134,13 +134,13 @@ navigator site document upload --host <host> --project <code> --kind filing --fo
 
 Whether `efiling record` can parse this EFSP's acceptance email is unconfirmed; if it refuses, keep the `.eml`, say so,
 and do not invent flags. A Journal Technologies "Filing Confirmation" or "Filing Notification" names only the
-transaction: read the outcome in the portal's filing list, then pass `--portal-status accepted --accepted-on
-<YYYY-MM-DD>` or `--portal-status rejected --reason "<the clerk's reason, word for word>"`, and one `--portal-served
-"<party>"` or `--portal-not-served "<party>"` per party the portal lists. A rejection creates no Docket Entry and lists
-the case's other waiting or accepted transactions; check each before relying on it. Then complete or move the Deadline
-the filing satisfied with `navigator project deadline complete`. File the EFSP receipt as the `clark-county-nv-efiling`
-skill does. Archive the EFSP emails (remove `INBOX`) only after the stamped copy is filed; never archive a rejection
-until it is resubmitted.
+transaction: read the outcome in the portal's filing list. Pass `--portal-transaction <id>` to check the displayed
+identifier against the notice, then pass `--portal-status accepted --accepted-on <YYYY-MM-DD>` or `--portal-status
+rejected --reason "<the clerk's reason, word for word>"`, and one `--portal-served "<party>"` or `--portal-not-served
+"<party>"` per party the portal lists. A rejection creates no Docket Entry and lists the case's other waiting or
+accepted transactions; check each before relying on it. Then complete or move the Deadline the filing satisfied with
+`navigator project deadline complete`. File the EFSP receipt as the `clark-county-nv-efiling` skill does. Archive the
+EFSP emails (remove `INBOX`) only after the stamped copy is filed; never archive a rejection until it is resubmitted.
 
 ## 7. Timing
 

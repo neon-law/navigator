@@ -39,6 +39,7 @@ pub const EFILING_SYSTEMS: &[(&str, &str)] = &[
         "california-efsp",
         "a California court-approved electronic filing service provider",
     ),
+    ("journal-technologies", "Journal Technologies E-Filing"),
     ("efilenv", "Odyssey eFileNV"),
     ("eflex", "eFlex, a Nevada district court's own Tybera site"),
     (

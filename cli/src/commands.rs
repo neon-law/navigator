@@ -3305,6 +3305,9 @@ pub enum EfilingCmd {
         /// when the email carries no decision.
         #[arg(long, value_enum)]
         portal_status: Option<PortalStatus>,
+        /// Transaction ID read beside the disposition, checked against the notice.
+        #[arg(long, requires = "portal_status")]
+        portal_transaction: Option<String>,
         /// The clerk's rejection reason, word for word. Required with
         /// --portal-status rejected.
         #[arg(long)]
@@ -4703,6 +4706,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 email,
                 fee_receipt,
                 portal_status,
+                portal_transaction,
                 reason,
                 accepted_on,
                 portal_served,
@@ -4729,6 +4733,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     projects::efiling::Overrides {
                         fee_receipt,
                         portal_status: portal_status.map(PortalStatus::as_status),
+                        portal_transaction,
                         reason,
                         accepted_on,
                         party_service,
