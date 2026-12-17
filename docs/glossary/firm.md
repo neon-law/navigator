@@ -38,10 +38,11 @@ name/status/entity, never its slug (`store::firms::update`), changes or removes 
 (`store::firms::update_membership` / `remove_membership`), and detaches a brand key (`store::firms::detach_brand`) —
 each gated through the same `FirmCapability::ManageMembership` check `add_membership` already used. None of these write
 `is_dri`; only [`appoint_admin_dri`](personfirm-role.md) does, and each membership-removal door refuses a change that
-would leave an active Firm without one. Only the Firm's Admin DRI may remove another Admin's privileges or Firm
-membership. Deleting a Firm that still owns Projects is refused. The Firm detail view at `/app/admin/firms/{id}`
-(`webapp::firm_show`) is where these are read together: a Firm's own fields, its brands, its Admin-DRI standing, and
-every person on it, with an Edit link for whichever caller holds `ManageMembership` on it.
+would remove the designated administrator. A Firm can have multiple Admin members. Owner and the Firm's Admin DRI may
+remove another Admin's privileges or Firm membership. Deleting a Firm that still owns Projects is refused. The Firm
+detail view at `/app/admin/firms/{id}` (`webapp::firm_show`) is where these are read together: a Firm's own fields, its
+brands, its Admin-DRI standing, and every person on it, with an Edit link for whichever caller holds `ManageMembership`
+on it.
 
 Owner opens a second (or subsequent) Firm at `/app/owner/firms/new`, naming its Entity and its first Admin DRI in one
 submission — `store::firms::create`'s own atomic guarantee; the Admin DRI may be an Admin or an Owner. That Firm's Admin

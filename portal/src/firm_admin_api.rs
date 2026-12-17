@@ -372,7 +372,7 @@ pub(crate) async fn add_member(
 
 /// `DELETE /app/api/firms/{id}/members` — remove the Person who answers to
 /// `email` from the Firm, through `store::firms::remove_membership`: Owner,
-/// or an Admin of the Firm; removing an Admin takes the Firm's Admin DRI, and
+/// or an Admin of the Firm; removing an Admin takes Owner or the Firm's Admin DRI, and
 /// the Admin DRI itself is refused. A Person the caller may not reach is the
 /// same `404` as an unknown address or a non-member.
 pub(crate) async fn remove_member(

@@ -1360,7 +1360,7 @@ pub enum SiteFirmCmd {
         #[command(flatten)]
         host: HostOpt,
     },
-    /// Demote another Admin to Lawyer membership as the Firm's Admin DRI.
+    /// Demote another Admin to Lawyer membership as Owner or the Firm's Admin DRI.
     DemoteAdmin {
         /// The Firm's slug, as `navigator site firm list` prints it.
         slug: String,
@@ -1384,8 +1384,8 @@ pub enum SiteFirmCmd {
     },
     /// Remove a Person's membership at this Firm. Their Person record,
     /// Project participation, and conflicts history are unchanged. Owner, or
-    /// an Admin of the Firm; removing an Admin takes the Firm's Admin DRI,
-    /// and the Admin DRI itself is refused until the designation moves.
+    /// an Admin of the Firm. Owner and the Firm's Admin DRI may remove another
+    /// Admin after transferring the designation if the target holds it.
     RemoveMember {
         /// The Firm's slug, as `navigator site firm list` prints it.
         slug: String,

@@ -328,11 +328,11 @@ async fn resolve_inner(
     {
         return Ok((FirmCapabilityDecision::FirmNotFound, "firm_not_found"));
     }
+    if capability == FirmCapability::RemoveAdmin && actor_person_id.is_none() {
+        return Ok((FirmCapabilityDecision::Forbidden, "no_person_id"));
+    }
     if actor_role == Role::Owner && capability != FirmCapability::AccessRelationshipObservations {
-        if !matches!(
-            capability,
-            FirmCapability::ManageIntegrationSecrets | FirmCapability::RemoveAdmin
-        ) {
+        if capability != FirmCapability::ManageIntegrationSecrets {
             return Ok((FirmCapabilityDecision::Allowed, "owner_bypass"));
         }
         let is_dri = match actor_person_id {
@@ -345,8 +345,6 @@ async fn resolve_inner(
         };
         return Ok(if is_dri {
             (FirmCapabilityDecision::Allowed, "owner_is_admin_dri")
-        } else if capability == FirmCapability::RemoveAdmin {
-            (FirmCapabilityDecision::Forbidden, "owner_not_admin_dri")
         } else {
             (FirmCapabilityDecision::Forbidden, "owner_not_secret_writer")
         });
@@ -419,7 +417,7 @@ async fn resolve_inner(
 /// The batch counterpart to [`resolve`], for a directory listing that scopes
 /// itself to every Firm the caller may act on rather than asking about one.
 /// Owner holds deployment-wide capabilities on every existing Firm. Integration
-/// secrets, admin removal, and Relationship Log observations require Firm membership.
+/// secrets and Relationship Log observations require Firm membership.
 pub async fn allowed_firm_ids(
     application_store: &ApplicationStore,
     actor_role: Role,
@@ -427,10 +425,10 @@ pub async fn allowed_firm_ids(
     capability: FirmCapability,
 ) -> Result<Vec<Uuid>, FirmError> {
     if actor_role == Role::Owner
+        && (capability != FirmCapability::RemoveAdmin || actor_person_id.is_some())
         && !matches!(
             capability,
             FirmCapability::ManageIntegrationSecrets
-                | FirmCapability::RemoveAdmin
                 | FirmCapability::AccessRelationshipObservations
         )
     {

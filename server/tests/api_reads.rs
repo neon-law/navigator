@@ -813,7 +813,7 @@ async fn firm_admin_dri_transfer_is_owner_only_and_reads_back_the_sole_designati
 }
 
 #[tokio::test]
-async fn only_the_firm_admin_dri_can_demote_an_admin_and_repeat_the_command() {
+async fn owner_and_firm_admin_dri_can_demote_an_admin_and_repeat_the_command() {
     store::test_support::with_postgres(async {
         let fx = build_fixture().await;
         let pg = PostgresDb::application().await.unwrap();
@@ -867,19 +867,17 @@ async fn only_the_firm_admin_dri_can_demote_an_admin_and_repeat_the_command() {
             )
         };
         assert_eq!(
-            demote(&fx.unassigned_owner, target).await.unwrap().status(),
-            StatusCode::NOT_FOUND
-        );
-        assert_eq!(
             demote(&outside, target).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
-        assert_eq!(
-            demote(&actor, dri).await.unwrap().status(),
-            StatusCode::CONFLICT
-        );
-        for _ in 0..2 {
-            let response = demote(&actor, target).await.unwrap();
+        for auth in [&actor, &fx.unassigned_owner] {
+            assert_eq!(
+                demote(auth, dri).await.unwrap().status(),
+                StatusCode::CONFLICT
+            );
+        }
+        for auth in [&fx.unassigned_owner, &actor, &fx.unassigned_owner] {
+            let response = demote(auth, target).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let bytes = response.into_body().collect().await.unwrap().to_bytes();
             let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -888,7 +886,7 @@ async fn only_the_firm_admin_dri_can_demote_an_admin_and_repeat_the_command() {
             assert_eq!(value["membership"], "lawyer");
         }
         assert_eq!(
-            demote(&fx.unassigned_owner, target).await.unwrap().status(),
+            demote(&outside, target).await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
         let other_membership =

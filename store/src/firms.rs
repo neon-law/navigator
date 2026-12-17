@@ -852,7 +852,7 @@ pub async fn memberships_for_firm(
 /// membership form must never write that marker; only [`appoint_admin_dri`]
 /// does. Refused with [`FirmError::WouldLeaveFirmWithoutAdminDri`] when the
 /// person is the Firm's current sole Admin DRI and `membership` is not
-/// `admin`. Removing another Admin’s privileges requires the Firm’s Admin DRI.
+/// `admin`. Owner or the Firm’s Admin DRI may remove another Admin’s privileges.
 pub async fn update_membership(
     _application_store: &ApplicationStore,
     actor_role: Role,
@@ -887,9 +887,9 @@ pub async fn demote_admin(
     .await
 }
 
-/// Demote an Admin or confirm an existing Lawyer membership as the Firm's current Admin DRI.
+/// Demote an Admin or confirm a Lawyer membership as Owner or that Firm's Admin DRI.
 ///
-/// Both outcomes require the same Firm lock and DRI check.
+/// Both outcomes check authority while holding the Firm lock.
 pub async fn demote_admin_or_confirm(
     actor_role: Role,
     actor_person_id: Option<Uuid>,
@@ -943,7 +943,7 @@ pub async fn grant_membership(
 /// [`FirmError::WouldLeaveFirmWithoutAdminDri`] when the person is the
 /// Firm's current sole Admin DRI (ENG-499's guard,
 /// [`refuse_admin_dri_orphaning`]) — transfer the designation first with
-/// [`appoint_admin_dri`]. Removing another Admin requires the Firm’s Admin DRI.
+/// [`appoint_admin_dri`]. Owner or the Firm’s Admin DRI may remove another Admin.
 pub async fn remove_membership(
     application_store: &ApplicationStore,
     actor_role: Role,
