@@ -41,7 +41,7 @@ const NAVIGATOR_MANIFEST: &[ManifestEntry] = &[
     },
     ManifestEntry {
         category: "workshops",
-        slug: "use-the-navigator",
+        slug: "using-navigator",
         title: "Using Neon Law Navigator",
         description: "A single hands-on workshop for Lawyer users of the application. \
                       Open the litigation matter, bind the shared retainer template, and inspect \
@@ -56,7 +56,7 @@ const NAVIGATOR_MANIFEST: &[ManifestEntry] = &[
     },
     ManifestEntry {
         category: "workshops",
-        slug: "deploy-the-navigator",
+        slug: "operating-navigator",
         title: "Operating Neon Law Navigator",
         description: "Stand up and operate your own Neon Law Navigator instance on a custom Google Cloud project. Six \
                       grounded steps walk `navigator ops gcp setup` — APIs, VPC, four buckets, \
@@ -72,7 +72,7 @@ const NAVIGATOR_MANIFEST: &[ManifestEntry] = &[
     },
     ManifestEntry {
         category: "workshops",
-        slug: "contribute-to-the-navigator",
+        slug: "contributing-to-navigator",
         title: "Contributing to Neon Law Navigator",
         description: "Five ways authorized lawyers improve the product — open an issue, share \
                       what you learned, join a workshop or a presentation, or simply use it. No \
@@ -1102,7 +1102,7 @@ mod tests {
         let materials = load_navigator(dir.path()).unwrap();
         assert_eq!(materials.len(), 1, "only README.md is on disk");
         assert_eq!(materials[0].category, "workshops");
-        assert_eq!(materials[0].slug, "use-the-navigator");
+        assert_eq!(materials[0].slug, "using-navigator");
         assert_eq!(materials[0].title, "Using Neon Law Navigator");
         // The audience tag and you-voiced benefit ride the manifest, not
         // the markdown — the overview card is fed from these.
@@ -1121,7 +1121,7 @@ mod tests {
         // Workshop and presentation audience labels cannot drift silently.
         for (slug, audience, required_benefit_terms) in [
             (
-                "use-the-navigator",
+                "using-navigator",
                 "For Lawyers and Clerks",
                 [
                     "authorization roles",
@@ -1134,12 +1134,12 @@ mod tests {
                 .as_slice(),
             ),
             (
-                "deploy-the-navigator",
+                "operating-navigator",
                 "For Admins and Owners",
                 ["admin tier", "billing", "secrets", "OIDC"].as_slice(),
             ),
             (
-                "contribute-to-the-navigator",
+                "contributing-to-navigator",
                 "For the community",
                 [
                     "authorized lawyers improve the product",

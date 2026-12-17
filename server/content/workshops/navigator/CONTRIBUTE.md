@@ -47,7 +47,7 @@ authorized lawyers contribute inside the firm. The most useful corpus contributi
 ---
 
 The web app, CLI, and durable workflows share the MIT OR Apache-2.0 license. Authorized contributors can use the
-[Operating Neon Law Navigator](/workshops/deploy-the-navigator) workshop or the local KIND loop. Accepted contributions
+[Operating Neon Law Navigator](/workshops/operating-navigator) workshop or the local KIND loop. Accepted contributions
 retain their authors' copyright and are licensed under MIT OR Apache-2.0 without a separate CLA. We recommend checking
 copied material, model-generated output, dependency terms, and notices. Merge does not promise review or correctness.
 Outside pull requests remain closed for now; write to support@neonlaw.com with a contribution inquiry and use
@@ -194,8 +194,8 @@ missing, a bug, a kaizen improvement — never a client's data, just the craft. 
 ---
 
 You do not need a GitHub account or a single line of code to make Neon Law Navigator better. The [Using Neon Law
-Navigator](/workshops/use-the-navigator) workshop closes by asking you to send the markdown of the template you built
-and the one kaizen improvement you found — that is this contribution. Every template a lawyer shares raises the floor of
+Navigator](/workshops/using-navigator) workshop closes by asking you to send the markdown of the template you built and
+the one kaizen improvement you found — that is this contribution. Every template a lawyer shares raises the floor of
 competence for the next lawyer who joins. Send the craft, never a client's file: sharing a template or a checklist
 offers it for inclusion under MIT OR Apache-2.0, subject to the contributor terms. Contributors retain their copyright;
 submission does not assign ownership to Neon Law IP LLC. Check `CONTRIBUTORS.md` before sharing work owned by someone
@@ -219,14 +219,14 @@ architecture earns its keep.
 ### Use Neon Law Navigator
 
 The simplest contribution is to use it. Every matter you run and every instance you stand up surfaces the next
-improvement. Start with [Using](/workshops/use-the-navigator); run your own with
-[Operating](/workshops/deploy-the-navigator).
+improvement. Start with [Using](/workshops/using-navigator); run your own with
+[Operating](/workshops/operating-navigator).
 
 ---
 
 Using the platform is not a lesser contribution — it is the one that generates all the others. A lawyer who runs a real
-matter in [Using the Navigator Workshop](/workshops/use-the-navigator) finds the missing checklist item; an operator who
-stands up an instance in [Operating Neon Law Navigator](/workshops/deploy-the-navigator) finds the rough edge in the
+matter in [Using Neon Law Navigator](/workshops/using-navigator) finds the missing checklist item; an operator who
+stands up an instance in [Operating Neon Law Navigator](/workshops/operating-navigator) finds the rough edge in the
 install. What you learn flows back through the four contributions above.
 
 ## Wrap Up

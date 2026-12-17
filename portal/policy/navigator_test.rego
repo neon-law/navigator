@@ -464,7 +464,7 @@ test_anonymous_denied_on_the_retired_foundation_pages if {
 # catalog or its class material.
 test_client_denied_on_the_workshops_catalog_and_its_classes if {
 	not authz.allow with input as {"path": ["workshops"], "method": "GET", "session": client_session}
-	not authz.allow with input as {"path": ["workshops", "use-the-navigator"], "method": "GET", "session": client_session}
+	not authz.allow with input as {"path": ["workshops", "using-navigator"], "method": "GET", "session": client_session}
 }
 
 # Lawyer and Clerk likewise do not need a policy grant for public material;
@@ -473,8 +473,8 @@ test_client_denied_on_the_workshops_catalog_and_its_classes if {
 test_firm_side_roles_do_not_need_a_workshop_policy_grant if {
 	not authz.allow with input as {"path": ["workshops"], "method": "GET", "session": lawyer_session}
 	not authz.allow with input as {"path": ["workshops"], "method": "GET", "session": clerk_session}
-	not authz.allow with input as {"path": ["workshops", "use-the-navigator"], "method": "GET", "session": lawyer_session}
-	not authz.allow with input as {"path": ["workshops", "use-the-navigator"], "method": "GET", "session": clerk_session}
+	not authz.allow with input as {"path": ["workshops", "using-navigator"], "method": "GET", "session": lawyer_session}
+	not authz.allow with input as {"path": ["workshops", "using-navigator"], "method": "GET", "session": clerk_session}
 }
 
 # Anonymous access is also handled by the public route rather than this policy.
@@ -493,7 +493,7 @@ test_the_reading_grant_does_not_reach_the_application if {
 # Workshop reads are public and bypass the policy. Only the completion
 # certificate POST enters this rule family.
 
-workshop_certificate := ["workshops", "use-the-navigator", "certificate"]
+workshop_certificate := ["workshops", "using-navigator", "certificate"]
 
 test_firm_roles_may_claim_a_workshop_certificate if {
 	authz.allow with input as {"path": workshop_certificate, "method": "POST", "session": owner_session}
@@ -509,7 +509,7 @@ test_client_and_anonymous_may_not_claim_a_workshop_certificate if {
 
 test_workshop_certificate_grant_is_exact if {
 	not authz.allow with input as {"path": ["workshops"], "method": "GET", "session": lawyer_session}
-	not authz.allow with input as {"path": ["workshops", "use-the-navigator"], "method": "GET", "session": lawyer_session}
+	not authz.allow with input as {"path": ["workshops", "using-navigator"], "method": "GET", "session": lawyer_session}
 	not authz.allow with input as {"path": workshop_certificate, "method": "GET", "session": lawyer_session}
 	not authz.allow with input as {"path": ["presentations", "rust-in-peace", "certificate"], "method": "POST", "session": lawyer_session}
 }

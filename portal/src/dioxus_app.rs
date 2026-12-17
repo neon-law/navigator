@@ -4705,16 +4705,60 @@ pub const WORKSHOP_CERTIFICATE_PATH: &str = "/workshops/{slug}/certificate";
 /// The presentations twin of [`WORKSHOP_CERTIFICATE_PATH`].
 pub const PRESENTATION_CERTIFICATE_PATH: &str = "/presentations/{slug}/certificate";
 
-/// Keep the retired workshops index reachable after the catalog collapse.
+/// Retired workshop slugs and the slug each one moved to. Neon Law Navigator
+/// is never "the Navigator", so the old addresses only redirect.
+const RETIRED_WORKSHOP_SLUGS: [(&str, &str); 3] = [
+    ("use-the-navigator", "using-navigator"),
+    ("deploy-the-navigator", "operating-navigator"),
+    ("contribute-to-the-navigator", "contributing-to-navigator"),
+];
+
+/// The current address of a retired workshop path: its hub, `.md` twin, or
+/// any page beneath it, with the query kept.
+fn retired_workshop_target(path: &str, query: Option<&str>) -> Option<String> {
+    let rest = path.strip_prefix("/workshops/")?;
+    RETIRED_WORKSHOP_SLUGS.iter().find_map(|(old, new)| {
+        let suffix = rest.strip_prefix(old)?;
+        (suffix.is_empty() || suffix == ".md" || suffix.starts_with('/')).then(|| match query {
+            Some(query) => format!("/workshops/{new}{suffix}?{query}"),
+            None => format!("/workshops/{new}{suffix}"),
+        })
+    })
+}
+
+async fn redirect_retired_workshop(uri: axum::http::Uri) -> Response {
+    match retired_workshop_target(uri.path(), uri.query()) {
+        Some(target) => {
+            (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, target)]).into_response()
+        }
+        None => (StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response(),
+    }
+}
+
+/// Keep the retired workshops index and the retired workshop slugs reachable.
 pub fn retired_workshops_router() -> Router {
-    Router::new().route(
-        WORKSHOP_INDEX_PATH,
-        get(|| async {
-            (
-                StatusCode::MOVED_PERMANENTLY,
-                [(header::LOCATION, PRESENTATION_INDEX_PATH)],
-            )
-        }),
+    RETIRED_WORKSHOP_SLUGS.iter().fold(
+        Router::new().route(
+            WORKSHOP_INDEX_PATH,
+            get(|| async {
+                (
+                    StatusCode::MOVED_PERMANENTLY,
+                    [(header::LOCATION, PRESENTATION_INDEX_PATH)],
+                )
+            }),
+        ),
+        |router, (old, _)| {
+            router
+                .route(&format!("/workshops/{old}"), get(redirect_retired_workshop))
+                .route(
+                    &format!("/workshops/{old}.md"),
+                    get(redirect_retired_workshop),
+                )
+                .route(
+                    &format!("/workshops/{old}/{{*rest}}"),
+                    get(redirect_retired_workshop),
+                )
+        },
     )
 }
 
@@ -6663,6 +6707,55 @@ mod tests {
                 "{path} {query:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_retired_workshop_slug_moves_with_its_suffix_and_query() {
+        for (path, query, expected) in [
+            (
+                "/workshops/use-the-navigator",
+                None,
+                Some("/workshops/using-navigator"),
+            ),
+            (
+                "/workshops/deploy-the-navigator.md",
+                None,
+                Some("/workshops/operating-navigator.md"),
+            ),
+            (
+                "/workshops/contribute-to-the-navigator/step/2",
+                Some("a=1"),
+                Some("/workshops/contributing-to-navigator/step/2?a=1"),
+            ),
+            ("/workshops/use-the-navigators", None, None),
+            ("/workshops/using-navigator", None, None),
+            ("/presentations/use-the-navigator", None, None),
+        ] {
+            assert_eq!(
+                retired_workshop_target(path, query).as_deref(),
+                expected,
+                "{path} {query:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_retired_workshops_router_redirects_old_slugs_permanently() {
+        use tower::ServiceExt as _;
+        let response = retired_workshops_router()
+            .oneshot(
+                Request::builder()
+                    .uri("/workshops/deploy-the-navigator/slides")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
+        assert_eq!(
+            response.headers()[header::LOCATION],
+            "/workshops/operating-navigator/slides"
+        );
     }
 
     #[test]

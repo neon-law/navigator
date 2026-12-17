@@ -340,7 +340,7 @@ Name a hostname collision before a cutover. A hostname, certificate, and authori
 one deployment at a time. When moving a hostname, stage its new certificate and routing configuration before changing
 DNS, and retire the prior route only after the new endpoint is verified.
 
-### The Navigator deployment matrix
+### Neon Law Navigator deployment matrix
 
 Each deployment has one `config.toml` and one encrypted `secrets.enc.yaml` under the operator-managed deployment root:
 `$NAVIGATOR_DEPLOYMENTS_DIR/deployments/<row>/`. The config supplies that row's project, region, cluster, namespace,
@@ -2343,6 +2343,6 @@ This workshop is the narrative; these docs are the source of truth and stay curr
 This is the access-to-justice fight made deployable: the cheaper and more repeatable it is to stand up a grounded legal
 harness, the more clinics and small firms can run one under MIT OR Apache-2.0. When your instance is live, tell us at
 support@neonlaw.org so we can point the next deployer at what you learned. Telling us what you learned is itself a
-contribution: the [Contributing to Neon Law Navigator](/workshops/contribute-to-the-navigator) workshop lays out every
-way to give back, and once your instance is live, walk your lawyer through [Using Neon Law
-Navigator](/workshops/use-the-navigator).
+contribution: the [Contributing to Neon Law Navigator](/workshops/contributing-to-navigator) workshop lays out every way
+to give back, and once your instance is live, walk your lawyer through [Using Neon Law
+Navigator](/workshops/using-navigator).

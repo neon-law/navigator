@@ -120,7 +120,7 @@ mod tests {
                     chrome: PublicChrome::default(),
                     content: CertificateSentContent {
                         workshop_title: "Using Neon Law Navigator".into(),
-                        material_href: "/workshops/use-the-navigator".into(),
+                        material_href: "/workshops/using-navigator".into(),
                     },
                 }
             }
@@ -137,7 +137,7 @@ mod tests {
             "workshop title: {out}"
         );
         assert!(
-            out.contains(r#"href="/workshops/use-the-navigator""#),
+            out.contains(r#"href="/workshops/using-navigator""#),
             "back to the hub: {out}"
         );
     }

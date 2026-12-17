@@ -179,12 +179,12 @@ Put the *why* in `content[0].text`. A tool whose failure reason exists only in `
 message-less non-result on any text-only A2A client. A planner told to "show the user the error and ask whether to
 retry" can only do that if the error text is actually in the result.
 
-## The Navigator workshop runs on this surface
+## The Using Neon Law Navigator workshop runs on this surface
 
-The *Using the Navigator Workshop* ([`/workshops/use-the-navigator`](../server/content/workshops/navigator/README.md)),
-is the canonical end-user entry into exactly this A2A path. Lawyers add Navigator MCP through Gemini's "Add Navigator
-MCP" connector — no install, no CLI — and every "tool call" is a Gemini prompt routed through Navigator MCP's tools over
-A2A. Two behaviors from this doc are the ones a workshop attendee feels directly:
+[*Using Neon Law Navigator*](../server/content/workshops/navigator/README.md) (`/workshops/using-navigator`) is the
+canonical end-user entry into exactly this A2A path. Lawyers add Navigator MCP through Gemini's "Add Navigator MCP"
+connector — no install, no CLI — and every "tool call" is a Gemini prompt routed through Navigator MCP's tools over A2A.
+Two behaviors from this doc are the ones a workshop attendee feels directly:
 
 - **The confirmation gate is the workshop's trust story.** "The deed is not signed until you, the attorney, explicitly
   advance the workflow" is the same `input-required` pause described above — Navigator MCP proposes, the lawyer

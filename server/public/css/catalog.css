@@ -25,6 +25,25 @@
     linear-gradient(180deg, #03090c 0%, #04161c 58%, #03080b 100%);
 }
 
+/* On an index page the hero is a full-bleed band: the scene paints edge to
+   edge of the viewport while the copy lines up with the shell's 72rem column.
+   `100vw` overflows by a reserved scrollbar, so the shell clips the leftover,
+   as it does for the home page's service band. The `/design` gallery nests
+   the hero in a section, so it keeps the card. */
+.public-shell:has(.public-shell__main > .catalog-hero) {
+  overflow-x: clip;
+}
+
+.public-shell__main > .catalog-hero {
+  margin-inline: calc(50% - 50vw);
+  border-radius: 0;
+}
+
+.public-shell__main > .catalog-hero .catalog-hero-copy {
+  max-width: none;
+  padding-inline: calc(max(0px, (100vw - 72rem) / 2) + 1rem);
+}
+
 .catalog-hero-media {
   position: absolute;
   inset: 0;
