@@ -59,6 +59,7 @@ pub struct LoadContext {
     /// the lawyer lens only — firm working state a client page never carries.
     pub evidence: EvidenceIndexView,
     pub draft_overview: super::DraftOverview,
+    pub(super) pitch: super::litigation_pitch::Pitch,
     /// The matter's parties and the conflict-check graph's edges among
     /// them; filled on the lawyer lens only.
     pub graph: GraphView,
@@ -129,6 +130,7 @@ impl LoadContext {
             },
             evidence: EvidenceIndexView::default(),
             draft_overview: super::DraftOverview::default(),
+            pitch: super::litigation_pitch::Pitch::default(),
             graph: GraphView::default(),
             estate: super::estate::EstateViews::default(),
             closing: super::transactional::ClosingViews::default(),
@@ -237,7 +239,14 @@ pub fn load(section: Section, cx: &LoadContext) -> SectionView {
         Section::WorkstreamCards => {
             SectionView::WorkstreamCards(lawyer_only(cx, |cx| cx.notations.workstreams.clone()))
         }
-        Section::DecisionQueue => SectionView::DecisionQueue(cx.notations.decisions.clone()),
+        Section::DecisionQueue => SectionView::DecisionQueue(
+            cx.notations
+                .decisions
+                .iter()
+                .chain(&cx.pitch.decisions)
+                .cloned()
+                .collect(),
+        ),
         Section::WhatsAppTimeline => SectionView::WhatsAppTimeline(cx.whatsapp_timeline.clone()),
         Section::DocumentBody => SectionView::DocumentBody(cx.page_draft.clone()),
         Section::CommentRail => SectionView::CommentRail(Vec::new()),
@@ -303,9 +312,9 @@ pub fn load(section: Section, cx: &LoadContext) -> SectionView {
         }
         Section::RedlineView => SectionView::RedlineView(cx.closing.redlines.clone()),
         Section::ActivityLog => SectionView::ActivityLog(cx.hearing_activity.clone()),
-        Section::PitchHeadline => SectionView::PitchHeadline(Vec::new()),
-        Section::ClaimCards => SectionView::ClaimCards(Vec::new()),
-        Section::FeeSummary => SectionView::FeeSummary(Vec::new()),
+        Section::PitchHeadline => SectionView::PitchHeadline(cx.pitch.headline.clone()),
+        Section::ClaimCards => SectionView::ClaimCards(cx.pitch.claims.clone()),
+        Section::FeeSummary => SectionView::FeeSummary(cx.pitch.fees.clone()),
         Section::RuleClocks => SectionView::RuleClocks(Vec::new()),
         Section::PathChooser => SectionView::PathChooser(Vec::new()),
         Section::EligibilityChecklist => SectionView::EligibilityChecklist(Vec::new()),
@@ -320,17 +329,14 @@ mod tests {
     /// The sections [`load`](super::load) still maps to an empty view, so
     /// their pages always show the empty state. Loading data into one means
     /// removing it from this list in the same change.
-    const UNLOADED: [&str; 15] = [
+    const UNLOADED: [&str; 12] = [
         "AssertionPanel",
-        "ClaimCards",
         "CommentRail",
         "EligibilityChecklist",
-        "FeeSummary",
         "ItemDetail",
         "MetricStrip",
         "PackageManifest",
         "PathChooser",
-        "PitchHeadline",
         "PrebillReview",
         "QueueRail",
         "RuleClocks",

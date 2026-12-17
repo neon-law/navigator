@@ -739,7 +739,7 @@ pub fn skeleton(kind: Kind) -> Option<Skeleton> {
         Kind::LitigationPitch => Skeleton {
             family: Family::Dashboard,
             required: &[S::PitchHeadline, S::ClaimCards, S::FeeSummary],
-            optional: &[S::KeyDatesStrip, S::DownloadList],
+            optional: &[S::KeyDatesStrip, S::DecisionQueue, S::DownloadList],
             lawyer_only: &[],
         },
         // The lawyer's working plan for a matter: the clocks the matter

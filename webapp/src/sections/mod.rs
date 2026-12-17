@@ -58,6 +58,8 @@ mod derive;
 #[cfg(feature = "server")]
 pub mod instruments;
 #[cfg(feature = "server")]
+mod litigation_pitch;
+#[cfg(feature = "server")]
 mod load;
 #[cfg(feature = "server")]
 pub use load::{load, LoadContext};
