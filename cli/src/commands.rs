@@ -1645,6 +1645,10 @@ pub enum ProjectsCmd {
         /// jurisdiction. Conflicts with `--entity-name`.
         #[arg(long, conflicts_with = "entity_name")]
         jurisdiction: Option<String>,
+        /// Jurisdiction for the onboarding letter's governing law and arbitration seat.
+        /// Defaults to the owning Firm's legal Entity jurisdiction.
+        #[arg(long)]
+        onboarding_jurisdiction: Option<String>,
         /// The opening attorney's conflict attestation. Required on every
         /// Project open: passing `--attest` affirms the attorney has checked
         /// for conflicts, and that either none prevent the open or this
@@ -5025,6 +5029,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             client_email,
             entity_name,
             jurisdiction,
+            onboarding_jurisdiction,
             attest,
             closed,
             closed_at,
@@ -5041,6 +5046,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 &client_email,
                 entity_name.as_deref(),
                 jurisdiction.as_deref(),
+                onboarding_jurisdiction.as_deref(),
                 attest,
                 closed.then_some(closed_at).flatten(),
                 firm.as_deref(),

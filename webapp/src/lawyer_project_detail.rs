@@ -251,6 +251,8 @@ pub struct LawyerDetailView {
     #[serde(default)]
     pub jurisdiction: Option<String>,
     #[serde(default)]
+    pub onboarding_jurisdiction: Option<String>,
+    #[serde(default)]
     pub client_portal_href: Option<String>,
     pub entity_name: Option<String>,
     /// `store::projects::Project::inserted_at` (RFC 3339): when the matter
@@ -1333,6 +1335,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         brand: project.brand,
         brand_name,
         jurisdiction,
+        onboarding_jurisdiction: project.onboarding_jurisdiction,
         entity_name,
         opened_at: project.inserted_at,
         last_committed_at,

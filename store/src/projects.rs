@@ -3176,6 +3176,9 @@ pub struct OpenMatterCommand {
     /// The matter's governing jurisdiction, if the opening caller has
     /// already resolved one. `None` preserves an unsettled matter.
     pub jurisdiction_id: Option<Uuid>,
+    /// The jurisdiction whose law and arbitration seat the onboarding letter uses.
+    /// When omitted, reads the owning Firm's legal Entity jurisdiction at creation.
+    pub onboarding_jurisdiction: Option<String>,
     /// The matter's scope narrative.
     pub description: Option<String>,
     /// Which house brand's storefront this matter was opened through — see
@@ -3587,6 +3590,9 @@ async fn open_matter_with_id(
         }
     }
     let (status, closed_at) = initial_status_and_closed_at(input.closed_at)?;
+    let onboarding_jurisdiction =
+        open_onboarding_jurisdiction(application_store, input.onboarding_jurisdiction.as_deref())
+            .await?;
 
     let project = NewProject {
         code,
@@ -3602,6 +3608,7 @@ async fn open_matter_with_id(
         id: intake_id,
         connector_firm,
         project: &project,
+        onboarding_jurisdiction: onboarding_jurisdiction.as_deref(),
         closed_at: closed_at.as_deref(),
         lawyer: input.acting_person_id,
         lawyer_participation: attester_participation,
@@ -3627,6 +3634,24 @@ async fn open_matter_with_id(
     )
     .await?;
     Ok(created)
+}
+
+async fn open_onboarding_jurisdiction(
+    application_store: &ApplicationStore,
+    explicit_code: Option<&str>,
+) -> Result<Option<String>, OpenMatterError> {
+    let Some(code) = explicit_code else {
+        return Ok(None);
+    };
+    let jurisdiction =
+        crate::jurisdictions::find_by_code(application_store, &code.trim().to_ascii_uppercase())
+            .await
+            .map_err(|error| OpenMatterError::Db(error.to_string()))?
+            .filter(|jurisdiction| !jurisdiction.code.is_empty())
+            .ok_or(OpenMatterError::Invalid(
+                "Choose a known onboarding jurisdiction code.",
+            ))?;
+    Ok(Some(jurisdiction.code))
 }
 
 /// Navigator-prefixed Project codes may start directly with a working Notation.

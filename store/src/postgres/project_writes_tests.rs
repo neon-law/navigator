@@ -142,6 +142,7 @@ async fn opening_a_matter_writes_the_project_and_both_dri_rows_together() {
         connector_firm: None,
         id: None,
         project,
+        onboarding_jurisdiction: None,
         closed_at: Some("2026-11-01T00:00:00Z"),
         lawyer,
         lawyer_participation: "lawyer",

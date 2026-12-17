@@ -899,10 +899,20 @@ async fn high_level_matter_open_requires_attestation_and_native_brand_ownership(
             name: "Synthetic open client entity".into(), entity_type_id, jurisdiction_id,
             phone: None, url: None, accounting_contact_id: None, firm_anchor_key: None,
         }).await.unwrap();
+        let firm_jurisdiction = crate::jurisdictions::create(
+            &source, &crate::jurisdictions::NewJurisdiction::new("Nevada", "NV", "state"),
+        ).await.unwrap();
+        let firm_entity = entities::create(&source, &entities::NewEntity {
+            name: "Synthetic opening Firm".into(), entity_type_id, jurisdiction_id: firm_jurisdiction.id,
+            phone: None, url: None, accounting_contact_id: None, firm_anchor_key: None,
+        }).await.unwrap();
+        sqlx::query("UPDATE firm SET entity_id=$2 WHERE id=$1")
+            .bind(firm).bind(firm_entity.id).execute(pg.pool()).await.unwrap();
         let client = persons::create(&source, &persons::NewPerson::new("Synthetic open client", "open-client@example.invalid")).await.unwrap();
         let mut command = projects::OpenMatterCommand {
             firm_id: Some(firm), name: "Synthetic native opening".into(), code: "native-opening".into(),
             client_id: client.id, entity_id: entity.id, jurisdiction_id: Some(jurisdiction_id),
+            onboarding_jurisdiction: None,
             description: None, brand, attestation: false, acting_person_id: actor, closed_at: None,
         };
         assert!(matches!(projects::open_matter(&source, &command).await, Err(projects::OpenMatterError::AttestationRequired)));
@@ -914,6 +924,8 @@ async fn high_level_matter_open_requires_attestation_and_native_brand_ownership(
         command.firm_id = Some(firm);
         let opened = projects::open_matter(&source, &command).await.unwrap();
         assert_eq!(opened.firm_id, Some(firm));
+        assert_eq!(opened.jurisdiction_id, Some(jurisdiction_id));
+        assert_eq!(opened.onboarding_jurisdiction.as_deref(), Some("NV"));
         let roles = projects::participations_for_project(&source, opened.id).await.unwrap();
         assert_eq!(roles.len(), 2);
         assert!(roles.iter().any(|row| row.person_id == actor && row.is_lawyer_dri));
@@ -926,6 +938,20 @@ async fn high_level_matter_open_requires_attestation_and_native_brand_ownership(
         let after: i64 = sqlx::query_scalar("SELECT count(*) FROM relationship_log WHERE subject_type='project' AND subject_id=$1 AND action='conflict_attestation'")
             .bind(opened.id).fetch_one(pg.pool()).await.unwrap();
         assert_eq!(after, 1);
+
+        command.code = "native-opening-invalid-jurisdiction".into();
+        command.onboarding_jurisdiction = Some("not-a-jurisdiction".into());
+        assert!(matches!(projects::open_matter(&source, &command).await, Err(projects::OpenMatterError::Invalid(_))));
+        assert!(projects::find_by_code(&source, &command.code).await.unwrap().is_none());
+
+        crate::jurisdictions::create(
+            &source, &crate::jurisdictions::NewJurisdiction::new("California", "CA", "state"),
+        ).await.unwrap();
+        command.code = "native-opening-explicit-jurisdiction".into();
+        command.onboarding_jurisdiction = Some("ca".into());
+        let opened = projects::open_matter(&source, &command).await.unwrap();
+        assert_eq!(opened.jurisdiction_id, Some(jurisdiction_id));
+        assert_eq!(opened.onboarding_jurisdiction.as_deref(), Some("CA"));
     })).await;
 }
 

@@ -327,6 +327,7 @@ fn print_status(value: &serde_json::Value) {
         "opened_at",
         "closed_at",
         "source_state",
+        "onboarding_jurisdiction",
     ] {
         println!("{field}: {}", value[field].as_str().unwrap_or("none"));
     }

@@ -4815,6 +4815,18 @@ async fn human_entity_selection(
         .find(|t| t.name.eq_ignore_ascii_case("Human"))
         .map(|t| t.id)
         .ok_or_else(|| anyhow!("no `Human` entity type on this deployment"))?;
+    let jurisdiction_id = find_jurisdiction(client, base, token, jurisdiction_name)
+        .await?
+        .id;
+    Ok((entity_type_id, jurisdiction_id))
+}
+
+async fn find_jurisdiction(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    jurisdiction_name: &str,
+) -> Result<VisibleJurisdiction> {
     let jurisdictions: Vec<VisibleJurisdiction> = get_json(
         client,
         base,
@@ -4823,7 +4835,7 @@ async fn human_entity_selection(
         "list jurisdictions",
     )
     .await?;
-    let jurisdiction_id = jurisdictions
+    jurisdictions
         .into_iter()
         .find(|j| {
             j.name.eq_ignore_ascii_case(jurisdiction_name)
@@ -4831,9 +4843,7 @@ async fn human_entity_selection(
                     .as_deref()
                     .is_some_and(|code| code.eq_ignore_ascii_case(jurisdiction_name))
         })
-        .map(|j| j.id)
-        .ok_or_else(|| anyhow!("no jurisdiction named `{jurisdiction_name}`"))?;
-    Ok((entity_type_id, jurisdiction_id))
+        .ok_or_else(|| anyhow!("no jurisdiction named `{jurisdiction_name}`"))
 }
 
 async fn resolve_entity_selection(
@@ -4932,6 +4942,7 @@ pub async fn projects_create_named(
         client_email,
         entity_name,
         jurisdiction,
+        None,
         attest,
         closed_at,
         firm,
@@ -4950,6 +4961,7 @@ pub(crate) async fn projects_create_with_checkout(
     client_email: &str,
     entity_name: Option<&str>,
     jurisdiction: Option<&str>,
+    onboarding_jurisdiction: Option<&str>,
     attest: bool,
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
     firm: Option<&str>,
@@ -4988,6 +5000,16 @@ pub(crate) async fn projects_create_with_checkout(
             _ => anyhow::bail!("--firm and --brand must be supplied together"),
         };
 
+        let onboarding_jurisdiction = match onboarding_jurisdiction {
+            Some(jurisdiction) => Some(
+                find_jurisdiction(&client, &base, &token, jurisdiction.trim())
+                    .await?
+                    .code
+                    .filter(|code| !code.is_empty())
+                    .context("the onboarding jurisdiction has no canonical code")?,
+            ),
+            None => None,
+        };
         let existing_person = find_visible_person(&client, &base, &token, client_email).await?;
         // Resolve caller-supplied identity coordinates before any create:
         // duplicate entities and unknown jurisdictions must not leave a new
@@ -5035,6 +5057,9 @@ pub(crate) async fn projects_create_with_checkout(
         }
         if let Some(jurisdiction_id) = jurisdiction_id {
             payload["jurisdiction_id"] = serde_json::json!(jurisdiction_id);
+        }
+        if let Some(jurisdiction) = onboarding_jurisdiction {
+            payload["onboarding_jurisdiction"] = serde_json::json!(jurisdiction);
         }
         if let Some(closed_at) = closed_at {
             payload["status"] = serde_json::json!("closed");

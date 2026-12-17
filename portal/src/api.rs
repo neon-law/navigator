@@ -4063,6 +4063,7 @@ async fn project_status_door(
         "status": if project.status == "archived" { "archived" } else { lifecycle.label() },
         "history": history,
         "project_status": project.status,
+        "onboarding_jurisdiction": project.onboarding_jurisdiction,
         "description": project.description,
         // Project creation is the opening timestamp; there is no separate opened_at column.
         "opened_at": project.inserted_at,
@@ -5650,6 +5651,8 @@ struct OpenProjectRequest {
     #[serde(default)]
     jurisdiction_id: Option<Uuid>,
     #[serde(default)]
+    onboarding_jurisdiction: Option<String>,
+    #[serde(default)]
     description: Option<String>,
     /// The opening attorney's conflict attestation. Must be `true`: a Project
     /// open with no attestation is refused. The attorney attests they have
@@ -5733,6 +5736,7 @@ async fn open_project(
         client_id: input.client_id,
         entity_id: input.entity_id,
         jurisdiction_id: input.jurisdiction_id,
+        onboarding_jurisdiction: input.onboarding_jurisdiction,
         description: input.description,
         brand,
         attestation: input.attestation,
