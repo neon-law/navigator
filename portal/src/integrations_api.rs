@@ -834,52 +834,30 @@ async fn explicit_channel_archive(
     project: &store::projects::Project,
     dry_run: bool,
 ) -> Result<ProjectOutcome, ApiError> {
-    let postgres = state
-        .application_store
-        .postgres()
+    use store::project_slack::{admit_recorded_archive, ArchiveAdmission};
+    let (status, guard) = match admit_recorded_archive(&state.application_store, project)
         .await
-        .map_err(archive_db)?;
-    let mut tx = postgres.pool().begin().await.map_err(archive_db)?;
-    let Some((status, channel, firm)) = sqlx::query_as::<_, (String, Option<String>, Option<uuid::Uuid>)>(
-        "SELECT status,internal_slack_channel_id,firm_id FROM project WHERE id=$1 FOR NO KEY UPDATE",
-    )
-    .bind(project.id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(archive_db)? else {
-        return Err(ApiError::NotFound);
+        .map_err(archive_db)?
+    {
+        ArchiveAdmission::Allowed { status, guard } => (status, guard),
+        ArchiveAdmission::MissingProject => return Err(ApiError::NotFound),
+        ArchiveAdmission::CoordinatesChanged => {
+            return Ok(ProjectOutcome::plain(
+                project.code.clone(),
+                "coordinates_changed",
+            ));
+        }
+        ArchiveAdmission::ActiveProjectProtected => {
+            return Ok(ProjectOutcome::plain(
+                project.code.clone(),
+                "active_project_protected",
+            ));
+        }
     };
-    if channel != project.internal_slack_channel_id || firm != project.firm_id {
-        return Ok(ProjectOutcome::plain(
-            project.code.clone(),
-            "coordinates_changed",
-        ));
-    }
-    if !matches!(status.as_str(), "closed" | "archived") {
-        return Ok(ProjectOutcome::plain(
-            project.code.clone(),
-            "active_project_protected",
-        ));
-    }
-    let active_link = sqlx::query_scalar::<_, uuid::Uuid>(
-        "SELECT id FROM project WHERE internal_slack_channel_id=$1 AND id<>$2
-         AND status NOT IN ('closed','archived') ORDER BY id LIMIT 1 FOR NO KEY UPDATE",
-    )
-    .bind(&channel)
-    .bind(project.id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(archive_db)?;
-    if active_link.is_some() {
-        return Ok(ProjectOutcome::plain(
-            project.code.clone(),
-            "active_project_protected",
-        ));
-    }
     let mut project = project.clone();
     project.status = status;
     let outcome = converge_project_channel(state, actor, &project, dry_run).await;
-    tx.commit().await.map_err(archive_db)?;
+    guard.finish().await.map_err(archive_db)?;
     Ok(outcome)
 }
 

@@ -187,6 +187,24 @@ pub async fn find_by_number(
         .map_err(BrandPhoneNumberError::Database)
 }
 
+/// Return the registered voice number only when the Brand has one unambiguous choice.
+pub async fn unique_voice_number(
+    pg: &PostgresDb,
+    brand_key: &str,
+) -> Result<Option<BrandPhoneNumber>, BrandPhoneNumberError> {
+    let rows = sqlx::query(
+        "SELECT * FROM brand_phone_number WHERE brand_key=$1
+        AND channel_kinds IN ('voice','both') ORDER BY number_e164 LIMIT 2",
+    )
+    .bind(brand_key)
+    .fetch_all(pg.pool())
+    .await?;
+    match rows.as_slice() {
+        [row] => Ok(Some(from_row(row)?)),
+        _ => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

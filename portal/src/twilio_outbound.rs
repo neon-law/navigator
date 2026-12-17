@@ -1,0 +1,735 @@
+//! Lawyer-first calls on a Project Brand's registered Twilio Voice number.
+
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use store::communications::outbound_call::{self, Bridge, Terminal};
+use uuid::Uuid;
+
+use crate::api::{ApiError, ApiState, LawyerSession};
+use crate::communications_api::CallPreviewRequest;
+use crate::twilio_resolution::{canonical_host, Lane, Spine};
+
+const VOICE_ACCOUNTS_URL: &str = "https://api.twilio.com/2010-04-01/Accounts";
+
+pub(crate) const STATUS_ROUTE: &str = "/webhook/twilio/voice/outbound/{id}/{phase}";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StartRequest {
+    request_id: Uuid,
+    subject: Option<String>,
+    preview: CallPreviewRequest,
+}
+
+pub(crate) async fn start(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path(id): Path<Uuid>,
+    Json(request): Json<StartRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let (lawyer_phone, destination) =
+        crate::communications_api::resolve_call_preview(&state, &session, id, &request.preview)
+            .await?;
+    let actor = session.person_id.ok_or(ApiError::NotFound)?;
+    let project = eligible_project(&state, actor, id).await?;
+    let firm = project.firm_id.ok_or(ApiError::NotFound)?;
+    let subject = request
+        .subject
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if request.request_id.is_nil() || subject.is_some_and(|value| value.len() > 250) {
+        return Err(invalid(
+            "supply a request ID and a subject of at most 250 bytes",
+        ));
+    }
+    let db = &state.application_store;
+    let provider = state
+        .integration_providers
+        .twilio_voice(db, &project)
+        .await
+        .map_err(|_| invalid("configure one verified Voice number for the Project's Brand"))?;
+    if provider.number.number_e164 == destination || provider.number.number_e164 == lawyer_phone {
+        return Err(invalid(
+            "choose numbers different from the Brand's caller ID",
+        ));
+    }
+    let host = callback_host(state.canonical_base_url.as_deref())
+        .ok_or_else(|| invalid("configure the public host before placing a call"))?;
+    let pg = db.postgres().await.map_err(database)?;
+    let bridge = Bridge {
+        firm,
+        caller_id: provider.number.number_e164.clone(),
+        lawyer_phone,
+        destination,
+        record: request.preview.record,
+        subject: subject.map(str::to_owned),
+    };
+    let (attempt, fresh) = outbound_call::reserve(&pg, id, actor, request.request_id, &bridge)
+        .await
+        .map_err(database)?;
+    if attempt.bridge.0 != bridge {
+        return Err(invalid(
+            "this call request ID already names a different call",
+        ));
+    }
+    if !fresh {
+        let pending = if attempt.call_sid.is_some() {
+            "requested"
+        } else {
+            "submission_unverified"
+        };
+        let state = attempt.status.as_deref().unwrap_or(pending);
+        return Ok(Json(
+            json!({"communication_id":attempt.id,"call_sid":attempt.call_sid,"state":state}),
+        ));
+    }
+    let sid = dial(&provider, &host, attempt.id, &bridge).await?;
+    if !outbound_call::record_sid(&pg, attempt.id, &sid)
+        .await
+        .map_err(database)?
+    {
+        return Err(invalid(
+            "the call receipt could not be matched; review the saved Communication",
+        ));
+    }
+    Ok(Json(
+        json!({"communication_id":attempt.id,"call_sid":sid,"state":"requested"}),
+    ))
+}
+
+async fn eligible_project(
+    state: &ApiState,
+    actor: Uuid,
+    id: Uuid,
+) -> Result<store::projects::Project, ApiError> {
+    use store::firms::FirmMembership;
+    let db = &state.application_store;
+    let project = store::projects::find_by_id(db, id)
+        .await
+        .map_err(database)?
+        .filter(|row| matches!(row.status.as_str(), "open" | "pitch"))
+        .ok_or(ApiError::NotFound)?;
+    let firm = project.firm_id.ok_or(ApiError::NotFound)?;
+    let membership = store::firms::membership_for_person(db, actor, firm)
+        .await
+        .map_err(database)?;
+    if !membership.is_some_and(|row| {
+        matches!(
+            row.membership,
+            FirmMembership::Lawyer | FirmMembership::Admin
+        )
+    }) || !store::projects::has_firm_participation(db, actor, id)
+        .await
+        .map_err(database)?
+    {
+        return Err(ApiError::NotFound);
+    }
+    Ok(project)
+}
+
+#[derive(Deserialize)]
+struct CreatedCall {
+    sid: String,
+}
+
+async fn dial(
+    provider: &crate::integrations::VoiceNumber,
+    host: &str,
+    attempt: Uuid,
+    bridge: &Bridge,
+) -> Result<String, ApiError> {
+    let account = &provider.number.twilio_account_sid;
+    let url =
+        call_endpoint(account).ok_or_else(|| invalid("the registered Voice account is invalid"))?;
+    let credential = provider
+        .credential
+        .validated_twilio_token()
+        .map_err(|_| invalid("the registered Voice credential is unavailable"))?;
+    let dial_callback = format!("https://{host}{}", callback_path(attempt, Phase::Dial));
+    let status_callback = format!("https://{host}{}", callback_path(attempt, Phase::Parent));
+    let dial_xml = bridge_xml(bridge, &dial_callback);
+    let response = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| submission_unverified())?
+        .post(url)
+        .timeout(Duration::from_secs(15))
+        .basic_auth(account, Some(credential))
+        .form(&[
+            ("To", bridge.lawyer_phone.as_str()),
+            ("From", bridge.caller_id.as_str()),
+            ("Twiml", dial_xml.as_str()),
+            ("StatusCallback", status_callback.as_str()),
+            ("StatusCallbackEvent", "completed"),
+            ("StatusCallbackMethod", "POST"),
+        ])
+        .send()
+        .await
+        .map_err(|_| submission_unverified())?;
+    if !response.status().is_success() {
+        return Err(submission_unverified());
+    }
+    let created: CreatedCall = response.json().await.map_err(|_| submission_unverified())?;
+    if !valid_call_sid(&created.sid) {
+        return Err(submission_unverified());
+    }
+    Ok(created.sid)
+}
+
+fn call_endpoint(account: &str) -> Option<reqwest::Url> {
+    if !valid_twilio_sid(account, "AC") {
+        return None;
+    }
+    let mut url = reqwest::Url::parse(VOICE_ACCOUNTS_URL).ok()?;
+    url.path_segments_mut()
+        .ok()?
+        .push(account)
+        .push("Calls.json");
+    Some(url)
+}
+
+fn bridge_xml(bridge: &Bridge, callback: &str) -> String {
+    let recording = if bridge.record {
+        "record-from-answer"
+    } else {
+        "do-not-record"
+    };
+    format!(
+        "<Response><Dial callerId=\"{}\" action=\"{callback}\" method=\"POST\" record=\"{recording}\"><Number>{}</Number></Dial></Response>",
+        bridge.caller_id, bridge.destination,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Parent,
+    Dial,
+}
+
+impl Phase {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "parent" => Some(Self::Parent),
+            "dial" => Some(Self::Dial),
+            _ => None,
+        }
+    }
+}
+
+fn callback_path(id: Uuid, phase: Phase) -> String {
+    let phase = match phase {
+        Phase::Parent => "parent",
+        Phase::Dial => "dial",
+    };
+    format!("/webhook/twilio/voice/outbound/{id}/{phase}")
+}
+
+fn callback_host(configured: Option<&str>) -> Option<String> {
+    let host = canonical_host(&|key| {
+        configured
+            .map(str::to_owned)
+            .or_else(|| std::env::var(key).ok())
+    })?;
+    let url = reqwest::Url::parse(&format!("https://{host}")).ok()?;
+    (url.path() == "/"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(host)
+}
+
+pub(crate) async fn callback(
+    State(state): State<crate::AppState>,
+    Path((id, phase)): Path<(Uuid, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(phase) = Phase::parse(&phase) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if body.len() > 64 * 1024 {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let Some(registry) = state.twilio_registry.as_deref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let params: Vec<_> = url::form_urlencoded::parse(&body).into_owned().collect();
+    let Some((from, sid)) = field(&params, "From")
+        .zip(field(&params, "CallSid"))
+        .filter(|(_, sid)| valid_call_sid(sid))
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let spine = Spine {
+        registry,
+        application_store: &state.application_store,
+        kms: state.runtime_kms.as_ref(),
+    };
+    let verified = match spine
+        .resolve_at(
+            Lane::VoiceStatus,
+            |key| {
+                state
+                    .canonical_host
+                    .host()
+                    .map(str::to_owned)
+                    .or_else(|| std::env::var(key).ok())
+            },
+            from,
+            &params,
+            headers
+                .get(crate::twilio_sms::SIGNATURE_HEADER)
+                .and_then(|value| value.to_str().ok()),
+            &callback_path(id, phase),
+        )
+        .await
+    {
+        Ok(verified) => verified,
+        Err(error) => return error.into_response(),
+    };
+    let Ok(pg) = state.application_store.postgres().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let attempt = match outbound_call::find(&pg, id).await {
+        Ok(Some(attempt)) => attempt,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let bridge = attempt.bridge.0;
+    if bridge.firm != verified.firm_id
+        || bridge.caller_id != from
+        || field(&params, "To") != Some(bridge.lawyer_phone.as_str())
+        || field(&params, "AccountSid") != Some(verified.registration.twilio_account_sid.as_str())
+        || attempt
+            .call_sid
+            .as_deref()
+            .is_some_and(|expected| expected != sid)
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Some(event) = terminal_event(phase, &params, sid) {
+        if outbound_call::complete(&pg, id, &event).await.is_err() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
+    if phase == Phase::Dial {
+        ([(header::CONTENT_TYPE, "text/xml")], "<Response/>").into_response()
+    } else {
+        StatusCode::NO_CONTENT.into_response()
+    }
+}
+
+fn terminal_event<'a>(
+    phase: Phase,
+    params: &'a [(String, String)],
+    sid: &'a str,
+) -> Option<Terminal<'a>> {
+    let (status_key, duration_key) = match phase {
+        Phase::Parent => ("CallStatus", "CallDuration"),
+        Phase::Dial => ("DialCallStatus", "DialCallDuration"),
+    };
+    let status = field(params, status_key)?;
+    // A completed lawyer leg does not attest that the second party answered.
+    match (phase, status) {
+        (_, "failed" | "busy" | "no-answer" | "canceled") | (Phase::Dial, "completed") => {}
+        _ => return None,
+    }
+    let at = ["StartTime", "Timestamp"]
+        .into_iter()
+        .filter_map(|key| field(params, key))
+        .find_map(|value| chrono::DateTime::parse_from_rfc2822(value).ok())
+        .map(|value| value.with_timezone(&chrono::Utc));
+    let duration_seconds = field(params, duration_key)
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|seconds| *seconds >= 0);
+    Some(Terminal {
+        sid,
+        status,
+        at,
+        duration_seconds,
+    })
+}
+
+fn field<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    let mut values = params.iter().filter(|(name, _)| name == key);
+    let (_, value) = values.next()?;
+    (values.next().is_none() && !value.is_empty()).then_some(value.as_str())
+}
+
+fn valid_call_sid(value: &str) -> bool {
+    valid_twilio_sid(value, "CA")
+}
+
+fn valid_twilio_sid(value: &str, prefix: &str) -> bool {
+    value
+        .strip_prefix(prefix)
+        .is_some_and(|part| part.len() == 32 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn invalid(message: &str) -> ApiError {
+    ApiError::CommunicationInvalid(message.into())
+}
+
+fn database(error: impl std::fmt::Display) -> ApiError {
+    ApiError::Db(error.to_string())
+}
+
+fn submission_unverified() -> ApiError {
+    invalid("the call submission could not be verified; reuse the same request ID to read it back")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use store::application_store::ApplicationStore;
+    use store::firms::{self, FirmMembership, NewPersonFirmRole};
+    use store::persons::{self, NewPerson, Role};
+    use tower::ServiceExt;
+
+    const HOST: &str = "calls.example.test";
+    const CALLER: &str = "+12025550175";
+    const LAWYER: &str = "+12025550176";
+    const CONTACT: &str = "+12025550177";
+    const CALL_SID: &str = "CA00112233445566778899aabbccddeeff";
+
+    async fn send_callback(
+        app: &axum::Router,
+        path: &str,
+        fields: &[(&str, &str)],
+        token: Option<&str>,
+    ) -> Response {
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        let mut request = Request::post(path).header(header::HOST, HOST);
+        if let Some(token) = token {
+            request = request.header(
+                crate::twilio_sms::SIGNATURE_HEADER,
+                crate::twilio_sms::twilio_signature(
+                    token,
+                    &format!("https://{HOST}{path}"),
+                    &fields,
+                ),
+            );
+        }
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(&fields)
+            .finish();
+        app.clone()
+            .oneshot(request.body(Body::from(body)).unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_mounted_voice_callback_requires_the_signed_attempt_and_retains_first_terminal_receipt(
+    ) {
+        store::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let pg = db.postgres().await.unwrap();
+            let token = store::test_support::twilio::auth_token();
+            let (state, firm) = crate::twilio_resolution::registry_state(
+                &db,
+                &pg,
+                "synthetic-voice-receipt",
+                CALLER,
+                &token,
+                HOST,
+            )
+            .await;
+            let actor = firms::memberships_for_firm(&db, firm).await.unwrap()[0].person_id;
+            let project = store::test_support::seed_project_on_firm(
+                &db,
+                Some(firm),
+                "Synthetic voice receipt",
+            )
+            .await;
+            let bridge = Bridge {
+                firm,
+                caller_id: CALLER.into(),
+                lawyer_phone: LAWYER.into(),
+                destination: CONTACT.into(),
+                record: false,
+                subject: None,
+            };
+            let (attempt, _) =
+                outbound_call::reserve(&pg, project.id, actor, Uuid::new_v4(), &bridge)
+                    .await
+                    .unwrap();
+            let registration = store::brand_phone_numbers::find_by_number(&pg, CALLER)
+                .await
+                .unwrap()
+                .unwrap();
+            let app = crate::router(state);
+            let parent = callback_path(attempt.id, Phase::Parent);
+            let dial = callback_path(attempt.id, Phase::Dial);
+            let fields = [
+                ("From", CALLER),
+                ("To", LAWYER),
+                ("AccountSid", registration.twilio_account_sid.as_str()),
+                ("CallSid", CALL_SID),
+                ("CallStatus", "completed"),
+                ("DialCallStatus", "completed"),
+                ("DialCallDuration", "61"),
+                ("Timestamp", "Fri, 30 Oct 2026 18:00:00 +0000"),
+            ];
+            assert_eq!(
+                send_callback(&app, &dial, &fields, None).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+            let mut wrong_number = fields;
+            wrong_number[1].1 = CONTACT;
+            assert_eq!(
+                send_callback(&app, &dial, &wrong_number, Some(&token))
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            assert_eq!(
+                send_callback(&app, &parent, &fields, Some(&token))
+                    .await
+                    .status(),
+                StatusCode::NO_CONTENT
+            );
+            assert!(outbound_call::find(&pg, attempt.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+                .is_none());
+            let accepted = send_callback(&app, &dial, &fields, Some(&token)).await;
+            assert_eq!(accepted.status(), StatusCode::OK);
+            assert_eq!(accepted.headers()[header::CONTENT_TYPE], "text/xml");
+            assert_eq!(
+                to_bytes(accepted.into_body(), 128).await.unwrap(),
+                "<Response/>"
+            );
+
+            let mut late = fields;
+            late[5].1 = "busy";
+            assert_eq!(
+                send_callback(&app, &dial, &late, Some(&token))
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+            let observed = outbound_call::find(&pg, attempt.id).await.unwrap().unwrap();
+            assert_eq!(observed.status.as_deref(), Some("completed"));
+            assert_eq!(observed.call_sid.as_deref(), Some(CALL_SID));
+        })
+        .await;
+    }
+
+    async fn start_response(
+        app: &axum::Router,
+        project: Uuid,
+        actor: Uuid,
+        request: &Value,
+    ) -> (StatusCode, Value) {
+        let request = Request::post(format!(
+            "/app/api/projects/{project}/communications/outbound-call"
+        ))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::HOST, HOST)
+        .header(
+            header::AUTHORIZATION,
+            crate::test_support::bearer_header_with_person(Role::Lawyer, actor),
+        )
+        .body(Body::from(request.to_string()))
+        .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    async fn start_fixture(db: &ApplicationStore) -> (axum::Router, Uuid, Uuid, Uuid) {
+        use store::brand_phone_numbers::{ChannelKinds, NewBrandPhoneNumber};
+        use store::firm_secrets::{
+            self, IntegrationProvider, IntegrationSecretKind, SecretPutRequest,
+        };
+        let pg = db.postgres().await.unwrap();
+        let brand = "synthetic-voice-start";
+        let (firm, admin) = store::test_support::seed_firm_with_new_brand(db, brand).await;
+        let project =
+            store::test_support::seed_project_on_firm(db, Some(firm), "Synthetic voice start")
+                .await;
+        let actor = persons::create(
+            db,
+            &NewPerson {
+                phone: Some(LAWYER.into()),
+                ..NewPerson::with_role(
+                    "Synthetic lawyer",
+                    "synthetic-voice-start@example.test",
+                    Role::Lawyer,
+                )
+            },
+        )
+        .await
+        .unwrap();
+        store::projects::add_participation(db, project.id, actor.id, "lawyer")
+            .await
+            .unwrap();
+        let kms = Arc::new(cloud::FakeKms::new("voice-start-test"));
+        let token = store::test_support::twilio::auth_token();
+        let secret = firm_secrets::put_twilio_auth_token(
+            db,
+            SecretPutRequest {
+                actor_role: Role::Admin,
+                actor_person_id: Some(admin),
+                firm_id: firm,
+                provider: IntegrationProvider::Twilio,
+                kind: IntegrationSecretKind::TwilioAuthToken,
+                value: &token,
+            },
+            kms.as_ref(),
+        )
+        .await
+        .unwrap();
+        // This registered synthetic legacy value fails before the provider transport is built.
+        store::brand_phone_numbers::put(
+            &pg,
+            &NewBrandPhoneNumber {
+                number_e164: "+12025550178".into(),
+                brand_key: brand.into(),
+                twilio_account_sid: "synthetic-malformed-account".into(),
+                auth_token_secret_ref: secret,
+                channel_kinds: ChannelKinds::Voice,
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut state = crate::test_support::app_state(db.clone()).await;
+        state.canonical_host = crate::CanonicalHost::new(Some(HOST.to_owned()));
+        state.integration_providers = Arc::new(crate::integrations::FirmIntegrations::new(kms));
+        state.policy = crate::policy::PolicyClient::embedded().unwrap();
+        (crate::router(state), firm, project.id, actor.id)
+    }
+
+    #[tokio::test]
+    async fn the_mounted_start_fails_closed_and_reads_the_same_attempt_on_retry() {
+        store::test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let pg = db.postgres().await.unwrap();
+            let (app, firm, project, actor) = start_fixture(&db).await;
+            let request = json!({
+                "request_id": Uuid::new_v4(),
+                "subject": "  Synthetic request  ",
+                "preview": {"to":CONTACT},
+            });
+            assert_eq!(
+                start_response(&app, project, actor, &request).await.0,
+                StatusCode::NOT_FOUND,
+            );
+            firms::add_membership(
+                &db,
+                &NewPersonFirmRole {
+                    person_id: actor,
+                    firm_id: firm,
+                    membership: FirmMembership::Lawyer,
+                    is_dri: false,
+                },
+            )
+            .await
+            .unwrap();
+
+            let unconfirmed = json!({
+                "request_id": Uuid::new_v4(),
+                "preview": {"to":CONTACT, "record":true},
+            });
+            let (status, body) = start_response(&app, project, actor, &unconfirmed).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.to_string().contains("consented"));
+
+            let (status, body) = start_response(&app, project, actor, &request).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body
+                .to_string()
+                .contains("registered Voice account is invalid"));
+
+            let (status, retry) = start_response(&app, project, actor, &request).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(retry["state"], "submission_unverified");
+            assert_eq!(retry["call_sid"], Value::Null);
+            let id = serde_json::from_value(retry["communication_id"].clone()).unwrap();
+            assert_eq!(
+                outbound_call::find(&pg, id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .bridge
+                    .0
+                    .subject
+                    .as_deref(),
+                Some("Synthetic request"),
+            );
+            let mut changed = request;
+            changed["preview"]["to"] = json!("+12025550179");
+            let (status, body) = start_response(&app, project, actor, &changed).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.to_string().contains("already names a different call"));
+        })
+        .await;
+    }
+
+    #[test]
+    fn the_voice_account_selects_only_a_path_on_the_https_provider_origin() {
+        let account = format!("AC{}", Uuid::new_v4().simple());
+        let url = call_endpoint(&account).unwrap();
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.host_str(), Some("api.twilio.com"));
+        assert_eq!(
+            url.path_segments().unwrap().collect::<Vec<_>>(),
+            ["2010-04-01", "Accounts", account.as_str(), "Calls.json"]
+        );
+        assert!(call_endpoint("AC//outside.example.test/Calls.json").is_none());
+        assert!(call_endpoint(CALL_SID).is_none());
+        let malformed = format!("AC{}/", "0".repeat(31));
+        assert!(call_endpoint(&malformed).is_none());
+    }
+
+    #[test]
+    fn dial_attributes_preserve_the_reviewed_party_and_recording_choice() {
+        let mut bridge = Bridge {
+            firm: Uuid::from_u128(7),
+            caller_id: "+12025550100".into(),
+            destination: "+12025550101".into(),
+            lawyer_phone: "+12025550102".into(),
+            record: false,
+            subject: None,
+        };
+        let callback = "https://example.test/webhook/twilio/voice/outbound/synthetic/dial";
+        assert!(bridge_xml(&bridge, callback).contains("record=\"do-not-record\""));
+        assert!(bridge_xml(&bridge, callback).contains("<Number>+12025550101</Number>"));
+        bridge.record = true;
+        assert!(bridge_xml(&bridge, callback).contains("record=\"record-from-answer\""));
+    }
+
+    #[test]
+    fn a_completed_lawyer_leg_is_not_evidence_the_counterparty_answered() {
+        let parent = vec![("CallStatus".into(), "completed".into())];
+        assert!(terminal_event(Phase::Parent, &parent, "sid").is_none());
+        let dial = vec![("DialCallStatus".into(), "no-answer".into())];
+        assert_eq!(
+            terminal_event(Phase::Dial, &dial, "sid").unwrap().status,
+            "no-answer"
+        );
+    }
+}

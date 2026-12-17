@@ -5335,6 +5335,25 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/communications/outbound-call": {
+          "post": {
+            "summary": "Ring a participating lawyer before dialing the reviewed destination",
+            "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+            "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object",
+              "required":["request_id","preview"],"properties":{"request_id":{"type":"string","format":"uuid"},
+              "subject":{"type":["string","null"]},"preview":{"type":"object","properties":{
+                "to":{"type":["string","null"]},"person_email":{"type":["string","null"]},
+                "record":{"type":"boolean"},"confirm_consent":{"type":"boolean"}
+              }}}}}}},
+            "responses": {
+              "200":{"description":"The Project Communication and any verified provider call SID"},
+              "400":{"description":"The call coordinates, configuration, or outcome could not be verified"},
+              "401":{"description":"No authenticated session"},
+              "403":{"description":"Participating lawyer required"},
+              "404":{"description":"The Project or Person is outside the caller's scope"}
+            }
+          }
+        },
         "/app/api/projects/{id}/communications/call-preview": {
           "post": {
             "summary": "Preview a lawyer's outbound call",

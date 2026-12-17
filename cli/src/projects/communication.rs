@@ -141,6 +141,26 @@ pub async fn list(
     )
 }
 
+pub async fn outbound_call(host: Option<&str>, project: Option<&str>, input: Value) -> ExitCode {
+    finish(
+        async {
+            let (base, token, id) = coordinates(host, project).await?;
+            call(
+                remote::authenticated_client_builder(&base)?
+                    .build()?
+                    .post(format!(
+                        "{base}/app/api/projects/{id}/communications/outbound-call"
+                    ))
+                    .bearer_auth(token)
+                    .json(&input),
+                "place outbound call",
+            )
+            .await
+        }
+        .await,
+    )
+}
+
 pub async fn preview_call(host: Option<&str>, project: Option<&str>, input: Value) -> ExitCode {
     finish(
         async {

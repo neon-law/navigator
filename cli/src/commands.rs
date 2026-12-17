@@ -2544,6 +2544,25 @@ pub enum CommunicationCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Ring the signed-in lawyer and bridge their answered call to the destination.
+    Call {
+        #[arg(long)]
+        request_id: uuid::Uuid,
+        #[arg(long, required_unless_present = "person_email")]
+        to: Option<String>,
+        #[arg(long)]
+        person_email: Option<String>,
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        record: bool,
+        #[arg(long, requires = "record")]
+        confirm_consent: bool,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Preview a lawyer-authorized outbound call without dialing.
     CallPreview {
         #[arg(long, required_unless_present = "person_email")]
@@ -4040,6 +4059,25 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     project.as_deref(),
                     request_id,
                     &body_file,
+                )
+                .await
+            }
+            CommunicationCmd::Call {
+                request_id,
+                to,
+                person_email,
+                subject,
+                record,
+                confirm_consent,
+                project,
+                host,
+            } => {
+                projects::communication::outbound_call(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    serde_json::json!({"request_id":request_id,"subject":subject,"preview":{
+                        "to":to,"person_email":person_email,"record":record,"confirm_consent":confirm_consent
+                    }}),
                 )
                 .await
             }

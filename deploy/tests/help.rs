@@ -396,6 +396,7 @@ fn dev_help_lists_local_loop_members() {
             "seaweedfs-bootstrap",
             "sendgrid-openapi",
             "serve",
+            "slack-simulator",
             "staging",
             "status",
             "undeploy",

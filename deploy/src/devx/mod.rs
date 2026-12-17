@@ -2458,6 +2458,19 @@ pub(crate) fn verified_native_admission_target() -> Result<Option<NativeAdmissio
     }))
 }
 
+fn slack_simulator(port: u16) -> Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let listener =
+                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+            println!("http://{}", listener.local_addr()?);
+            axum::serve(listener, cloud::slack::simulator::router()).await?;
+            Ok(())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3944,17 +3957,4 @@ mod devx_render_tests {
             ]
         );
     }
-}
-
-fn slack_simulator(port: u16) -> Result<()> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(async {
-            let listener =
-                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
-            println!("http://{}", listener.local_addr()?);
-            axum::serve(listener, cloud::slack::simulator::router()).await?;
-            Ok(())
-        })
 }

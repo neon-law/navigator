@@ -30,7 +30,6 @@ struct SimulatedSlack {
 type Simulator = Arc<Mutex<SimulatedSlack>>;
 
 /// Synthetic Slack API with readback under `/_fixture/messages`.
-#[must_use]
 pub fn router() -> Router {
     let mut simulator = SimulatedSlack::default();
     simulator.channels.insert(
@@ -222,7 +221,7 @@ impl SimulatedSlack {
                 json!({"ok":true})
             }
             "conversations.rename" => {
-                channel.name = string(input, "name").to_owned();
+                string(input, "name").clone_into(&mut channel.name);
                 json!({"ok":true,"channel":channel_json(id,channel)})
             }
             "conversations.setPurpose" | "conversations.setTopic" => json!({"ok":true}),
@@ -251,13 +250,18 @@ mod tests {
     use super::*;
     use crate::slack::{SlackClient, SlackService};
 
-    #[tokio::test]
-    async fn the_http_fixture_preserves_the_receipt_across_clients() {
+    async fn serve_fixture() -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router()).await.unwrap() });
+        (base, server)
+    }
+
+    #[tokio::test]
+    async fn the_http_fixture_preserves_the_receipt_across_clients() {
+        let (base, server) = serve_fixture().await;
         let first = SlackClient::with_base_url(TOKEN, format!("{base}/api"));
         let receipt = first
             .post_private_note(CHANNEL, "note-key", "Synthetic note")
@@ -281,6 +285,94 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(readback["messages"].as_array().unwrap().len(), 1);
+        server.abort();
+    }
+    #[tokio::test]
+    async fn named_private_channels_keep_their_message_history_across_archive_and_rename() {
+        let (base, server) = serve_fixture().await;
+        let slack = SlackClient::with_base_url(TOKEN, format!("{base}/api"));
+        let created = slack
+            .create_private_channel("navigator-synthetic-case")
+            .await
+            .unwrap();
+        assert!(created.is_private);
+        assert!(matches!(
+            slack.create_private_channel(&created.name).await,
+            Err(crate::slack::SlackError::NameTaken)
+        ));
+        assert_eq!(
+            slack
+                .find_private_channel(&created.name)
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            created.id
+        );
+        let ts = slack
+            .post_message_ts(&created.id, "Synthetic draft")
+            .await
+            .unwrap();
+        assert!(slack
+            .update_message(&created.id, &ts, "Synthetic reviewed")
+            .await
+            .unwrap());
+        assert!(!slack
+            .update_message(&created.id, "0.000000", "Synthetic missing")
+            .await
+            .unwrap());
+
+        assert!(slack.archive_channel(&created.id).await.unwrap());
+        assert!(!slack.archive_channel(&created.id).await.unwrap());
+        assert!(slack
+            .find_private_channel(&created.name)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(slack
+            .post_message(&created.id, "Synthetic archived write")
+            .await
+            .is_err());
+        assert!(
+            slack
+                .get_channel(&created.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_archived
+        );
+        assert!(slack.unarchive_channel(&created.id).await.unwrap());
+        assert!(!slack.unarchive_channel(&created.id).await.unwrap());
+        let renamed = slack
+            .rename_channel(&created.id, "navigator-synthetic-renamed")
+            .await
+            .unwrap();
+        assert_eq!(renamed.id, created.id);
+
+        let client = reqwest::Client::new();
+        let unauthorized: Value = client
+            .get(format!("{base}/_fixture/messages"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unauthorized["error"], "invalid_auth");
+        let readback: Value = client
+            .get(format!("{base}/api/conversations.history"))
+            .bearer_auth(TOKEN)
+            .query(&[("channel", &created.id)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let messages = readback["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["ts"], ts);
+        assert_eq!(messages[0]["text"], "Synthetic reviewed");
         server.abort();
     }
 }

@@ -31,7 +31,7 @@ struct HistoryMessage {
 }
 
 #[derive(Deserialize)]
-struct Permalink {
+struct NoteLinkResponse {
     ok: bool,
     channel: String,
     permalink: String,
@@ -56,7 +56,7 @@ impl SlackClient {
                 &[("channel", channel.to_owned()), ("message_ts", ts.clone())],
             )
             .await?;
-        let receipt: Permalink =
+        let receipt: NoteLinkResponse =
             serde_json::from_value(result).map_err(|_| SlackError::IncompleteResponse)?;
         if !receipt.ok || receipt.channel != channel || !valid_permalink(&receipt.permalink) {
             return Err(SlackError::IncompleteResponse);

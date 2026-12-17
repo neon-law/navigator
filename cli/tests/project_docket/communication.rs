@@ -266,3 +266,95 @@ async fn list_forwards_direction_and_attachments_and_prints_the_join() {
     assert_eq!(listed[0]["attachments"][0]["kind"], "unclassified");
     server.verify().await;
 }
+
+#[tokio::test]
+async fn a_reviewed_note_and_outbound_call_send_the_exact_project_and_request_id() {
+    let server = MockServer::start().await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    let project = Uuid::now_v7();
+    let note_id = Uuid::new_v4().to_string();
+    let call_id = Uuid::new_v4().to_string();
+    let credentials = root.path().join("credentials.json");
+    std::fs::write(
+        &credentials,
+        json!({"hosts":{host.clone():{
+            "token":"test-token", "person_email":"lawyer@example.test", "role":"lawyer",
+            "expires_at":i64::MAX
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let note = root.path().join("reviewed-note.md");
+    std::fs::write(&note, "Synthetic note reviewed by counsel.\n").unwrap();
+    Mock::given(method("GET"))
+        .and(path("/app/api/projects"))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id":project,"code":"acme"}
+        ])))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let receipt = json!({"channel_id":"CSYNTHETIC","timestamp":"1760000000.000001"});
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/api/projects/{project}/communications/slack-note"
+        )))
+        .and(header("authorization", "Bearer test-token"))
+        .and(body_partial_json(json!({
+            "request_id":note_id,"body":"Synthetic note reviewed by counsel.\n"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&receipt))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let confirmation = json!({"communication_id":Uuid::now_v7(),"state":"requested"});
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/api/projects/{project}/communications/outbound-call"
+        )))
+        .and(header("authorization", "Bearer test-token"))
+        .and(body_partial_json(json!({
+            "request_id":call_id,
+            "preview": {"to":"+12025550119","record":false,"confirm_consent":false}
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&confirmation))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        run(
+            root.path(),
+            &credentials,
+            &host,
+            &[
+                "project",
+                "communication",
+                "slack-note",
+                "--request-id",
+                &note_id,
+                "--body-file",
+                note.to_str().unwrap(),
+            ]
+        ),
+        receipt
+    );
+    assert_eq!(
+        run(
+            root.path(),
+            &credentials,
+            &host,
+            &[
+                "project",
+                "communication",
+                "call",
+                "--request-id",
+                &call_id,
+                "--to",
+                "+12025550119",
+            ]
+        ),
+        confirmation
+    );
+}

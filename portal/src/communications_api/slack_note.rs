@@ -31,22 +31,16 @@ pub(crate) async fn post_slack_note(
     }
 
     let db = &state.application_store;
-    let pg = db.postgres().await.map_err(db_error)?;
-    let mut lane = pg.pool().begin().await.map_err(db_error)?;
     let key =
         model::documents::sha256_hex(format!("{project}/{actor}/{}", input.request_id).as_bytes());
-    let locked: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtext('project_slack_note'), hashtext($1))",
-    )
-    .bind(&key)
-    .fetch_one(&mut *lane)
-    .await
-    .map_err(db_error)?;
-    if !locked {
+    let Some(lane) = store::project_slack::try_lock_note(db, &key)
+        .await
+        .map_err(db_error)?
+    else {
         return Err(ApiError::CommunicationInvalid(
             "this Slack note request is in progress; retry with the same request ID".into(),
         ));
-    }
+    };
     let channel = authorized_channel(&state, actor, project).await?;
     let service = state
         .integration_providers
@@ -67,8 +61,8 @@ pub(crate) async fn post_slack_note(
             "Slack readback timed out; retry with the same request ID".into(),
         )
     })?
-    .map_err(note_error)?;
-    lane.commit().await.map_err(db_error)?;
+    .map_err(|error| note_error(&error))?;
+    lane.finish().await.map_err(db_error)?;
     Ok(Json(receipt))
 }
 
@@ -100,7 +94,7 @@ async fn authorized_channel(state: &ApiState, actor: Uuid, id: Uuid) -> Result<S
     ))
 }
 
-fn note_error(error: cloud::slack::SlackError) -> ApiError {
+fn note_error(error: &cloud::slack::SlackError) -> ApiError {
     use cloud::slack::SlackError;
     let message = match error {
         SlackError::NotPrivate => "the recorded Slack channel must be active, private, and unshared",
