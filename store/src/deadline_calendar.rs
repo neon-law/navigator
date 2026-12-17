@@ -1408,9 +1408,24 @@ pub fn event_description(
     project_code: &str,
     base_url: Option<&str>,
 ) -> String {
-    event_details(deadline, project_code, base_url, |details| {
+    let mut description = event_details(deadline, project_code, base_url, |details| {
         details.description()
-    })
+    });
+    if let Some(link) = hearing_page_url(deadline, base_url) {
+        push_line(&mut description, &format!("Hearing: {link}"));
+    }
+    description
+}
+
+fn hearing_page_url(deadline: &Deadline, base_url: Option<&str>) -> Option<String> {
+    if !deadline.is_court_hearing() || deadline.due_on.is_some() {
+        return None;
+    }
+    let origin = calendar_origin(base_url)?;
+    Some(format!(
+        "{origin}{}",
+        model::hearing_coverage::hearing_href(deadline.id)
+    ))
 }
 
 /// Borrow a stored row as the shared event details.
@@ -1534,6 +1549,9 @@ fn body_sha_with_policy(
         "project_code": project_code,
         "base_url": calendar_origin(base_url),
     });
+    if let Some(link) = hearing_page_url(deadline, base_url) {
+        payload["hearing_page"] = serde_json::json!(link);
+    }
     // Reformatting a title alone must not trigger a full rewrite of existing Google events.
     if let Some(date) = &deadline.due_on {
         payload["due_on"] = serde_json::json!(date);
@@ -3374,6 +3392,19 @@ mod tests {
         let bare = event_description(&bare, "ACME", None);
         assert!(bare.starts_with("What: Matter deadline\nBinds: Soft — internal target\nDue: "));
         assert!(!bare.contains("Notes:") && !bare.contains("Context:"));
+    }
+
+    #[test]
+    fn a_timed_court_hearing_links_its_page_from_calendar() {
+        let mut row = stored(sample(Uuid::now_v7()));
+        row.calendar_role = "hearing".into();
+        row.category = Some("hearing".into());
+        let description = event_description(&row, "ACME", Some("https://example.test"));
+        assert!(description.contains(&format!(
+            "Hearing: https://example.test/app/hearings/{}",
+            row.id
+        )));
+        assert!(!event_description(&row, "ACME", None).contains("Hearing:"));
     }
 
     /// A Project row with only its calendar id varied — the one field

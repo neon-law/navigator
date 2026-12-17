@@ -484,3 +484,56 @@ fn report_form(forms: &HearingForms) -> Element {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hearing_brief_uses_a_native_revision_bound_form() {
+        let source = uuid::Uuid::now_v7();
+        let paper = uuid::Uuid::now_v7();
+        let forms = HearingForms {
+            action: "/app/hearings/example/work".into(),
+            csrf: "local-form-proof".into(),
+            objectives: vec![],
+            can_edit_objectives: false,
+            can_report: false,
+            coverage: None,
+            brief: Some(BriefForm {
+                revision: model::hearing_work::HearingRevision {
+                    starts_at: "2030-07-16T10:00:00-04:00".parse().unwrap(),
+                    calendar_sequence: Some(4),
+                },
+                details: model::hearing_work::BriefInput {
+                    source_document_id: source,
+                    paper_ids: vec![paper],
+                    department: Some("Department A".into()),
+                    ..Default::default()
+                },
+            }),
+        };
+        let html = dioxus_ssr::render_element(page_body(&Page {
+            heading: "Synthetic Hearing".into(),
+            back: "/app/lawyer/hearings".into(),
+            sections: vec![Section {
+                title: "Bring and say".into(),
+                facts: vec![],
+                prompt: None,
+            }],
+            forms: Some(forms),
+        }));
+        for value in [
+            "name=\"_csrf\"",
+            "local-form-proof",
+            "name=\"brief_sequence\"",
+            "2030-07-16T10:00:00-04:00",
+            "Department A",
+            "What to bring (client-visible)",
+        ] {
+            assert!(html.contains(value), "{value}");
+        }
+        assert!(html.contains(&source.to_string()));
+        assert!(html.contains(&paper.to_string()));
+    }
+}

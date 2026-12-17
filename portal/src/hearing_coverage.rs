@@ -174,6 +174,8 @@ pub(crate) async fn load(
                 if let Some(uid) = draft.invitation_uid.as_deref() {
                     proposed_invites
                         .entry(uid)
+                        .or_insert_with(HashMap::new)
+                        .entry(start.to_utc())
                         .and_modify(|value| *value = None)
                         .or_insert(Some(rows.len()));
                 }
@@ -222,11 +224,15 @@ pub(crate) async fn load(
                                 continue;
                             }
                         }
-                        let proposal_index = event
-                            .ical_uid
-                            .as_deref()
-                            .and_then(|uid| proposed_invites.remove(uid).flatten());
-                        if let Some(row) = calendar_row(project, event, zone) {
+                        if let Some(row) = calendar_row(project, &event, zone) {
+                            let proposal_index = event.ical_uid.as_deref().and_then(|uid| {
+                                proposed_invites
+                                    .get_mut(uid)
+                                    .and_then(|occurrences| {
+                                        occurrences.remove(&row.starts_at.to_utc())
+                                    })
+                                    .flatten()
+                            });
                             if let Some(index) = proposal_index {
                                 rows[index].linked_calendar_event = true;
                             } else {
@@ -314,13 +320,13 @@ pub(crate) fn deadline_row(project: &Project, deadline: &Deadline, zone: Tz) -> 
     })
 }
 
-fn calendar_row(project: &Project, event: cloud::ProjectCalendarEvent, zone: Tz) -> Option<Row> {
+fn calendar_row(project: &Project, event: &cloud::ProjectCalendarEvent, zone: Tz) -> Option<Row> {
     let hidden = matches!(
         event.visibility.as_deref(),
         Some("private" | "confidential")
     );
-    let title = event.summary?;
-    if !is_court_event(&title) {
+    let title = event.summary.as_deref()?;
+    if !is_court_event(title) {
         return None;
     }
     let start = DateTime::parse_from_rfc3339(event.start.date_time.as_deref()?).ok()?;
@@ -334,7 +340,7 @@ fn calendar_row(project: &Project, event: cloud::ProjectCalendarEvent, zone: Tz)
         title: if hidden {
             "Private calendar event".into()
         } else {
-            title
+            title.to_owned()
         },
         starts_at: start.with_timezone(&zone).fixed_offset(),
         zone: Some(zone.to_string()),
@@ -610,27 +616,42 @@ pub(crate) async fn show(
             });
         }
 
-        let mut previous = store::cases::docket_for_project(db, project.id)
+        let previous = store::cases::docket_for_project(db, project.id)
             .await
             .map_err(db_error)?;
-        previous.sort_by_key(|entry| std::cmp::Reverse(entry.scheduled_on));
-        let mut history: Vec<Fact> = previous
+        let mut dated: Vec<_> = previous
             .into_iter()
             .filter_map(|entry| {
                 let date = entry.scheduled_on?;
                 if date >= row.starts_at || !matches!(entry.kind.as_str(), "hearing" | "trial") {
                     return None;
                 }
-                Some(fact(
-                    &date.with_timezone(&zone).format("%B %-d, %Y").to_string(),
-                    Some(entry.title),
-                    Some(entry.entry_number.map_or_else(
-                        || "Docket entry".into(),
-                        |number| format!("Docket entry {number}"),
-                    )),
+                Some((
+                    date,
+                    entry.document_asset_id,
+                    fact(
+                        &date.with_timezone(&zone).format("%B %-d, %Y").to_string(),
+                        Some(entry.title),
+                        Some(entry.entry_number.map_or_else(
+                            || "Docket entry".into(),
+                            |number| format!("Docket entry {number}"),
+                        )),
+                    ),
                 ))
             })
             .collect();
+        if lawyer {
+            for (date, evidence, fact) in
+                prior_outcomes(&pg, db, project.id, row.starts_at, zone).await?
+            {
+                if evidence.is_some() {
+                    dated.retain(|(at, id, _)| *at != date || *id != evidence);
+                }
+                dated.push((date, evidence, fact));
+            }
+        }
+        dated.sort_by_key(|(date, _, _)| std::cmp::Reverse(*date));
+        let mut history: Vec<_> = dated.into_iter().map(|(_, _, fact)| fact).collect();
         if let Some(report) = &work.report {
             let source = Some("Outcome report".into());
             history.splice(
@@ -818,19 +839,20 @@ pub(crate) async fn show(
     } else {
         None
     };
+    let brief_form = can_edit_objectives.then(|| webapp::hearing_coverage::BriefForm {
+        revision: model::hearing_work::HearingRevision {
+            starts_at: row.starts_at,
+            calendar_sequence: deadline.calendar_sequence,
+        },
+        details: details.cloned().unwrap_or_default(),
+    });
     let forms = (lawyer
         && work.report.is_none()
         && deadline.status != store::project_deadlines::STATUS_CANCELLED)
         .then(|| webapp::hearing_coverage::HearingForms {
             action: format!("{}/work", hearing_coverage::hearing_href(id)),
             csrf: String::new(),
-            brief: can_edit_objectives.then(|| webapp::hearing_coverage::BriefForm {
-                revision: model::hearing_work::HearingRevision {
-                    starts_at: row.starts_at,
-                    calendar_sequence: deadline.calendar_sequence,
-                },
-                details: details.cloned().unwrap_or_default(),
-            }),
+            brief: brief_form,
             objectives: work.objectives,
             can_edit_objectives,
             can_report,
@@ -842,6 +864,48 @@ pub(crate) async fn show(
         sections,
         forms,
     }))
+}
+
+type DatedFact = (DateTime<Utc>, Option<Uuid>, webapp::hearing_coverage::Fact);
+
+async fn prior_outcomes(
+    pg: &store::postgres::PostgresDb,
+    db: &store::application_store::ApplicationStore,
+    project: Uuid,
+    start: DateTime<chrono::FixedOffset>,
+    zone: Tz,
+) -> Result<Vec<DatedFact>, ApiError> {
+    let hearings: Vec<_> =
+        store::project_deadlines::list(db, project)
+            .await
+            .map_err(db_error)?
+            .into_iter()
+            .filter_map(|deadline| {
+                let time = DateTime::parse_from_rfc3339(&deadline.due_at).ok()?;
+                (deadline.is_court_hearing() && deadline.due_on.is_none() && time < start)
+                    .then_some((time.to_utc(), deadline.id, deadline.source_document_id))
+            })
+            .collect();
+    let ids: Vec<_> = hearings.iter().map(|(_, id, _)| *id).collect();
+    let mut work = store::hearing_work::read(pg, &ids)
+        .await
+        .map_err(db_error)?;
+    Ok(hearings
+        .into_iter()
+        .filter_map(|(time, id, evidence)| {
+            let report = work.remove(&id)?.report?;
+            Some((
+                time,
+                evidence,
+                webapp::hearing_coverage::Fact {
+                    label: time.with_timezone(&zone).format("%B %-d, %Y").to_string(),
+                    value: Some(report.details.order),
+                    source: Some("Outcome report".into()),
+                    href: Some(hearing_coverage::hearing_href(id)),
+                },
+            ))
+        })
+        .collect())
 }
 
 fn document_fact(
