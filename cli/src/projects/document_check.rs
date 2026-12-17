@@ -647,8 +647,7 @@ fn report_git_ignored_pointers(
 
 fn inside_git_work_tree(dir: &Path) -> bool {
     super::lifecycle::git(dir, &["rev-parse", "--is-inside-work-tree"])
-        .ok()
-        .is_some_and(|output| output.status.success() && output.stdout.starts_with(b"true"))
+        .is_ok_and(|output| output.status.success() && output.stdout.starts_with(b"true"))
 }
 
 /// The checked-in path and live slug can move independently. Match the
