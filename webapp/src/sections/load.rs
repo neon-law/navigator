@@ -58,6 +58,8 @@ pub struct LoadContext {
     /// The exhibits grouped by the claim each bears on (LAW-185); filled on
     /// the lawyer lens only — firm working state a client page never carries.
     pub evidence: EvidenceIndexView,
+    pub draft_overview: super::DraftOverview,
+    pub(super) pitch: super::litigation_pitch::Pitch,
     /// The matter's parties and the conflict-check graph's edges among
     /// them; filled on the lawyer lens only.
     pub graph: GraphView,
@@ -127,6 +129,8 @@ impl LoadContext {
                 cards: Vec::new(),
             },
             evidence: EvidenceIndexView::default(),
+            draft_overview: super::DraftOverview::default(),
+            pitch: super::litigation_pitch::Pitch::default(),
             graph: GraphView::default(),
             estate: super::estate::EstateViews::default(),
             closing: super::transactional::ClosingViews::default(),
@@ -204,6 +208,10 @@ fn lawyer_only<T: Default>(cx: &LoadContext, build: impl FnOnce(&LoadContext) ->
 /// The view for `section`, built from `cx`. Exhaustive over [`Section`]: a
 /// new section does not compile until it has a view here.
 #[must_use]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep the exhaustive Section-to-view mapping together."
+)]
 pub fn load(section: Section, cx: &LoadContext) -> SectionView {
     match section {
         Section::AstrologyChart => SectionView::AstrologyChart(cx.private_chart.clone()),
@@ -231,13 +239,32 @@ pub fn load(section: Section, cx: &LoadContext) -> SectionView {
         Section::WorkstreamCards => {
             SectionView::WorkstreamCards(lawyer_only(cx, |cx| cx.notations.workstreams.clone()))
         }
-        Section::DecisionQueue => SectionView::DecisionQueue(cx.notations.decisions.clone()),
+        Section::DecisionQueue => SectionView::DecisionQueue(
+            cx.notations
+                .decisions
+                .iter()
+                .chain(&cx.pitch.decisions)
+                .cloned()
+                .collect(),
+        ),
         Section::WhatsAppTimeline => SectionView::WhatsAppTimeline(cx.whatsapp_timeline.clone()),
         Section::DocumentBody => SectionView::DocumentBody(cx.page_draft.clone()),
         Section::CommentRail => SectionView::CommentRail(Vec::new()),
         Section::AuthorityTable => SectionView::AuthorityTable(cx.authorities.clone()),
         Section::EvidenceIndex => {
             SectionView::EvidenceIndex(lawyer_only(cx, |cx| cx.evidence.clone()))
+        }
+        Section::OpenFacts => SectionView::OpenFacts(lawyer_only(cx, |cx| super::DraftOverview {
+            facts: cx.draft_overview.facts.clone(),
+            unavailable: cx.draft_overview.unavailable,
+            ..super::DraftOverview::default()
+        })),
+        Section::ClaimsAndDefenses => {
+            SectionView::ClaimsAndDefenses(lawyer_only(cx, |cx| super::DraftOverview {
+                outline: cx.draft_overview.outline.clone(),
+                unavailable: cx.draft_overview.unavailable,
+                ..super::DraftOverview::default()
+            }))
         }
         Section::DiscoveryPairs => SectionView::DiscoveryPairs(cx.discovery.clone()),
         Section::ArgumentExchange => {
@@ -285,9 +312,9 @@ pub fn load(section: Section, cx: &LoadContext) -> SectionView {
         }
         Section::RedlineView => SectionView::RedlineView(cx.closing.redlines.clone()),
         Section::ActivityLog => SectionView::ActivityLog(cx.hearing_activity.clone()),
-        Section::PitchHeadline => SectionView::PitchHeadline(Vec::new()),
-        Section::ClaimCards => SectionView::ClaimCards(Vec::new()),
-        Section::FeeSummary => SectionView::FeeSummary(Vec::new()),
+        Section::PitchHeadline => SectionView::PitchHeadline(cx.pitch.headline.clone()),
+        Section::ClaimCards => SectionView::ClaimCards(cx.pitch.claims.clone()),
+        Section::FeeSummary => SectionView::FeeSummary(cx.pitch.fees.clone()),
         Section::RuleClocks => SectionView::RuleClocks(Vec::new()),
         Section::PathChooser => SectionView::PathChooser(Vec::new()),
         Section::EligibilityChecklist => SectionView::EligibilityChecklist(Vec::new()),
@@ -302,17 +329,14 @@ mod tests {
     /// The sections [`load`](super::load) still maps to an empty view, so
     /// their pages always show the empty state. Loading data into one means
     /// removing it from this list in the same change.
-    const UNLOADED: [&str; 15] = [
+    const UNLOADED: [&str; 12] = [
         "AssertionPanel",
-        "ClaimCards",
         "CommentRail",
         "EligibilityChecklist",
-        "FeeSummary",
         "ItemDetail",
         "MetricStrip",
         "PackageManifest",
         "PathChooser",
-        "PitchHeadline",
         "PrebillReview",
         "QueueRail",
         "RuleClocks",
@@ -343,6 +367,38 @@ mod tests {
             UNLOADED,
             "a section now loads data (or a new one loads none): update UNLOADED"
         );
+    }
+
+    #[test]
+    fn open_facts_and_claims_are_lawyer_only() {
+        let mut context = super::LoadContext::empty(super::PageLens::Lawyer);
+        let row = crate::sections::DraftFinding {
+            label: "Synthetic draft finding".into(),
+            source: "Draft line 5".into(),
+            href: None,
+            detail: "Lawyer answer needed".into(),
+        };
+        context.draft_overview.facts = vec![row.clone()];
+        context.draft_overview.outline = vec![row];
+        for (lens, len) in [
+            (super::PageLens::Lawyer, 1),
+            (super::PageLens::Client, 0),
+            (super::PageLens::Clerk, 0),
+        ] {
+            context.lens = lens;
+            let super::SectionView::OpenFacts(view) =
+                super::load(super::Section::OpenFacts, &context)
+            else {
+                panic!("expected open facts")
+            };
+            assert_eq!(view.facts.len(), len);
+            let super::SectionView::ClaimsAndDefenses(view) =
+                super::load(super::Section::ClaimsAndDefenses, &context)
+            else {
+                panic!("expected claims and defenses")
+            };
+            assert_eq!(view.outline.len(), len);
+        }
     }
 
     #[test]

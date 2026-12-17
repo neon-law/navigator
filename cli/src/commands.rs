@@ -503,6 +503,16 @@ async fn run_forgejo(action: ForgejoCmd) -> ExitCode {
 /// The Notation envelope verbs a lawyer runs from a Project checkout.
 #[derive(Subcommand)]
 pub enum NotationCmd {
+    /// Open a private review of an unpublished Project Draft.
+    ReviewDraft {
+        /// Local Draft Markdown file.
+        file: PathBuf,
+        /// Override the Project code read from navigator.yaml.
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Read where participating Projects pin each version of a Clause.
     ClauseUsage {
         /// Clause code without its version suffix.
@@ -884,6 +894,15 @@ fn dispatch(cli: Cli) -> ExitCode {
 fn run_notation(action: NotationCmd) -> ExitCode {
     let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
     match action {
+        NotationCmd::ReviewDraft {
+            file,
+            project,
+            host,
+        } => runtime().block_on(remote::review_local_notation_draft(
+            &file,
+            project.as_deref(),
+            host.host.as_deref(),
+        )),
         NotationCmd::ClauseUsage { code, host } => {
             runtime().block_on(crate::clause_usage::run(&code, host.host.as_deref()))
         }
@@ -1645,6 +1664,10 @@ pub enum ProjectsCmd {
         /// jurisdiction. Conflicts with `--entity-name`.
         #[arg(long, conflicts_with = "entity_name")]
         jurisdiction: Option<String>,
+        /// Jurisdiction for the onboarding letter's governing law and arbitration seat.
+        /// Defaults to the owning Firm's legal Entity jurisdiction.
+        #[arg(long)]
+        onboarding_jurisdiction: Option<String>,
         /// The opening attorney's conflict attestation. Required on every
         /// Project open: passing `--attest` affirms the attorney has checked
         /// for conflicts, and that either none prevent the open or this
@@ -5100,6 +5123,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             client_email,
             entity_name,
             jurisdiction,
+            onboarding_jurisdiction,
             attest,
             closed,
             closed_at,
@@ -5116,6 +5140,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 &client_email,
                 entity_name.as_deref(),
                 jurisdiction.as_deref(),
+                onboarding_jurisdiction.as_deref(),
                 attest,
                 closed.then_some(closed_at).flatten(),
                 firm.as_deref(),

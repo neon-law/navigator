@@ -455,8 +455,14 @@ async fn start_resolved_notation(
     let mut definition =
         questionnaire_definition_for(application_store, storage, template_row).await?;
     if definition.uses_client_dri {
-        definition.client_dri =
-            Some(resolve_client_dri(application_store, project_id, person_id).await?);
+        definition.client_dri = Some(
+            resolve_client_dri(
+                application_store,
+                project_id,
+                (!template_row.is_counsel_preview()).then_some(person_id),
+            )
+            .await?,
+        );
     }
     definition.entity_role_signers = resolve_entity_role_signers(
         application_store,
@@ -502,7 +508,7 @@ async fn start_resolved_notation(
 async fn resolve_client_dri(
     application_store: &store::application_store::ApplicationStore,
     project_id: Uuid,
-    notation_person_id: Uuid,
+    notation_person_id: Option<Uuid>,
 ) -> Result<store::notations::ClientDriSnapshot, NotationSessionError> {
     let project = store::projects::find_by_id(application_store, project_id)
         .await
@@ -519,7 +525,7 @@ async fn resolve_client_dri(
                 "designate one client DRI or pin one of the Project's designated client DRIs",
             ),
         )?;
-    if person_id != notation_person_id {
+    if notation_person_id.is_some_and(|expected| person_id != expected) {
         return Err(NotationSessionError::ClientDri(
             "open this Draft for the Project's selected client DRI",
         ));
@@ -1001,6 +1007,24 @@ pub struct RenderAnswerProjection {
 }
 
 impl RenderAnswerProjection {
+    /// Scalar values for review surfaces, keyed by the Notation state or Question code.
+    /// Extracted proposals stay out until an Answer has been confirmed.
+    #[must_use]
+    pub fn confirmed_primitive_values(&self) -> BTreeMap<String, String> {
+        self.answers
+            .iter()
+            .filter(|answer| answer.source != store::answers::SOURCE_EXTRACTED)
+            .filter_map(|answer| {
+                let state = answer
+                    .state_name
+                    .as_ref()
+                    .or_else(|| self.codes.get(&answer.question_id))?;
+                let value = store::answers::primitive_str(&answer.value)?;
+                Some((state.clone(), value.to_owned()))
+            })
+            .collect()
+    }
+
     /// Whether a typed binding belongs to this route. A verified static
     /// document without a questionnaire retains its bound-record bindings.
     #[must_use]

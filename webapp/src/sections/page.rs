@@ -42,6 +42,9 @@ pub struct MatterPageView {
     pub lens: PageLens,
     pub sections: Vec<SectionView>,
     pub tabs: Vec<PageTab>,
+    /// Verified onboarding replaces the pitch with a link to the engagement's records.
+    #[serde(default)]
+    pub engagement_handoff: Option<PageTab>,
     pub role: ViewerRole,
     pub logo: Option<crate::components::AppLogo>,
     pub tokens_href: String,
@@ -79,6 +82,7 @@ impl MatterPageView {
             lens: PageLens::Client,
             sections: Vec::new(),
             tabs: Vec::new(),
+            engagement_handoff: None,
             role,
             logo: None,
             tokens_href: String::new(),
@@ -561,6 +565,24 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         .ok()
         .and_then(|axum::extract::RawQuery(query)| query)
         .unwrap_or_default();
+    let engagement_handoff = if page.dashboard_kind() == Some(rules::Kind::LitigationPitch)
+        && super::litigation_pitch::is_official(&application_store, project.id, &project.code)
+            .await
+            .map_err(ServerFnError::new)?
+    {
+        let prefix = if lens == PageLens::Client && preview.is_none() {
+            "/portal"
+        } else {
+            "/app"
+        };
+        let path = engagement_handoff_href(prefix, &project.code, &entries, lens);
+        Some(PageTab {
+            label: "Engagement and billing".into(),
+            href: preview.map_or_else(|| path.clone(), |preview| preview.href(&path)),
+        })
+    } else {
+        None
+    };
     let address = PageAddress {
         synced_at,
         slug: slug.clone(),
@@ -572,28 +594,34 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
         discovery: super::discovery::discovery_filter(&query),
         viewer_person_id: person_id,
     };
-    let cx = build_page_context(
-        &application_store,
-        &project,
-        lens,
-        &page,
-        address,
-        &query,
-        preview.is_some(),
-    )
-    .await?;
+    let page_views = if engagement_handoff.is_some() {
+        Vec::new()
+    } else {
+        let cx = build_page_context(
+            &application_store,
+            &project,
+            lens,
+            &page,
+            address,
+            &query,
+            preview.is_some(),
+        )
+        .await?;
+        sections
+            .into_iter()
+            .map(|section| super::load(section, &cx))
+            .collect()
+    };
     Ok(MatterPageView {
         preview,
         tabs: previewed(matter_tabs(&project.code, &entries, viewer), preview),
+        engagement_handoff,
         code: project.code,
         matter_name: project.name,
         slug,
         title: page.title,
         lens,
-        sections: sections
-            .into_iter()
-            .map(|section| super::load(section, &cx))
-            .collect(),
+        sections: page_views,
         role,
         logo: crate::app_chrome::app_logo_from_context().await,
         tokens_href: crate::app_chrome::app_tokens_href_from_context().await,
@@ -604,6 +632,21 @@ pub async fn get_matter_page() -> Result<MatterPageView, ServerFnError> {
             None
         },
     })
+}
+
+#[cfg(feature = "server")]
+fn engagement_handoff_href(
+    prefix: &str,
+    code: &str,
+    pages: &[rules::pages::PageEntry],
+    lens: PageLens,
+) -> String {
+    let engagement = pages.iter().find(|page| {
+        page.dashboard_kind() == Some(rules::Kind::EngagementBillingRecords)
+            && page_sections(pages, &page.slug, lens).is_some()
+    });
+    let target = engagement.map_or(MatterTab::Billing.segment(), |page| page.slug.as_str());
+    format!("{prefix}/projects/{code}/{target}")
 }
 
 /// `tabs` with a client preview's `as` kept on every link, so moving between
@@ -692,6 +735,30 @@ async fn build_page_context(
                 status: String::new(),
             })
             .collect();
+    }
+    if lens == PageLens::Lawyer
+        && page
+            .sections_for(rules::dashboard::Lens::Lawyer)
+            .is_some_and(|sections| {
+                sections.contains(&rules::dashboard::Section::OpenFacts)
+                    || sections.contains(&rules::dashboard::Section::ClaimsAndDefenses)
+            })
+    {
+        let storage = consume_context::<std::sync::Arc<dyn cloud::StorageService>>();
+        context.draft_overview = super::draft_overview::load(application_store, &storage, project)
+            .await
+            .map_err(ServerFnError::new)?;
+    }
+    if lens != PageLens::Clerk && page.dashboard_kind() == Some(rules::Kind::LitigationPitch) {
+        let storage = consume_context::<std::sync::Arc<dyn cloud::StorageService>>();
+        context.pitch = super::litigation_pitch::load(
+            application_store,
+            &storage,
+            project.id,
+            page.draft.as_deref(),
+        )
+        .await
+        .map_err(ServerFnError::new)?;
     }
     context.private_chart = private_chart_context(project.id, lens, preview).await;
     Ok(context)
@@ -1348,6 +1415,9 @@ pub fn MatterPageBody(view: MatterPageView) -> Element {
                     current: view.preview.map_or_else(|| current.clone(), |preview| preview.href(&current)) }
             }
             h2 { "{view.title}" }
+            if let Some(link) = view.engagement_handoff.as_ref() {
+                p { "The engagement agreement is signed. " a { href: "{link.href}", "{link.label}" } }
+            }
             for section in view.sections.iter() {
                 SectionBody { view: section.clone() }
             }
@@ -1387,6 +1457,7 @@ mod tests {
     fn view() -> MatterPageView {
         MatterPageView {
             code: "sample-litigation".into(),
+            engagement_handoff: None,
             matter_name: "Cruller v. Prine".into(),
             slug: "timeline".into(),
             title: "Case timeline".into(),

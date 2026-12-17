@@ -396,6 +396,9 @@ async fn visible_notation(
         .ok()
         .flatten()
         .ok_or_else(not_found)?;
+    if notation.is_counsel_preview() {
+        return Err(not_found());
+    }
     if notation.project_id != project_id {
         if let Some(owner) = session.person_id.filter(|id| *id == notation.person_id) {
             if let Some(url) = store::personal_projects::moved_intake(

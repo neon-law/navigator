@@ -245,6 +245,7 @@ pub mod project_visit;
 pub mod purchases;
 pub mod rate_limit;
 mod readiness;
+mod record_citation_review;
 pub mod retainer_walk;
 pub mod review;
 pub mod session;

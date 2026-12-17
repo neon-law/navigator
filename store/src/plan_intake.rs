@@ -778,6 +778,7 @@ async fn open_on_acceptance(
             client_id: person_id,
             entity_id,
             jurisdiction_id: None,
+            onboarding_jurisdiction: None,
             description: None,
             brand: input.brand.clone(),
             attestation: input.attestation,

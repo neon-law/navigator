@@ -772,6 +772,7 @@ async fn page(
             webapp::sections::PageDraft::Missing
         };
     let view = MatterPageView {
+        engagement_handoff: None,
         tabs: matter_page::page_tabs(&code, &pages, lens),
         matter_name: host
             .and_then(|data| data.matter_name.clone())
@@ -1513,6 +1514,7 @@ mod tests {
     fn the_deployed_page_carries_no_banner() {
         let html = webapp::sections::page::render_matter_page_body(
             webapp::sections::page::MatterPageView {
+                engagement_handoff: None,
                 code: "acme".into(),
                 matter_name: "Synthetic v. Example".into(),
                 slug: "timeline".into(),

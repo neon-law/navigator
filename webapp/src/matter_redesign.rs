@@ -508,6 +508,9 @@ fn details_card(view: &LawyerDetailView) -> Element {
                 dt { "Brand" } dd { "{view.brand_name}" }
                 dt { "Jurisdiction" }
                 dd { match &view.jurisdiction { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "Not set" } } } }
+                if let Some(jurisdiction) = &view.onboarding_jurisdiction {
+                    dt { "Onboarding jurisdiction" } dd { "{jurisdiction}" }
+                }
                 if !view.opened_at.is_empty() {
                     dt { "Opened" } dd { crate::components::LocalTime { at: view.opened_at.clone() } }
                 }
@@ -1444,6 +1447,7 @@ mod tests {
             brand: "guieb-shook".into(),
             brand_name: "Guieb Shook".into(),
             jurisdiction: Some("Nevada".into()),
+            onboarding_jurisdiction: Some("CA".into()),
             description: Some("A dispute about donuts.".into()),
             client_dris: vec!["Casey Client".into()],
             opened_at: "2026-01-02T03:04:05Z".into(),
@@ -1518,6 +1522,7 @@ mod tests {
             "Cruller LLC",
             "Guieb Shook",
             "Nevada",
+            "<dt>Onboarding jurisdiction</dt><dd>CA</dd>",
             r#"datetime="2026-01-02T03:04:05Z" data-local"#,
             "Casey Client",
             "https://calendar.example.com/m",

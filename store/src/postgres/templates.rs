@@ -162,14 +162,25 @@ pub(crate) async fn save_version(
             return Err(TemplateError::CurrentVersionTaken);
         }
     }
-    let row = sqlx::query_scalar("INSERT INTO template AS t (id,code,title,respondent_type,project_id,firm_id,is_current,asset_id,form_code,kind,source_commit_sha,body_sha256,current_key,inserted_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,true,$7,$8,$9,$10,$11,$12,now(),now()) RETURNING to_jsonb(t)")
-        .bind(Uuid::now_v7()).bind(code).bind(&version.title).bind(&version.respondent_type)
-        .bind(scope.project_id()).bind(scope.firm_id()).bind(version.asset_id).bind(&version.form_code)
-        .bind(&version.kind).bind(&version.source_commit_sha).bind(body_sha256).bind(key)
-        .fetch_one(&mut *tx).await.map_err(classify)?;
-    let row = decode(row)?;
+    let row = insert_version(&mut tx, scope, code, version, body_sha256, Some(&key)).await?;
     tx.commit().await?;
     Ok(Saved::Written(row))
+}
+
+pub(crate) async fn insert_version(
+    conn: &mut sqlx::PgConnection,
+    scope: Scope,
+    code: &str,
+    version: &Version,
+    body_sha256: Option<&str>,
+    current_key: Option<&str>,
+) -> Result<Template, TemplateError> {
+    let row = sqlx::query_scalar("INSERT INTO template AS t (id,code,title,respondent_type,project_id,firm_id,is_current,asset_id,form_code,kind,source_commit_sha,body_sha256,current_key,inserted_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$12::text IS NOT NULL,$7,$8,$9,$10,$11,$12,now(),now()) RETURNING to_jsonb(t)")
+        .bind(Uuid::now_v7()).bind(code).bind(&version.title).bind(&version.respondent_type)
+        .bind(scope.project_id()).bind(scope.firm_id()).bind(version.asset_id).bind(&version.form_code)
+        .bind(&version.kind).bind(&version.source_commit_sha).bind(body_sha256).bind(current_key)
+        .fetch_one(conn).await.map_err(classify)?;
+    decode(row)
 }
 
 #[cfg(test)]

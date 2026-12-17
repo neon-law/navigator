@@ -4815,6 +4815,18 @@ async fn human_entity_selection(
         .find(|t| t.name.eq_ignore_ascii_case("Human"))
         .map(|t| t.id)
         .ok_or_else(|| anyhow!("no `Human` entity type on this deployment"))?;
+    let jurisdiction_id = find_jurisdiction(client, base, token, jurisdiction_name)
+        .await?
+        .id;
+    Ok((entity_type_id, jurisdiction_id))
+}
+
+async fn find_jurisdiction(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    jurisdiction_name: &str,
+) -> Result<VisibleJurisdiction> {
     let jurisdictions: Vec<VisibleJurisdiction> = get_json(
         client,
         base,
@@ -4823,7 +4835,7 @@ async fn human_entity_selection(
         "list jurisdictions",
     )
     .await?;
-    let jurisdiction_id = jurisdictions
+    jurisdictions
         .into_iter()
         .find(|j| {
             j.name.eq_ignore_ascii_case(jurisdiction_name)
@@ -4831,9 +4843,7 @@ async fn human_entity_selection(
                     .as_deref()
                     .is_some_and(|code| code.eq_ignore_ascii_case(jurisdiction_name))
         })
-        .map(|j| j.id)
-        .ok_or_else(|| anyhow!("no jurisdiction named `{jurisdiction_name}`"))?;
-    Ok((entity_type_id, jurisdiction_id))
+        .ok_or_else(|| anyhow!("no jurisdiction named `{jurisdiction_name}`"))
 }
 
 async fn resolve_entity_selection(
@@ -4932,6 +4942,7 @@ pub async fn projects_create_named(
         client_email,
         entity_name,
         jurisdiction,
+        None,
         attest,
         closed_at,
         firm,
@@ -4950,6 +4961,7 @@ pub(crate) async fn projects_create_with_checkout(
     client_email: &str,
     entity_name: Option<&str>,
     jurisdiction: Option<&str>,
+    onboarding_jurisdiction: Option<&str>,
     attest: bool,
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
     firm: Option<&str>,
@@ -4988,6 +5000,16 @@ pub(crate) async fn projects_create_with_checkout(
             _ => anyhow::bail!("--firm and --brand must be supplied together"),
         };
 
+        let onboarding_jurisdiction = match onboarding_jurisdiction {
+            Some(jurisdiction) => Some(
+                find_jurisdiction(&client, &base, &token, jurisdiction.trim())
+                    .await?
+                    .code
+                    .filter(|code| !code.is_empty())
+                    .context("the onboarding jurisdiction has no canonical code")?,
+            ),
+            None => None,
+        };
         let existing_person = find_visible_person(&client, &base, &token, client_email).await?;
         // Resolve caller-supplied identity coordinates before any create:
         // duplicate entities and unknown jurisdictions must not leave a new
@@ -5035,6 +5057,9 @@ pub(crate) async fn projects_create_with_checkout(
         }
         if let Some(jurisdiction_id) = jurisdiction_id {
             payload["jurisdiction_id"] = serde_json::json!(jurisdiction_id);
+        }
+        if let Some(jurisdiction) = onboarding_jurisdiction {
+            payload["onboarding_jurisdiction"] = serde_json::json!(jurisdiction);
         }
         if let Some(closed_at) = closed_at {
             payload["status"] = serde_json::json!("closed");
@@ -5677,6 +5702,38 @@ pub async fn create_notation_draft(
         created.notation_id,
         format!("{base}{}", created.path),
     ))
+}
+
+/// Open the selected bytes as a counsel-only review run, with no publication.
+pub async fn review_local_notation_draft(
+    file: &Path,
+    project: Option<&str>,
+    host: Option<&str>,
+) -> ExitCode {
+    run(async {
+        let manifest = crate::projects::matter::find_manifest(file)
+            .and_then(|path| crate::projects::manifest::read(path.parent()?));
+        let project = project
+            .or_else(|| manifest.as_ref().and_then(|manifest| manifest.project.as_deref()))
+            .filter(|project| model::projects::is_valid_code(project))
+            .context("pass a valid --project or use a Project checkout")?;
+        let host = host.or_else(|| manifest.as_ref().and_then(|manifest| manifest.host.as_deref()));
+        let code = file.file_stem().and_then(std::ffi::OsStr::to_str).context("Draft file must have a UTF-8 name")?;
+        let source = std::fs::read_to_string(file).context("read local Draft")?;
+        let (base, token) = resolve(host)?;
+        let request = authenticated_client_builder(&base)?.build()?
+            .post(format!("{base}/app/projects/{project}/notations/draft"))
+            .json(&serde_json::json!({
+                "slug": code.replace('_', "-"), "code": code, "source": source, "counsel_only": true,
+            }));
+        let (status, body) = send_as(request, &token, "POST counsel Draft review").await?;
+        if !status.is_success() {
+            return Err(anyhow!(draft_push_refusal(status, &body)));
+        }
+        let preview: NotationDraftCreated = serde_json::from_str(&body).context("parse counsel Draft review")?;
+        println!("{base}{}", preview.path);
+        Ok(())
+    }).await
 }
 
 /// The message for a refused draft push. A 422 is the server's verdict on

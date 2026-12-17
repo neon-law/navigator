@@ -563,6 +563,7 @@ pub(crate) async fn delete_on(pg: &PostgresDb, id: Uuid) -> Result<bool, Project
 pub(crate) struct OpenMatter<'a> {
     pub id: Option<Uuid>,
     pub project: &'a NewProject,
+    pub onboarding_jurisdiction: Option<&'a str>,
     pub closed_at: Option<&'a str>,
     pub lawyer: Uuid,
     pub lawyer_participation: &'a str,
@@ -616,8 +617,11 @@ pub(crate) async fn open_on(
         return Err(ProjectError::CodeTaken);
     }
     let project = sqlx::query(
-        "INSERT INTO project (id,code,name,status,brand,entity_id,firm_id,jurisdiction_id,description,closed_at) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
+        "INSERT INTO project (id,code,name,status,brand,entity_id,firm_id,jurisdiction_id,description,closed_at,onboarding_jurisdiction) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11, ( \
+             SELECT NULLIF(j.code, '') FROM firm f \
+             JOIN entity e ON e.id=f.entity_id JOIN jurisdiction j ON j.id=e.jurisdiction_id \
+             WHERE f.id=$7))) RETURNING *",
     )
     .bind(open.id.unwrap_or_else(Uuid::new_v4))
     .bind(&input.code)
@@ -629,6 +633,7 @@ pub(crate) async fn open_on(
     .bind(input.jurisdiction_id)
     .bind(&input.description)
     .bind(open.closed_at)
+    .bind(open.onboarding_jurisdiction)
     .fetch_one(&mut *tx)
     .await
     .map_err(write_error)?;

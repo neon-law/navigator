@@ -367,6 +367,24 @@ pub async fn persist_contents_in(
     contents: String,
     commit_sha: String,
 ) -> Result<Persisted, TemplateSourceError> {
+    let clauses = source_clauses(application_store, scope, &contents).await?;
+    persist_with_clauses(
+        application_store,
+        storage,
+        scope,
+        code,
+        contents,
+        commit_sha,
+        &clauses,
+    )
+    .await
+}
+
+async fn source_clauses(
+    application_store: &crate::application_store::ApplicationStore,
+    scope: crate::templates::Scope,
+    contents: &str,
+) -> Result<Vec<rules::clauses::LibraryClause>, TemplateSourceError> {
     let firm_id = if contents.contains("{{>") {
         match scope {
             crate::templates::Scope::Project(project_id) => {
@@ -378,22 +396,12 @@ pub async fn persist_contents_in(
     } else {
         None
     };
-    let clauses = match firm_id {
+    Ok(match firm_id {
         Some(firm_id) => {
             crate::firm_library::clauses_from_forgejo(application_store, firm_id).await?
         }
         None => Vec::new(),
-    };
-    persist_with_clauses(
-        application_store,
-        storage,
-        scope,
-        code,
-        contents,
-        commit_sha,
-        &clauses,
-    )
-    .await
+    })
 }
 
 /// [`persist_contents_in`] with the Firm Library already read: validate the
@@ -411,6 +419,65 @@ pub async fn persist_with_clauses(
     commit_sha: String,
     clauses: &[rules::clauses::LibraryClause],
 ) -> Result<Persisted, TemplateSourceError> {
+    let version = registered_version(
+        application_store,
+        storage,
+        code,
+        contents,
+        &commit_sha,
+        clauses,
+    )
+    .await?;
+    let saved = crate::templates::save_version_in(application_store, scope, code, version).await?;
+    Ok(Persisted {
+        written: saved.was_written(),
+        template: saved.into_model(),
+        commit_sha,
+    })
+}
+
+/// Pin a counsel-only Preview from exact working-tree bytes. Its version never becomes current.
+pub async fn persist_counsel_preview(
+    application_store: &crate::application_store::ApplicationStore,
+    storage: &Arc<dyn StorageService>,
+    project_id: Uuid,
+    code: &str,
+    contents: String,
+) -> Result<crate::templates::Template, TemplateSourceError> {
+    let source = format!(
+        "{}{}",
+        crate::templates::COUNSEL_PREVIEW_PREFIX,
+        crate::documents::sha256_hex(contents.as_bytes()),
+    );
+    let clauses = source_clauses(
+        application_store,
+        crate::templates::Scope::Project(project_id),
+        &contents,
+    )
+    .await?;
+    let version = registered_version(
+        application_store,
+        storage,
+        code,
+        contents,
+        &source,
+        &clauses,
+    )
+    .await?;
+    Ok(
+        crate::templates::save_counsel_preview(application_store, project_id, code, version)
+            .await?,
+    )
+}
+
+async fn registered_version(
+    application_store: &crate::application_store::ApplicationStore,
+    storage: &Arc<dyn StorageService>,
+    code: &str,
+    contents: String,
+    source: &str,
+    clauses: &[rules::clauses::LibraryClause],
+) -> Result<crate::templates::Version, TemplateSourceError> {
     crate::templates::write_authority().await?;
     let contents = validate_draft_with_clauses(code, contents, clauses)?;
     let fm: Frontmatter = rules::frontmatter::extract(&contents)
@@ -430,25 +497,13 @@ pub async fn persist_with_clauses(
     // row (mirrors the batch importer's registry step).
     register_questions(application_store, &fm).await?;
 
-    let saved = crate::templates::save_version_in(
-        application_store,
-        scope,
-        code,
-        crate::templates::Version {
-            title: fm.title.unwrap_or_else(|| code.to_string()),
-            respondent_type: fm.respondent_type.unwrap_or_else(|| "entity".into()),
-            asset_id: Some(asset_id),
-            form_code: fm.form,
-            kind: fm.kind,
-            source_commit_sha: Some(commit_sha.clone()),
-        },
-    )
-    .await?;
-
-    Ok(Persisted {
-        written: saved.was_written(),
-        template: saved.into_model(),
-        commit_sha,
+    Ok(crate::templates::Version {
+        title: fm.title.unwrap_or_else(|| code.to_string()),
+        respondent_type: fm.respondent_type.unwrap_or_else(|| "entity".into()),
+        asset_id: Some(asset_id),
+        form_code: fm.form,
+        kind: fm.kind,
+        source_commit_sha: Some(source.to_string()),
     })
 }
 

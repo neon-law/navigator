@@ -659,6 +659,10 @@ fn register_firm_matter_routes(r: Router<AdminState>, prefix: &str) -> Router<Ad
             &format!("{prefix}/notations/{{id}}/send"),
             post(crate::retainer_walk::send_post),
         )
+        .route(
+            "/app/lawyer/notations/{id}/cite-check",
+            get(crate::record_citation_review::get).post(crate::record_citation_review::mark),
+        )
         // The review/approve screen for a notation parked at lawyer_review —
         // where the matter-open form lands lawyer after opening a matter with a
         // retainer — renders through Dioxus (#956 Phase 4,
@@ -4510,6 +4514,7 @@ async fn projects_create_lawyer_only(
             client_id: client.id,
             entity_id,
             jurisdiction_id: None,
+            onboarding_jurisdiction: None,
             description: nonblank(&input.description),
             brand: views::brand::brand_key().as_str().to_string(),
             attestation: input.attestation.as_deref() == Some("1"),

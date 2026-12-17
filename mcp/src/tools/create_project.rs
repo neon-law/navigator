@@ -238,6 +238,7 @@ pub async fn call(
         client_id: client.id,
         entity_id,
         jurisdiction_id: None,
+        onboarding_jurisdiction: None,
         description: None,
         brand,
         attestation: args.attestation.unwrap_or(false),

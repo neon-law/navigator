@@ -812,7 +812,7 @@ pub(crate) async fn send_intake(
 ) -> Result<String, SendIntakeError> {
     let notation_row = store::notations::find_by_id(application_store, notation_id)
         .await?
-        .filter(|row| row.state != store::notations::RETIRED)
+        .filter(|row| row.state != store::notations::RETIRED && !row.is_counsel_preview())
         .ok_or(SendIntakeError::NotationNotFound(notation_id))?;
     let client = store::persons::find_by_id(application_store, notation_row.person_id)
         .await?
@@ -1979,6 +1979,12 @@ pub async fn begin_post_questionnaire_workflow(
     notation_id: Uuid,
     acting: Option<Uuid>,
 ) -> Result<StateName, WorkflowDriveError> {
+    if store::notations::find_by_id(deps.application_store, notation_id)
+        .await?
+        .is_some_and(|row| row.is_counsel_preview())
+    {
+        return park_counsel_preview(deps.application_store, notation_id).await;
+    }
     if notation_template_code(deps.application_store, notation_id)
         .await
         .as_deref()
@@ -1989,6 +1995,22 @@ pub async fn begin_post_questionnaire_workflow(
     drive_post_questionnaire_workflow(deps, notation_id, acting)
         .await
         .map(|out| out.final_state)
+}
+
+/// A preview opens the review screen without starting a filing or signing workflow.
+pub(crate) async fn park_counsel_preview(
+    application_store: &store::application_store::ApplicationStore,
+    notation_id: Uuid,
+) -> Result<StateName, WorkflowDriveError> {
+    let review = StateName::from("lawyer_review");
+    store::notations::reconcile_state(
+        application_store,
+        notation_id,
+        StateName::BEGIN,
+        review.as_str(),
+    )
+    .await?;
+    Ok(review)
 }
 
 /// Render the reviewed document on the worker and PARK — the durable
@@ -2088,6 +2110,12 @@ pub(crate) async fn render_and_park(
     let notation_row = store::notations::find_by_id(deps.application_store, notation_id)
         .await?
         .ok_or(WorkflowDriveError::TemplateMissing(notation_id))?;
+    if notation_row.is_counsel_preview() {
+        return Err(WorkflowDriveError::ApprovalNotReady {
+            state: "counsel preview; publish the Draft and open a new Notation to approve it"
+                .into(),
+        });
+    }
     if notation_row.state == "lawyer_review" {
         match runtime
             .approval_progress(notation_id, notation_row.updated_at.timestamp_micros())
@@ -2691,6 +2719,7 @@ pub(crate) async fn resolve_intake_review(
             "state": notation_row.state,
             "signature_request_id": signature_request_id,
             "delivery": notation_row.delivery,
+            "counsel_preview_digest": notation_row.counsel_preview_digest(),
             "document_ready": document_ready,
             "approval_progress": approval_progress,
             "render": render,
@@ -2724,7 +2753,11 @@ pub(crate) async fn resolve_intake_review(
         .map(|(code, label)| webapp::intake_review::ReaskQuestion { code, label })
         .collect();
 
-    let (offboarding_title, confirm_delivery) = offboarding_review_for(state, &notation_row).await;
+    let (offboarding_title, confirm_delivery) = if notation_row.is_counsel_preview() {
+        (None, false)
+    } else {
+        offboarding_review_for(state, &notation_row).await
+    };
 
     let answers = store::answers::current_for_notation(
         &state.application_store,
@@ -2740,6 +2773,7 @@ pub(crate) async fn resolve_intake_review(
     Ok(webapp::intake_review::IntakeReviewData {
         answers,
         notation_id: notation_id.to_string(),
+        counsel_preview_digest: notation_row.counsel_preview_digest().map(str::to_owned),
         workflow_state: notation_row.state,
         document_ready,
         approval_notice: match approval_progress {
@@ -4083,7 +4117,7 @@ async fn client_dri_context(
         .client_dri()
         .map_err(|error| ContextError::Db(format!("Client DRI snapshot: {error}")))?;
     if let Some(frozen) = frozen {
-        if frozen.person_id != notation.person_id {
+        if frozen.person_id != notation.person_id && !notation.is_counsel_preview() {
             return Err(ContextError::Db(
                 "Client DRI snapshot does not match the Notation respondent".into(),
             ));
@@ -5496,6 +5530,487 @@ workflow:
             body.contains(workflow_state) && body.contains(missing_step),
             "{body}"
         );
+    }
+
+    async fn create_private_draft(
+        state: &crate::admin::AdminState,
+        project_code: &str,
+        session: crate::session::SessionData,
+        source: &str,
+    ) -> axum::response::Response {
+        crate::notation_draft::create_notation_draft_post(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(project_code.to_string()),
+            Some(axum::Extension(session)),
+            axum::Json(crate::notation_draft::NewNotationDraftBody {
+                slug: "onboarding".into(),
+                code: Some("onboarding".into()),
+                source: source.into(),
+                counsel_only: true,
+            }),
+        )
+        .await
+    }
+
+    async fn read_private_draft(response: axum::response::Response) -> Uuid {
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        serde_json::from_slice::<crate::notation_draft::NotationDraftCreated>(&body)
+            .unwrap()
+            .notation_id
+            .unwrap()
+    }
+
+    async fn assert_previews_stay_unpublished(
+        db: &store::application_store::ApplicationStore,
+        original: &store::notations::Notation,
+        project_id: Uuid,
+        preview: Uuid,
+        replacement: Uuid,
+    ) {
+        assert_ne!(preview, replacement);
+        let replacement = store::notations::find_by_id(db, replacement)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            original.counsel_preview_digest(),
+            replacement.counsel_preview_digest()
+        );
+        let pinned = store::notations::find_by_id(db, preview)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            original.counsel_preview_digest(),
+            pinned.counsel_preview_digest()
+        );
+        assert!(store::notations::list_by_project(db, project_id)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(!store::notations::has_unretired_run(db, project_id)
+            .await
+            .unwrap());
+        let published = store::templates::resolve_exact(db, Some(project_id), "onboarding")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(published.is_current);
+        assert_eq!(
+            published.source_commit_sha.as_deref(),
+            Some("synthetic-commit")
+        );
+    }
+
+    #[tokio::test]
+    async fn counsel_draft_review_pins_a_private_run_and_refuses_approval_and_signature() {
+        store::test_support::with_required_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project_id, client, lawyer) = onboarding_matter(&state, &db).await;
+            let project = store::projects::find_by_id(&db, project_id)
+                .await
+                .unwrap()
+                .unwrap();
+            store::projects::add_participation(&db, project_id, client, "client")
+                .await
+                .unwrap();
+
+            let mut client_session = crate::session::SessionData::fresh(
+                "synthetic-client",
+                store::persons::Role::Client,
+            );
+            client_session.person_id = Some(client);
+            let refused = create_private_draft(
+                &state,
+                &project.code,
+                client_session.clone(),
+                ONE_QUESTION_ONBOARDING,
+            )
+            .await;
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+
+            let mut lawyer_session = crate::session::SessionData::fresh(
+                "synthetic-lawyer",
+                store::persons::Role::Lawyer,
+            );
+            lawyer_session.person_id = Some(lawyer);
+            let local = ONE_QUESTION_ONBOARDING
+                .replace("Synthetic one-question onboarding", "Working draft");
+            let preview = read_private_draft(
+                create_private_draft(&state, &project.code, lawyer_session.clone(), &local).await,
+            )
+            .await;
+            let row = super::review_notation(&state, preview, &lawyer_session)
+                .await
+                .unwrap();
+            assert_eq!(row.person_id, lawyer);
+            assert_eq!(
+                row.counsel_preview_digest(),
+                Some(store::documents::sha256_hex(local.as_bytes()).as_str())
+            );
+            assert!(super::review_notation(&state, preview, &client_session)
+                .await
+                .is_err());
+
+            let response = post_step(
+                &state,
+                preview,
+                lawyer,
+                &[("value", "nevada"), ("_nav_question_code", GOVERNING_LAW)],
+            )
+            .await;
+            assert!(response.status().is_redirection(), "{response:?}");
+            assert_eq!(notation_state(&db, preview).await, "lawyer_review");
+            let data = super::resolve_intake_review(&state, preview, None, &lawyer_session)
+                .await
+                .unwrap();
+            assert_eq!(
+                data.counsel_preview_digest.as_deref(),
+                row.counsel_preview_digest()
+            );
+            assert!(!data.document_ready);
+            assert!(data
+                .answers
+                .iter()
+                .any(|answer| answer.step.as_deref() == Some(GOVERNING_LAW)));
+
+            let replacement_text = local.replace("Working draft", "Replacement draft");
+            let replacement = read_private_draft(
+                create_private_draft(&state, &project.code, lawyer_session, &replacement_text)
+                    .await,
+            )
+            .await;
+            assert_previews_stay_unpublished(&db, &row, project_id, preview, replacement).await;
+
+            let approval =
+                super::render_and_park(&super::render_deps(&state), preview, Some(lawyer)).await;
+            assert!(matches!(
+                approval,
+                Err(super::WorkflowDriveError::ApprovalNotReady { .. })
+            ));
+            assert_prepare_requires_step(
+                &state,
+                preview,
+                lawyer,
+                "counsel preview",
+                "Publish the Draft",
+            )
+            .await;
+            assert!(store::signatures::request_id_for_notation(&db, preview)
+                .await
+                .unwrap()
+                .is_none());
+        })
+        .await;
+    }
+
+    async fn cite_review_response(
+        state: &crate::admin::AdminState,
+        notation: Uuid,
+        session: crate::session::SessionData,
+    ) -> axum::response::Response {
+        crate::record_citation_review::get(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(notation),
+            axum::extract::Query(crate::record_citation_review::Selection::default()),
+            Some(axum::Extension(session)),
+        )
+        .await
+        .unwrap_or_else(|response| response)
+    }
+
+    async fn citation_markup(response: axum::response::Response) -> String {
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1_048_576)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    async fn post_citation_mark(
+        state: &crate::admin::AdminState,
+        notation: Uuid,
+        session: Option<crate::session::SessionData>,
+        pin: &str,
+        decision: &str,
+        note: &str,
+    ) -> axum::response::Response {
+        crate::record_citation_review::mark(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(notation),
+            session.map(axum::Extension),
+            axum::Form(
+                serde_json::from_value(serde_json::json!({
+                    "citation": 0, "pin": pin, "decision": decision, "note": note,
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap_or_else(|response| response)
+    }
+
+    fn citation_pin(html: &str) -> &str {
+        html.split_once("name=\"pin\" value=\"")
+            .unwrap()
+            .1
+            .split_once('"')
+            .unwrap()
+            .0
+    }
+
+    async fn file_record_pdf(
+        state: &crate::admin::AdminState,
+        project_id: Uuid,
+        filename: &str,
+    ) -> store::documents::IngestedDocument {
+        let pdf = pdf::render("Synthetic exhibit text.").unwrap();
+        store::documents::ingest_bytes(
+            &state.application_store,
+            &state.storage,
+            &store::documents::IngestArgs {
+                project_id,
+                source: "upload",
+                filename,
+                kind: "unclassified",
+                content_type: "application/pdf",
+                description: None,
+                visibility: "internal",
+                secondary_storage_key: None,
+            },
+            &pdf,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn record_citation_review_keeps_marks_on_the_verified_draft_and_pdf_revision() {
+        store::test_support::with_required_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project_id, client, lawyer) = onboarding_matter(&state, &db).await;
+            let project = store::projects::find_by_id(&db, project_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let pdf = file_record_pdf(&state, project_id, "record.pdf").await;
+            let mut session = crate::session::SessionData::fresh(
+                "synthetic-lawyer",
+                store::persons::Role::Lawyer,
+            );
+            session.person_id = Some(lawyer);
+            let draft = format!("{ONE_QUESTION_ONBOARDING}\nRecord at 1 supports the choice of {{{{custom_single_choice__governing_law}}}}.\n");
+            let notation = read_private_draft(
+                create_private_draft(&state, &project.code, session.clone(), &draft).await,
+            )
+            .await;
+            let answer = post_step(
+                &state, notation, lawyer, &[("value", "nevada"), ("_nav_question_code", GOVERNING_LAW)],
+            ).await;
+            assert!(answer.status().is_redirection(), "{answer:?}");
+            let html =
+                citation_markup(cite_review_response(&state, notation, session.clone()).await)
+                    .await;
+            assert!(
+                html.contains("Record at 1 supports the choice of")
+                    && html.contains("Nevada")
+                    && !html.contains("custom_single_choice__governing_law") && html.contains("data-pdf-page=\"1\""),
+                "{html}"
+            );
+            let response = post_citation_mark(
+                &state,
+                notation,
+                Some(session.clone()),
+                citation_pin(&html),
+                "ok",
+                "Reviewed the source page.",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            let html =
+                citation_markup(cite_review_response(&state, notation, session.clone()).await)
+                    .await;
+            assert!(html.contains("Reviewed the source page."));
+            let mut client_session = crate::session::SessionData::fresh(
+                "synthetic-client",
+                store::persons::Role::Client,
+            );
+            client_session.person_id = Some(client);
+            assert_eq!(
+                cite_review_response(&state, notation, client_session)
+                    .await
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+
+            state
+                .storage
+                .put(&pdf.storage_key, b"Different bytes", "application/pdf")
+                .await
+                .unwrap();
+            let unavailable =
+                citation_markup(cite_review_response(&state, notation, session.clone()).await)
+                    .await;
+            assert!(!unavailable.contains("data-pdf-src"));
+            assert!(unavailable.contains("Reviewed the source page."));
+            let response = post_citation_mark(
+                &state,
+                notation,
+                Some(session.clone()),
+                citation_pin(&unavailable),
+                "ok",
+                "Try the damaged source.",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+            let revision = format!("{draft}\nThe amended assertion differs.\n");
+            let replacement = read_private_draft(
+                create_private_draft(&state, &project.code, session.clone(), &revision).await,
+            )
+            .await;
+            let refusal = post_citation_mark(
+                &state,
+                replacement,
+                Some(session.clone()),
+                citation_pin(&unavailable),
+                "problem",
+                "Try the prior draft pin.",
+            )
+            .await;
+            assert_eq!(refusal.status(), StatusCode::CONFLICT);
+            let html =
+                citation_markup(cite_review_response(&state, replacement, session).await).await;
+            assert!(!html.contains("Reviewed the source page."));
+        })
+        .await;
+    }
+
+    async fn assert_unverified_citation_rejects_writes(
+        state: &crate::admin::AdminState,
+        notation: Uuid,
+        lawyer: &crate::session::SessionData,
+        client: Uuid,
+        pin: &str,
+    ) {
+        let mut client_session =
+            crate::session::SessionData::fresh("synthetic-client", store::persons::Role::Client);
+        client_session.person_id = Some(client);
+        let long_note = "x".repeat(2_001);
+        let cases = [
+            (None, pin, "problem", "", StatusCode::NOT_FOUND),
+            (
+                Some(client_session),
+                pin,
+                "problem",
+                "",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                Some(lawyer.clone()),
+                "stale-pin",
+                "problem",
+                "",
+                StatusCode::CONFLICT,
+            ),
+            (
+                Some(lawyer.clone()),
+                pin,
+                "ok",
+                "",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                Some(lawyer.clone()),
+                pin,
+                "problem",
+                long_note.as_str(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+        ];
+        for (session, pin, decision, note, expected) in cases {
+            let response = post_citation_mark(state, notation, session, pin, decision, note).await;
+            assert_eq!(response.status(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn record_citation_review_rejects_cross_project_sources_and_stale_posts() {
+        store::test_support::with_required_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project_id, client, lawyer) = onboarding_matter(&state, &db).await;
+            let project = store::projects::find_by_id(&db, project_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let other =
+                store::test_support::seed_project_id(&db, "Unrelated synthetic matter").await;
+            let foreign = file_record_pdf(&state, other, "foreign.pdf").await.asset_id;
+            let mut session = crate::session::SessionData::fresh(
+                "synthetic-lawyer",
+                store::persons::Role::Lawyer,
+            );
+            session.person_id = Some(lawyer);
+            let draft = ONE_QUESTION_ONBOARDING.replacen(
+                "---\n",
+                &format!("---\nrecord_sources:\n  foreign: {foreign}\n"),
+                1,
+            );
+            let draft = format!("{draft}\nForeign at 1 supports this sentence.\n");
+            let notation = read_private_draft(
+                create_private_draft(&state, &project.code, session.clone(), &draft).await,
+            )
+            .await;
+            let review = cite_review_response(&state, notation, session.clone()).await;
+            assert_eq!(
+                review.headers()[axum::http::header::CACHE_CONTROL],
+                "private, no-store"
+            );
+            let html = citation_markup(review).await;
+            assert!(html.contains("Unresolved") && !html.contains(&foreign.to_string()));
+            assert!(!html.contains("data-pdf-src") && !html.contains("value=\"ok\""));
+            let pin = citation_pin(&html);
+            let note = "Confirm the source.";
+            assert_unverified_citation_rejects_writes(&state, notation, &session, client, pin)
+                .await;
+
+            for note in ["  Confirm the source.  ", note] {
+                let saved = post_citation_mark(
+                    &state,
+                    notation,
+                    Some(session.clone()),
+                    pin,
+                    "problem",
+                    note,
+                )
+                .await;
+                assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+                assert!(saved.headers()[axum::http::header::LOCATION]
+                    .to_str()
+                    .unwrap()
+                    .ends_with("?citation=0"));
+            }
+            let events = store::notation_events::for_notation(&db, notation)
+                .await
+                .unwrap();
+            let reviews: Vec<_> = events
+                .iter()
+                .filter(|event| event.machine_kind == "record_citation_review")
+                .collect();
+            assert_eq!(reviews.len(), 1);
+            assert_eq!(reviews[0].acting_person_id, lawyer);
+            let event: serde_json::Value =
+                serde_json::from_str(reviews[0].payload.as_deref().unwrap()).unwrap();
+            assert_eq!(event["note"], note);
+            assert_eq!(event["decision"], "problem");
+            let html = citation_markup(cite_review_response(&state, notation, session).await).await;
+            assert!(html.contains("Confirm the source.") && html.contains("Problem"));
+        })
+        .await;
     }
 
     #[tokio::test]

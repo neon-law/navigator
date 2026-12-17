@@ -18,6 +18,20 @@ use crate::postgres::{matter, templates as native};
 
 /// The table these rows live in.
 pub(crate) const TABLE: &str = "template";
+pub(crate) const COUNSEL_PREVIEW_PREFIX: &str = "counsel-preview:";
+
+impl Template {
+    #[must_use]
+    pub fn is_counsel_preview(&self) -> bool {
+        self.source_commit_sha
+            .as_deref()
+            .is_some_and(is_counsel_preview_source)
+    }
+}
+
+pub(crate) fn is_counsel_preview_source(source: &str) -> bool {
+    source.starts_with(COUNSEL_PREVIEW_PREFIX)
+}
 
 /// One template version.
 ///
@@ -472,6 +486,21 @@ pub async fn save_version_in(
     version.kind = normalized_kind(version.kind);
     let digest = pin_body(db, scope, &version).await?;
     native::save_version(&pg, scope, code, &version, digest.as_deref()).await
+}
+
+/// Store a pinned Draft independently of the Project's current Template line.
+pub(crate) async fn save_counsel_preview(
+    db: &ApplicationStore,
+    project: Uuid,
+    code: &str,
+    mut version: Version,
+) -> Result<Template, TemplateError> {
+    let pg = write_authority().await?;
+    let scope = Scope::Project(project);
+    version.kind = normalized_kind(version.kind);
+    let digest = pin_body(db, scope, &version).await?;
+    let mut conn = pg.pool().acquire().await?;
+    native::insert_version(&mut conn, scope, code, &version, digest.as_deref(), None).await
 }
 
 /// Whether `row` already carries exactly the spec `version` describes.

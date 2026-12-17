@@ -36,8 +36,33 @@
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", "Page " + number + " of " + pdf.numPages);
     mount.appendChild(canvas);
-    await page.render({ canvasContext: canvas.getContext("2d"), viewport: viewport }).promise;
+    var context = canvas.getContext("2d");
+    await page.render({ canvasContext: context, viewport: viewport }).promise;
+    highlight(context, canvas, mount.dataset.pdfRectangles);
     page.cleanup();
+  }
+
+  function highlight(context, canvas, encoded) {
+    if (!encoded) return;
+    var rectangles;
+    try {
+      rectangles = JSON.parse(encoded);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(rectangles)) return;
+    context.save();
+    context.fillStyle = "rgba(251,206,24,.32)";
+    context.strokeStyle = "#946b00";
+    for (var rectangle of rectangles) {
+      if (!rectangle) continue;
+      var x = rectangle.x, y = rectangle.y, width = rectangle.width, height = rectangle.height;
+      if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 ||
+          width <= 0 || height <= 0 || x + width > 1.000001 || y + height > 1.000001) continue;
+      context.fillRect(x * canvas.width, y * canvas.height, width * canvas.width, height * canvas.height);
+      context.strokeRect(x * canvas.width, y * canvas.height, width * canvas.width, height * canvas.height);
+    }
+    context.restore();
   }
 
   async function mountViewer(mount) {
@@ -54,8 +79,17 @@
         withCredentials: true,
       }).promise;
       setStatus(mount, "");
-      for (var n = 1; n <= pdf.numPages; n++) {
-        await renderPage(pdf, n, mount);
+      var selected = Number(mount.dataset.pdfPage);
+      if (mount.dataset.pdfPage !== undefined) {
+        if (!Number.isSafeInteger(selected) || selected < 1 || selected > pdf.numPages) {
+          setStatus(mount, "The cited page is unavailable.");
+          return;
+        }
+        await renderPage(pdf, selected, mount);
+      } else {
+        for (var n = 1; n <= pdf.numPages; n++) {
+          await renderPage(pdf, n, mount);
+        }
       }
     } catch (error) {
       var expired = error && (error.status === 403 || error.status === 410);

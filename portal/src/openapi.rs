@@ -3642,7 +3642,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/projects/{id}/status": {
           "get": {
             "summary": "Read live matter lifecycle and onboarding evidence",
-            "description": "Lawyer-tier, firm-side participation required for every tier. Returns the Project description, workbench lifecycle label, current project_status, opened_at (Project creation), closed_at, ordered history, source_state, firm_integrations (the owning Firm's Google Calendar and Google Drive switches, both false without a Firm), onboarding presence and document visibility, recorded DocuSign envelope and signer status, and missing onboarding work; a missing Drive folder is listed only when the Firm has Drive on. Execution is verified from a completed onboarding Signature or a reviewed, manually imported retainer.",
+            "description": "Lawyer-tier, firm-side participation required for every tier. Returns the Project description, workbench lifecycle label, current project_status, opened_at (Project creation), closed_at, onboarding_jurisdiction, ordered history, source_state, firm_integrations (the owning Firm's Google Calendar and Google Drive switches, both false without a Firm), onboarding presence and document visibility, recorded DocuSign envelope and signer status, and missing onboarding work; a missing Drive folder is listed only when the Firm has Drive on. Execution is verified from a completed onboarding Signature or a reviewed, manually imported retainer.",
             "parameters": [
               { "name": "id", "in": "path", "required": true,
                 "schema": { "type": "string", "format": "uuid" } }
@@ -8574,6 +8574,8 @@ fn canonical_document(base: &str) -> Value {
                                 "description": "The pre-existing entity the matter opens against." },
               "jurisdiction_id": { "type": ["string", "null"], "format": "uuid",
                                     "description": "The matter's governing jurisdiction, when settled at open." },
+              "onboarding_jurisdiction": { "type": ["string", "null"],
+                                            "description": "Canonical code for the onboarding letter's governing law and arbitration seat. Defaults to the owning Firm's legal Entity jurisdiction when recorded." },
               "description":  { "type": ["string", "null"], "description": "The matter's scope narrative." },
               "attestation":  { "type": "boolean",
                                 "description": "The opening attorney's conflict attestation. Must be true; a missing attestation is refused. Affirms the attorney has checked for conflicts, and that either none prevent opening this Project or this Project is not legal advice. The attester is the authenticated session's person — never taken from this body." },
