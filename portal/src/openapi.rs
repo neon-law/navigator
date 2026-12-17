@@ -3227,14 +3227,38 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/hearings/{deadline}/work": {
           "post": {
-            "summary": "Record Hearing objectives, coverage, or outcome",
-            "description": "The responsible lawyer offers coverage for the current Hearing. The named participating lawyer accepts independently. A reported next date enters Court date review as unverified.",
+            "summary": "Record a Hearing brief, objectives, coverage, or outcome",
+            "description": "The responsible lawyer prepares a brief and offers coverage for the current Hearing revision. Brief sources and File-Ready documents must belong to the Project. The named participating lawyer accepts coverage independently. A reported next date enters Court date review as unverified.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
               { "name": "deadline", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
             "requestBody": { "required": true, "content": { "application/json": { "schema": {
               "type": "object", "oneOf": [
+                { "required": ["action", "revision", "brief"], "properties": {
+                  "action": { "const": "brief" },
+                  "revision": { "type": "object", "required": ["starts_at"], "properties": {
+                    "starts_at": { "type": "string", "format": "date-time" },
+                    "calendar_sequence": { "type": ["integer", "null"] }
+                  }, "additionalProperties": false },
+                  "brief": { "type": "object", "required": ["source_document_id"], "properties": {
+                    "source_document_id": { "type": "string", "format": "uuid" },
+                    "department": { "type": ["string", "null"], "maxLength": 500 },
+                    "meeting_id": { "type": ["string", "null"], "maxLength": 500 },
+                    "passcode": { "type": ["string", "null"], "maxLength": 500 },
+                    "dial_in": { "type": ["string", "null"], "maxLength": 500 },
+                    "client_attendance": { "type": ["string", "null"], "maxLength": 500 },
+                    "client_confirmed": { "type": ["boolean", "null"] },
+                    "client_phone": { "type": ["string", "null"], "maxLength": 500 },
+                    "opposition": { "type": ["string", "null"], "maxLength": 500 },
+                    "hearing_scope": { "type": ["string", "null"], "maxLength": 500 },
+                    "outside_scope": { "type": ["string", "null"], "maxLength": 500 },
+                    "what_to_bring": { "type": ["string", "null"], "maxLength": 500 },
+                    "stipulations": { "type": ["string", "null"], "maxLength": 500 },
+                    "paper_ids": { "type": "array", "maxItems": 20, "uniqueItems": true,
+                      "items": { "type": "string", "format": "uuid" } }
+                  }, "additionalProperties": false }
+                }, "additionalProperties": false },
                 { "required": ["action", "lines"], "properties": {
                   "action": { "const": "objectives" },
                   "lines": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "maxLength": 240 } },

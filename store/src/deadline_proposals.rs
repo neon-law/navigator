@@ -220,6 +220,30 @@ pub async fn pending_for_projects(
     .collect()
 }
 
+/// Court zones from the last published review of already-authorized Deadlines.
+pub async fn published_timezones(
+    pg: &PostgresDb,
+    deadlines: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, chrono_tz::Tz>, Error> {
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT DISTINCT ON (deadline_id) deadline_id, draft->>'timezone'
+         FROM deadline_proposal
+         WHERE deadline_id=ANY($1) AND status='published' AND draft->>'timezone' IS NOT NULL
+         ORDER BY deadline_id, reviewed_at DESC, revision DESC, id",
+    )
+    .bind(deadlines)
+    .fetch_all(pg.pool())
+    .await?;
+    rows.into_iter()
+        .map(|(id, name)| {
+            let zone = name
+                .parse()
+                .map_err(|_| Error::Invalid("invalid published court time zone"))?;
+            Ok((id, zone))
+        })
+        .collect()
+}
+
 struct Originals {
     citations: Vec<String>,
     assets: Vec<Uuid>,

@@ -3,9 +3,13 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, FixedOffset, Utc};
+pub use model::hearing_coverage::hearing_href;
+pub use model::hearing_work::ReportInput;
 use model::hearing_work::{
-    self, CoverageAction, CoverageOffer, HearingWork, OutcomeReport, ReportInput,
+    self, BriefInput, CoverageAction, CoverageOffer, HearingBrief, HearingRevision, HearingWork,
+    OutcomeReport,
 };
+pub use model::project_deadlines::HearingMode;
 use sqlx::types::Json;
 use uuid::Uuid;
 
@@ -82,6 +86,48 @@ pub async fn activity(pg: &PostgresDb, project: Uuid) -> Result<Vec<DateTime<Utc
     ).bind(project).fetch_all(pg.pool()).await?)
 }
 
+/// Record preparation against the current hearing revision.
+pub async fn brief(
+    pg: &PostgresDb,
+    project: Uuid,
+    deadline: Uuid,
+    actor: Uuid,
+    revision: HearingRevision,
+    input: BriefInput,
+    now: DateTime<Utc>,
+) -> Result<HearingWork, Error> {
+    let input = input.validate().map_err(Error::Invalid)?;
+    let mut tx = pg.pool().begin().await?;
+    let row = lock(&mut tx, project, deadline).await?;
+    if row.owner_person_id != Some(actor) {
+        return Err(Error::Forbidden);
+    }
+    let Json(mut work) = row.hearing_work;
+    if now >= row.due_at || work.report.is_some() {
+        return Err(Error::Invalid(
+            "the hearing brief closes when the hearing starts",
+        ));
+    }
+    if revision.starts_at != row.due_at || revision.calendar_sequence != row.calendar_sequence {
+        return Err(Error::Invalid("reload the Hearing before saving the brief"));
+    }
+    if work
+        .current_brief(row.due_at, row.calendar_sequence)
+        .is_some_and(|brief| brief.details == input)
+    {
+        return Ok(work);
+    }
+    work.brief = Some(HearingBrief {
+        recorded_by: actor,
+        recorded_at: now,
+        revision,
+        details: input,
+    });
+    save(&mut tx, deadline, &work).await?;
+    tx.commit().await?;
+    Ok(work)
+}
+
 /// Set ordered objectives before the hearing starts.
 pub async fn objectives(
     pg: &PostgresDb,
@@ -131,6 +177,12 @@ pub async fn report(
             return Ok(work);
         }
         return Err(Error::Invalid("this hearing already has an outcome report"));
+    }
+    if work
+        .appearance_lawyer(row.due_at, row.calendar_sequence, row.owner_person_id)
+        .is_some_and(|lawyer| lawyer != actor)
+    {
+        return Err(Error::Forbidden);
     }
     if now < row.due_at {
         return Err(Error::Invalid("file the outcome after the hearing starts"));

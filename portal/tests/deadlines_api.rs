@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 #[path = "deadlines_api/forgejo.rs"]
 mod forgejo;
+#[path = "deadlines_api/hearing_brief.rs"]
+mod hearing_brief;
 #[path = "deadlines_api/task_resolution.rs"]
 mod task_resolution;
 
@@ -1194,8 +1196,8 @@ async fn assert_coverage_offer_visible(
 #[tokio::test]
 async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage() {
     with_postgres(async {
-        let fixture = fixture_for_calendar(None, true, None).await;
-        let guard_db = store::application_store::ApplicationStore::uninitialized();
+        let calendar = cloud::FakeCalendar::default();
+        let fixture = fixture_for_calendar(None, true, Some(calendar.clone())).await;
         let pg = store::postgres::PostgresDb::application().await.unwrap();
         let project_url = format!("/app/api/projects/{}", fixture.project_id);
         let queue = format!("{project_url}/court-date-proposals");
@@ -1216,33 +1218,13 @@ async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage
         )
         .await;
         let id = deadlines[0]["id"].as_str().unwrap();
+        hearing_brief::seed_hearing_board_conflicts(&fixture, &pg, &calendar, &order, id).await;
         let route = format!("{project_url}/hearings/{id}/work");
-        let substitute = store::persons::create(
-            &guard_db,
-            &NewPerson::with_role(
-                "Synthetic Substitute",
-                "coverage-substitute@example.test",
-                Role::Lawyer,
-            ),
-        )
-        .await
-        .unwrap();
-        store::participation::add_participant(
-            &guard_db,
-            &store::participation::AddParticipantCommand {
-                project_id: fixture.project_id,
-                person_id: substitute.id,
-                dri: store::participation::DriRequest::Unchanged,
-                actor: store::participation::DriActor::System,
-            },
-        )
-        .await
-        .unwrap();
-        let mut substitute_session = fixture.participant.clone();
-        substitute_session.person_id = Some(substitute.id);
+        let substitute_session = hearing_brief::coverage_substitute(&fixture).await;
+        let substitute_id = substitute_session.person_id.unwrap();
         let nonce = Uuid::new_v4();
         let bytes = |body: &Value| serde_json::to_vec(body).unwrap();
-        let offer = json!({"action":"offer_coverage","offer_id":nonce,"substitute":substitute.id});
+        let offer = json!({"action":"offer_coverage","offer_id":nonce,"substitute":substitute_id});
         let accept = json!({"action":"accept_coverage","offer_id":nonce});
         let (status, proposed) = send(
             &fixture.app,
@@ -1253,7 +1235,7 @@ async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage
         )
         .await;
         assert_eq!(status, 200, "{proposed}");
-        assert_eq!(proposed["coverage"][0]["substitute"], json!(substitute.id));
+        assert_eq!(proposed["coverage"][0]["substitute"], json!(substitute_id));
         assert!(proposed["coverage"][0]["accepted_at"].is_null());
         assert_coverage_offer_visible(&fixture, &substitute_session, id).await;
         for (session, expected) in [(&fixture.participant, 403), (&fixture.outsider, 404)] {
@@ -1274,8 +1256,9 @@ async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage
             .await
             .unwrap();
         assert_eq!(row["responsible"], json!(fixture.participant.person_id));
-        assert_eq!(row["covering"], json!(substitute.id));
+        assert_eq!(row["covering"], json!(substitute_id));
         assert_eq!(row["coverage_status"], "Accepted");
+        assert_eq!(row["flags"], json!(["overlap"]));
         let (status, retried) = send(
             &fixture.app,
             "POST",
@@ -1286,6 +1269,13 @@ async fn only_the_named_participating_lawyer_can_accept_current_hearing_coverage
         .await;
         assert_eq!(status, 200, "{retried}");
         assert_eq!(retried["coverage"], accepted["coverage"]);
+        hearing_brief::covered_hearing_outcome_stages_next_date(
+            &fixture,
+            &pg,
+            id.parse().unwrap(),
+            substitute_id,
+        )
+        .await;
     })
     .await;
 }

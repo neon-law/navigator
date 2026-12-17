@@ -11,8 +11,86 @@ pub struct HearingWork {
     #[serde(default)]
     pub objectives: Vec<String>,
     pub report: Option<OutcomeReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<HearingBrief>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coverage: Vec<CoverageOffer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HearingRevision {
+    pub starts_at: DateTime<FixedOffset>,
+    pub calendar_sequence: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HearingBrief {
+    pub recorded_by: Uuid,
+    pub recorded_at: DateTime<Utc>,
+    pub revision: HearingRevision,
+    pub details: BriefInput,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BriefInput {
+    pub source_document_id: Uuid,
+    pub department: Option<String>,
+    pub meeting_id: Option<String>,
+    pub passcode: Option<String>,
+    pub dial_in: Option<String>,
+    pub client_attendance: Option<String>,
+    pub client_confirmed: Option<bool>,
+    pub client_phone: Option<String>,
+    pub opposition: Option<String>,
+    pub hearing_scope: Option<String>,
+    pub outside_scope: Option<String>,
+    pub what_to_bring: Option<String>,
+    pub stipulations: Option<String>,
+    #[serde(default)]
+    pub paper_ids: Vec<Uuid>,
+}
+
+impl BriefInput {
+    pub fn validate(mut self) -> Result<Self, &'static str> {
+        if self.source_document_id.is_nil() {
+            return Err("select a Project source document for the hearing brief");
+        }
+        let mut distinct = std::collections::HashSet::new();
+        if self.paper_ids.len() > 20
+            || self
+                .paper_ids
+                .iter()
+                .any(|id| id.is_nil() || !distinct.insert(*id))
+        {
+            return Err("select up to twenty distinct File-Ready documents");
+        }
+        for field in [
+            &mut self.department,
+            &mut self.meeting_id,
+            &mut self.passcode,
+            &mut self.dial_in,
+            &mut self.client_attendance,
+            &mut self.client_phone,
+            &mut self.opposition,
+            &mut self.hearing_scope,
+            &mut self.outside_scope,
+            &mut self.what_to_bring,
+            &mut self.stipulations,
+        ] {
+            if let Some(value) = field.take() {
+                let value = value.trim();
+                if value.chars().count() > 500 || value.chars().any(char::is_control) {
+                    return Err("use short, single-line hearing details");
+                }
+                if !value.is_empty() {
+                    *field = Some(value.to_owned());
+                }
+            }
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +105,32 @@ pub struct CoverageOffer {
 }
 
 impl HearingWork {
+    #[must_use]
+    pub fn current_brief(
+        &self,
+        starts_at: DateTime<FixedOffset>,
+        calendar_sequence: Option<i64>,
+    ) -> Option<&HearingBrief> {
+        self.brief.as_ref().filter(|brief| {
+            brief.revision.starts_at == starts_at
+                && brief.revision.calendar_sequence == calendar_sequence
+        })
+    }
+
+    /// The lawyer expected to appear once any coverage has been accepted.
+    #[must_use]
+    pub fn appearance_lawyer(
+        &self,
+        starts_at: DateTime<FixedOffset>,
+        calendar_sequence: Option<i64>,
+        responsible: Option<Uuid>,
+    ) -> Option<Uuid> {
+        self.current_coverage(responsible, calendar_sequence, starts_at)
+            .filter(|offer| offer.accepted_at.is_some())
+            .map(|offer| offer.substitute)
+            .or(responsible)
+    }
+
     #[must_use]
     pub fn current_coverage(
         &self,
@@ -157,6 +261,33 @@ mod tests {
             work.current_coverage(Some(offer.substitute), Some(3), start),
             None
         );
+    }
+
+    #[test]
+    fn hearing_brief_requires_a_source_and_distinct_papers() {
+        let doc = Uuid::new_v4();
+        let input = BriefInput {
+            source_document_id: Uuid::new_v4(),
+            department: Some(" Department A ".into()),
+            paper_ids: vec![doc],
+            ..BriefInput::default()
+        };
+        assert_eq!(
+            input.clone().validate().unwrap().department.as_deref(),
+            Some("Department A")
+        );
+        assert!(BriefInput {
+            source_document_id: Uuid::nil(),
+            ..input.clone()
+        }
+        .validate()
+        .is_err());
+        assert!(BriefInput {
+            paper_ids: vec![doc, doc],
+            ..input
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
