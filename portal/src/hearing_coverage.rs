@@ -803,6 +803,10 @@ pub(crate) async fn show(
     };
     let now = Utc::now();
     let can_edit_objectives = row.responsible == viewer.person && now < row.starts_at;
+    let can_report = now >= row.starts_at
+        && work
+            .appearance_lawyer(row.starts_at, deadline.calendar_sequence, row.responsible)
+            .is_none_or(|lawyer| Some(lawyer) == viewer.person);
     let coverage = if lawyer {
         let current =
             work.current_coverage(row.responsible, deadline.calendar_sequence, row.starts_at);
@@ -829,7 +833,7 @@ pub(crate) async fn show(
             }),
             objectives: work.objectives,
             can_edit_objectives,
-            can_report: now >= row.starts_at,
+            can_report,
             coverage,
         });
     Ok(Some(Page {

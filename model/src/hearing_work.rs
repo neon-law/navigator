@@ -117,6 +117,20 @@ impl HearingWork {
         })
     }
 
+    /// The lawyer expected to appear once any coverage has been accepted.
+    #[must_use]
+    pub fn appearance_lawyer(
+        &self,
+        starts_at: DateTime<FixedOffset>,
+        calendar_sequence: Option<i64>,
+        responsible: Option<Uuid>,
+    ) -> Option<Uuid> {
+        self.current_coverage(responsible, calendar_sequence, starts_at)
+            .filter(|offer| offer.accepted_at.is_some())
+            .map(|offer| offer.substitute)
+            .or(responsible)
+    }
+
     #[must_use]
     pub fn current_coverage(
         &self,

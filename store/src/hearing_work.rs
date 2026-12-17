@@ -3,10 +3,13 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, FixedOffset, Utc};
+pub use model::hearing_coverage::hearing_href;
+pub use model::hearing_work::ReportInput;
 use model::hearing_work::{
     self, BriefInput, CoverageAction, CoverageOffer, HearingBrief, HearingRevision, HearingWork,
-    OutcomeReport, ReportInput,
+    OutcomeReport,
 };
+pub use model::project_deadlines::HearingMode;
 use sqlx::types::Json;
 use uuid::Uuid;
 
@@ -174,6 +177,12 @@ pub async fn report(
             return Ok(work);
         }
         return Err(Error::Invalid("this hearing already has an outcome report"));
+    }
+    if work
+        .appearance_lawyer(row.due_at, row.calendar_sequence, row.owner_person_id)
+        .is_some_and(|lawyer| lawyer != actor)
+    {
+        return Err(Error::Forbidden);
     }
     if now < row.due_at {
         return Err(Error::Invalid("file the outcome after the hearing starts"));

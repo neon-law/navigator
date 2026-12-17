@@ -251,9 +251,16 @@ async fn apply(
                 .await
                 .map_err(|error| ApiError::Db(error.to_string()))?
                 .ok_or(ApiError::NotFound)?;
-            let zone = store::projects::calendar_timezone(&state.application_store, &matter)
+            let published = store::deadline_proposals::published_timezones(&pg, &[deadline])
                 .await
-                .map_err(|error| ApiError::Db(error.to_string()))?;
+                .map_err(crate::court_dates_api::map_error)?;
+            let zone = if let Some(zone) = published.get(&deadline) {
+                *zone
+            } else {
+                store::projects::calendar_timezone(&state.application_store, &matter)
+                    .await
+                    .map_err(|error| ApiError::Db(error.to_string()))?
+            };
             store::hearing_work::report(&pg, project, deadline, actor, report, zone, now, dry_run)
                 .await
         }

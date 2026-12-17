@@ -1,4 +1,4 @@
-//! Task and Deadline changes, read from the audit rows the database writes for each.
+//! Committed Task and Deadline changes and filed Hearing outcomes.
 //!
 //! Every Task write records a `project_task_events` row and every Deadline write a `project_deadline_events` row,
 //! whichever surface made it (CLI, portal, API, or a change made on the Project Calendar and reconciled back). Reading
@@ -16,6 +16,7 @@ use crate::postgres::PostgresDb;
 pub enum ChangedItem {
     Task,
     Deadline,
+    HearingOutcome,
 }
 
 impl ChangedItem {
@@ -25,6 +26,7 @@ impl ChangedItem {
         match self {
             Self::Task => "task",
             Self::Deadline => "deadline",
+            Self::HearingOutcome => "hearing",
         }
     }
 }
@@ -62,7 +64,18 @@ macro_rules! deadlines {
     };
 }
 
-/// Every Task and Deadline change recorded at or after `since`, oldest first.
+macro_rules! hearing_outcomes {
+    () => {
+        "SELECT d.id, d.project_id, 'hearing' AS item, d.id AS item_id, NULL::text AS event_kind,
+         'lawyer'::text AS source, NULL::jsonb AS before_state,
+         jsonb_build_object('title', d.title, 'due_at', d.due_at,
+                            'filed_by', d.hearing_work->'report'->>'filed_by') AS after_state,
+         (d.hearing_work->'report'->>'filed_at')::timestamptz AS occurred_at
+         FROM project_deadlines d WHERE jsonb_typeof(d.hearing_work->'report')='object'"
+    };
+}
+
+/// Every notice candidate recorded in the requested window, oldest first.
 ///
 /// # Errors
 /// PostgreSQL is unavailable or refuses the read.
@@ -74,7 +87,9 @@ pub async fn since(
         tasks!(),
         " WHERE e.occurred_at >= $1 UNION ALL ",
         deadlines!(),
-        " WHERE e.occurred_at >= $1 ORDER BY occurred_at, id"
+        " WHERE e.occurred_at >= $1 UNION ALL ",
+        hearing_outcomes!(),
+        " AND (d.hearing_work->'report'->>'filed_at')::timestamptz >= $1 ORDER BY occurred_at, id"
     ))
     .bind(since)
     .fetch_all(pg.pool())
@@ -94,6 +109,7 @@ pub async fn find(
     let query = match item {
         ChangedItem::Task => sqlx::query(concat!(tasks!(), " WHERE e.id = $1")),
         ChangedItem::Deadline => sqlx::query(concat!(deadlines!(), " WHERE e.id = $1")),
+        ChangedItem::HearingOutcome => sqlx::query(concat!(hearing_outcomes!(), " AND d.id = $1")),
     };
     query
         .bind(event_id)
@@ -108,10 +124,10 @@ fn change(row: &sqlx::postgres::PgRow) -> Result<ProjectChange, sqlx::Error> {
     Ok(ProjectChange {
         event_id: row.try_get("id")?,
         project_id: row.try_get("project_id")?,
-        item: if row.try_get::<&str, _>("item")? == "task" {
-            ChangedItem::Task
-        } else {
-            ChangedItem::Deadline
+        item: match row.try_get::<&str, _>("item")? {
+            "task" => ChangedItem::Task,
+            "hearing" => ChangedItem::HearingOutcome,
+            _ => ChangedItem::Deadline,
         },
         item_id: row.try_get("item_id")?,
         event_kind: row.try_get("event_kind")?,

@@ -1,4 +1,4 @@
-//! Post each Task and Deadline change to the Project's private Slack channel (LAW-698).
+//! Post Task and Deadline changes and filed Hearing outcomes to the Project's private Slack channel.
 //!
 //! The database writes an audit row for every Task and Deadline change, whatever surface made it, and a change made on
 //! a mirrored Project Calendar event is reconciled back into its Deadline or Task. A DBOS sweep reads those rows each
@@ -51,6 +51,7 @@ enum Change {
     DeadlineCompleted,
     DeadlineCancelled,
     DeadlineReopened,
+    HearingOutcomeFiled,
 }
 
 impl Change {
@@ -67,6 +68,7 @@ impl Change {
             Self::DeadlineCompleted => "Deadline completed",
             Self::DeadlineCancelled => "Deadline cancelled",
             Self::DeadlineReopened => "Deadline reopened",
+            Self::HearingOutcomeFiled => "Hearing outcome filed",
         }
     }
 }
@@ -82,6 +84,7 @@ fn changed(before: &Value, after: &Value, keys: &[&str]) -> bool {
 fn classify(change: &ProjectChange) -> Option<Change> {
     let after = &change.after;
     match change.item {
+        ChangedItem::HearingOutcome => Some(Change::HearingOutcomeFiled),
         ChangedItem::Task => {
             let before = change.before.as_ref();
             match change.event_kind.as_deref()? {
@@ -128,6 +131,7 @@ fn when(change: &ProjectChange, zone: Tz) -> Option<String> {
     let instant = |raw: &str| DateTime::parse_from_rfc3339(raw).ok();
     let timed = |at: DateTime<FixedOffset>| slack_timed(at.with_timezone(&zone).fixed_offset());
     match change.item {
+        ChangedItem::HearingOutcome => text(after, "due_at").and_then(instant).map(timed),
         ChangedItem::Deadline => {
             if let Some(on) = after
                 .get("due_on")
@@ -156,6 +160,7 @@ fn assignee_id(change: &ProjectChange) -> Option<Uuid> {
     let key = match change.item {
         ChangedItem::Task => "assignee_id",
         ChangedItem::Deadline => "owner_person_id",
+        ChangedItem::HearingOutcome => "filed_by",
     };
     // A cancelled Task drops its assignee; name who held it.
     [Some(&change.after), change.before.as_ref()]
@@ -181,7 +186,12 @@ fn message(
         details.push(format!("When: {when}"));
     }
     if let Some(assignee) = assignee {
-        details.push(format!("Assigned: {}", slack_plain_text(assignee)));
+        let role = if change == Change::HearingOutcomeFiled {
+            "Filed by"
+        } else {
+            "Assigned"
+        };
+        details.push(format!("{role}: {}", slack_plain_text(assignee)));
     }
     if !details.is_empty() {
         let _ = write!(post, "\n{}", details.join(" · "));
@@ -214,7 +224,10 @@ struct Notice {
 
 impl Notice {
     fn key(&self) -> String {
-        format!("ProjectChangeNotice:{}", self.event_id)
+        match self.item {
+            ChangedItem::HearingOutcome => format!("HearingOutcomeNotice:{}", self.event_id),
+            _ => format!("ProjectChangeNotice:{}", self.event_id),
+        }
     }
 }
 
@@ -267,6 +280,16 @@ impl Delivery {
                 .map(|person| person.name),
             None => None,
         };
+        let origin = self.portal_origin.as_deref();
+        let link = if change.item == ChangedItem::HearingOutcome {
+            format!(
+                "{}{}",
+                origin.unwrap_or_default().trim_end_matches('/'),
+                store::hearing_work::hearing_href(change.item_id)
+            )
+        } else {
+            item_link(origin, &project.code, change.item.as_str(), change.item_id)
+        };
         let post = message(
             kind,
             text(&change.after, "title")
@@ -275,12 +298,7 @@ impl Delivery {
             when(&change, zone).as_deref(),
             assignee.as_deref(),
             change.source.as_deref() == Some("google"),
-            &item_link(
-                self.portal_origin.as_deref(),
-                &project.code,
-                change.item.as_str(),
-                change.item_id,
-            ),
+            &link,
         );
         post_once(slack.as_ref(), channel, &notice.key(), &post)
             .await
@@ -585,11 +603,135 @@ mod tests {
         );
     }
 
+    async fn file_outcome(
+        pg: &PostgresDb,
+        project: Uuid,
+        deadline: Uuid,
+        lawyer: Uuid,
+        filed_at: DateTime<Utc>,
+    ) {
+        let input = store::hearing_work::ReportInput {
+            mode: store::hearing_work::HearingMode::InPerson,
+            appearances: "The responsible lawyer appeared".into(),
+            results: Vec::new(),
+            order: "The court set a status hearing".into(),
+            next_at: None,
+        };
+        let zone = chrono_tz::America::Los_Angeles;
+        let outsider = store::hearing_work::report(
+            pg,
+            project,
+            deadline,
+            Uuid::new_v4(),
+            input.clone(),
+            zone,
+            filed_at,
+            false,
+        )
+        .await;
+        assert!(matches!(
+            outsider,
+            Err(store::hearing_work::Error::Forbidden)
+        ));
+        store::hearing_work::report(
+            pg,
+            project,
+            deadline,
+            lawyer,
+            input.clone(),
+            zone,
+            filed_at,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(
+            project_changes::find(pg, ChangedItem::HearingOutcome, deadline)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let report = store::hearing_work::report(
+            pg,
+            project,
+            deadline,
+            lawyer,
+            input.clone(),
+            zone,
+            filed_at,
+            false,
+        )
+        .await
+        .unwrap();
+        let replay = store::hearing_work::report(
+            pg, project, deadline, lawyer, input, zone, filed_at, false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.report, replay.report);
+    }
+
+    async fn record_fixture_changes(
+        db: &ApplicationStore,
+        pg: &PostgresDb,
+        project: Uuid,
+        lawyer_id: Uuid,
+        started: DateTime<Utc>,
+    ) {
+        use store::tasks::{self, NewProjectTask, TaskState};
+
+        let task = tasks::create(
+            pg,
+            project,
+            lawyer_id,
+            &NewProjectTask {
+                title: "Call the clerk".into(),
+                body: None,
+                assignee_id: None,
+                due_on: NaiveDate::from_ymd_opt(2026, 12, 14),
+                filing: None,
+            },
+        )
+        .await
+        .unwrap();
+        tasks::transition(pg, task.id, lawyer_id, TaskState::InProgress)
+            .await
+            .unwrap();
+        tasks::transition(pg, task.id, lawyer_id, TaskState::Done)
+            .await
+            .unwrap();
+        let hearing = store::project_deadlines::create(
+            db,
+            &store::project_deadlines::NewDeadline {
+                project_id: project,
+                title: Some("Hearing on motion".into()),
+                description: None,
+                due_at: (started - chrono::TimeDelta::hours(1)).to_rfc3339(),
+                due_on: None,
+                hearing: None,
+                filing: None,
+                effort_minutes: None,
+                authority_kind: "court_order".into(),
+                authority: "Scheduling order".into(),
+                source: "lawyer".into(),
+                source_document_id: None,
+                owner_person_id: Some(lawyer_id),
+                calendar_role: "hearing".into(),
+                category: Some("hearing".into()),
+                internal_lead_days: None,
+                client_lead_days: None,
+                replay_key: None,
+            },
+        )
+        .await
+        .unwrap();
+        file_outcome(pg, project, hearing.id, lawyer_id, Utc::now()).await;
+    }
+
     #[tokio::test]
     async fn each_change_posts_once_to_its_project_channel_and_a_project_without_one_posts_nothing()
     {
         use crate::firm_slack::SharedSlackBot;
-        use store::tasks::{self, NewProjectTask, TaskState};
         use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
 
         with_postgres(async {
@@ -605,51 +747,7 @@ mod tests {
             let pg = PostgresDb::application().await.unwrap();
             let started = Utc::now();
             for project in [&with_channel, &without_channel] {
-                let task = tasks::create(
-                    &pg,
-                    project.id,
-                    lawyer_id,
-                    &NewProjectTask {
-                        title: "Call the clerk".into(),
-                        body: None,
-                        assignee_id: None,
-                        due_on: NaiveDate::from_ymd_opt(2026, 12, 14),
-                        filing: None,
-                    },
-                )
-                .await
-                .unwrap();
-                tasks::transition(&pg, task.id, lawyer_id, TaskState::InProgress)
-                    .await
-                    .unwrap();
-                tasks::transition(&pg, task.id, lawyer_id, TaskState::Done)
-                    .await
-                    .unwrap();
-                store::project_deadlines::create(
-                    &db,
-                    &store::project_deadlines::NewDeadline {
-                        project_id: project.id,
-                        title: Some("Hearing on motion".into()),
-                        description: None,
-                        due_at: "2026-12-16T09:30:00-08:00".into(),
-                        due_on: None,
-                        hearing: None,
-                        filing: None,
-                        effort_minutes: None,
-                        authority_kind: "court_order".into(),
-                        authority: "Scheduling order".into(),
-                        source: "lawyer".into(),
-                        source_document_id: None,
-                        owner_person_id: Some(lawyer_id),
-                        calendar_role: "hearing".into(),
-                        category: Some("hearing".into()),
-                        internal_lead_days: None,
-                        client_lead_days: None,
-                        replay_key: None,
-                    },
-                )
-                .await
-                .unwrap();
+                record_fixture_changes(&db, &pg, project.id, lawyer_id, started).await;
             }
 
             let slack = Arc::new(workflows::CapturingSlackBot::new());
@@ -664,7 +762,7 @@ mod tests {
                 outcomes.push(delivery.send(&pg, notice).await.unwrap());
             }
             let posted = slack.posted_messages();
-            assert_eq!(posted.len(), 3, "{posted:#?}");
+            assert_eq!(posted.len(), 4, "{posted:#?}");
             assert!(posted.iter().all(|(channel, _)| channel == "CPRIVATE"));
             assert!(posted[0]
                 .1
@@ -674,6 +772,9 @@ mod tests {
                 .1
                 .starts_with("*Deadline created* — Hearing on motion\nWhen: "));
             assert!(posted[2].1.contains(" · Assigned: "));
+            assert!(posted[3].1.starts_with("*Hearing outcome filed*"));
+            assert!(posted[3].1.contains("Filed by: "));
+            assert!(posted[3].1.contains("https://example.test/app/hearings/"));
             let code = &with_channel.code;
             assert!(posted[0].1.contains(&format!(
                 "https://example.test/app/projects/{code}/tasks?item=task:"
@@ -686,7 +787,7 @@ mod tests {
                     .iter()
                     .filter(|outcome| **outcome == Outcome::NoChannel)
                     .count(),
-                6
+                8
             );
         })
         .await;
