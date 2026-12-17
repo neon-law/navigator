@@ -477,22 +477,13 @@ async fn sync_checkout(
         status["repository_remotes"]["origin"].as_str() == Some(url),
         "repository inventory changed; retry sync"
     );
-    let remotes = if super::lifecycle::github_origin(dir, url).await.is_some() {
-        checkout_mirror(&status["repository_remotes"], url)?
-    } else {
-        FetchRemotes::Origin
-    };
     if release {
         let root = dir.join(&project.code);
         if root.join(".git").exists() {
-            let mirror = match remotes {
-                FetchRemotes::Verified(mirror) => Some(mirror),
-                _ => None,
-            };
-            verify_release_remotes(&root, url, mirror, false)?;
+            verify_release_remotes(&root, url)?;
         }
     }
-    update_checkout(dir, project, url, remotes, base).await?;
+    update_checkout(dir, project, url, base).await?;
     if !release {
         let checkout = dir.join(&project.code);
         if let Err(error) =
@@ -505,39 +496,7 @@ async fn sync_checkout(
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum FetchRemotes<'a> {
-    Origin,
-    MirrorUnavailable,
-    Verified(&'a str),
-}
-
-fn checkout_mirror<'a>(remotes: &'a serde_json::Value, origin: &str) -> Result<FetchRemotes<'a>> {
-    match remotes["forgejo_status"].as_str() {
-        Some("verified") => Ok(FetchRemotes::Verified(
-            remotes["forgejo"]
-                .as_str()
-                .filter(|url| !url.is_empty() && *url != origin)
-                .context("verified Forgejo mirror has no distinct URL; retry sync")?,
-        )),
-        Some(status @ ("not_authorized" | "missing" | "unavailable" | "not_configured")) => {
-            eprintln!("Forgejo mirror is {status}. Fetching from origin only.");
-            if let Some(detail) = super::mirror_repair::issue_detail(&remotes["forgejo_issue"]) {
-                eprintln!("{detail}");
-            }
-            Ok(FetchRemotes::MirrorUnavailable)
-        }
-        _ => bail!("unrecognized Forgejo mirror status; check the Navigator host and CLI versions"),
-    }
-}
-
-async fn update_checkout(
-    dir: &Path,
-    project: &Project,
-    url: &str,
-    remotes: FetchRemotes<'_>,
-    base: &str,
-) -> Result<()> {
+async fn update_checkout(dir: &Path, project: &Project, url: &str, base: &str) -> Result<()> {
     let root = dir.join(&project.code);
     ensure_checkout_exists(dir, project, url, base).await?;
     ensure!(
@@ -570,9 +529,9 @@ async fn update_checkout(
     );
     prepare_jj(&root).await?;
     let previous_main = checkout_commit(&root, "present(main@origin)").await?;
-    // Fetch only the remotes the live Project inventory verified. An existing
-    // checkout may retain an earlier mirror or a contributor's personal fork.
-    let mut fetch = vec![
+    // Fetch only the Project's recorded repository. An existing checkout
+    // may retain a contributor's personal fork.
+    let fetch = [
         "--ignore-working-copy",
         "--config",
         "git.abandon-unreachable-commits=false",
@@ -581,30 +540,7 @@ async fn update_checkout(
         "--remote",
         "origin",
     ];
-    match remotes {
-        FetchRemotes::Verified(mirror) => {
-            configure_mirror(&root, url, mirror).await?;
-            fetch.extend(["--remote", "forgejo"]);
-        }
-        FetchRemotes::Origin => {
-            check_push_destinations(&root, &[url])?;
-        }
-        FetchRemotes::MirrorUnavailable => {
-            let mirror =
-                git_output(&root, &["config", "--local", "--get", "remote.forgejo.url"]).await?;
-            ensure!(
-                mirror.status.success() || mirror.status.code() == Some(1),
-                "could not inspect the existing Forgejo remote"
-            );
-            let local = String::from_utf8(mirror.stdout)?;
-            let urls = check_push_destinations(&root, &[url, local.trim()])?;
-            if urls.lines().any(|push| push != url) {
-                eprintln!(
-                    "The checkout still has a secondary push destination. Verify it before pushing."
-                );
-            }
-        }
-    }
+    check_push_destinations(&root, url)?;
     command(&root, "jj", &fetch).await?;
     advance_clean_checkout(&root, &project.code, &previous_main).await
 }
@@ -798,48 +734,6 @@ async fn stage_checkout(dir: &Path, url: &str) -> Result<tempfile::TempDir> {
     Ok(staging)
 }
 
-async fn configure_mirror(root: &Path, url: &str, mirror: &str) -> Result<()> {
-    let existing = command(root, "git", &["remote"]).await?;
-    if existing.lines().any(|name| name == "forgejo") {
-        ensure!(
-            same_repository(
-                command(
-                    root,
-                    "git",
-                    &["config", "--local", "--get", "remote.forgejo.url"]
-                )
-                .await?
-                .trim(),
-                mirror,
-            ),
-            "configured Forgejo remote differs from the Project; skipped"
-        );
-    } else {
-        command(root, "git", &["remote", "add", "forgejo", mirror]).await?;
-    }
-    let urls = check_push_destinations(root, &[url, mirror])?;
-    for destination in [url, mirror] {
-        if !urls
-            .lines()
-            .any(|configured| same_repository(configured, destination))
-        {
-            command(
-                root,
-                "git",
-                &[
-                    "config",
-                    "--local",
-                    "--add",
-                    "remote.origin.pushurl",
-                    destination,
-                ],
-            )
-            .await?;
-        }
-    }
-    Ok(())
-}
-
 /// Compare known forge coordinates without changing Git's actual destination.
 pub(super) fn same_repository(left: &str, right: &str) -> bool {
     left == right
@@ -865,15 +759,11 @@ fn repository_identity(remote: &str) -> Option<(String, Option<u16>, String)> {
     }
     let url = url::Url::parse(remote).ok()?;
     let mut host = url.host_str()?.to_ascii_lowercase();
-    let mut port = match url.scheme() {
+    let port = match url.scheme() {
         "https" => url.port(),
         "ssh" => url.port().filter(|port| *port != 22),
         _ => return None,
     };
-    if url.scheme() == "ssh" && host == "ssh.github.com" && port == Some(443) {
-        host = "github.com".into();
-        port = None;
-    }
     if url.query().is_some() || url.fragment().is_some() || url.password().is_some() {
         return None;
     }
@@ -897,28 +787,18 @@ fn configured_remote_urls(root: &Path, key: &str) -> Result<String> {
 
 /// Verify both the configured and effective destinations without running a Git
 /// network operation. Git rewrites must stay out of the release path.
-pub(super) fn verify_release_remotes(
-    dir: &Path,
-    primary: &str,
-    mirror: Option<&str>,
-    allow_mirror_fetch: bool,
-) -> Result<()> {
+pub(super) fn verify_release_remotes(dir: &Path, primary: &str) -> Result<()> {
     use super::lifecycle::git_text;
 
     let fetch = configured_remote_urls(dir, "remote.origin.url")?;
     ensure!(
-        !fetch.is_empty()
-            && fetch.lines().all(|url| {
-                same_repository(url, primary)
-                    || (allow_mirror_fetch && mirror.is_some_and(|mirror| same_repository(url, mirror)))
-            }),
+        !fetch.is_empty() && fetch.lines().all(|url| same_repository(url, primary)),
         "local origin differs from the recorded Project repository; set origin to its URL before retrying"
     );
     let push = configured_remote_urls(dir, "remote.origin.pushurl")?;
     let push = if push.is_empty() { &fetch } else { &push };
     ensure!(
-        push.lines().all(|url| same_repository(url, primary)
-            || mirror.is_some_and(|mirror| same_repository(url, mirror))),
+        push.lines().all(|url| same_repository(url, primary)),
         "origin has an unexpected push destination; review the Project's current forge authority before retrying"
     );
     ensure!(
@@ -927,21 +807,10 @@ pub(super) fn verify_release_remotes(
                 == push.trim_end(),
         "release checkout destination is rewritten by Git"
     );
-    if let Some(mirror) = mirror {
-        let configured = configured_remote_urls(dir, "remote.forgejo.url")?;
-        if !configured.is_empty() {
-            ensure!(
-                configured.lines().all(|url| same_repository(url, mirror))
-                    && git_text(dir, &["remote", "get-url", "--all", "forgejo"])?
-                        == configured.trim_end(),
-                "configured Forgejo remote differs from the verified Project mirror"
-            );
-        }
-    }
     Ok(())
 }
 
-fn check_push_destinations(root: &Path, allowed: &[&str]) -> Result<String> {
+fn check_push_destinations(root: &Path, url: &str) -> Result<()> {
     let configured = super::lifecycle::git(
         root,
         &["config", "--local", "--get-all", "remote.origin.pushurl"],
@@ -950,12 +819,13 @@ fn check_push_destinations(root: &Path, allowed: &[&str]) -> Result<String> {
         configured.status.success() || configured.status.code() == Some(1),
         "could not inspect origin push URLs"
     );
-    let urls = String::from_utf8(configured.stdout)?;
     ensure!(
-        urls.lines().all(|url| allowed.iter().any(|expected| same_repository(url, expected))),
+        String::from_utf8(configured.stdout)?
+            .lines()
+            .all(|configured| same_repository(configured, url)),
         "origin has an unexpected push destination; review the Project's current forge authority before retrying"
     );
-    Ok(urls)
+    Ok(())
 }
 
 async fn ensure_origin(root: &Path, url: &str) -> Result<String> {
@@ -1093,27 +963,6 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    #[test]
-    fn only_a_verified_mirror_is_used_for_sync() -> Result<()> {
-        let origin = "https://github.com/example/matter";
-        let mirror = "https://forge.example.test/example/matter";
-        for status in ["not_authorized", "missing", "not_configured", "unavailable"] {
-            let remotes = serde_json::json!({"forgejo_status": status, "forgejo": mirror});
-            assert_eq!(
-                checkout_mirror(&remotes, origin)?,
-                FetchRemotes::MirrorUnavailable
-            );
-        }
-        let mut remotes = serde_json::json!({"forgejo_status": "verified", "forgejo": mirror});
-        assert_eq!(
-            checkout_mirror(&remotes, origin)?,
-            FetchRemotes::Verified(mirror)
-        );
-        remotes["forgejo"] = serde_json::Value::Null;
-        assert!(checkout_mirror(&remotes, origin).is_err());
-        Ok(())
-    }
-
     /// Serializes the tests that put a stand-in `jj` first on the process-wide
     /// `PATH` against the ones that need the real Jujutsu.
     static PATH_JJ: std::sync::LazyLock<tokio::sync::Mutex<()>> =
@@ -1157,45 +1006,18 @@ exec '{}' "$@"
     }
 
     #[tokio::test]
-    async fn sync_fetches_from_origin_when_mirror_access_changes() -> Result<()> {
+    async fn sync_clones_colocated_jj_refuses_a_foreign_push_url_and_preserves_dirty_work(
+    ) -> Result<()> {
         let _path = PATH_JJ.lock().await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
-        let (project, origin, mirror) = seed_checkout_forges(&dir, "site.example.test").await?;
-        let origin = origin.to_str().unwrap();
-        let checkout = dir.join("matter");
-        let sync =
-            |remotes| update_checkout(&dir, &project, origin, remotes, "https://site.example.test");
-        sync(FetchRemotes::MirrorUnavailable).await?;
-        assert_eq!(
-            command(&checkout, "git", &["remote"]).await?.trim(),
-            "origin"
-        );
-
-        sync(FetchRemotes::Verified(mirror.to_str().unwrap())).await?;
-        let push_urls = ["remote", "get-url", "--push", "--all", "origin"];
-        let before = command(&checkout, "git", &push_urls).await?;
-        std::fs::rename(&mirror, dir.join("offline.git"))?;
-        sync(FetchRemotes::MirrorUnavailable).await?;
-        assert_eq!(command(&checkout, "git", &push_urls).await?, before);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn sync_clones_colocated_jj_configures_both_forges_and_preserves_dirty_work() -> Result<()>
-    {
-        let _path = PATH_JJ.lock().await;
-        let _jj = jj_stand_in();
-        let temp = tempfile::tempdir()?;
-        let dir = temp.path().canonicalize()?;
-        let (project, origin, mirror) = seed_checkout_forges(&dir, "site.example.test").await?;
+        let (project, origin, other) = seed_checkout_forges(&dir, "site.example.test").await?;
         let sync = || {
             super::update_checkout(
                 &dir,
                 &project,
                 origin.to_str().unwrap(),
-                FetchRemotes::Verified(mirror.to_str().unwrap()),
                 "https://site.example.test",
             )
         };
@@ -1210,30 +1032,21 @@ exec '{}' "$@"
             &["remote", "get-url", "--push", "--all", "origin"],
         )
         .await?;
-        assert_eq!(
-            urls.lines().collect::<Vec<_>>(),
-            vec![origin.to_str().unwrap(), mirror.to_str().unwrap()]
-        );
-        command(
-            &checkout,
-            "git",
-            &[
-                "config",
-                "--replace-all",
-                "remote.origin.pushurl",
-                mirror.to_str().unwrap(),
-            ],
-        )
-        .await?;
-        sync().await?;
-        let repaired = command(
-            &checkout,
-            "git",
-            &["remote", "get-url", "--push", "--all", "origin"],
-        )
-        .await?;
-        assert!(repaired.lines().any(|url| url == origin.to_str().unwrap()));
-        assert!(repaired.lines().any(|url| url == mirror.to_str().unwrap()));
+        assert_eq!(urls.trim(), origin.to_str().unwrap());
+        let push_url = |url: &Path| {
+            let (checkout, url) = (checkout.clone(), url.to_str().unwrap().to_owned());
+            async move {
+                let args = ["config", "--replace-all", "remote.origin.pushurl", &url];
+                command(&checkout, "git", &args).await
+            }
+        };
+        push_url(&other).await?;
+        assert!(sync()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected push destination"));
+        push_url(&origin).await?;
         std::fs::write(dir.join("seed/server.txt"), "first")?;
         publish_checkout_change(&dir, &origin).await?;
         sync().await?;
@@ -1285,7 +1098,7 @@ exec '{}' "$@"
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
-        let (project, origin, mirror) = seed_checkout_forges(&dir, "site.example.test").await?;
+        let (project, origin, _) = seed_checkout_forges(&dir, "site.example.test").await?;
         let existing_root = dir.join("existing");
         std::fs::create_dir(&existing_root)?;
         command(
@@ -1298,7 +1111,6 @@ exec '{}' "$@"
             &existing_root,
             &project,
             origin.to_str().unwrap(),
-            FetchRemotes::Verified(mirror.to_str().unwrap()),
             "https://site.example.test",
         )
         .await?;
@@ -1336,10 +1148,10 @@ exec '{}' "$@"
 
     async fn seed_checkout_forges(dir: &Path, host: &str) -> Result<(Project, PathBuf, PathBuf)> {
         let origin = dir.join("origin.git");
-        let mirror = dir.join("mirror.git");
+        let other = dir.join("other.git");
         let seed = dir.join("seed");
         std::fs::create_dir(&seed)?;
-        for bare in [&origin, &mirror] {
+        for bare in [&origin, &other] {
             command(
                 dir,
                 "git",
@@ -1369,7 +1181,7 @@ exec '{}' "$@"
         std::fs::write(seed.join(SKILL_PATH), SKILL_BYTES)?;
         command(&seed, "git", &["add", "navigator.yaml", SKILL_PATH]).await?;
         command(&seed, "git", &["commit", "-m", "fixture"]).await?;
-        for bare in [&origin, &mirror] {
+        for bare in [&origin, &other] {
             command(&seed, "git", &["push", bare.to_str().unwrap(), "main"]).await?;
         }
         let project = Project {
@@ -1378,7 +1190,7 @@ exec '{}' "$@"
             status: "pitch".into(),
             repository_url: Some(origin.to_str().unwrap().into()),
         };
-        Ok((project, origin, mirror))
+        Ok((project, origin, other))
     }
 
     #[tokio::test]
@@ -1387,7 +1199,7 @@ exec '{}' "$@"
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let fixture = temp.path().canonicalize()?;
-        let (_, origin, mirror) = seed_checkout_forges(&fixture, "site.example.test").await?;
+        let (_, origin, other) = seed_checkout_forges(&fixture, "site.example.test").await?;
         let seed = fixture.join("seed");
         let source = origin.to_str().unwrap();
         command(&seed, "git", &["rm", "navigator.yaml"]).await?;
@@ -1414,7 +1226,7 @@ exec '{}' "$@"
             checkout_commit(&checkout, "present(main@origin)").await?,
             command(&seed, "git", &["rev-parse", "main"]).await?.trim()
         );
-        let error = sync_navigator_source(&workspace, mirror.to_str().unwrap())
+        let error = sync_navigator_source(&workspace, other.to_str().unwrap())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("origin differs"));
@@ -1561,16 +1373,10 @@ exec '{}' "$@"
             sync(listed("sample-matter", Some("/srv/git/matter"))).await,
             "unsupported repository transport"
         );
-        for (remotes, expected) in [
-            (
-                json!({"origin": MIRROR}),
-                "repository inventory changed; retry sync",
-            ),
-            (
-                json!({"origin": GITHUB, "forgejo": GITHUB, "forgejo_status": "verified"}),
-                "verified Forgejo mirror has no distinct URL; retry sync",
-            ),
-        ] {
+        for (remotes, expected) in [(
+            json!({"origin": MIRROR}),
+            "repository inventory changed; retry sync",
+        )] {
             let project = listed("sample-matter", Some(GITHUB));
             let door = format!("/app/api/projects/{}", project.id);
             let status = json!({"repository_remotes": remotes});
@@ -1595,7 +1401,7 @@ exec '{}' "$@"
             Ok(root)
         };
         let update = || async {
-            update_checkout(&dir, &project, GITHUB, FetchRemotes::Origin, SITE)
+            update_checkout(&dir, &project, GITHUB, SITE)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -1621,74 +1427,35 @@ exec '{}' "$@"
 
     #[test]
     fn release_origin_accepts_recorded_repository_aliases_and_refuses_rewrites() -> Result<()> {
-        let primary = "https://github.com/example/sample-matter";
-        let ssh = "ssh://git@ssh.github.com:443/example/sample-matter.git";
-        let mirror = "https://forge.example.test/example/sample-matter";
-        let mirror_alias = "https://reader@FORGE.EXAMPLE.TEST/example/sample-matter.git/";
+        let primary = "https://forge.example.test/example/sample-matter";
+        let ssh = "git@forge.example.test:example/sample-matter.git";
+        let alias = "https://reader@FORGE.EXAMPLE.TEST/example/sample-matter.git/";
         let fixture = checkout(MANIFEST, Some(ssh));
         let root = fixture.path();
         let git = |args: &[&str]| super::super::lifecycle::git_text(root, args);
 
         git(&["config", "--local", "--add", "remote.origin.pushurl", ssh])?;
-        git(&[
-            "config",
-            "--local",
-            "--add",
-            "remote.origin.pushurl",
-            mirror_alias,
-        ])?;
-        git(&["remote", "add", "forgejo", mirror_alias])?;
-        verify_release_remotes(root, primary, Some(mirror), false)?;
-        assert!(verify_release_remotes(root, primary, None, false).is_err());
-        assert!(same_repository(
-            "git@github.com:example/sample-matter.git",
-            primary
-        ));
+        git(&["config", "--local", "--add", "remote.origin.pushurl", alias])?;
+        verify_release_remotes(root, primary)?;
         assert!(!same_repository(
-            "ssh://git@github.com:2222/example/sample-matter",
+            "ssh://git@forge.example.test:2222/example/sample-matter",
             primary
         ));
 
         let rule = "url.https://other.example.test/.insteadOf";
-        git(&["config", "--local", rule, "ssh://git@ssh.github.com:443/"])?;
-        let error = verify_release_remotes(root, primary, Some(mirror), false).unwrap_err();
+        git(&["config", "--local", rule, "git@forge.example.test:"])?;
+        let error = verify_release_remotes(root, primary).unwrap_err();
         assert!(error.to_string().contains("rewritten by Git"));
-
         git(&["config", "--local", "--unset", rule])?;
-        git(&[
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/other/sample-matter",
-        ])?;
-        let error = verify_release_remotes(root, primary, Some(mirror), false).unwrap_err();
-        assert!(error.to_string().contains("local origin differs"));
-        Ok(())
-    }
 
-    #[tokio::test]
-    async fn a_mirror_is_added_to_origin_pushes_only_when_no_other_destination_is_set() -> Result<()>
-    {
-        let fixture = checkout(MANIFEST, Some(GITHUB));
-        let root = fixture.path();
-        let push_urls = || check_push_destinations(root, &[GITHUB, MIRROR]);
-        assert_eq!(push_urls()?, "");
-        for _ in 0..2 {
-            configure_mirror(root, GITHUB, MIRROR).await?;
-            assert_eq!(
-                push_urls()?.lines().collect::<Vec<_>>(),
-                vec![GITHUB, MIRROR]
-            );
-        }
-        let error = check_push_destinations(root, &[GITHUB]).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("origin has an unexpected push destination"));
         let other = "https://forge.example.test/other/sample-matter";
-        let error = configure_mirror(root, GITHUB, other).await.unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("configured Forgejo remote differs from the Project"));
+        git(&["config", "--local", "--add", "remote.origin.pushurl", other])?;
+        let error = verify_release_remotes(root, primary).unwrap_err();
+        assert!(error.to_string().contains("unexpected push destination"));
+
+        git(&["remote", "set-url", "origin", other])?;
+        let error = verify_release_remotes(root, primary).unwrap_err();
+        assert!(error.to_string().contains("local origin differs"));
         Ok(())
     }
 
@@ -1913,30 +1680,6 @@ exec '{}' "$@"
     }
 
     #[test]
-    fn an_unrecognized_or_indistinct_mirror_is_refused() -> Result<()> {
-        let origin = "https://github.com/example/matter";
-        let pending = serde_json::json!({"forgejo_status": "pending"});
-        let error = checkout_mirror(&pending, origin).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("unrecognized Forgejo mirror status"));
-        for forgejo in ["", origin] {
-            let remotes = serde_json::json!({"forgejo_status": "verified", "forgejo": forgejo});
-            let error = checkout_mirror(&remotes, origin).unwrap_err();
-            assert!(error.to_string().contains("no distinct URL"));
-        }
-        let detailed = serde_json::json!({
-            "forgejo_status": "unavailable",
-            "forgejo_issue": {"message": "mirror offline", "remedy": "repair it"}
-        });
-        assert_eq!(
-            checkout_mirror(&detailed, origin)?,
-            FetchRemotes::MirrorUnavailable
-        );
-        Ok(())
-    }
-
-    #[test]
     fn digest_is_absent_for_a_missing_file_and_errors_for_a_directory() -> Result<()> {
         let temp = tempfile::tempdir()?;
         assert_eq!(digest(&temp.path().join("missing"))?, None);
@@ -2028,8 +1771,8 @@ exec '{}' "$@"
     #[test]
     fn push_destinations_name_a_checkout_that_is_not_a_git_repository() {
         let root = tempfile::tempdir().expect("temp");
-        let error = check_push_destinations(root.path(), &["https://github.com/example/matter"])
-            .unwrap_err();
+        let error =
+            check_push_destinations(root.path(), "https://github.com/example/matter").unwrap_err();
         assert!(format!("{error:#}").contains("could not inspect origin push URLs"));
     }
 
@@ -2044,7 +1787,7 @@ exec '{}' "$@"
         let saved = dir.join("git-saved");
         std::fs::rename(root.join(".git"), &saved)?;
         std::os::unix::fs::symlink(&saved, root.join(".git"))?;
-        let error = update_checkout(&dir, &project, GITHUB, FetchRemotes::Origin, SITE)
+        let error = update_checkout(&dir, &project, GITHUB, SITE)
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "Git metadata is a symlink");
@@ -2165,38 +1908,22 @@ exec '{}' "$@"
     }
 
     #[tokio::test]
-    async fn a_stand_in_jj_clone_fetches_both_forges_and_keeps_local_work() -> Result<()> {
+    async fn a_stand_in_jj_clone_fetches_origin_and_keeps_local_work() -> Result<()> {
         let _path = PATH_JJ.lock().await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
-        let (project, origin, mirror) = seed_checkout_forges(&dir, "site.example.test").await?;
+        let (project, origin, _) = seed_checkout_forges(&dir, "site.example.test").await?;
         let origin_url = origin.to_str().unwrap();
-        let sync = |remotes| {
-            update_checkout(
-                &dir,
-                &project,
-                origin_url,
-                remotes,
-                "https://site.example.test",
-            )
-        };
-        sync(FetchRemotes::Verified(mirror.to_str().unwrap())).await?;
+        let sync = || update_checkout(&dir, &project, origin_url, "https://site.example.test");
+        sync().await?;
         let checkout = dir.join("matter");
         assert!(checkout.join(".jj").is_dir());
-        let pushes = ["remote", "get-url", "--push", "--all", "origin"];
-        assert_eq!(
-            command(&checkout, "git", &pushes)
-                .await?
-                .lines()
-                .collect::<Vec<_>>(),
-            [origin_url, mirror.to_str().unwrap()]
-        );
         let first = checkout_commit(&checkout, "present(main@origin)").await?;
         std::fs::write(checkout.join("local.txt"), "unfinished work")?;
         std::fs::write(dir.join("seed/server.txt"), "first")?;
         publish_checkout_change(&dir, &origin).await?;
-        sync(FetchRemotes::MirrorUnavailable).await?;
+        sync().await?;
         assert_ne!(
             checkout_commit(&checkout, "present(main@origin)").await?,
             first
@@ -2205,28 +1932,6 @@ exec '{}' "$@"
         assert_eq!(
             std::fs::read_to_string(checkout.join("local.txt"))?,
             "unfinished work"
-        );
-        // A checkout with a mirror push URL is not an origin-only checkout.
-        let error = sync(FetchRemotes::Origin).await.unwrap_err();
-        assert!(
-            error.to_string().contains("unexpected push destination"),
-            "{error:#}"
-        );
-        // A recorded Forgejo remote that differs from the live mirror is left alone.
-        command(
-            &checkout,
-            "git",
-            &["remote", "set-url", "forgejo", origin_url],
-        )
-        .await?;
-        let error = sync(FetchRemotes::Verified(mirror.to_str().unwrap()))
-            .await
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("configured Forgejo remote differs"),
-            "{error:#}"
         );
         Ok(())
     }
@@ -2242,15 +1947,7 @@ exec '{}' "$@"
         command(&dir, "git", &["clone", "--quiet", origin_url, "matter"]).await?;
         let checkout = dir.join("matter");
         std::fs::write(checkout.join("untracked.txt"), "local")?;
-        let sync = || {
-            update_checkout(
-                &dir,
-                &project,
-                origin_url,
-                FetchRemotes::Origin,
-                "https://site.example.test",
-            )
-        };
+        let sync = || update_checkout(&dir, &project, origin_url, "https://site.example.test");
         let error = sync().await.unwrap_err();
         assert!(error.to_string().contains("local work"), "{error:#}");
         assert!(!checkout.join(".jj").exists());

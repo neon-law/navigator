@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{ErrorKind, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
@@ -114,7 +113,6 @@ pub(super) struct Receipt {
     pub(super) review: Option<ReviewRef>,
     pub(super) merge: Option<String>,
     pub(super) deployments: Vec<DeploymentRun>,
-    pub(super) mirrors: BTreeMap<String, Value>,
     pub(super) verified: bool,
     #[serde(default)]
     pub(super) prior_reviews: Vec<ReviewRef>,

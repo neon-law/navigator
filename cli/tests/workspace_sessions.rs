@@ -317,7 +317,7 @@ async fn fleet_bump_completes_site_logins_before_invoking_any_forge_helper() {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["ready"], false);
         assert!(report["sessions"][workspace.primary.uri()]["login"].is_string());
-        assert!(report["forgejo_sessions"]["https://forge.example.test"]["login"].is_string());
+        assert!(report["forgejo_credentials"]["https://forge.example.test"]["fix"].is_string());
         assert!(!helper_log.exists());
     }
     saved.set(
@@ -332,7 +332,7 @@ async fn fleet_bump_completes_site_logins_before_invoking_any_forge_helper() {
         assert!(!preview.status.success());
         let plan: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
         assert_eq!(plan["ready"], false);
-        assert!(plan["forgejo_sessions"]["https://forge.example.test"]["login"].is_string());
+        assert!(plan["forgejo_credentials"]["https://forge.example.test"]["fix"].is_string());
         assert_eq!(plan["projects"]["canary"]["status"], "held");
         let id = plan["id"].as_str().unwrap().to_owned();
         if let Some(previous) = plan_id.replace(id.clone()) {

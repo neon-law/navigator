@@ -7,8 +7,7 @@
 //! signed commit, push; open the review request ready for review; arm
 //! merge-when-green and read the arm back; watch the required check to a
 //! verdict, naming each stall separately; capture the merge commit; then
-//! synchronize a configured secondary mirror and hand the merge commit to the
-//! merge watcher. Review and deployment queries use the [`Forge`] seam. A
+//! hand the merge commit to the merge watcher. Review and deployment queries use the [`Forge`] seam. A
 //! read-only live document preflight runs before any branch, staging, or
 //! review request change.
 
@@ -21,7 +20,6 @@ use chrono::Utc;
 
 use super::forge::{ArmOutcome, CheckVerdict, DeploymentRun, Forge, ReviewRef, ReviewRequest};
 use super::forge_forgejo::ForgejoForge;
-use super::forge_github::GitHubForge;
 use super::lifecycle::{git, git_text};
 use super::manifest;
 
@@ -51,7 +49,7 @@ pub async fn dispatch(
     dry_run: bool,
 ) -> Result<()> {
     run_document_preflight(dir).await?;
-    let (github, forge) = checkout_forge(dir).await?;
+    let forge = checkout_forge(dir)?;
     run(
         dir,
         base,
@@ -59,7 +57,6 @@ pub async fn dispatch(
         title,
         body,
         dry_run,
-        github,
         forge.as_ref(),
         tokio::time::sleep,
     )
@@ -83,7 +80,7 @@ pub async fn dispatch_with_documents(
     }
     let root = super::pointer_land::require_checkout(dir)?;
     let documents = selected_document_paths(&root, documents)?;
-    let (github, forge) = checkout_forge(&root).await?;
+    let forge = checkout_forge(&root)?;
     if dry_run {
         for document in &documents {
             println!(
@@ -100,9 +97,6 @@ pub async fn dispatch_with_documents(
         env!("CARGO_PKG_VERSION"),
     )?;
     run_forge_preflight(forge.as_ref()).await?;
-    if github && has_forgejo_remote(&root)? {
-        check_mirror_reachable(&root).await?;
-    }
     let pointers = prepare_selected_pointers(&root, &documents).await?;
     run_document_preflight(&root).await?;
     let report = run(
@@ -112,7 +106,6 @@ pub async fn dispatch_with_documents(
         title,
         body,
         false,
-        github,
         forge.as_ref(),
         tokio::time::sleep,
     )
@@ -199,17 +192,8 @@ fn verify_review_pointers(root: &Path, merge: &str, pointers: &[(String, Vec<u8>
     Ok(())
 }
 
-async fn checkout_forge(dir: &Path) -> Result<(bool, Box<dyn Forge>)> {
-    let remote = git_text(dir, &["remote", "get-url", "origin"])?;
-    let github = super::lifecycle::github_origin(dir, &remote)
-        .await
-        .is_some();
-    let forge: Box<dyn Forge> = if github {
-        Box::new(GitHubForge::from_checkout(dir).await?)
-    } else {
-        Box::new(ForgejoForge::from_checkout(dir)?)
-    };
-    Ok((github, forge))
+fn checkout_forge(dir: &Path) -> Result<Box<dyn Forge>> {
+    Ok(Box::new(ForgejoForge::from_checkout(dir)?))
 }
 
 /// Deliver exactly one selected Jujutsu head and the changes it introduces.
@@ -217,7 +201,7 @@ async fn checkout_forge(dir: &Path) -> Result<(bool, Box<dyn Forge>)> {
 /// for the topic so a rewrite keeps the same review branch.
 pub async fn dispatch_jj(dir: &Path, revision: &str, documents: &[PathBuf]) -> Result<()> {
     let mut selected = super::jj_changes::change(dir, revision)?;
-    let (github, forge) = checkout_forge(dir).await?;
+    let forge = checkout_forge(dir)?;
     let pointers = if documents.is_empty() {
         Vec::new()
     } else {
@@ -234,9 +218,6 @@ pub async fn dispatch_jj(dir: &Path, revision: &str, documents: &[PathBuf]) -> R
             env!("CARGO_PKG_VERSION"),
         )?;
         run_forge_preflight(forge.as_ref()).await?;
-        if github && has_forgejo_remote(&root)? {
-            check_mirror_reachable(&root).await?;
-        }
         let pointers = prepare_selected_pointers(&root, &documents).await?;
         selected = super::jj_changes::change(&root, "@")?;
         anyhow::ensure!(
@@ -258,7 +239,7 @@ pub async fn dispatch_jj(dir: &Path, revision: &str, documents: &[PathBuf]) -> R
         );
         pointers
     };
-    let report = run_jj(dir, selected, github, forge.as_ref()).await?;
+    let report = run_jj(dir, selected, forge.as_ref()).await?;
     if !pointers.is_empty() {
         verify_review_pointers(dir, &report.merge_commit, &pointers)?;
     }
@@ -268,7 +249,6 @@ pub async fn dispatch_jj(dir: &Path, revision: &str, documents: &[PathBuf]) -> R
 async fn run_jj(
     dir: &Path,
     selected: super::jj_changes::JujutsuChange,
-    github: bool,
     forge: &dyn Forge,
 ) -> Result<LaneReport> {
     anyhow::ensure!(
@@ -278,7 +258,6 @@ async fn run_jj(
     let target = format!("push/{}", selected.change_id);
     let head = selected.commit_id;
     run_forge_preflight(forge).await?;
-    let mirror = github && has_forgejo_remote(dir)?;
     let review = if let Some(review) = forge.find_merged_review(&target, "main", &head).await? {
         review
     } else {
@@ -295,10 +274,6 @@ async fn run_jj(
         let pin = check_version_pin(manifest.version.as_deref(), env!("CARGO_PKG_VERSION"))?;
         println!("  {pin}");
         check_signing(dir)?;
-        if mirror {
-            configured_mirror_url(dir)?;
-            check_mirror_reachable(dir).await?;
-        }
         run_document_preflight(dir).await?;
 
         super::jj::output(dir, &["git", "fetch", "--remote", "origin"])?;
@@ -330,9 +305,6 @@ async fn run_jj(
                 advertised == format!("{head}\t{reference}"),
                 "origin does not advertise the selected commit on the review branch"
             );
-            if mirror {
-                verify_jj_mirror_head(dir, &target, &head)?;
-            }
             let title = selected
                 .description
                 .lines()
@@ -354,7 +326,7 @@ async fn run_jj(
         review.head_sha == head,
         "the review head differs from the selected Jujutsu commit; retry after inspecting the branch"
     );
-    let report = land_review(dir, mirror, target, forge, review, tokio::time::sleep).await?;
+    let report = land_review(forge, review, tokio::time::sleep).await?;
     if dir.join(".jj").is_dir() {
         rest_on_merged_main(dir, &report.merge_commit)?;
     }
@@ -470,42 +442,6 @@ pub(super) fn ignored_pointer_paths(
     Ok(ignored.into_iter().collect())
 }
 
-/// Reconcile a review merged outside the delivery lane, without changing local work.
-pub async fn reconcile(dir: &Path, review: u64) -> Result<()> {
-    require_secondary_remote(dir)?;
-    let forge = GitHubForge::from_checkout(dir).await?;
-    let (branch, head, merge) = forge.merged_review(review).await?;
-    sync_secondary_remote(
-        dir,
-        true,
-        branch,
-        &ReviewRef {
-            number: review,
-            url: String::new(),
-            head_sha: head,
-        },
-        &merge,
-    )
-    .await?;
-    if dir.join(".jj").is_dir() {
-        let status = tokio::process::Command::new("jj")
-            .current_dir(dir)
-            .args(["--ignore-working-copy", "git", "fetch", "--all-remotes"])
-            .status()
-            .await?;
-        anyhow::ensure!(status.success(), "could not refresh jj remote bookmarks");
-    }
-    Ok(())
-}
-
-fn require_secondary_remote(dir: &Path) -> Result<()> {
-    anyhow::ensure!(
-        has_forgejo_remote(dir)?,
-        "no Forgejo remote; configure the secondary forge before reconciliation"
-    );
-    Ok(())
-}
-
 /// The landing lane. The `sleep` injection is what keeps the watch loop
 /// testable: production passes `tokio::time::sleep`, tests pass an instant
 /// no-op and drive the loop with a mocked forge. The parameters mirror the
@@ -519,7 +455,6 @@ async fn run<S, Fut>(
     title: &str,
     body: Option<&str>,
     dry_run: bool,
-    github: bool,
     forge: &dyn Forge,
     sleep: S,
 ) -> Result<LaneReport>
@@ -532,9 +467,6 @@ where
     println!("  commit signing is on");
     let pin = check_version_pin(require_manifest(dir).as_deref(), env!("CARGO_PKG_VERSION"))?;
     println!("  {pin}");
-    if github && has_forgejo_remote(dir)? {
-        check_mirror_reachable(dir).await?;
-    }
 
     let target = branch.map_or_else(
         || branch_slug(title, Utc::now().date_naive()),
@@ -581,14 +513,13 @@ where
         None
     };
 
-    let sync_mirror = github && base == "main" && target != base;
     if let Some(head) = &retry_head {
         if let Some(review) = forge.find_merged_review(&target, base, head).await? {
-            return land_review(dir, sync_mirror, target, forge, review, sleep).await;
+            return land_review(forge, review, sleep).await;
         }
     }
 
-    push_topic(dir, &target, github)?;
+    push_topic(dir, &target)?;
 
     // An armed review can merge while the retry is publishing its branch.
     let merged = match retry_head {
@@ -608,7 +539,7 @@ where
                 .await?
         }
     };
-    land_review(dir, sync_mirror, target, forge, review, sleep).await
+    land_review(forge, review, sleep).await
 }
 
 async fn run_forge_preflight(forge: &dyn Forge) -> Result<()> {
@@ -626,14 +557,7 @@ async fn run_forge_preflight(forge: &dyn Forge) -> Result<()> {
     Ok(())
 }
 
-async fn land_review<S, Fut>(
-    dir: &Path,
-    sync_mirror: bool,
-    target: String,
-    forge: &dyn Forge,
-    review: ReviewRef,
-    sleep: S,
-) -> Result<LaneReport>
+async fn land_review<S, Fut>(forge: &dyn Forge, review: ReviewRef, sleep: S) -> Result<LaneReport>
 where
     S: Fn(Duration) -> Fut,
     Fut: Future<Output = ()>,
@@ -653,20 +577,17 @@ where
         }
     };
 
-    let mirror = sync_secondary_remote(dir, sync_mirror, target, &review, &merge_commit);
-    let delivery = finish_delivery(
+    finish_delivery(
         forge,
         &review,
-        merge_commit.clone(),
+        merge_commit,
         Instant::now() + CHECK_TIMEOUT,
         sleep,
-    );
-    let (mirror, delivery) = tokio::join!(mirror, delivery);
-    mirror?;
-    delivery
+    )
+    .await
 }
 
-fn push_topic(dir: &Path, target: &str, github: bool) -> Result<()> {
+fn push_topic(dir: &Path, target: &str) -> Result<()> {
     let pushed = git(dir, &["push", "-u", "origin", target])?;
     if !pushed.status.success() {
         bail!(
@@ -675,211 +596,7 @@ fn push_topic(dir: &Path, target: &str, github: bool) -> Result<()> {
         );
     }
     println!("push: the push branch is on origin");
-    if github && has_forgejo_remote(dir)? {
-        let head = git_text(dir, &["rev-parse", "HEAD"])?;
-        let advertised = mirror_topic(dir, target)?;
-        ensure_mirror_head(&advertised, target, &head)?;
-    }
     Ok(())
-}
-
-fn mirror_topic(dir: &Path, branch: &str) -> Result<String> {
-    let reference = format!("refs/heads/{branch}");
-    git_text(dir, &["ls-remote", "--refs", "forgejo", &reference])
-        .map_err(|_| anyhow::anyhow!("could not verify the pushed branch on Forgejo"))
-}
-
-fn ensure_mirror_head(advertised: &str, branch: &str, head: &str) -> Result<()> {
-    anyhow::ensure!(
-        advertised == format!("{head}\trefs/heads/{branch}"),
-        "Forgejo did not receive the pushed branch at the selected commit. Check the origin push URLs and retry"
-    );
-    Ok(())
-}
-
-fn verify_jj_mirror_head(dir: &Path, branch: &str, head: &str) -> Result<()> {
-    let mut advertised = mirror_topic(dir, branch)?;
-    if advertised.is_empty() {
-        // Jujutsu skips an already up-to-date origin bookmark. Repair a
-        // missing mirror ref after a partial push with a create-only lease.
-        let mirror = configured_mirror_url(dir)?;
-        let reference = format!("refs/heads/{branch}");
-        let lease = format!("--force-with-lease={reference}:");
-        let refspec = format!("{head}:{reference}");
-        git_text(
-            dir,
-            &["push", "--no-follow-tags", &lease, "--", &mirror, &refspec],
-        )
-        .context("publish the missing Forgejo topic")?;
-        advertised = mirror_topic(dir, branch)?;
-    }
-    ensure_mirror_head(&advertised, branch, head)
-}
-
-async fn sync_secondary_remote(
-    dir: &Path,
-    enabled: bool,
-    branch: String,
-    review: &ReviewRef,
-    merge_commit: &str,
-) -> Result<()> {
-    if !enabled {
-        return Ok(());
-    }
-    let dir = dir.to_path_buf();
-    let head = review.head_sha.clone();
-    let sha = merge_commit.to_owned();
-    tokio::task::spawn_blocking(move || sync_github_mirror(&dir, &branch, &head, &sha))
-        .await
-        .with_context(|| {
-            format!("Forgejo synchronization worker stopped after merge {merge_commit}")
-        })?
-}
-
-fn has_forgejo_remote(dir: &Path) -> Result<bool> {
-    Ok(git_text(dir, &["remote"])?
-        .lines()
-        .any(|name| name == "forgejo"))
-}
-
-async fn check_mirror_reachable(dir: &Path) -> Result<()> {
-    super::workspace::git(dir, &["ls-remote", "--refs", "forgejo", "refs/heads/main"])
-        .await
-        .map(|_| ())
-        .map_err(|_| {
-            let project = manifest::read(dir)
-                .and_then(|manifest| manifest.project)
-                .filter(|code| model::projects::is_valid_code(code))
-                .map_or_else(
-                    || "Project checkout".to_owned(),
-                    |code| format!("Project {code}"),
-                );
-            anyhow::anyhow!(
-                "{project}: the configured Forgejo push destination is missing or unreadable. \
-                 Check access or run navigator project repository repair-mirror --dry-run."
-            )
-        })
-}
-
-fn sync_github_mirror(
-    dir: &Path,
-    branch: &str,
-    reviewed_head: &str,
-    merge_commit: &str,
-) -> Result<()> {
-    if !has_forgejo_remote(dir)? {
-        return Ok(());
-    }
-    let synchronize = || -> Result<()> {
-        let advertised = git_text(dir, &["ls-remote", "--refs", "origin", "refs/heads/main"])?;
-        let main = advertised
-            .split_once('\t')
-            .filter(|(_, reference)| *reference == "refs/heads/main")
-            .map(|(sha, _)| sha)
-            .context("GitHub did not advertise main")?;
-        for sha in [main, merge_commit] {
-            git_text(
-                dir,
-                &["fetch", "--no-tags", "--no-write-fetch-head", "origin", sha],
-            )?;
-        }
-        anyhow::ensure!(
-            git(dir, &["merge-base", "--is-ancestor", merge_commit, main])?
-                .status
-                .success(),
-            "the verified merge is not an ancestor of GitHub main"
-        );
-        sync_mirror_refs(dir, branch, reviewed_head, main)
-    };
-    synchronize().with_context(|| {
-        format!(
-            "GitHub merged {merge_commit}, but Forgejo synchronization failed. Verify its refs, \
-             fast-forward main to that SHA, and delete {branch} only at reviewed head {reviewed_head}"
-        )
-    })
-}
-
-fn sync_mirror_refs(
-    dir: &Path,
-    branch: &str,
-    reviewed_head: &str,
-    merge_commit: &str,
-) -> Result<()> {
-    anyhow::ensure!(
-        [reviewed_head, merge_commit]
-            .iter()
-            .all(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())),
-        "the review did not return full GitHub commit IDs"
-    );
-    let mirror = configured_mirror_url(dir)?;
-
-    git_text(
-        dir,
-        &[
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "origin",
-            merge_commit,
-        ],
-    )
-    .map_err(|_| anyhow::anyhow!("could not fetch the exact GitHub squash merge"))?;
-    // The mirror follows by fast-forward only. A main that is ahead of or has
-    // diverged from the authoritative merge is preserved and named, not pushed over.
-    if let Some(current) = super::mirror::remote_ref(dir, &mirror, "refs/heads/main")? {
-        if current != merge_commit {
-            super::mirror::fetch_objects(dir, &mirror, "refs/heads/main")?;
-            let relation = super::mirror::classify(dir, merge_commit, &current)?;
-            anyhow::ensure!(
-                relation == super::mirror::Relation::Behind,
-                "Forgejo main {current} is {} GitHub main {merge_commit}; it was preserved, not overwritten",
-                relation.as_str()
-            );
-        }
-    }
-    let main = format!("{merge_commit}:refs/heads/main");
-    let topic = format!("refs/heads/{branch}");
-    let refs = git_text(dir, &["ls-remote", "--refs", "forgejo", &topic])
-        .map_err(|_| anyhow::anyhow!("could not inspect the mirrored topic branch"))?;
-    let delete_reviewed = refs == format!("{reviewed_head}\t{topic}");
-    let mut options = vec!["push", "--atomic", "--no-follow-tags", "--no-force"];
-    let lease = format!("--force-with-lease={topic}:{reviewed_head}");
-    if delete_reviewed {
-        options.push(&lease);
-    }
-    options.extend(["--", &mirror, &main]);
-    let delete = format!(":{topic}");
-    if delete_reviewed {
-        options.push(&delete);
-    }
-    git_text(dir, &options).map_err(|_| {
-        anyhow::anyhow!(
-            "Forgejo rejected the atomic push. Check mirror access, branch protection, and ref divergence"
-        )
-    })?;
-    anyhow::ensure!(
-        super::mirror::remote_ref(dir, &mirror, "refs/heads/main")?.as_deref()
-            == Some(merge_commit),
-        "Forgejo main did not read back as GitHub main {merge_commit}"
-    );
-    println!("mirror: synchronized Forgejo main");
-    if !refs.is_empty() && !delete_reviewed {
-        println!("mirror: preserved the topic branch because it differs from the reviewed head");
-    }
-    Ok(())
-}
-
-fn configured_mirror_url(dir: &Path) -> Result<String> {
-    let mirror = git_text(dir, &["remote", "get-url", "forgejo"])?;
-    let destinations = git_text(dir, &["remote", "get-url", "--push", "--all", "origin"])?;
-    anyhow::ensure!(
-        mirror != git_text(dir, &["remote", "get-url", "origin"])?
-            && destinations
-                .lines()
-                .any(|destination| destination == mirror),
-        "the Forgejo fetch URL must match an explicit secondary push destination"
-    );
-    Ok(mirror)
 }
 
 async fn finish_delivery<S, Fut>(
@@ -1489,9 +1206,7 @@ mod tests {
 
         // No Git checkout, site session, or manifest is needed to resume a
         // verified merger. The review identifies the work that already landed.
-        let report = super::run_jj(dir.path(), selected, false, &forge)
-            .await
-            .unwrap();
+        let report = super::run_jj(dir.path(), selected, &forge).await.unwrap();
 
         assert!(forge.opened.lock().unwrap().is_empty());
         assert_eq!(report.merge_commit, forge.merge_sha);
@@ -1516,7 +1231,6 @@ mod tests {
             Some(branch),
             "Signed change",
             None,
-            false,
             false,
             &forge,
             instant_sleep,
@@ -1808,43 +1522,6 @@ mod tests {
         fn path(&self) -> &Path {
             &self.root
         }
-
-        fn dual_remote(&self) -> PathBuf {
-            let root = self.temp.path();
-            let origin = root.join("origin.git");
-            let mirror = root.join("mirror.git");
-            let origin = origin.to_str().unwrap();
-            let mirror_path = mirror.to_str().unwrap();
-            let github = "https://github.com/example/project.git";
-            git_sh(None, &["init", "--bare", mirror_path]);
-            git_sh(Some(self.path()), &["remote", "set-url", "origin", github]);
-            git_sh(
-                Some(self.path()),
-                &["config", &format!("url.{origin}.insteadOf"), github],
-            );
-            git_sh(
-                Some(self.path()),
-                &["remote", "add", "forgejo", mirror_path],
-            );
-            git_sh(
-                Some(self.path()),
-                &[
-                    "remote",
-                    "set-url",
-                    "--push",
-                    "forgejo",
-                    "DISABLED-use-origin",
-                ],
-            );
-            for url in [origin, mirror_path] {
-                git_sh(
-                    Some(self.path()),
-                    &["remote", "set-url", "--add", "--push", "origin", url],
-                );
-            }
-            git_sh(Some(self.path()), &["push", "origin", "main"]);
-            mirror
-        }
     }
 
     fn git_sh(dir: Option<&Path>, args: &[&str]) {
@@ -1859,87 +1536,6 @@ mod tests {
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
         );
-    }
-
-    #[tokio::test]
-    async fn github_push_refuses_to_open_review_when_the_mirror_missed_the_branch() {
-        let checkout = TempCheckout::new().with_signing();
-        checkout.dual_remote();
-        let dir = checkout.path();
-        let origin = checkout.temp.path().join("origin.git");
-        git_sh(
-            Some(dir),
-            &["config", "--unset-all", "remote.origin.pushurl"],
-        );
-        git_sh(
-            Some(dir),
-            &["config", "remote.origin.pushurl", origin.to_str().unwrap()],
-        );
-        let forge = MockForge::green_after(1);
-        let error = super::run(
-            dir,
-            "main",
-            Some("push/the-change"),
-            "the change",
-            None,
-            false,
-            true,
-            &forge,
-            instant_sleep,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("Forgejo did not receive"));
-        assert!(forge.opened.lock().unwrap().is_empty());
-        assert!(super::git_text(&origin, &["rev-parse", "refs/heads/push/the-change"]).is_ok());
-    }
-
-    #[tokio::test]
-    async fn github_push_names_a_missing_forgejo_destination_before_publishing() {
-        let checkout = TempCheckout::new().with_signing();
-        let mirror = checkout.dual_remote();
-        std::fs::rename(&mirror, mirror.with_extension("offline")).unwrap();
-        let dir = checkout.path();
-        std::fs::write(
-            dir.join("navigator.yaml"),
-            format!(
-                "project: synthetic-push\nversion: \"{}\"\n",
-                env!("CARGO_PKG_VERSION")
-            ),
-        )
-        .unwrap();
-        let forge = MockForge::green_after(1);
-        let error = super::run(
-            dir,
-            "main",
-            Some("push/the-change"),
-            "the change",
-            None,
-            false,
-            true,
-            &forge,
-            instant_sleep,
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("Project synthetic-push"), "{error}");
-        assert!(error.contains("Forgejo push destination"), "{error}");
-        assert_eq!(
-            super::git_text(dir, &["branch", "--show-current"]).unwrap(),
-            "main"
-        );
-        let origin = checkout.temp.path().join("origin.git");
-        assert!(super::git_text(&origin, &["rev-parse", "refs/heads/push/the-change"]).is_err());
-        assert!(forge.opened.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn explicit_reconciliation_requires_a_secondary_remote() {
-        let checkout = TempCheckout::new();
-        assert!(super::require_secondary_remote(checkout.path()).is_err());
-        checkout.dual_remote();
-        assert!(super::require_secondary_remote(checkout.path()).is_ok());
     }
 
     #[test]
@@ -1972,142 +1568,6 @@ mod tests {
     }
 
     #[test]
-    fn reconciling_an_older_review_catches_up_to_the_current_authoritative_main() {
-        let checkout = TempCheckout::new();
-        let mirror = checkout.dual_remote();
-        let dir = checkout.path();
-        let merge = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
-        git_sh(
-            Some(dir),
-            &[
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "later merge",
-            ],
-        );
-        let current = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
-        let origin = checkout.temp.path().join("origin.git");
-        git_sh(Some(dir), &["push", origin.to_str().unwrap(), "HEAD:main"]);
-        super::sync_github_mirror(dir, "topic", &merge, &merge).unwrap();
-        assert_eq!(
-            super::git_text(&mirror, &["rev-parse", "refs/heads/main"]).unwrap(),
-            current
-        );
-    }
-
-    #[tokio::test]
-    async fn github_merge_advances_the_mirror_and_deletes_only_the_reviewed_branch() {
-        let checkout = TempCheckout::new().with_signing();
-        let mirror = checkout.dual_remote();
-        let dir = checkout.path();
-        let initial_sha = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
-        git_sh(Some(dir), &["branch", "mirror-only"]);
-        git_sh(
-            Some(dir),
-            &["push", mirror.to_str().unwrap(), "mirror-only"],
-        );
-
-        git_sh(Some(dir), &["checkout", "-b", "push/the-change"]);
-        git_sh(Some(dir), &["commit", "--allow-empty", "-m", "reviewed"]);
-        let mut forge = MockForge::green_after(1);
-        forge.review.head_sha = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
-        git_sh(Some(dir), &["checkout", "main"]);
-        git_sh(Some(dir), &["commit", "--allow-empty", "-m", "merged"]);
-        forge.merge_sha = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
-        let origin = checkout.temp.path().join("origin.git");
-        git_sh(Some(dir), &["push", origin.to_str().unwrap(), "main"]);
-
-        let deliver = |github| {
-            super::run(
-                dir,
-                "main",
-                Some("push/the-change"),
-                "the change",
-                None,
-                false,
-                github,
-                &forge,
-                instant_sleep,
-            )
-        };
-        deliver(false).await.unwrap();
-        assert_eq!(
-            super::git_text(&mirror, &["rev-parse", "refs/heads/main"]).unwrap(),
-            initial_sha
-        );
-        assert_eq!(
-            super::git_text(&mirror, &["rev-parse", "refs/heads/push/the-change"]).unwrap(),
-            forge.review.head_sha
-        );
-        deliver(true).await.unwrap();
-
-        assert_eq!(
-            super::git_text(&mirror, &["rev-parse", "refs/heads/main"]).unwrap(),
-            forge.merge_sha
-        );
-        assert!(super::git_text(&mirror, &["rev-parse", "refs/heads/push/the-change"]).is_err());
-        assert_eq!(
-            super::git_text(&mirror, &["rev-parse", "refs/heads/mirror-only"]).unwrap(),
-            initial_sha
-        );
-        let sync = || {
-            super::sync_github_mirror(
-                dir,
-                "push/the-change",
-                &forge.review.head_sha,
-                &forge.merge_sha,
-            )
-        };
-        sync().unwrap();
-
-        git_sh(
-            Some(dir),
-            &[
-                "push",
-                mirror.to_str().unwrap(),
-                "main:refs/heads/push/the-change",
-            ],
-        );
-        sync().unwrap();
-        assert_eq!(
-            super::git_text(&mirror, &["rev-parse", "refs/heads/push/the-change"]).unwrap(),
-            forge.merge_sha
-        );
-
-        git_sh(
-            Some(dir),
-            &[
-                "push",
-                "--force",
-                mirror.to_str().unwrap(),
-                "push/the-change:main",
-            ],
-        );
-        git_sh(
-            Some(dir),
-            &[
-                "push",
-                "--force",
-                mirror.to_str().unwrap(),
-                "push/the-change",
-            ],
-        );
-        let error = sync().unwrap_err();
-        assert!(error.to_string().contains(&forge.merge_sha));
-        let cause = format!("{error:#}");
-        assert!(cause.contains("diverged") && cause.contains(&forge.review.head_sha));
-        for reference in ["refs/heads/main", "refs/heads/push/the-change"] {
-            assert_eq!(
-                super::git_text(&mirror, &["rev-parse", reference]).unwrap(),
-                forge.review.head_sha
-            );
-        }
-    }
-
-    #[test]
     fn signing_preflight_holds_when_signing_is_off() {
         let checkout = TempCheckout::new();
         assert!(check_signing(checkout.path()).is_err());
@@ -2133,7 +1593,6 @@ mod tests {
             "the change",
             Some("body"),
             false,
-            true,
             &forge,
             instant_sleep,
         )
@@ -2165,7 +1624,6 @@ mod tests {
             "the change",
             Some("body"),
             false,
-            true,
             &forge,
             instant_sleep,
         )
@@ -2191,7 +1649,6 @@ mod tests {
             Some("push/the-change"),
             "the change",
             None,
-            true,
             true,
             &forge,
             instant_sleep,
@@ -2271,11 +1728,7 @@ mod tests {
     }
 
     #[test]
-    fn mirror_head_push_urls_and_the_binary_pin_refuse_a_mismatch() {
-        let advertised = "abc\trefs/heads/topic";
-        let error = super::ensure_mirror_head(advertised, "topic", "def").unwrap_err();
-        assert!(error.to_string().contains("Forgejo did not receive"));
-        super::ensure_mirror_head("abc\trefs/heads/topic", "topic", "abc").expect("match");
+    fn the_binary_pin_refuses_a_mismatch() {
         let error = check_version_pin(Some("1.0.0"), "not-a-version").unwrap_err();
         assert!(error.to_string().contains("this binary's version"));
         let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).expect("date");
@@ -2285,11 +1738,10 @@ mod tests {
     }
 
     #[test]
-    fn signing_accepts_an_uppercase_true_and_a_mirrorless_sync_is_a_no_op() {
+    fn signing_accepts_an_uppercase_true() {
         let checkout = TempCheckout::new();
         git_sh(Some(checkout.path()), &["config", "commit.gpgsign", "TRUE"]);
         check_signing(checkout.path()).expect("uppercase true");
-        super::sync_github_mirror(checkout.path(), "topic", "a", "b").expect("no forgejo remote");
     }
 
     #[test]
@@ -2339,7 +1791,6 @@ mod tests {
             "the change",
             None,
             false,
-            false,
             &forge,
             instant_sleep,
         )
@@ -2364,7 +1815,6 @@ mod tests {
             "another",
             None,
             false,
-            false,
             &forge,
             instant_sleep,
         )
@@ -2387,7 +1837,7 @@ mod tests {
         }))
         .expect("change");
         let forge = MockForge::green_after(1);
-        let error = super::run_jj(dir.path(), selected, false, &forge)
+        let error = super::run_jj(dir.path(), selected, &forge)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("resolve the selected change"));
@@ -2401,40 +1851,10 @@ mod tests {
             "divergent": true,
         }))
         .expect("divergent change");
-        let error = super::run_jj(dir.path(), divergent, false, &forge)
+        let error = super::run_jj(dir.path(), divergent, &forge)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("resolve the selected change"));
         assert!(forge.opened.lock().expect("opened").is_empty());
-    }
-
-    #[tokio::test]
-    async fn an_unreadable_mirror_without_a_project_code_names_the_checkout() {
-        let checkout = TempCheckout::new().with_signing();
-        let mirror = checkout.dual_remote();
-        std::fs::rename(&mirror, mirror.with_extension("offline")).expect("offline");
-        std::fs::write(
-            checkout.path().join("navigator.yaml"),
-            format!(
-                "project: Not A Code\nversion: \"{}\"\n",
-                env!("CARGO_PKG_VERSION")
-            ),
-        )
-        .expect("manifest");
-        let forge = MockForge::green_after(1);
-        let error = super::run(
-            checkout.path(),
-            "main",
-            Some("push/the-change"),
-            "the change",
-            None,
-            false,
-            true,
-            &forge,
-            instant_sleep,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("Project checkout:"), "{error}");
     }
 }

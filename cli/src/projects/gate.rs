@@ -612,7 +612,8 @@ fn ci_repository_url() -> Option<String> {
     if name.is_empty() {
         return None;
     }
-    let server = std::env::var("GITHUB_SERVER_URL").unwrap_or_else(|_| "https://github.com".into());
+    // Forgejo Actions sets the runner's `GITHUB_*` compatibility names.
+    let server = std::env::var("GITHUB_SERVER_URL").ok()?;
     let server = server.trim().trim_end_matches('/');
     if server.is_empty() {
         return None;
@@ -690,11 +691,9 @@ fn disagreement(
 /// Whether two repository URLs name the same repository on the same forge.
 ///
 /// Both sides reduce to `host/owner/repo` through the remote parser `ops
-/// github setup` uses (LAW-56), so `https://`, `ssh://…:443` and scp-style
-/// spellings of one repository agree. The forge's SSH-over-443 host
-/// (`ssh.<host>`) is the same forge as `<host>`; any other host, owner, or
-/// repository still mismatches. A string neither form parses compares as
-/// written.
+/// github setup` uses (LAW-56), so `https://`, `ssh://` and scp-style
+/// spellings of one repository agree; any other host, owner, or repository
+/// still mismatches. A string neither form parses compares as written.
 fn repository_urls_agree(live: &str, here: &str) -> bool {
     fn normalize(url: &str) -> String {
         let url = url.trim();
@@ -702,7 +701,6 @@ fn repository_urls_agree(live: &str, here: &str) -> bool {
             return url.trim_end_matches('/').to_ascii_lowercase();
         };
         let host = host.to_ascii_lowercase();
-        let host = host.strip_prefix("ssh.").unwrap_or(&host);
         let path = path.trim_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path).trim_matches('/');
         format!("{host}/{path}").to_ascii_lowercase()
@@ -835,7 +833,7 @@ mod tests {
     }
 
     /// ENG-950: every spelling of one repository agrees with the live row's
-    /// `https` URL, including the SSH-over-443 form a fleet checkout uses.
+    /// `https` URL.
     #[test]
     fn every_spelling_of_the_same_origin_agrees() {
         let live = "https://github.com/org/acme";
@@ -846,9 +844,7 @@ mod tests {
             "git@github.com:org/acme.git",
             "git@github.com:org/acme",
             "ssh://git@github.com/org/acme.git",
-            "ssh://git@ssh.github.com:443/org/acme",
-            "ssh://git@ssh.github.com:443/org/acme.git",
-            "SSH://git@SSH.GitHub.com:443/Org/Acme.git",
+            "SSH://git@GitHub.com/Org/Acme.git",
         ] {
             assert!(super::repository_urls_agree(live, here), "{here}");
             assert!(super::repository_urls_agree(here, live), "{here}");
@@ -872,17 +868,6 @@ mod tests {
         ] {
             assert!(!super::repository_urls_agree(live, here), "{here}");
         }
-    }
-
-    #[test]
-    fn the_gate_accepts_the_fleet_ssh_origin() {
-        disagreement(
-            "acme",
-            None,
-            Some(&row("open", Some("https://github.com/org/acme"))),
-            &["ssh://git@ssh.github.com:443/org/acme"],
-        )
-        .unwrap();
     }
 
     #[test]

@@ -1146,11 +1146,10 @@ async fn a_form_blank_is_fetched_once_against_its_pin_then_read_from_the_cache()
 }
 
 #[tokio::test]
-async fn workspace_sync_uses_the_verified_mirror_for_a_new_and_existing_checkout() {
+async fn workspace_sync_clones_and_refreshes_from_the_forgejo_origin() {
     use std::process::Command;
 
-    const ORIGIN: &str = "https://github.com/example-firm/sample";
-    const MIRROR: &str = "https://forge.example.test/example-firm/sample";
+    const ORIGIN: &str = "https://forge.example.test/example-firm/sample";
 
     if !Command::new("jj")
         .arg("--version")
@@ -1171,9 +1170,15 @@ async fn workspace_sync_uses_the_verified_mirror_for_a_new_and_existing_checkout
         }]),
     )
     .await;
-    site.answer("GET", &format!("/app/api/projects/{}", site.project), 200, json!({
-        "repository_remotes": { "origin": ORIGIN, "forgejo": MIRROR, "forgejo_status": "verified" }
-    })).await;
+    site.answer(
+        "GET",
+        &format!("/app/api/projects/{}", site.project),
+        200,
+        json!({
+            "repository_remotes": { "origin": ORIGIN }
+        }),
+    )
+    .await;
     site.answer("GET", "/app/api/firm-libraries", 200, json!([]))
         .await;
 
@@ -1214,38 +1219,33 @@ async fn workspace_sync_uses_the_verified_mirror_for_a_new_and_existing_checkout
             "Source fixture",
         ],
     );
-    for remote in ["origin.git", "mirror.git"] {
-        git(dir, &["init", "--bare", "--initial-branch=main", remote]);
-        git(&seed, &["push", dir.join(remote).to_str().unwrap(), "main"]);
-    }
+    git(
+        dir,
+        &["init", "--bare", "--initial-branch=main", "origin.git"],
+    );
+    git(
+        &seed,
+        &["push", dir.join("origin.git").to_str().unwrap(), "main"],
+    );
     let origin_rewrite = format!("url.{}.insteadOf", dir.join("origin.git").display());
-    let mirror_rewrite = format!("url.{}.insteadOf", dir.join("mirror.git").display());
     let env = [
-        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_COUNT", "1"),
         ("GIT_CONFIG_KEY_0", origin_rewrite.as_str()),
         ("GIT_CONFIG_VALUE_0", ORIGIN),
-        ("GIT_CONFIG_KEY_1", mirror_rewrite.as_str()),
-        ("GIT_CONFIG_VALUE_1", MIRROR),
     ];
     let sync = ["sync", "--host", &host, "--dir", "checkouts"];
     navigator_in(dir, &sync, &env).await.succeeded();
     let checkout = dir.join("checkouts/sample");
     assert!(checkout.join(".jj").is_dir());
-    assert_eq!(
-        git(&checkout, &["config", "--get", "remote.forgejo.url"]).trim(),
-        MIRROR
-    );
-    let destinations = git(&checkout, &["config", "--get-all", "remote.origin.pushurl"]);
-    assert_eq!(destinations.lines().collect::<Vec<_>>(), [ORIGIN, MIRROR]);
+    assert_eq!(git(&checkout, &["remote"]).trim(), "origin");
+    let origin = ["config", "--get-all", "remote.origin.url"];
+    assert_eq!(git(&checkout, &origin).trim(), ORIGIN);
     assert_eq!(
         git(&checkout, &["rev-parse", "origin/main"]),
-        git(&checkout, &["rev-parse", "forgejo/main"])
+        git(&seed, &["rev-parse", "main"])
     );
     navigator_in(dir, &sync, &env).await.succeeded();
-    assert_eq!(
-        git(&checkout, &["config", "--get-all", "remote.origin.pushurl"]),
-        destinations
-    );
+    assert_eq!(git(&checkout, &origin).trim(), ORIGIN);
 }
 
 #[tokio::test]

@@ -168,44 +168,6 @@ pub enum Finding {
     /// Project repository that never got one is invisible to every check
     /// above, which is indistinguishable from having no drift.
     NoManifest { repository: String },
-    /// A Forgejo topic requires review before cleanup. Review evidence
-    /// identifies the exact head and never grants permission to delete it.
-    ForgejoBranch {
-        repository: String,
-        branch: String,
-        forgejo_head: String,
-        origin_head: Option<String>,
-        #[serde(flatten)]
-        review: BranchReview,
-    },
-    /// An upstream topic has not reached the secondary mirror.
-    GitHubBranch { repository: String, branch: String },
-    /// A dual-forge checkout could not establish main parity.
-    ForgeParity {
-        repository: String,
-        problem: ForgeParityProblem,
-    },
-}
-
-/// Evidence about a Forgejo topic absent from the GitHub ref advertisement.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "review", rename_all = "kebab-case")]
-pub enum BranchReview {
-    DifferentGitHubHead,
-    MergedGitHubReview { number: u64 },
-    NoMatchingReview,
-    ReviewUnavailable,
-}
-
-/// Why the checkout's two main refs could not be verified equal.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(tag = "reason", rename_all = "kebab-case")]
-pub enum ForgeParityProblem {
-    Unconfigured { remote: &'static str },
-    Unavailable { remote: &'static str },
-    SameRemote,
-    MainMissing { remote: &'static str },
-    MainMismatch { origin: String, forgejo: String },
 }
 
 impl Finding {
@@ -217,16 +179,12 @@ impl Finding {
     pub fn status(&self) -> Status {
         match self {
             Self::RowlessByDeclaration { .. } => Status::Ok,
-            Self::ManifestDisagreesWithName { .. }
-            | Self::NoManifest { .. }
-            | Self::ForgejoBranch { .. }
-            | Self::GitHubBranch { .. } => Status::Warn,
+            Self::ManifestDisagreesWithName { .. } | Self::NoManifest { .. } => Status::Warn,
             Self::RepositoryHasNoRow { .. }
             | Self::MissingCheckout { .. }
             | Self::DuplicateCode { .. }
             | Self::BrandDisagreesWithLive { .. }
-            | Self::UnreadableManifest { .. }
-            | Self::ForgeParity { .. } => Status::Fail,
+            | Self::UnreadableManifest { .. } => Status::Fail,
         }
     }
 
@@ -242,9 +200,6 @@ impl Finding {
             Self::BrandDisagreesWithLive { .. } => "brand-disagrees-with-live",
             Self::UnreadableManifest { .. } => "unreadable-manifest",
             Self::NoManifest { .. } => "no-manifest",
-            Self::ForgeParity { .. } => "forge-parity",
-            Self::ForgejoBranch { .. } => "forgejo-branch",
-            Self::GitHubBranch { .. } => "github-branch",
         }
     }
 
@@ -260,10 +215,7 @@ impl Finding {
             Self::ManifestDisagreesWithName { repository, .. }
             | Self::BrandDisagreesWithLive { repository, .. }
             | Self::UnreadableManifest { repository, .. }
-            | Self::NoManifest { repository }
-            | Self::ForgeParity { repository, .. }
-            | Self::ForgejoBranch { repository, .. }
-            | Self::GitHubBranch { repository, .. } => repository,
+            | Self::NoManifest { repository } => repository,
         }
     }
 
@@ -302,39 +254,6 @@ impl Finding {
                 "`{repository}` carries no {MANIFEST}, so it declares no Project and cannot \
                  be reconciled"
             ),
-            Self::GitHubBranch { branch, .. } => {
-                format!("GitHub topic `{branch}` is absent from the Forgejo mirror")
-            }
-            Self::ForgejoBranch { branch, review, .. } => {
-                let evidence = match review {
-                    BranchReview::DifferentGitHubHead => "GitHub has a different head".to_owned(),
-                    BranchReview::MergedGitHubReview { number } => {
-                        format!("GitHub PR #{number} merged this exact head")
-                    }
-                    BranchReview::NoMatchingReview => "no matching merged GitHub review".to_owned(),
-                    BranchReview::ReviewUnavailable => {
-                        "GitHub review evidence unavailable".to_owned()
-                    }
-                };
-                format!("Forgejo branch `{branch}`: {evidence}")
-            }
-            Self::ForgeParity { problem, .. } => match problem {
-                ForgeParityProblem::Unconfigured { remote } => {
-                    format!("missing `{remote}` fetch remote")
-                }
-                ForgeParityProblem::Unavailable { remote } => {
-                    format!("could not read `{remote}`; verify provisioning and Git access")
-                }
-                ForgeParityProblem::SameRemote => {
-                    "both fetch remotes resolve to the same endpoint".to_owned()
-                }
-                ForgeParityProblem::MainMissing { remote } => {
-                    format!("`{remote}` does not advertise refs/heads/main")
-                }
-                ForgeParityProblem::MainMismatch { origin, forgejo } => {
-                    format!("origin main is {origin}; forgejo main is {forgejo}")
-                }
-            },
         }
     }
 }
@@ -727,13 +646,7 @@ fn as_json(report: &Report, scan_root: &str) -> serde_json::Value {
 ///
 /// The split between `1` and `2` is the one that matters: a gate that treats
 /// "drifted" and "could not ask" alike goes green on an expired token.
-pub async fn run(
-    host: Option<&str>,
-    dir: &Path,
-    all: bool,
-    json: bool,
-    forge_parity: bool,
-) -> ExitCode {
+pub async fn run(host: Option<&str>, dir: &Path, all: bool, json: bool) -> ExitCode {
     let scan_root = dir.display().to_string();
     let repositories = match scan(dir) {
         Ok(repositories) => repositories,
@@ -776,16 +689,8 @@ pub async fn run(
         .collect();
     report_missing_checkouts(&repositories, &active, &mut report.findings);
     report_ownership_drift(dir, &repositories, &projects, &mut report.findings);
-    let forge_coverage = if forge_parity {
-        Some(report_fleet_forge_parity(dir, &repositories, &live_codes, &mut report.findings).await)
-    } else {
-        None
-    };
     if json {
-        let mut value = as_json(&report, &scan_root);
-        if let Some(coverage) = &forge_coverage {
-            value["forge_coverage"] = serde_json::json!(coverage);
-        }
+        let value = as_json(&report, &scan_root);
         match serde_json::to_string_pretty(&value) {
             Ok(rendered) => println!("{rendered}"),
             Err(error) => {
@@ -795,12 +700,6 @@ pub async fn run(
         }
     } else {
         render(&report, &scan_root, all);
-        if let Some(coverage) = &forge_coverage {
-            println!(
-                "Forge parity: {} checked, {} with other origins, {} Project rows without a matching checkout",
-                coverage.checked, coverage.other_origin, coverage.without_matching_checkout
-            );
-        }
     }
 
     if report.is_reconciled() {
@@ -840,401 +739,14 @@ fn report_ownership_drift(
     }
 }
 
-async fn report_fleet_forge_parity(
-    dir: &Path,
-    repositories: &[ScannedRepository],
-    live_codes: &[String],
-    findings: &mut Vec<Finding>,
-) -> ForgeCoverage {
-    let live: BTreeSet<&str> = live_codes.iter().map(String::as_str).collect();
-    let mut matching = BTreeSet::new();
-    let mut coverage = ForgeCoverage::default();
-    for repository in repositories {
-        if repository.manifest_error.is_none()
-            && repository.rowless_reason.is_none()
-            && repository.declared_code.as_deref() == Some(repository.directory.as_str())
-            && live.contains(repository.code())
-        {
-            matching.insert(repository.code());
-            let checkout = dir.join(&repository.directory);
-            if check_forge_parity(&checkout, repository.code(), findings).await {
-                coverage.checked += 1;
-            } else {
-                coverage.other_origin += 1;
-            }
-        }
-    }
-    coverage.without_matching_checkout = live.difference(&matching).count();
-    coverage
-}
-
-#[derive(Default, serde::Serialize)]
-struct ForgeCoverage {
-    checked: usize,
-    other_origin: usize,
-    without_matching_checkout: usize,
-}
-
-async fn git_probe(dir: &Path, args: &[&str]) -> Option<std::process::Output> {
-    tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        tokio::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()
-}
-
-async fn remote_url(
-    dir: &Path,
-    remote: &'static str,
-    configured: bool,
-) -> Result<String, ForgeParityProblem> {
-    let unavailable = ForgeParityProblem::Unavailable { remote };
-    let key = format!("remote.{remote}.url");
-    let args = if configured {
-        ["config", "--get", key.as_str()]
-    } else {
-        ["remote", "get-url", remote]
-    };
-    let output = git_probe(dir, &args)
-        .await
-        .ok_or_else(|| unavailable.clone())?;
-    match output.status.code() {
-        Some(0) => String::from_utf8(output.stdout)
-            .ok()
-            .map(|url| url.trim().to_owned())
-            .filter(|url| !url.is_empty())
-            .ok_or(unavailable),
-        Some(1) if configured => Err(ForgeParityProblem::Unconfigured { remote }),
-        Some(2) if !configured => Err(ForgeParityProblem::Unconfigured { remote }),
-        _ => Err(unavailable),
-    }
-}
-
-async fn remote_heads(
-    dir: &Path,
-    remote: &'static str,
-) -> Result<BTreeMap<String, String>, ForgeParityProblem> {
-    let unavailable = ForgeParityProblem::Unavailable { remote };
-    let output = git_probe(dir, &["ls-remote", "--heads", remote])
-        .await
-        .filter(|output| output.status.success())
-        .ok_or_else(|| unavailable.clone())?;
-    let text = String::from_utf8(output.stdout).map_err(|_| unavailable.clone())?;
-    text.lines()
-        .map(|line| {
-            let (sha, reference) = line.split_once('\t').ok_or_else(|| unavailable.clone())?;
-            let branch = reference
-                .strip_prefix("refs/heads/")
-                .ok_or_else(|| unavailable.clone())?;
-            if branch.is_empty()
-                || !matches!(sha.len(), 40 | 64)
-                || !sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                return Err(unavailable.clone());
-            }
-            Ok((branch.to_owned(), sha.to_owned()))
-        })
-        .collect()
-}
-
-fn compare_main(
-    origin: &BTreeMap<String, String>,
-    forgejo: &BTreeMap<String, String>,
-) -> Result<(), ForgeParityProblem> {
-    let origin = origin
-        .get("main")
-        .ok_or(ForgeParityProblem::MainMissing { remote: "origin" })?;
-    let forgejo = forgejo
-        .get("main")
-        .ok_or(ForgeParityProblem::MainMissing { remote: "forgejo" })?;
-    if origin == forgejo {
-        Ok(())
-    } else {
-        Err(ForgeParityProblem::MainMismatch {
-            origin: origin.clone(),
-            forgejo: forgejo.clone(),
-        })
-    }
-}
-
-async fn check_forge_parity(dir: &Path, repository: &str, findings: &mut Vec<Finding>) -> bool {
-    match review_forge_refs(dir, repository, findings).await {
-        Ok(checked) => checked,
-        Err(problem) => {
-            findings.push(Finding::ForgeParity {
-                repository: repository.to_owned(),
-                problem,
-            });
-            true
-        }
-    }
-}
-
-async fn review_forge_refs(
-    dir: &Path,
-    repository: &str,
-    findings: &mut Vec<Finding>,
-) -> Result<bool, ForgeParityProblem> {
-    let origin_url = remote_url(dir, "origin", true).await?;
-    let Some((owner, name)) = super::lifecycle::github_origin(dir, &origin_url).await else {
-        return Ok(false);
-    };
-    let (origin_fetch, mirror_fetch) = tokio::try_join!(
-        remote_url(dir, "origin", false),
-        remote_url(dir, "forgejo", false)
-    )?;
-    if origin_fetch == mirror_fetch {
-        return Err(ForgeParityProblem::SameRemote);
-    }
-    let (origin, forgejo) =
-        tokio::try_join!(remote_heads(dir, "origin"), remote_heads(dir, "forgejo"))?;
-    // Resolve GitHub credentials only when an upstream-deleted topic needs review.
-    let github = if forgejo
-        .keys()
-        .any(|branch| branch != "main" && !origin.contains_key(branch))
-    {
-        super::lifecycle::github_token().ok().and_then(|token| {
-            super::forge_github::GitHubForge::new("https://api.github.com", &owner, &name, &token)
-                .ok()
-        })
-    } else {
-        None
-    };
-    report_forgejo_branches(repository, &origin, &forgejo, github.as_ref(), findings).await;
-    findings.extend(
-        origin
-            .keys()
-            .filter(|branch| branch.as_str() != "main" && !forgejo.contains_key(*branch))
-            .map(|branch| Finding::GitHubBranch {
-                repository: repository.to_owned(),
-                branch: branch.clone(),
-            }),
-    );
-    compare_main(&origin, &forgejo).map(|()| true)
-}
-
-async fn report_forgejo_branches(
-    repository: &str,
-    origin: &BTreeMap<String, String>,
-    forgejo: &BTreeMap<String, String>,
-    github: Option<&super::forge_github::GitHubForge>,
-    findings: &mut Vec<Finding>,
-) {
-    let branches = forgejo
-        .iter()
-        .filter(|(branch, sha)| branch.as_str() != "main" && origin.get(*branch) != Some(*sha));
-    for (branch, forgejo_head) in branches {
-        let origin_head = origin.get(branch).cloned();
-        let review = if origin_head.is_some() {
-            BranchReview::DifferentGitHubHead
-        } else if let Some(github) = github {
-            match github
-                .merged_review_for_head(branch, "main", forgejo_head)
-                .await
-            {
-                Ok(Some(number)) => BranchReview::MergedGitHubReview { number },
-                Ok(None) => BranchReview::NoMatchingReview,
-                Err(_) => BranchReview::ReviewUnavailable,
-            }
-        } else {
-            BranchReview::ReviewUnavailable
-        };
-        findings.push(Finding::ForgejoBranch {
-            repository: repository.to_owned(),
-            branch: branch.clone(),
-            forgejo_head: forgejo_head.clone(),
-            origin_head,
-            review,
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        analyze, as_json, fetch_live_codes, scan, Finding, ForgeParityProblem, ScannedRepository,
-        MANIFEST,
-    };
+    use super::{analyze, as_json, fetch_live_codes, scan, Finding, ScannedRepository, MANIFEST};
     use crate::projects::doctor::Status;
-    use std::collections::BTreeMap;
     use std::path::Path;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    #[tokio::test]
-    async fn forge_parity_reports_configuration_access_and_main_differences(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::process::Command;
-
-        fn git(dir: &Path, args: &[&str]) -> String {
-            let output = Command::new("git")
-                .args(args)
-                .current_dir(dir)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            String::from_utf8(output.stdout).unwrap()
-        }
-
-        let fixture = tempfile::tempdir()?;
-        let root = fixture.path();
-        let checkout = root.join("matter");
-        let mirror = root.join("mirror.git");
-        let origin = root.join("origin.git");
-        for dir in [&checkout, &mirror, &origin] {
-            std::fs::create_dir(dir)?;
-        }
-        git(&checkout, &["init", "-b", "main"]);
-        git(&checkout, &["config", "user.name", "Fixture"]);
-        git(&checkout, &["config", "user.email", "fixture@example.test"]);
-        git(&checkout, &["config", "commit.gpgsign", "false"]);
-        let probe = || async {
-            let mut findings = Vec::new();
-            let result = super::review_forge_refs(&checkout, "matter", &mut findings).await;
-            (result, findings)
-        };
-        assert!(matches!(
-            probe().await.0,
-            Err(ForgeParityProblem::Unconfigured { .. })
-        ));
-
-        let github = "https://github.com/example/matter.git";
-        git(&checkout, &["remote", "add", "origin", github]);
-        git(
-            &checkout,
-            &[
-                "config",
-                &format!("url.{}.insteadOf", origin.display()),
-                github,
-            ],
-        );
-        assert_eq!(
-            probe().await.0,
-            Err(ForgeParityProblem::Unconfigured { remote: "forgejo" })
-        );
-        git(
-            &checkout,
-            &["remote", "add", "forgejo", mirror.to_str().unwrap()],
-        );
-        assert!(matches!(
-            probe().await.0,
-            Err(ForgeParityProblem::Unavailable { .. })
-        ));
-
-        git(&origin, &["init", "--bare"]);
-        git(&mirror, &["init", "--bare"]);
-        assert!(matches!(
-            probe().await.0,
-            Err(ForgeParityProblem::MainMissing { .. })
-        ));
-
-        git(&checkout, &["commit", "--allow-empty", "-m", "initial"]);
-        git(&checkout, &["push", "origin", "main"]);
-        git(&checkout, &["push", "forgejo", "main"]);
-        assert_eq!(probe().await, (Ok(true), vec![]));
-
-        git(&checkout, &["commit", "--allow-empty", "-m", "landed"]);
-        git(&checkout, &["push", "origin", "main"]);
-        git(&checkout, &["push", "origin", "main:refs/heads/topic"]);
-        git(&checkout, &["push", "forgejo", "HEAD^:refs/heads/topic"]);
-        let (main, findings) = probe().await;
-        assert!(matches!(main, Err(ForgeParityProblem::MainMismatch { .. })));
-        assert!(matches!(&findings[..], [Finding::ForgejoBranch {
-            branch, review: super::BranchReview::DifferentGitHubHead, ..
-        }] if branch == "topic"));
-        assert_eq!(
-            git(&mirror, &["rev-parse", "refs/heads/main"]),
-            git(&checkout, &["rev-parse", "HEAD^"])
-        );
-        git(
-            &checkout,
-            &["remote", "set-url", "origin", mirror.to_str().unwrap()],
-        );
-        assert_eq!(probe().await, (Ok(false), vec![]));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn branch_review_distinguishes_missing_different_and_merged_heads() {
-        use super::BranchReview;
-        use wiremock::matchers::query_param;
-
-        let remote = MockServer::start().await;
-        for (branch, body) in [
-            (
-                "merged",
-                serde_json::json!([{
-                    "number": 17,
-                    "merged_at": "2026-10-31T12:00:00Z",
-                    "base": {"ref": "main"},
-                    "head": {"sha": "shipped", "ref": "merged", "repo": {"full_name": "acme/nav"}}
-                }]),
-            ),
-            ("only", serde_json::json!([])),
-        ] {
-            Mock::given(method("GET"))
-                .and(path("/repos/acme/nav/pulls"))
-                .and(query_param("head", format!("acme:{branch}")))
-                .respond_with(ResponseTemplate::new(200).set_body_json(body))
-                .mount(&remote)
-                .await;
-        }
-        let github = crate::projects::forge_github::GitHubForge::new(
-            &remote.uri(),
-            "acme",
-            "nav",
-            "fixture",
-        )
-        .unwrap();
-        let heads = |items: &[(&str, &str)]| {
-            items
-                .iter()
-                .map(|(branch, sha)| ((*branch).to_owned(), (*sha).to_owned()))
-                .collect::<BTreeMap<_, _>>()
-        };
-        let origin = heads(&[("main", "current"), ("same", "shared"), ("split", "github")]);
-        let mirror = heads(&[
-            ("main", "behind"),
-            ("same", "shared"),
-            ("split", "forgejo"),
-            ("merged", "shipped"),
-            ("only", "unknown"),
-        ]);
-        let mut findings = Vec::new();
-        super::report_forgejo_branches("matter", &origin, &mirror, Some(&github), &mut findings)
-            .await;
-        assert!(matches!(
-            findings.as_slice(),
-            [
-                Finding::ForgejoBranch {
-                    review: BranchReview::MergedGitHubReview { number: 17 },
-                    ..
-                },
-                Finding::ForgejoBranch {
-                    review: BranchReview::NoMatchingReview,
-                    ..
-                },
-                Finding::ForgejoBranch {
-                    review: BranchReview::DifferentGitHubHead,
-                    ..
-                }
-            ]
-        ));
-    }
-
-    /// A repository that parsed cleanly and declares its own name as its code —
-    /// the shape every reconciled repository has.
     fn repository(name: &str) -> ScannedRepository {
         ScannedRepository {
             directory: name.to_string(),
@@ -1651,9 +1163,9 @@ mod tests {
         let host = Some(host.as_str());
         let root = tempfile::tempdir().unwrap();
         checkout(root.path(), "acme", Some("project: acme\n"));
-        let drift = |all, json, parity| run(host, root.path(), all, json, parity);
+        let drift = |all, json| run(host, root.path(), all, json);
 
-        assert_eq!(drift(false, false, false).await, ExitCode::from(2));
+        assert_eq!(drift(false, false).await, ExitCode::from(2));
         let codes = |codes: &[&str]| serde_json::json!({"project_codes": codes});
         let door = "/app/api/project-repositories";
         {
@@ -1663,16 +1175,13 @@ mod tests {
                 .mount_as_scoped(&server)
                 .await;
             // `gamma` is active with no checkout, in the table and as JSON.
-            assert_eq!(drift(false, false, false).await, ExitCode::from(1));
-            assert_eq!(drift(true, true, true).await, ExitCode::from(1));
+            assert_eq!(drift(false, false).await, ExitCode::from(1));
+            assert_eq!(drift(true, true).await, ExitCode::from(1));
             let missing = root.path().join("absent");
-            assert_eq!(
-                run(host, &missing, false, false, false).await,
-                ExitCode::from(2)
-            );
+            assert_eq!(run(host, &missing, false, false).await, ExitCode::from(2));
             let signed_out = Some("signed-out.example.test");
             assert_eq!(
-                run(signed_out, root.path(), false, false, false).await,
+                run(signed_out, root.path(), false, false).await,
                 ExitCode::from(2)
             );
         }
@@ -1685,10 +1194,8 @@ mod tests {
         );
         answer(&server, "GET", door, 200, codes(&["acme", "gamma"])).await;
         for (all, json) in [(false, false), (true, false), (false, true)] {
-            assert_eq!(drift(all, json, false).await, ExitCode::SUCCESS);
+            assert_eq!(drift(all, json).await, ExitCode::SUCCESS);
         }
-        // Neither checkout has an origin to compare with its mirror.
-        assert_eq!(drift(true, false, true).await, ExitCode::from(1));
 
         let _unlisted = Mock::given(method("GET"))
             .and(path("/app/api/projects"))
@@ -1696,7 +1203,7 @@ mod tests {
             .with_priority(1)
             .mount_as_scoped(&server)
             .await;
-        assert_eq!(drift(false, false, false).await, ExitCode::from(2));
+        assert_eq!(drift(false, false).await, ExitCode::from(2));
     }
 
     #[test]

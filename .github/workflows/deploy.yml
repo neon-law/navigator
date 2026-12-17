@@ -1945,8 +1945,6 @@ jobs:
           "${bin}" release pins --help >/dev/null
           "${bin}" release version --help >/dev/null
           "${bin}" project repository push --help >/dev/null
-          "${bin}" project repository repair-mirror --help >/dev/null
-          "${bin}" project repository reconcile --help >/dev/null
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
@@ -2081,8 +2079,6 @@ jobs:
           "${bin}" release pins --help >/dev/null
           "${bin}" release version --help >/dev/null
           "${bin}" project repository push --help >/dev/null
-          "${bin}" project repository repair-mirror --help >/dev/null
-          "${bin}" project repository reconcile --help >/dev/null
       # ENG-115: a Developer ID signing identity, its .p12, and a notarization
       # API key are operator-provisioned secrets that do not exist yet. This
       # step is the only place that inspects them, so every step below reads

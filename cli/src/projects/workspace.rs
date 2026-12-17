@@ -24,13 +24,6 @@ pub(super) struct Project {
 #[derive(Deserialize)]
 pub(super) struct Remotes {
     pub(super) origin: Option<String>,
-    pub(super) github: Option<String>,
-    #[serde(default)]
-    pub(super) github_unavailable: bool,
-    pub(super) forgejo: Option<String>,
-    pub(super) forgejo_status: String,
-    #[serde(default)]
-    pub(super) forgejo_issue: serde_json::Value,
 }
 
 async fn get(base: &str, token: &str, id: Uuid) -> Result<Project> {
@@ -126,11 +119,6 @@ pub(super) async fn finish_at(
     validate_transport(origin)?;
     let temp = tempfile::tempdir()?;
     let root = temp.path();
-    ensure!(
-        super::lifecycle::github_origin(root, origin).await.is_none(),
-        "the Project records a GitHub repository; Project repositories live on the Firm's Forgejo. \
-         Record its Forgejo repository with `navigator project set --repository-url <url>` and retry setup"
-    );
     // The server's existing Forgejo reconcile owns initialization and
     // governance. It also refuses repositories outside the Firm namespace.
     let main = main_ref(root, origin).await?.context(
@@ -180,26 +168,18 @@ pub(super) async fn inspect(status: &serde_json::Value) -> serde_json::Value {
         .zip(code)
         .map(|(root, code)| root.join(code));
     let cwd = Path::new(".");
-    let (source, mirror) = if let Some(origin) = remotes["origin"].as_str() {
-        let refs = tokio::time::timeout(Duration::from_secs(10), async {
-            let source = observed_main(cwd, origin).await;
-            let mirror = match remotes["forgejo"].as_str() {
-                Some(mirror) => observed_main(cwd, mirror).await,
-                None => Err(remotes["forgejo_status"].as_str().unwrap_or("unverified")),
-            };
-            (source, mirror)
-        })
-        .await
-        .unwrap_or((
-            Err("unverified: source check timed out"),
-            Err("unverified: mirror check timed out"),
-        ));
-        describe(&refs.0, &refs.1)
-    } else {
-        (
-            "repository is not linked; rerun setup",
-            "waiting for the source repository",
-        )
+    let source = match remotes["origin"].as_str() {
+        Some(origin) => tokio::time::timeout(Duration::from_secs(10), observed_main(cwd, origin))
+            .await
+            .unwrap_or(Err("unverified: source check timed out"))
+            .map_or_else(
+                |detail| detail,
+                |main| match main {
+                    Some(_) => "main is present",
+                    None => "main is empty; rerun setup",
+                },
+            ),
+        None => "repository is not linked; rerun setup",
     };
     let configured = checkout.filter(|path| {
         std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
@@ -231,8 +211,6 @@ pub(super) async fn inspect(status: &serde_json::Value) -> serde_json::Value {
     };
     serde_json::json!({
         "source": source,
-        "mirror": mirror,
-        "forgejo_site_identity": remotes["forgejo_status"].as_str().unwrap_or("unverified"),
         "forgejo_local_access": forgejo_access,
         "branch_protection": "run single-Project setup to verify",
         "checkout": checkout_summary
@@ -244,17 +222,13 @@ async fn local_forgejo_access(
     checkout: Option<&Path>,
     remotes: &serde_json::Value,
 ) -> &'static str {
-    let Some(expected) = remotes["forgejo"].as_str() else {
+    let Some(expected) = remotes["origin"].as_str() else {
         return "Forgejo repository identity is unavailable";
     };
     let Some(checkout) = checkout else {
         return "Project checkout is missing; run project setup";
     };
-    let remote = if remotes["origin"].as_str() == Some(expected) {
-        "origin"
-    } else {
-        "forgejo"
-    };
+    let remote = "origin";
     // Query the configured name so the checkout selects the applicable Git credential helper.
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         let configured = git(checkout, &["remote", "get-url", remote])
@@ -279,23 +253,6 @@ async fn local_forgejo_access(
 }
 
 type Observed<'a> = std::result::Result<Option<String>, &'a str>;
-
-/// Word the source and mirror state from what each remote's main answered.
-fn describe<'a>(source: &Observed<'a>, mirror: &Observed<'a>) -> (&'a str, &'a str) {
-    let matching = match (source, mirror) {
-        (Ok(Some(source)), Ok(Some(mirror))) if source == mirror => "matches source main",
-        (Ok(Some(_)), Ok(Some(_))) => "differs from source main; rerun setup",
-        (_, Ok(None)) => "main is empty; rerun setup",
-        (_, Err(detail)) => detail,
-        (Err(_) | Ok(None), Ok(Some(_))) => "unverified: source main is unavailable",
-    };
-    let source = match source {
-        Ok(Some(_)) => "main is present",
-        Ok(None) => "main is empty; rerun setup",
-        Err(detail) => detail,
-    };
-    (source, matching)
-}
 
 async fn observed_main(cwd: &Path, remote: &str) -> Observed<'static> {
     validate_transport(remote).map_err(|_| "unverified: unsupported repository transport")?;
@@ -380,171 +337,24 @@ async fn verify_project_main(
     Ok(manifest)
 }
 
-pub(super) async fn sync_mirror(dir: &Path, origin: &str, mirror: &str) -> Result<String> {
-    ensure!(
-        origin != mirror,
-        "Forgejo mirror must be a separate repository"
-    );
-    let main = main_ref(dir, origin)
-        .await?
-        .context("authoritative main is missing")?;
-    if main_ref(dir, mirror).await?.as_deref() != Some(&main) {
-        git(
-            dir,
-            &[
-                "fetch",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--",
-                origin,
-                &main,
-            ],
-        )
-        .await?;
-        git(
-            dir,
-            &[
-                "push",
-                "--no-force",
-                "--no-follow-tags",
-                "--",
-                mirror,
-                &format!("{main}:{MAIN}"),
-            ],
-        )
-        .await
-        .context("fast-forward Forgejo from the authoritative GitHub main")?;
-    }
-    ensure!(
-        main_ref(dir, origin).await?.as_deref() == Some(&main)
-            && main_ref(dir, mirror).await?.as_deref() == Some(&main),
-        "Forgejo main does not match the authoritative main; retry setup"
-    );
-    Ok(main)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn an_empty_mirror_catches_up_on_retry_without_rewriting_main() -> Result<()> {
-        let fixture = tempfile::tempdir()?;
-        let root = fixture.path();
-        for name in ["source", "mirror"] {
-            git(root, &["init", "--bare", name]).await?;
-        }
-        let source = root.join("source");
-        let mirror = root.join("mirror");
-        let source = source.to_str().unwrap();
-        let mirror = mirror.to_str().unwrap();
-        git(root, &["init", "--initial-branch=main"]).await?;
-        assert!(main_ref(root, source).await?.is_none());
-        git(
-            root,
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "--no-gpg-sign",
-                "--allow-empty",
-                "-m",
-                "Initial source",
-            ],
-        )
-        .await?;
-        git(root, &["push", "--", source, "main"]).await?;
-        assert!(main_ref(root, mirror).await?.is_none());
-        sync_mirror(root, source, mirror).await?;
-        let main = main_ref(root, source).await?;
-        assert_eq!(main_ref(root, mirror).await?, main);
-        sync_mirror(root, source, mirror).await?;
-        assert_eq!(main_ref(root, mirror).await?, main);
-        git(
-            root,
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "--no-gpg-sign",
-                "--allow-empty",
-                "-m",
-                "Mirror-only change",
-            ],
-        )
-        .await?;
-        git(root, &["push", "--", mirror, "main"]).await?;
-        let divergent = main_ref(root, mirror).await?;
-        assert!(sync_mirror(root, source, mirror).await.is_err());
-        assert_eq!(main_ref(root, mirror).await?, divergent);
-        assert_eq!(main_ref(root, source).await?, main);
-        let error = sync_mirror(root, source, source).await.unwrap_err();
-        assert!(error.to_string().contains("must be a separate repository"));
-        Ok(())
-    }
-
-    #[test]
-    fn source_and_mirror_state_is_worded_from_each_remotes_main() {
-        let sha = |value: &str| Ok(Some(value.to_owned()));
-        for (source, mirror, expected) in [
-            (
-                sha("a"),
-                sha("a"),
-                ("main is present", "matches source main"),
-            ),
-            (
-                sha("a"),
-                sha("b"),
-                ("main is present", "differs from source main; rerun setup"),
-            ),
-            (
-                sha("a"),
-                Ok(None),
-                ("main is present", "main is empty; rerun setup"),
-            ),
-            (sha("a"), Err("missing"), ("main is present", "missing")),
-            (
-                Ok(None),
-                sha("b"),
-                (
-                    "main is empty; rerun setup",
-                    "unverified: source main is unavailable",
-                ),
-            ),
-            (
-                Err("unverified: repository could not be read"),
-                sha("b"),
-                (
-                    "unverified: repository could not be read",
-                    "unverified: source main is unavailable",
-                ),
-            ),
-        ] {
-            assert_eq!(describe(&source, &mirror), expected);
-        }
-    }
-
-    #[tokio::test]
     async fn inspection_reports_an_unlinked_or_unreadable_source_without_writing() {
         let unlinked = inspect(&serde_json::json!({"repository_remotes": {}})).await;
         assert_eq!(unlinked["source"], "repository is not linked; rerun setup");
-        assert_eq!(unlinked["mirror"], "waiting for the source repository");
         assert_eq!(unlinked["checkout"], "missing or incomplete; rerun setup");
 
         let unsupported = inspect(&serde_json::json!({"repository_remotes": {
             "origin": "ftp://forge.example.test/firm/matter",
-            "forgejo_status": "missing",
         }}))
         .await;
         assert_eq!(
             unsupported["source"],
             "unverified: unsupported repository transport"
         );
-        assert_eq!(unsupported["mirror"], "missing");
     }
 
     #[test]
@@ -949,17 +759,13 @@ mod tests {
         let root = tempfile::tempdir()?;
         let server = MockServer::start().await;
         let remote = format!("{}/forge/project.git", server.uri());
-        let remotes = serde_json::json!({
-            "origin": "https://example.test/project.git",
-            "forgejo": remote,
-            "forgejo_status": "verified",
-        });
+        let remotes = serde_json::json!({ "origin": remote });
         git(root.path(), &["init", "--quiet"]).await?;
         assert!(local_forgejo_access(Some(root.path()), &remotes)
             .await
             .contains("remote is missing"));
         assert!(server.received_requests().await.unwrap().is_empty());
-        git(root.path(), &["remote", "add", "forgejo", &remote]).await?;
+        git(root.path(), &["remote", "add", "origin", &remote]).await?;
         git(root.path(), &["config", "--add", "credential.helper", ""]).await?;
         let expired = r#"!f() { if [ "$1" = get ]; then printf 'username=synthetic\npassword=expired\n'; fi; }; f"#;
         git(
@@ -978,7 +784,6 @@ mod tests {
         let refused = local_forgejo_access(Some(root.path()), &remotes).await;
         assert!(refused.contains("sign in again"), "{refused}");
         assert!(!refused.contains("expired"));
-        assert_eq!(remotes["forgejo_status"], "verified");
 
         git(root.path(), &["config", "--unset-all", "credential.helper"]).await?;
         git(root.path(), &["config", "--add", "credential.helper", ""]).await?;
@@ -1021,26 +826,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mirror_sync_and_bootstrap_stop_when_main_is_not_ready() -> Result<()> {
-        let fixture = tempfile::tempdir()?;
-        let root = fixture.path();
-        for name in ["source", "mirror"] {
-            git(root, &["init", "--bare", name]).await?;
-        }
-        let source_remote = root.join("source");
-        let mirror = root.join("mirror");
-        let error = sync_mirror(
-            root,
-            source_remote.to_str().unwrap(),
-            mirror.to_str().unwrap(),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            error.to_string().contains("authoritative main is missing"),
-            "{error:#}"
-        );
-
+    async fn bootstrap_stops_when_main_cannot_be_fetched() -> Result<()> {
         let verify = tempfile::tempdir()?;
         let error = verify_project_main(
             verify.path(),

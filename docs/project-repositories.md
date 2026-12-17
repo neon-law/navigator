@@ -194,9 +194,10 @@ run sync before committing the edit.
 
 Pass `--land` to a single-file document upload, `navigator mail parse`, or `navigator project docket ingest` to deliver
 the generated Pointers through repository review. Navigator copies the selected Pointers to a separate worktree, gates
-the change, and follows the review through merge and mirror verification. Without this flag, the command reports that
-the Pointers are staged. If local edits already match the fetched `origin/main`, run `navigator project repository
-reconcile-local` to check them. Pass `--apply` to retain a Git stash backup and fast-forward local `main` when possible.
+the change, and follows the review through merge and deployment. Without this flag, the command reports that the
+Pointers are staged. If local edits already match the fetched `origin/main`, run
+`navigator project repository reconcile-local` to check them. Pass `--apply` to retain a Git stash backup and
+fast-forward local `main` when possible.
 
 The pointer records `kind`, desired `visibility`, current revision metadata, and the previous asset id when the chain
 has one. It never contains an object-storage coordinate or legal-document bytes. Folder conventions infer `filing` for
@@ -716,9 +717,9 @@ repository, use `git remote set-url origin <recorded-url>` with the Project's re
 Setup fetches or creates the Project's colocated Jujutsu checkout under `<workspace-root>/<code>` without discarding
 local work. If the published manifest has stale coordinates, run `navigator project set --from-live` in that checkout
 and land the change through normal review before retrying setup. Use `navigator project status <code>` to see the source
-and mirror branches and whether a local checkout exists. Single-Project setup exits nonzero when a step needs attention
-and reports any checkout already verified. Bulk setup reconciles integration resources and defers local workspace work
-to single-Project setup.
+branch and whether a local checkout exists. Single-Project setup exits nonzero when a step needs attention and reports
+any checkout already verified. Bulk setup reconciles integration resources and defers local workspace work to
+single-Project setup.
 
 Setup uses the existing authenticated doors for integrations. The doors enforce their admin, visible-Project, and
 owning-Firm `FirmCapability::UseIntegrations` checks. The text and JSON reports include each resource outcome.
@@ -867,18 +868,56 @@ From the workspace root, run `navigator sync --bump <tag>` with the matching Nav
 sole staging checkout in the workspace, or the one supplied via `--staging-project <checkout>`. It checks the stored
 session for every selected host before making changes. `--dry-run` lists the selected Projects, session expirations and
 any required login commands. Repeat `--exclude <checkout-name>` to omit a checkout from session discovery, workspace
-sync, release preparation, review, deployment and mirror reconciliation. Repeat the same command to resume.
+sync, release preparation, review and deployment. Repeat the same command to resume.
 
 The command verifies the staging registry and lands the signed staging review before beginning fleet delivery. It
 prepares each release from the verified source in a disposable clone, runs the local and live document preflight, and
 signs the release topic. An open review resumes from its saved head. The command follows the required checks, the
-protected merge and the exact-commit deployment, verifies configured mirror refs, and refreshes the local checkout when
-it can fast-forward safely. The summary counts verified repositories and lists the ones that need attention. `--draft`
-requires a verified staging delivery and stops with draft review URLs.
+protected merge and the exact-commit deployment, and refreshes the local checkout when it can fast-forward safely. The
+summary counts verified repositories and lists the ones that need attention. `--draft` requires a verified staging
+delivery and stops with draft review URLs.
 
-Before modifying a checkout, the bump reports Navigator sessions for manifest and registered Brand hosts and Git OAuth
-credentials for configured Forgejo remotes. The report includes expirations and all sign-ins that need attention.
-`--dry-run` shows the same preflight. Navigator checks session validity again just before publishing a release topic.
+Before modifying a checkout, the bump reports Navigator sessions for manifest and registered Brand hosts and checks the
+[`navigator-release` token](#the-navigator-release-token) for each Forgejo host the checkouts' `origin` remotes name.
+The report includes session expirations and every sign-in or token that needs attention. `--dry-run` shows the same
+preflight. Navigator checks session validity again just before publishing a release topic.
+
+### The navigator-release token
+
+Each Forgejo host has one standing credential for releases. It is a Forgejo access token named `navigator-release` with
+no expiry. The lawyer creates it once and stores it in the macOS keychain through Git. Navigator reuses it on every
+release. Agents never create, type, or print the token.
+
+1. In Forgejo, open **Settings → Applications** (`https://<forge-host>/user/settings/applications`).
+2. Generate a token named `navigator-release`. Leave it without an expiry and grant only `write:repository`,
+   `read:organization`, `read:user` and `read:package`.
+3. Run `git credential approve`, then type these lines and end with a blank line. Typed input stays out of the shell
+   history:
+
+   ```text
+   protocol=https
+   host=<forge-host>
+   username=<forgejo-login>
+   password=<paste the token here>
+   ```
+
+Each scope covers specific calls:
+
+- `write:repository`: fetch, `ls-remote` and push the release topic. Read the repository, `main` and its branch
+  protection. List, open, read, mark ready and schedule the merge of the release pull request. Read its reviews, commit
+  status, workflow runs, tasks and runners.
+- `read:organization`: read organization membership, the reviewing team and the queued Actions jobs.
+- `read:user`: read the signed-in account for the preflight.
+- `read:package`: read the staging release archive from the Forgejo package registry.
+
+`navigator sync --bump` reads the token through Git's credential helpers. Before any work starts, it calls `GET
+/api/v1/user` and `GET /api/v1/orgs/<org>/members/<login>` for every organization the checkouts use. The
+`forgejo_credentials` row for each host reports `ready`, `missing`, `revoked`, `under_scoped`, `not_a_member` or
+`unreachable`, with the exact fix. A row never contains the token. A revoked token needs `git credential reject` for the
+host before the new one is stored. Registry publishing goes through the Navigator site and does not use this token.
+
+A credential that carries `password_expiry_utc` is a minted session. `navigator forgejo login` stores one for an hour,
+and Navigator refuses one that claims a longer lifetime.
 
 Prepare and sign the release changes on `release/<tag>` in each changed Project. With the pinned Navigator release, run
 `navigator release preflight --repo <checkout> --revision release/<tag>`. Its JSON names the commit, the repository
@@ -895,11 +934,11 @@ successful `cd` for its exact merge commit.
 
 Fleet reviews open as drafts on each Project's recorded origin. Navigator verifies the outgoing signatures and reports
 the review URL, default branch, head SHA and draft state. It adopts existing topics and reviews after an interruption.
-The private ledger under `~/.navigator-release-reviews/` keeps the signed head, review, merge, deployment history and
-mirror results per repository and release. Repeat the same command to resume. Navigator opens one review at a time and
-holds later reviews when a repository needs attention. Empty and archived repositories have separate outcomes. A base
-that pins the release and has no topic reports `base_pinned`. A closed or archived live Project without `no_live_row` is
-skipped. An unavailable live Project check holds the batch.
+The private ledger under `~/.navigator-release-reviews/` keeps the signed head, review, merge and deployment history per
+repository and release. Repeat the same command to resume. Navigator opens one review at a time and holds later reviews
+when a repository needs attention. Empty and archived repositories have separate outcomes. A base that pins the release
+and has no topic reports `base_pinned`. A closed or archived live Project without `no_live_row` is skipped. An
+unavailable live Project check holds the batch.
 
 Mark a reviewed draft ready on Forgejo, then use `--land` to follow the protected merge and its exact deployment.
 Navigator verifies the identity, private visibility and write access of the Forgejo repository before publishing the
@@ -927,10 +966,10 @@ Every Project repository follows one branch contract:
   decision. For each Deadline, choose deliberately whether it is internal or client-visible and review that choice.
 - Publishing a page or a Draft means merging its pull request.
 
-`navigator project repository push` reads the Forgejo origin from the checkout's remote and the short-lived OAuth access
-token from the Git credential helper for that exact origin. `navigator forgejo login` signs in to Navigator and stores a
-fresh credential for each Forgejo origin the checkout's remotes name. Sign in again if the helper cannot renew the
-token. `NAVIGATOR_FORGEJO_ROOT_URL` overrides the origin. A remote containing an embedded password is refused.
+`navigator project repository push` reads the Forgejo origin from the checkout's remote and the access token from the
+Git credential helper for that exact origin: the standing `navigator-release` token, or a session `navigator forgejo
+login` stores after one Navigator sign-in for the checkout's `origin`. Sign in again when a session expires.
+`NAVIGATOR_FORGEJO_ROOT_URL` overrides the origin. A remote containing an embedded password is refused.
 
 `navigator project repository push` checks the live document ledger with the local site session before it branches,
 stages files, or opens a pull request. The check writes nothing. It prints every Pointer path it would create or repair,
@@ -1485,13 +1524,7 @@ navigator project drift --host <host> --dir . --all --json
 ```
 
 The same drift run also reads the caller's participating open and pitch Projects and fails for each missing local
-checkout. This coverage check includes an empty checkout root and does not require `--forge-parity`.
-
-Before a Project's Forgejo cutover, add `--forge-parity` to compare the live `main` refs advertised by the `origin` and
-`forgejo` fetch remotes for each checked-out Project that reconciles to a live row. It reports absent remote
-configuration, unreadable remotes, missing `main` refs, and mismatched commit IDs as failures. The check does not fetch,
-push, verify forge identity, or grant cutover approval. A forge can return the same error for a missing private
-repository and insufficient access.
+checkout. This coverage check includes an empty checkout root.
 
 It reads every checkout directly under `--dir` — the [local checkout root](#local-checkouts) — and takes the live
 Project codes from `project_codes` on the reconciliation report. The codes rather than the findings, because a row that
@@ -1535,8 +1568,7 @@ When a Project moves to its Forgejo repository, record the URL with `navigator p
 which writes it and reads it back, and set the checkout's `origin` fetch and push URLs to the same exact string. Verify
 the Project from `/app/projects`: open its detail page and confirm the **Source repository** action and the repository
 field on the edit page use the verified Forgejo address. The last source commit should agree with the Project's Forgejo
-`main`, and access still follows Project participation. Archive the earlier GitHub copy once a change has landed through
-the Forgejo gate and `cd` run.
+`main`, and access still follows Project participation.
 
 ## A repository declares its own absence
 

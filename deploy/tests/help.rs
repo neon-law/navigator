@@ -263,7 +263,6 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "lifecycle",
             "list",
             "migrate-letter",
-            "mirror-status",
             "notations",
             "notify-main-push",
             "offboard",

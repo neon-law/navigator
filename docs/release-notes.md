@@ -38,13 +38,13 @@ context or bare `ci`. Fixed in `688bb500` (#1559) with the
 `verify_protection_accepts_the_gate_context_and_holds_on_missing_rules` test. Residual: none identified — this issue is
 a candidate for immediate close once the fleet's live staging run confirms both repository shapes.
 
-### ENG-1418 — Forgejo main fast-forward and the closed-Project bump path
+### ENG-1377 — one standing Forgejo credential per host
 
-When the Forgejo mirror cannot fast-forward after a release lands, the bump warns and continues instead of failing, and
-the mirror warning surfaces in the fleet row; mirror parity is verified before a push proceeds. The mirror-warning
-behavior and its tests landed in `04e3786d` (#1494), with live parity reporting from `6bbeaa39` (#1221). Residual: live
-fleet readback — the LAW-490 row must show the mirror warning on an operator-visible readback after a production
-rollout.
+`navigator sync --bump` delivers to each Project's Forgejo `origin` only and reuses one standing `navigator-release`
+token per Forgejo host. Its preflight reads the account and each organization membership before any work and reports a
+missing, revoked or under-scoped token with its fix. See [the navigator-release
+token](project-repositories.md#the-navigator-release-token). Residual: each host's lawyer creates and stores the token
+once; the first production bump after this release confirms every `forgejo_credentials` row reports `ready`.
 
 ## Forgejo credentials and identity
 

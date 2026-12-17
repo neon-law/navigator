@@ -206,19 +206,21 @@ synthetic user before withdrawing an existing credential. Verify that the same c
 commit signing and SSH server host identity have separate keys.
 
 An operator who works across several Forgejo origins signs in once instead of once per origin. `navigator forgejo login`
-signs in to Navigator, then asks `POST /app/api/forgejo/git-credential` for each Forgejo origin the checkout's remotes
-name (plus any `--forge` arguments). The door finds the session Person's Forgejo account by exact email, replaces that
-account's single managed `navigator:git` access token (`read:repository`, `write:repository`), and returns the fresh
-credential, which the CLI stores with a ten-minute `password_expiry_utc` through `git credential approve`. Hosts whose
-cached credential is still push-ready are reused without a mint. The deployment stores nothing; the managed token on the
-account is replaced at every mint, so an account never accumulates Navigator-minted tokens. Provision a dedicated
-Forgejo account for the minting identity with user-token administration, bind a Generic JWT integration to it, add its
-generated audience under `operator-git` in `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES`, set
+signs in to Navigator, then asks `POST /app/api/forgejo/git-credential` for the Forgejo origin the checkout's `origin`
+remote names (plus any `--forge` arguments). The door finds the session Person's Forgejo account by exact email,
+replaces that account's single managed `navigator:git` access token (`read:repository`, `write:repository`), and returns
+the fresh credential, which the CLI stores with a ten-minute `password_expiry_utc` through `git credential approve`.
+Hosts whose cached credential is still push-ready are reused without a mint. The deployment stores nothing; the managed
+token on the account is replaced at every mint, so an account never accumulates Navigator-minted tokens. Provision a
+dedicated Forgejo account for the minting identity with user-token administration, bind a Generic JWT integration to it,
+add its generated audience under `operator-git` in `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES`, set
 `NAVIGATOR_FORGEJO_OPERATOR_LOGIN` to that account's login, and roll the web deployment. The renderer sets
 `NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR` to the mount containing `operator-git/binding.json` and its rotating token.
 Existing manual configuration can use `NAVIGATOR_FORGEJO_IDENTITY_DIR` when the operator-specific setting is absent. The
 reserved `navigator-admin` seat never mints. The deployment enforces the Forgejo-side token lifetime. The CLI's
-ten-minute reserve bounds the locally stored copy.
+ten-minute reserve bounds the locally stored copy. A fleet release does not mint: `navigator sync --bump` reuses the
+lawyer's standing [`navigator-release` token](project-repositories.md#the-navigator-release-token) for each Forgejo
+host.
 
 Forgejo 17 accepts short-lived Kubernetes credentials through [Authorized
 Integrations](https://forgejo.org/docs/v17.0/user/api/authorized-integrations/). Create one Generic JWT integration for
@@ -348,18 +350,14 @@ Forgejo HTTPS origin. The release renderer mounts the separate bindings and ten-
 generated audience must belong to its intended integration and exact web service account.
 
 A repository-provisioning account can use a Forgejo team with repository creation enabled and access to selected
-repositories. Use mirror repair for that account. Firm organization reconciliation grants the configured Firm account
-organization ownership. Use it when you intend to grant that membership.
+repositories. Firm organization reconciliation grants the configured Firm account organization ownership. Use it when
+you intend to grant that membership.
 
 Set `NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS` in the deployment record to a JSON map from immutable Firm UUIDs to their
 dedicated Forgejo team IDs. Each team must grant read access to selected repositories in its Firm organization. The
 organization provisioner grant needs permission to read the organization's repositories and change the team's repository
 list. Project setup and fleet delivery reconcile the team's repository access from open and pitch Project records. The
 fleet preview reports missing membership and points to Project setup.
-
-Mirror repair reads the owning Firm's projected identity. A grant limited to existing repositories can verify or update
-those mirrors. Creating a missing mirror requires organization and repository read and write access and an integration
-grant that permits repository creation in the Firm's organization.
 
 Deployment Actions defaults off. The KIND tier runs one runner (Forgejo Runner 13.3.0, pinned by digest in
 `k8s/forgejo/runner/`) on the `host` executor to prove registration and a workflow run; it is not an isolation boundary.

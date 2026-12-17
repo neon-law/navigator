@@ -83,10 +83,9 @@ the gap in the private matter handoff.
 * "Push changes", "push this", "ship it", "land it", and "save work" request the same delivery. "Save this" and "save
   it" also start it. Follow `.agents/skills/push-changes/SKILL.md`. Rebase the signed Jujutsu change onto current
   `origin/main`, run the Project gate, and run `navigator jj push`. Follow the required checks, confirm the merge, and
-  verify successful deployment of the exact merge commit. Reconcile any configured mirror, update this checkout, and
-  report the review, merge commit, and deployment. Saving persists committed history and files published by the merge.
-  Preserve needed uncommitted and ignored files before cleanup. Delivery records no time and creates no Task; the lawyer
-  records time in Navigator.
+  verify successful deployment of the exact merge commit. Update this checkout and report the review, merge commit, and
+  deployment. Saving persists committed history and files published by the merge. Preserve needed uncommitted and
+  ignored files before cleanup. Delivery records no time and creates no Task; the lawyer records time in Navigator.
 * The required check is `ci`, which runs `navigator project gate`.
 * The forge enforces branch and merge settings; client-visibility decisions remain part of human review. A pre-commit
   hook is a convenience only.

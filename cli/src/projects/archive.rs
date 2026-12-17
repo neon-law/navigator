@@ -8,8 +8,7 @@ use std::{path::Path, process::ExitCode};
 
 use super::{
     forge_forgejo::ForgejoForge,
-    forge_github::GitHubForge,
-    lifecycle::{git_text, github_origin, github_token, published_main},
+    lifecycle::{git_text, published_main},
     manifest, workspace,
 };
 use crate::remote::{self, DocumentClient};
@@ -48,137 +47,68 @@ impl MainBranch {
 }
 
 struct Forges {
-    github: Option<GitHubForge>,
     forgejo: ForgejoForge,
 }
 
 #[derive(Serialize)]
 struct ForgeStates {
-    github: Option<ForgeState>,
     forgejo: ForgeState,
 }
 
 impl ForgeStates {
     fn verify(&self, expected: &str) -> Result<()> {
         ensure!(
-            self.forgejo.main.eq_ignore_ascii_case(expected)
-                && self
-                    .github
-                    .as_ref()
-                    .is_none_or(|state| state.main.eq_ignore_ascii_case(expected)),
-            "Project archive main differs: checkout or filed commit {expected}, Forgejo {}, GitHub {}",
+            self.forgejo.main.eq_ignore_ascii_case(expected),
+            "Project archive main differs: checkout or filed commit {expected}, Forgejo {}",
             self.forgejo.main,
-            self.github
-                .as_ref()
-                .map_or("not configured", |state| state.main.as_str())
         );
         Ok(())
     }
 }
 
 impl Forges {
-    async fn connect(dir: &Path, code: &str, remotes: workspace::Remotes) -> Result<Self> {
-        ensure!(
-            !remotes.github_unavailable,
-            "the Project's registered GitHub mirror is unavailable to this login"
-        );
+    fn connect(code: &str, remotes: workspace::Remotes) -> Result<Self> {
         let primary = remotes
             .origin
             .context("the Project has no recorded repository")?;
-        let primary_github = github_origin(dir, &primary).await;
-        let (github, forgejo) = if let Some(github) = primary_github {
-            ensure!(
-                remotes.forgejo_status == "verified",
-                "the Project's Forgejo repository is unverified ({})",
-                remotes.forgejo_status
-            );
-            (
-                Some(github),
-                remotes
-                    .forgejo
-                    .context("the Project's Forgejo mirror URL is missing")?,
-            )
-        } else {
-            let github = match remotes.github.as_deref() {
-                Some(mirror) => Some(
-                    github_origin(dir, mirror)
-                        .await
-                        .context("invalid recorded GitHub mirror")?,
-                ),
-                None => None,
-            };
-            (github, primary)
-        };
-        let github = github
-            .map(|(owner, name)| {
-                ensure!(
-                    name == code,
-                    "the GitHub repository name differs from the Project"
-                );
-                model::forgejo_governance::repository_target(&format!("{owner}/{name}"))?;
-                GitHubForge::new("https://api.github.com", &owner, &name, &github_token()?)
-            })
-            .transpose()?;
-        let forgejo = ForgejoForge::from_remote(&forgejo)?;
+        // Check the name before reading any credential.
+        let name = primary.trim_end_matches('/').trim_end_matches(".git");
         ensure!(
-            forgejo.repository_name() == code,
+            name.rsplit(['/', ':']).next() == Some(code),
             "the Forgejo repository name differs from the Project"
         );
-        Ok(Self { github, forgejo })
+        Ok(Self {
+            forgejo: ForgejoForge::from_remote(&primary)?,
+        })
     }
 
     async fn states(&self) -> Result<ForgeStates> {
-        let github = async {
-            match &self.github {
-                Some(forge) => forge
-                    .archive_state()
-                    .await
-                    .map(Some)
-                    .context("read GitHub archive state"),
-                None => Ok(None),
-            }
-        };
-        let forgejo = async {
-            self.forgejo
-                .archive_state()
-                .await
-                .context("read Forgejo archive state")
-        };
-        let (github, forgejo) = tokio::try_join!(github, forgejo)?;
-        Ok(ForgeStates { github, forgejo })
+        let forgejo = self
+            .forgejo
+            .archive_state()
+            .await
+            .context("read Forgejo archive state")?;
+        Ok(ForgeStates { forgejo })
     }
 
     async fn apply(&self, expected: &str) -> Result<()> {
         let before = self.states().await?;
         before.verify(expected)?;
-        let github = async {
-            if let Some((forge, state)) = self.github.as_ref().zip(before.github.as_ref()) {
-                if !state.archived {
-                    forge.set_archived().await?;
-                }
-            }
-            Ok::<_, anyhow::Error>(())
+        let forgejo = if before.forgejo.archived {
+            Ok(())
+        } else {
+            self.forgejo.set_archived().await
         };
-        let forgejo = async {
-            if !before.forgejo.archived {
-                self.forgejo.set_archived().await?;
-            }
-            Ok::<_, anyhow::Error>(())
-        };
-        let (github, forgejo) = tokio::join!(github, forgejo);
         // A write can succeed even when its response is lost. Read the provider state again.
-        let after = self.states().await.with_context(|| {
-            format!("archive readback failed (GitHub: {github:?}; Forgejo: {forgejo:?})")
-        })?;
+        let after = self
+            .states()
+            .await
+            .with_context(|| format!("archive readback failed (Forgejo: {forgejo:?})"))?;
         println!("{}", serde_json::to_string(&after)?);
         after.verify(expected)?;
         ensure!(
             after.forgejo.archived,
             "Forgejo did not confirm the archive: {forgejo:?}"
-        );
-        ensure!(
-            after.github.as_ref().is_none_or(|state| state.archived),
-            "GitHub did not confirm the archive: {github:?}"
         );
         Ok(())
     }
@@ -190,7 +120,7 @@ pub(super) async fn status(
     remotes: workspace::Remotes,
 ) -> serde_json::Value {
     let result = async {
-        let forges = Forges::connect(Path::new("."), code, remotes).await?;
+        let forges = Forges::connect(code, remotes)?;
         let states = forges.states().await?;
         let client = DocumentClient::connect(Some(host), code).await?;
         let filed = filed_commit(&client).await?;
@@ -407,7 +337,7 @@ pub(crate) async fn close(
             project.code == code,
             "selected Project differs from the checkout"
         );
-        let forges = Forges::connect(root, code, project.repository_remotes).await?;
+        let forges = Forges::connect(code, project.repository_remotes)?;
         let states = forges.states().await?;
         states.verify(&commit)?;
         let manifest = manifest::read(root).context("missing Project manifest")?;
@@ -469,7 +399,7 @@ pub(crate) async fn retry(host: Option<&str>, code: &str, root: &Path, dry_run: 
         );
         let manifest = manifest::read(root).context("missing Project manifest")?;
         let client = DocumentClient::connect(host.or(manifest.host.as_deref()), code).await?;
-        let forges = Forges::connect(root, code, project.repository_remotes).await?;
+        let forges = Forges::connect(code, project.repository_remotes)?;
         let states = forges.states().await?;
         states.verify(&commit)?;
         let filed = filed_archive(&client).await?;
@@ -519,17 +449,16 @@ mod tests {
     const HEAD: &str = "baaaaaaaaabaaaaaaaaabaaaaaaaaabaaaaaaaaa";
     const OTHER: &str = "caaaaaaaaacaaaaaaaaacaaaaaaaaacaaaaaaaaa";
 
-    async fn forge(repo: &str, sha: &str, github: bool, mutations: u64) -> MockServer {
+    async fn forge(repo: &str, sha: &str, mutations: u64) -> MockServer {
         let server = MockServer::start().await;
-        mount_forge(&server, repo, sha, github, mutations).await;
+        mount_forge(&server, repo, sha, mutations).await;
         server
     }
 
-    async fn mount_forge(server: &MockServer, repo: &str, sha: &str, github: bool, mutations: u64) {
+    async fn mount_forge(server: &MockServer, repo: &str, sha: &str, mutations: u64) {
         let archived = Arc::new(AtomicBool::new(false));
         let state = Arc::clone(&archived);
-        let provider = if github { "/repos" } else { "/api/v1/repos" };
-        let base = format!("{provider}/{repo}");
+        let base = format!("/api/v1/repos/{repo}");
         let full_name = repo.to_owned();
         Mock::given(method("GET"))
             .and(path(&base))
@@ -543,11 +472,7 @@ mod tests {
             })
             .mount(server)
             .await;
-        let commit = if github {
-            serde_json::json!({"sha":sha})
-        } else {
-            serde_json::json!({"id":sha})
-        };
+        let commit = serde_json::json!({"id":sha});
         Mock::given(method("GET"))
             .and(path(format!("{base}/branches/main")))
             .respond_with(
@@ -569,40 +494,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_confirms_both_forges_and_a_retry_does_not_write_twice() -> Result<()> {
-        let github = forge("firm/matter", HEAD, true, 1).await;
-        let forgejo = forge("firm/matter", HEAD, false, 1).await;
+    async fn archive_confirms_forgejo_and_a_retry_does_not_write_twice() -> Result<()> {
+        let forgejo = forge("firm/matter", HEAD, 1).await;
         let forges = Forges {
-            github: Some(GitHubForge::new(
-                &github.uri(),
-                "firm",
-                "matter",
-                "mock-token",
-            )?),
             forgejo: ForgejoForge::new(&forgejo.uri(), "firm/matter", "mock-token".into())?,
         };
         assert!(!forges.states().await?.forgejo.archived);
         forges.apply(HEAD).await?;
         forges.apply(HEAD).await?;
-        github.verify().await;
         forgejo.verify().await;
         Ok(())
     }
 
     #[tokio::test]
-    async fn archive_refuses_drift_without_writes_and_names_an_absent_mirror() -> Result<()> {
-        let forgejo = forge("firm/matter", OTHER, false, 0).await;
+    async fn archive_refuses_drift_without_writes() -> Result<()> {
+        let forgejo = forge("firm/matter", OTHER, 0).await;
         let forges = Forges {
-            github: None,
             forgejo: ForgejoForge::new(&forgejo.uri(), "firm/matter", "mock-token".into())?,
         };
         let error = forges.apply(HEAD).await.unwrap_err().to_string();
-        assert!(
-            error.contains(HEAD)
-                && error.contains(OTHER)
-                && error.contains("GitHub not configured"),
-            "{error}"
-        );
+        assert!(error.contains(HEAD) && error.contains(OTHER), "{error}");
         forgejo.verify().await;
         Ok(())
     }
@@ -637,44 +548,19 @@ mod tests {
         })
     }
 
-    #[tokio::test]
-    async fn forge_binding_refuses_an_unusable_inventory_before_any_credential() {
-        let dir = Path::new(".");
+    #[test]
+    fn forge_binding_refuses_an_unusable_inventory_before_any_credential() {
         for (inventory, reason) in [
             (
-                serde_json::json!({"origin": "https://github.com/firm/matter", "github": null,
-                    "github_unavailable": true, "forgejo": null, "forgejo_status": "verified"}),
-                "unavailable to this login",
-            ),
-            (
-                serde_json::json!({"origin": null, "github": null, "forgejo": null,
-                    "forgejo_status": "verified"}),
+                serde_json::json!({"origin": null}),
                 "no recorded repository",
             ),
             (
-                serde_json::json!({"origin": "https://github.com/firm/matter", "github": null,
-                    "forgejo": "https://forge.example.test/firm/matter", "forgejo_status": "missing"}),
-                "unverified (missing)",
-            ),
-            (
-                serde_json::json!({"origin": "https://github.com/firm/matter", "github": null,
-                    "forgejo": null, "forgejo_status": "verified"}),
-                "mirror URL is missing",
-            ),
-            (
-                serde_json::json!({"origin": "https://github.com/firm/other", "github": null,
-                    "forgejo": "https://forge.example.test/firm/matter", "forgejo_status": "verified"}),
-                "GitHub repository name differs",
-            ),
-            (
-                serde_json::json!({"origin": "https://forge.example.test/firm/matter",
-                    "github": "https://example.test/not-github", "forgejo": null,
-                    "forgejo_status": "verified"}),
-                "invalid recorded GitHub mirror",
+                serde_json::json!({"origin": "https://forge.example.test/firm/other"}),
+                "Forgejo repository name differs",
             ),
         ] {
-            let error = Forges::connect(dir, "matter", remotes(inventory))
-                .await
+            let error = Forges::connect("matter", remotes(inventory))
                 .err()
                 .expect("refused");
             assert!(format!("{error:#}").contains(reason), "{error:#}");
@@ -932,7 +818,7 @@ mod tests {
                 .await;
         let dir = checkout(&format!("host: {}\nproject: matter\n", site.uri()));
         let head = git_text(dir.path(), &["rev-parse", "HEAD"]).unwrap();
-        mount_forge(&forgejo, "firm/matter", &head, false, mutations).await;
+        mount_forge(&forgejo, "firm/matter", &head, mutations).await;
         let answer = crate::projects::test_login::answer;
         answer(
             &site,

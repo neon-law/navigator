@@ -1,10 +1,8 @@
 //! `navigator project notify-main-push --ci`: report one push to `main` to
 //! the Project's private Slack channel from CI.
 //!
-//! Forgejo's `cd.yml` calls this after its `documents` and `seeds` jobs; it
-//! is the same `POST /app/api/projects/{id}/events/main-push` GitHub's
-//! `project-gate.yml` makes with `curl` and `jq`, neither of which a Forgejo
-//! runner image is guaranteed to carry. The run's OIDC token is exchanged
+//! Forgejo's `cd.yml` calls this after its `documents` and `seeds` jobs to
+//! make `POST /app/api/projects/{id}/events/main-push`. The run's OIDC token is exchanged
 //! for the document-scoped session bound to this repository's live Project,
 //! and the body carries the run's mechanism fields — a short SHA, the run
 //! URL, the pusher's login, the outcome and the attempt — plus the subject
@@ -33,8 +31,8 @@ impl Outcome {
 }
 
 /// The run's mechanism fields, read from the runner's environment, and the
-/// commit subject when one is known. Forgejo exports `FORGEJO_*` and the
-/// `GITHUB_*` compatibility names; GitHub only the latter.
+/// commit subject when one is known. The Forgejo runner exports `FORGEJO_*`
+/// and the `GITHUB_*` compatibility names; either spelling is read.
 fn event_body(
     get: impl Fn(&str) -> Option<String>,
     gate: Outcome,
@@ -54,13 +52,9 @@ fn event_body(
         read(&["FORGEJO_SERVER_URL", "GITHUB_SERVER_URL"]).context("the run has no server URL")?;
     let repository =
         read(&["FORGEJO_REPOSITORY", "GITHUB_REPOSITORY"]).context("the run has no repository")?;
-    // Forgejo's run page is addressed by the run number, GitHub's by its id.
-    let run = if get("FORGEJO_ACTIONS").is_some_and(|value| value.trim() == "true") {
-        read(&["FORGEJO_RUN_NUMBER", "GITHUB_RUN_NUMBER"])
-    } else {
-        read(&["GITHUB_RUN_ID"])
-    }
-    .context("the run has no run number")?;
+    // Forgejo's run page is addressed by the run number.
+    let run =
+        read(&["FORGEJO_RUN_NUMBER", "GITHUB_RUN_NUMBER"]).context("the run has no run number")?;
     let attempt: u32 = read(&["FORGEJO_RUN_ATTEMPT", "GITHUB_RUN_ATTEMPT"])
         .and_then(|attempt| attempt.parse().ok())
         .unwrap_or(1)
@@ -97,8 +91,7 @@ fn head_subject(dir: &Path) -> Option<String> {
     (!subject.is_empty()).then_some(subject)
 }
 
-/// Tries per notify request before the notice gives up — the same budget the
-/// GitHub path's `--retry 3` curls carry.
+/// Tries per notify request before the notice gives up.
 const NOTIFY_ATTEMPTS: u32 = 3;
 /// Wait before the nth retry of a notify request.
 const NOTIFY_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -182,13 +175,11 @@ pub async fn notify(dir: &Path, gate: Outcome) -> Result<()> {
     let subject = head_subject(dir);
     let runner = |name: &str| std::env::var(name).ok();
     let mut body = event_body(runner, gate, subject.as_deref())?;
-    if runner("FORGEJO_ACTIONS").as_deref() == Some("true") {
-        match forgejo_review(runner).await {
-            Ok(Some(number)) => body["pull_request_number"] = json!(number),
-            Ok(None) => (),
-            Err(_) => eprintln!(
-                "::warning::could not verify the pull request for the pushed Forgejo commit"
-            ),
+    match forgejo_review(runner).await {
+        Ok(Some(number)) => body["pull_request_number"] = json!(number),
+        Ok(None) => (),
+        Err(_) => {
+            eprintln!("::warning::could not verify the pull request for the pushed Forgejo commit");
         }
     }
     if let Err(error) = send_notice(&host, &body).await {
@@ -230,9 +221,8 @@ async fn send_notice(host: &str, body: &Value) -> Result<()> {
     post(&base, &token, body).await
 }
 
-/// A notice that never went out is still visible: the same `::warning::`
-/// annotation the GitHub path prints when its curls give up, before the
-/// original error — the workflow, not this command, decides whether a lost
+/// A notice that never went out is still visible: a `::warning::`
+/// annotation before the original error — the workflow, not this command, decides whether a lost
 /// notice blocks the deployment.
 fn warn_notice_lost(gate: Outcome, error: anyhow::Error) -> Result<()> {
     eprintln!(
@@ -264,7 +254,6 @@ mod tests {
                 ("GITHUB_SERVER_URL", "https://forge.example/"),
                 ("GITHUB_REPOSITORY", "example-firm/sample-estate"),
                 ("GITHUB_RUN_NUMBER", "12"),
-                ("GITHUB_RUN_ID", "9001"),
                 ("GITHUB_ACTOR", "nick_s.law"),
             ]),
             Outcome::Fail,
@@ -289,10 +278,10 @@ mod tests {
     fn the_head_subject_is_sent_when_known() {
         let runner = [
             ("GITHUB_SHA", "abcdef0123456789abcdef0123456789abcdef01"),
-            ("GITHUB_SERVER_URL", "https://github.com"),
-            ("GITHUB_REPOSITORY", "neon-law/sample-estate"),
-            ("GITHUB_RUN_ID", "9001"),
-            ("GITHUB_ACTOR", "octocat"),
+            ("FORGEJO_SERVER_URL", "https://forge.example"),
+            ("FORGEJO_REPOSITORY", "example-firm/sample-estate"),
+            ("FORGEJO_RUN_NUMBER", "12"),
+            ("FORGEJO_ACTOR", "counsel"),
         ];
         let body = event_body(env(&runner), Outcome::Pass, Some(" feat: add the will ")).unwrap();
         assert_eq!(body["subject"], "feat: add the will");

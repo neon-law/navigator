@@ -355,8 +355,8 @@ async fn run_offboard(
         }
 
         ensure_archive_ready(root)?;
-        // `project close` verifies both forges before closing, files the archive, and freezes
-        // the GitHub and Forgejo repositories with a readback.
+        // `project close` verifies the forge before closing, files the archive, and freezes
+        // the Forgejo repository with a readback.
         let closed = super::archive::close(
             host,
             &project.code,
@@ -467,52 +467,6 @@ fn template_relative(root: &Path, kind: &str) -> Result<String> {
 
 fn template_path(root: &Path, kind: &str) -> Result<PathBuf> {
     Ok(root.join(template_relative(root, kind)?))
-}
-
-/// Resolve direct GitHub URLs and `OpenSSH` aliases using the local SSH configuration.
-pub(crate) async fn github_origin(dir: &Path, remote: &str) -> Option<(String, String)> {
-    if let Ok(repository) = github_owner_name(remote) {
-        return Some(repository);
-    }
-    let (host, path) = ssh_origin_parts(remote)?;
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        tokio::process::Command::new("ssh")
-            .args(["-G", "--", host.as_str()])
-            .current_dir(dir)
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let config = std::str::from_utf8(&output.stdout).ok()?;
-    let hostname = config
-        .lines()
-        .find_map(|line| line.strip_prefix("hostname "))?;
-    github_ssh_repository(hostname, &path)
-}
-
-fn ssh_origin_parts(remote: &str) -> Option<(String, String)> {
-    if remote.starts_with("ssh://") {
-        let url = url::Url::parse(remote).ok()?;
-        return Some((
-            url.host_str()?.to_owned(),
-            url.path().trim_start_matches('/').to_owned(),
-        ));
-    }
-    let (host, path) = remote.strip_prefix("git@")?.split_once(':')?;
-    Some((host.to_owned(), path.to_owned()))
-}
-
-fn github_ssh_repository(hostname: &str, path: &str) -> Option<(String, String)> {
-    if !matches!(hostname, "github.com" | "ssh.github.com") {
-        return None;
-    }
-    github_owner_name(&format!("https://github.com/{path}")).ok()
 }
 
 /// Only tests compare a checkout's letter Draft against the unedited stub
@@ -772,16 +726,7 @@ pub(crate) fn published_draft_changed_since(
 }
 
 pub(crate) fn published_draft(root: &Path, relative: &str) -> Result<remote::PublishedDraft> {
-    // A Forgejo-primary scaffold may coexist with a legacy GitHub `origin`.
-    // A GitHub-primary scaffold may also have a `forgejo` remote for its mirror.
-    let remotes = git_text(root, &["remote"])?;
-    let remote = if root.join(".forgejo/workflows").is_dir()
-        && remotes.lines().any(|remote| remote == "forgejo")
-    {
-        "forgejo"
-    } else {
-        "origin"
-    };
+    let remote = "origin";
     let main = format!("{remote}/main");
     git_text(root, &["fetch", "--no-tags", remote, "main"])
         .with_context(|| format!("refresh published Project Draft from {main}"))?;
@@ -904,32 +849,10 @@ pub fn github_token() -> Result<String> {
     Ok(token)
 }
 
-pub fn github_owner_name(remote: &str) -> Result<(String, String)> {
-    let url = remote.trim().trim_end_matches(".git");
-    let path = if let Some(rest) = url.strip_prefix("git@github.com:") {
-        rest
-    } else if let Some(rest) = url.strip_prefix("https://github.com/") {
-        rest
-    } else if let Some(rest) = url.strip_prefix("ssh://git@github.com/") {
-        rest
-    } else if let Some(rest) = url.strip_prefix("ssh://git@ssh.github.com:443/") {
-        rest
-    } else {
-        return Err(anyhow!("origin must be a GitHub repository URL"));
-    };
-    let (owner, name) = path
-        .split_once('/')
-        .ok_or_else(|| anyhow!("origin is not an owner/repository GitHub URL"))?;
-    if owner.is_empty() || name.is_empty() || name.contains('/') {
-        return Err(anyhow!("origin is not an owner/repository GitHub URL"));
-    }
-    Ok((owner.to_string(), name.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        checkout_draft, ensure_archive_ready, github_owner_name, github_token, has_signed_pointer,
+        checkout_draft, ensure_archive_ready, github_token, has_signed_pointer,
         project_coordinates, published_main, require_template_matches_main, run_offboard, run_open,
         scaffold_draft, template_code, template_path, template_relative, write_template_stub,
         OFFBOARDING, ONBOARDING,
@@ -1048,38 +971,6 @@ mod tests {
             &["push", "--quiet", "--set-upstream", "origin", "main"],
         );
         git_ok(root, &["fetch", "--quiet", "origin", "main"]);
-    }
-
-    #[test]
-    fn ssh_alias_parity_resolves_only_github_hosts() {
-        let (host, path) = super::ssh_origin_parts("ssh://git@work-forge:443/example/matter.git")
-            .expect("SSH alias URL");
-        assert_eq!(host, "work-forge");
-        assert_eq!(
-            super::github_ssh_repository("ssh.github.com", &path),
-            Some(("example".into(), "matter".into()))
-        );
-        assert_eq!(super::github_ssh_repository("forge.example", &path), None);
-    }
-
-    #[test]
-    fn github_origin_supports_ssh_and_https_urls() {
-        assert_eq!(
-            github_owner_name("git@github.com:firm/matter.git").unwrap(),
-            ("firm".to_string(), "matter".to_string())
-        );
-        assert_eq!(
-            github_owner_name("https://github.com/firm/matter").unwrap(),
-            ("firm".to_string(), "matter".to_string())
-        );
-        assert_eq!(
-            github_owner_name("ssh://git@github.com/firm/matter.git").unwrap(),
-            ("firm".to_string(), "matter".to_string())
-        );
-        assert!(github_owner_name("https://gitlab.com/firm/matter").is_err());
-        assert!(github_owner_name("git@github.com:firm").is_err());
-        assert!(github_owner_name("https://github.com//matter").is_err());
-        assert!(github_owner_name("https://github.com/firm/nested/matter").is_err());
     }
 
     #[test]
@@ -1264,44 +1155,6 @@ mod tests {
         .unwrap();
         let changed = require_template_matches_main(root.path(), ONBOARDING).unwrap_err();
         assert!(changed.to_string().contains("differs from origin/main"));
-    }
-
-    #[test]
-    fn forgejo_primary_draft_is_opened_when_github_origin_is_stale() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path();
-        init_project_repository(path, ONBOARDING);
-        let previous = super::git_text(path, &["rev-parse", "origin/main"]).unwrap();
-        git_ok(
-            path,
-            &[
-                "init",
-                "--quiet",
-                "--bare",
-                "--initial-branch=main",
-                ".forge.git",
-            ],
-        );
-        git_ok(path, &["remote", "add", "forgejo", ".forge.git"]);
-        let draft = template_path(path, ONBOARDING).unwrap();
-        let published_body = "---\nkind: onboarding\ntitle: Published on Forgejo\n---\n";
-        std::fs::write(&draft, published_body).unwrap();
-        git_ok(path, &["add", "drafts"]);
-        git_ok(path, &["commit", "--quiet", "-m", "Updated Draft"]);
-        git_ok(path, &["push", "--quiet", "forgejo", "main"]);
-
-        let github_primary = require_template_matches_main(path, ONBOARDING).unwrap_err();
-        assert!(github_primary
-            .to_string()
-            .contains("differs from origin/main"));
-        std::fs::create_dir_all(path.join(".forgejo/workflows")).unwrap();
-        let forgejo_primary = require_template_matches_main(path, ONBOARDING).unwrap();
-        assert_eq!(forgejo_primary.source, published_body);
-        assert_eq!(
-            forgejo_primary.commit_sha,
-            super::git_text(path, &["rev-parse", "HEAD"]).unwrap()
-        );
-        assert_ne!(forgejo_primary.commit_sha, previous);
     }
 
     /// LAW-530: a run opened from one published revision is stale once its
@@ -2136,20 +1989,6 @@ By: {{client.signature}}
         assert!(retyped.contains("Body."));
         assert!(super::retyped_kind("---\ntitle: letter\n---\n", ONBOARDING).is_none());
         assert!(super::retyped_kind("no frontmatter", ONBOARDING).is_none());
-    }
-
-    #[test]
-    fn ssh_aliases_and_the_ssh_github_port_resolve_an_owner_and_name() {
-        assert_eq!(
-            super::ssh_origin_parts("git@github.com:firm/matter.git"),
-            Some(("github.com".into(), "firm/matter.git".into()))
-        );
-        assert!(super::ssh_origin_parts("https://github.com/firm/matter").is_none());
-        assert!(super::ssh_origin_parts("ssh://").is_none());
-        assert_eq!(
-            github_owner_name("ssh://git@ssh.github.com:443/firm/matter.git").expect("ssh port"),
-            ("firm".to_string(), "matter".to_string())
-        );
     }
 
     #[test]

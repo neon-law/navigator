@@ -282,9 +282,6 @@ enum ReleaseCmd {
         tag: String,
         #[arg(long)]
         dir: Option<PathBuf>,
-        /// Compare against Forgejo and publish the topic to the configured private mirrors.
-        #[arg(long)]
-        forgejo_first: bool,
         /// Land ready reviews and verify deployment and remote main revisions.
         #[arg(long)]
         land: bool,
@@ -401,14 +398,12 @@ async fn run_release(action: ReleaseCmd) -> ExitCode {
         ReleaseCmd::Review {
             tag,
             dir,
-            forgejo_first,
             land,
             staging_project,
             dry_run,
         } => match projects::release_review::run(
             dir.as_deref(),
             &tag,
-            forgejo_first,
             land,
             &staging_project,
             dry_run,
@@ -701,7 +696,7 @@ pub enum SiteCmd {
         /// Show the per-record reconciliation plan without writing anything.
         #[arg(long)]
         dry_run: bool,
-        /// Exchange a GitHub Actions OIDC token for a project-scoped seed session
+        /// Exchange a Forgejo Actions OIDC token for a project-scoped seed session
         ///
         /// Requires `--host`. Does not read or write `~/.navigator.json`.
         #[arg(long, requires = "host")]
@@ -1395,22 +1390,6 @@ pub enum ProjectsCmd {
         #[command(flatten)]
         host: HostOpt,
     },
-    /// Read, for every Project checkout, GitHub main, Forgejo main, and how the
-    /// Forgejo mirror stands: equal, behind, ahead, or diverged. Read-only.
-    MirrorStatus {
-        /// Workspace of Project checkouts, or one checkout. Defaults to the
-        /// selected workspace root.
-        #[arg(long)]
-        dir: Option<PathBuf>,
-        /// Emit the rows as JSON.
-        #[arg(long)]
-        json: bool,
-        /// Read the live parity report for every Project in this Firm (name or UUID).
-        #[arg(long, conflicts_with = "dir")]
-        firm: Option<String>,
-        #[command(flatten)]
-        host: HostOpt,
-    },
     /// Read the Project's onboarding status: optional, pitch, or official.
     Lifecycle {
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -1862,9 +1841,6 @@ pub enum ProjectsCmd {
         /// Emit the report as JSON instead of a table.
         #[arg(long)]
         json: bool,
-        /// Compare the live main refs of the origin and forgejo remotes in each reconciled checkout.
-        #[arg(long)]
-        forge_parity: bool,
     },
     /// Check this repository: Markdown, YAML, seeds, locales, and — when
     /// `navigator.yaml` declares a Project — its layout, mount, and origin.
@@ -2239,25 +2215,6 @@ pub enum ProjectRepositoryCmd {
         dry_run: bool,
         #[command(flatten)]
         host: HostOpt,
-    },
-    /// Create or adopt the Forgejo mirror and synchronize it with GitHub main.
-    RepairMirror {
-        /// Existing Project repository root. Defaults to the current directory.
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
-        /// Check the Firm token, mirror, and local remote without making changes.
-        #[arg(long)]
-        dry_run: bool,
-        #[command(flatten)]
-        host: HostOpt,
-    },
-    /// Synchronize Forgejo after a GitHub review merged outside the push verb.
-    Reconcile {
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
-        /// Merged GitHub pull request number.
-        #[arg(long)]
-        review: u64,
     },
     /// Check whether local edits already exist on fetched origin/main.
     ReconcileLocal {
@@ -4954,17 +4911,6 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 .await
             }
         },
-        ProjectsCmd::MirrorStatus {
-            dir,
-            json,
-            firm,
-            host,
-        } => match firm {
-            Some(firm) => {
-                projects::mirror_status::run_firm(host.host.as_deref(), &firm, json).await
-            }
-            None => projects::mirror_status::run(dir.as_deref(), json).await,
-        },
         ProjectsCmd::Status {
             host,
             project_code,
@@ -5287,7 +5233,6 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             dir,
             all,
             json,
-            forge_parity,
         } => {
             let dir = match projects::workspace_root::selected(dir.as_deref()) {
                 Ok(dir) => dir,
@@ -5296,7 +5241,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            projects::drift::run(host.host.as_deref(), &dir, all, json, forge_parity).await
+            projects::drift::run(host.host.as_deref(), &dir, all, json).await
         }
         ProjectsCmd::Gate {
             tracked_files: true,
@@ -5375,18 +5320,6 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 dry_run,
                 host,
             } => projects::archive::retry(host.host.as_deref(), &project_code, &dir, dry_run).await,
-            ProjectRepositoryCmd::RepairMirror { dir, host, dry_run } => {
-                projects::mirror_repair::run(&dir, host.host.as_deref(), dry_run).await
-            }
-            ProjectRepositoryCmd::Reconcile { dir, review } => {
-                match projects::push::reconcile(&dir, review).await {
-                    Ok(()) => ExitCode::SUCCESS,
-                    Err(error) => {
-                        eprintln!("navigator: {error:#}");
-                        ExitCode::from(2)
-                    }
-                }
-            }
             ProjectRepositoryCmd::ReconcileLocal { dir, apply } => {
                 match projects::pointer_land::reconcile_local(&dir, apply) {
                     Ok(()) => ExitCode::SUCCESS,
@@ -9143,15 +9076,6 @@ mod signed_out_dispatch_tests {
                 &[&["--dir", "/nonexistent/checkout"][..], &h].concat(),
             ),
             with(
-                &[
-                    "project",
-                    "mirror-status",
-                    "--dir",
-                    "/nonexistent/workspace",
-                ],
-                &h,
-            ),
-            with(
                 &["project", "reconcile-retainer", "/nonexistent/checkout"],
                 &h,
             ),
@@ -9276,8 +9200,6 @@ mod signed_out_dispatch_tests {
         let dir = missing.to_str().unwrap();
         let commands: Vec<Vec<&str>> = [
             &["archive", "sample-estate", "--dry-run", "--host", HOST][..],
-            &["repair-mirror", "--dry-run", "--host", HOST],
-            &["reconcile", "--review", "1"],
             &["reconcile-local"],
             &["sync-skills"],
             &["jj"],

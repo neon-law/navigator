@@ -224,6 +224,17 @@ pub(in crate::devx) fn backfill_closed(host: &str, receipts: &Path) -> Result<()
     })
 }
 
+/// The owner and name of a closed Project's archived GitHub repository.
+fn github_owner_name(remote: &str) -> Option<(String, String)> {
+    let path = remote
+        .trim()
+        .trim_end_matches(".git")
+        .strip_prefix("https://github.com/")?;
+    let (owner, name) = path.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/'))
+        .then(|| (owner.to_owned(), name.to_owned()))
+}
+
 async fn backfill_one(
     base: &str,
     project: &ArchiveProject,
@@ -234,7 +245,7 @@ async fn backfill_one(
     let Some(url) = project.repository_url.as_deref() else {
         return "repository-unrecorded";
     };
-    let Ok((owner, repo)) = cli::projects::lifecycle::github_owner_name(url) else {
+    let Some((owner, repo)) = github_owner_name(url) else {
         return "source-is-not-github";
     };
     if repo != project.code
