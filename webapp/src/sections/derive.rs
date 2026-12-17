@@ -906,6 +906,7 @@ mod tests {
                 appears_for: "Plaintiff GAMMA LLC".into(),
                 ..word::matter::Counsel::default()
             },
+            ..word::matter::Matter::default()
         }
     }
 
