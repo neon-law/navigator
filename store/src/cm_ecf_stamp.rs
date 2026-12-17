@@ -42,24 +42,17 @@ pub fn extract(text: &str) -> Option<CmEcfStamp> {
 
 fn parse_stamp_line(line: &str) -> Option<CmEcfStamp> {
     let tokens: Vec<&str> = line.split_whitespace().collect();
-
-    let case_at = tokens.iter().position(|&t| t == "Case")?;
-    let case_number = (*tokens.get(case_at + 1)?).to_string();
-
-    let doc_at = tokens.iter().position(|&t| t == "Document" || t == "Doc")?;
-    let entry_number = (*tokens.get(doc_at + 1)?).to_string();
-
-    let filed_at = tokens.iter().position(|&t| t == "Filed")?;
-    let filed_on = (*tokens.get(filed_at + 1)?).to_string();
-
-    if !looks_like_date(&filed_on) {
-        return None;
-    }
-
-    Some(CmEcfStamp {
-        case_number,
-        entry_number,
-        filed_on,
+    tokens.windows(6).find_map(|words| match words {
+        ["Case", case_number, "Document" | "Doc", entry_number, "Filed", filed_on]
+            if looks_like_date(filed_on) =>
+        {
+            Some(CmEcfStamp {
+                case_number: (*case_number).to_owned(),
+                entry_number: (*entry_number).to_owned(),
+                filed_on: (*filed_on).to_owned(),
+            })
+        }
+        _ => None,
     })
 }
 

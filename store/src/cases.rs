@@ -567,6 +567,12 @@ pub async fn find_case_by_docket_number(
     Ok(canonical_match(for_project(db, project_id).await?, &wanted))
 }
 
+/// Compare case numbers using the docket's canonical form.
+#[must_use]
+pub fn same_docket_number(left: &str, right: &str) -> bool {
+    canonical_docket_number(left) == canonical_docket_number(right)
+}
+
 /// A docket's identity excludes trailing judge initials. Single-letter
 /// case-type codes (such as Nevada's `-C`) remain part of the number.
 fn canonical_docket_number(number: &str) -> String {
@@ -815,7 +821,24 @@ pub async fn record_stamp(
     stamp: &crate::cm_ecf_stamp::CmEcfStamp,
 ) -> Result<DocketEntry, CaseError> {
     let pg = authority::authority().await?;
-    pg_record_stamp(&pg, entry_id, stamp).await
+    update_stamp(&pg, entry_id, None, stamp)
+        .await?
+        .ok_or(CaseError::WriteReturnedNothing("docket entry"))
+}
+
+/// Record the stamp only if the entry still links the exact revision that
+/// supplied it. A replacement link cannot inherit the earlier copy's stamp.
+///
+/// # Errors
+/// Propagates database failures.
+pub async fn record_linked_stamp(
+    _db: &ApplicationStore,
+    entry_id: Uuid,
+    asset_id: Uuid,
+    stamp: &crate::cm_ecf_stamp::CmEcfStamp,
+) -> Result<Option<DocketEntry>, CaseError> {
+    let pg = authority::authority().await?;
+    update_stamp(&pg, entry_id, Some(asset_id), stamp).await
 }
 
 /// Record the result of hashing an independently fetched copy of this
@@ -1190,7 +1213,13 @@ async fn pg_link_document(
     document_asset_id: Uuid,
 ) -> Result<DocketEntry, CaseError> {
     let query = sqlx::query(
-        "UPDATE case_docket_entry SET document_asset_id = $2, updated_at = now() \
+        "UPDATE case_docket_entry SET document_asset_id = $2, updated_at = now(), \
+         stamp_case_number = CASE WHEN document_asset_id = $2 THEN stamp_case_number END, \
+         stamp_entry_number = CASE WHEN document_asset_id = $2 THEN stamp_entry_number END, \
+         stamp_filed_on = CASE WHEN document_asset_id = $2 THEN stamp_filed_on END, \
+         integrity_checked_at = CASE WHEN document_asset_id = $2 THEN integrity_checked_at END, \
+         integrity_source_sha256_hex = CASE WHEN document_asset_id = $2 THEN integrity_source_sha256_hex END, \
+         integrity_matched = CASE WHEN document_asset_id = $2 THEN integrity_matched END \
          WHERE id = $1 RETURNING to_jsonb(case_docket_entry) AS row",
     )
     .bind(entry_id)
@@ -1334,25 +1363,26 @@ async fn pg_persist_entry(
     Ok(entry)
 }
 
-async fn pg_record_stamp(
+async fn update_stamp(
     pg: &crate::postgres::PostgresDb,
     entry_id: Uuid,
+    asset_id: Option<Uuid>,
     stamp: &crate::cm_ecf_stamp::CmEcfStamp,
-) -> Result<DocketEntry, CaseError> {
+) -> Result<Option<DocketEntry>, CaseError> {
     let query = sqlx::query(
         "UPDATE case_docket_entry SET \
          stamp_case_number = $2, stamp_entry_number = $3, stamp_filed_on = $4, \
          updated_at = now() \
-         WHERE id = $1 RETURNING to_jsonb(case_docket_entry) AS row",
+         WHERE id = $1 AND ($5::uuid IS NULL OR document_asset_id = $5) RETURNING to_jsonb(case_docket_entry) AS row",
     )
     .bind(entry_id)
     .bind(stamp.case_number.clone())
     .bind(stamp.entry_number.clone())
-    .bind(stamp.filed_on.clone());
-    authority::maybe::<PgDocketEntryRow>(pg, query)
+    .bind(stamp.filed_on.clone())
+    .bind(asset_id);
+    Ok(authority::maybe::<PgDocketEntryRow>(pg, query)
         .await?
-        .map(Into::into)
-        .ok_or(CaseError::WriteReturnedNothing("docket entry"))
+        .map(Into::into))
 }
 
 async fn pg_record_integrity_check(

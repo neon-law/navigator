@@ -1,0 +1,211 @@
+//! Associate an accepted Provider copy with its own court case and Docket Entry.
+
+use chrono::NaiveDate;
+use serde::Serialize;
+use store::{assets, cases, cm_ecf_stamp, documents, efiling_transactions};
+use uuid::Uuid;
+
+use crate::api::{ApiError, ApiState};
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+pub(super) enum Link {
+    Linked {
+        entry_id: Uuid,
+        number_pending: bool,
+    },
+    NeedsReview {
+        reason: &'static str,
+    },
+}
+
+fn review(reason: &'static str) -> Link {
+    Link::NeedsReview { reason }
+}
+
+fn describe(entry: &cases::DocketEntry) -> Link {
+    Link::Linked {
+        entry_id: entry.id,
+        number_pending: entry.entry_number.is_none(),
+    }
+}
+
+fn filing_evidence(
+    bytes: &[u8],
+    case: &str,
+    filed_on: &str,
+) -> Result<Option<cm_ecf_stamp::CmEcfStamp>, &'static str> {
+    pdf::validate_pdf(bytes).map_err(|_| "the linked court copy fails PDF validation")?;
+    let text = pdf::passage::read_text(bytes).map_err(|_| "the court copy has no readable text")?;
+    if let Some(stamp) = cm_ecf_stamp::extract(&text) {
+        let date = ["%m/%d/%Y", "%m/%d/%y"]
+            .iter()
+            .find_map(|format| NaiveDate::parse_from_str(&stamp.filed_on, format).ok());
+        if !cases::same_docket_number(&stamp.case_number, case)
+            || date.map(|date| date.to_string()).as_deref() != Some(filed_on)
+        {
+            return Err("the court stamp contradicts the recorded case or filing date");
+        }
+        return Ok(Some(stamp));
+    }
+    if text.split_whitespace().any(|word| {
+        word.trim_matches([':', ',', '.', '(', ')'])
+            .eq_ignore_ascii_case(case)
+    }) {
+        Ok(None)
+    } else {
+        Err("the linked court copy does not identify the recorded case")
+    }
+}
+
+async fn verify_copy(
+    state: &ApiState,
+    filing: &efiling_transactions::EfilingTransaction,
+    asset: &assets::Asset,
+    filed_on: &str,
+) -> Result<Result<Option<cm_ecf_stamp::CmEcfStamp>, &'static str>, ApiError> {
+    if asset.project_id != Some(filing.project_id)
+        || asset.deleted_at.is_some()
+        || asset.kind.as_deref() != Some("filing")
+        || asset.content_type != "application/pdf"
+    {
+        return Ok(Err(
+            "the conformed copy is not an active filing PDF on this Project",
+        ));
+    }
+    let object = state
+        .storage
+        .get(&asset.storage_key)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    if !documents::verify_independent_copy(&asset.sha256_hex, &object.bytes) {
+        return Ok(Err("the filed copy does not match its stored revision"));
+    }
+    Ok(filing_evidence(
+        &object.bytes,
+        &filing.case_number,
+        filed_on,
+    ))
+}
+
+pub(super) async fn link(
+    state: &ApiState,
+    filing: &efiling_transactions::EfilingTransaction,
+    actor: Uuid,
+) -> Result<Link, ApiError> {
+    let (Some(asset), Some(filed_on)) = (filing.conformed_document_id, filing.filed_on.as_deref())
+    else {
+        return Ok(review("pair the stamped copy and confirm the filed date"));
+    };
+    if filing.needs_entered_order {
+        return Ok(review(
+            "obtain the entered order before linking the court copy",
+        ));
+    }
+    let db = &state.application_store;
+    let case_rows = cases::for_project(db, filing.project_id)
+        .await
+        .map_err(case_error)?;
+    let mut matches = case_rows.iter().filter(|case| {
+        case.docket_number
+            .as_deref()
+            .is_some_and(|number| cases::same_docket_number(number, &filing.case_number))
+    });
+    let Some(case) = matches.next().filter(|_| matches.next().is_none()) else {
+        return Ok(review("verify the unique court case for this filing"));
+    };
+    if case.forum.as_deref().is_some_and(|forum| {
+        !forum.trim().is_empty()
+            && !filing.court.trim().is_empty()
+            && !forum.trim().eq_ignore_ascii_case(filing.court.trim())
+    }) {
+        return Ok(review(
+            "the filing names a different court than the matching case",
+        ));
+    }
+    let Some(copy) = assets::find_by_id(db, asset)
+        .await
+        .map_err(ApiError::Asset)?
+    else {
+        return Ok(review("the conformed copy no longer resolves"));
+    };
+    let stamp = match verify_copy(state, filing, &copy, filed_on).await? {
+        Ok(stamp) => stamp,
+        Err(reason) => return Ok(review(reason)),
+    };
+    let entries = cases::docket(db, case.id).await.map_err(case_error)?;
+    let existing = entries
+        .iter()
+        .find(|entry| entry.document_asset_id == Some(asset));
+    if let Some(entry) = existing {
+        if stamp
+            .as_ref()
+            .is_none_or(|stamp| entry.entry_number.as_deref() == Some(stamp.entry_number.as_str()))
+        {
+            return Ok(describe(entry));
+        }
+        if entry.entry_number.is_some() {
+            return Ok(review(
+                "the court stamp differs from the linked Docket Entry number",
+            ));
+        }
+    }
+    let fallback_title = copy
+        .description
+        .as_deref()
+        .or(copy.filename.as_deref())
+        .unwrap_or("Conformed filing");
+    let new = cases::NewDocketEntry {
+        case_id: case.id,
+        entry_number: stamp.as_ref().map(|stamp| stamp.entry_number.as_str()),
+        kind: existing
+            .and_then(|entry| cases::EntryKind::parse(&entry.kind))
+            .unwrap_or(cases::EntryKind::Other),
+        title: existing.map_or(fallback_title, |entry| entry.title.as_str()),
+        party: existing.and_then(|entry| entry.party.as_deref()),
+        filed_or_served_on: existing
+            .and_then(|entry| entry.filed_or_served_on.as_deref())
+            .or(Some(filed_on)),
+        scheduled_on: existing.and_then(|entry| entry.scheduled_on),
+        supersedes: None,
+        document_asset_id: Some(asset),
+        notation_id: None,
+    };
+    let entry = if new.entry_number.is_some() {
+        cases::ensure_entry(db, &new).await
+    } else {
+        cases::record_requested_entry(db, &new, filing.id, actor).await
+    }
+    .map_err(case_error)?;
+    if entry.document_asset_id != Some(asset) {
+        return Ok(review(
+            "another copy already occupies the related Docket Entry",
+        ));
+    }
+    let entry = crate::docket_api::capture_stamp(state, filing.project_id, entry).await?;
+    Ok(describe(&entry))
+}
+
+fn case_error(error: cases::CaseError) -> ApiError {
+    ApiError::Db(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filing_evidence;
+
+    #[test]
+    fn accepted_copy_requires_the_matching_case_and_filed_date() {
+        let stamped = pdf::render("Case SAMPLE-42 Document 17 Filed 12/04/26 Page 1 of 1").unwrap();
+        let stamp = filing_evidence(&stamped, "SAMPLE-42", "2026-12-04")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stamp.entry_number, "17");
+        assert!(filing_evidence(&stamped, "SAMPLE-43", "2026-12-04").is_err());
+        assert!(filing_evidence(&stamped, "SAMPLE-42", "2026-12-05").is_err());
+        let unnumbered = pdf::render("Court filing for case SAMPLE-42").unwrap();
+        assert!(filing_evidence(&unnumbered, "SAMPLE-42", "2026-12-04")
+            .unwrap()
+            .is_none());
+    }
+}

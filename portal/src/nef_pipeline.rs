@@ -121,8 +121,9 @@ pub(crate) async fn process_nef(
     .map_err(|error| case_error(&error))?;
 
     let kind = store::nef::suggested_kind(&notice.docket_text, None);
-    let (filed_documents, document_asset_id) =
+    let documents =
         file_notice_documents(state, row, project_id, kind, &notice, raw.as_deref()).await?;
+    let filed_documents = documents.count;
 
     // Each message keeps its own original and attachments even when its
     // docket entry already exists. Stable slugs make a replay converge.
@@ -167,12 +168,15 @@ pub(crate) async fn process_nef(
             filed_or_served_on: filed_or_served_on.as_deref(),
             scheduled_on: None,
             supersedes: None,
-            document_asset_id,
+            document_asset_id: documents.main,
             notation_id: None,
         },
     )
     .await
     .map_err(|error| case_error(&error))?;
+
+    let entry = crate::docket_api::capture_stamp(state, project_id, entry).await?;
+    record_attachment_entries(state, &case, &entry, &notice, documents.attachments).await?;
 
     if existing {
         return Ok(NefOutcome::AlreadyRecorded {
@@ -212,6 +216,65 @@ fn parse_notice(raw: Option<&[u8]>, body: &str) -> Result<store::nef::Notice, Ne
     }
 }
 
+struct FiledNotice {
+    count: usize,
+    main: Option<Uuid>,
+    attachments: Vec<Option<Uuid>>,
+}
+
+fn matching_pdf(
+    source: &[InboundAttachment],
+    filed: &[store::document_pointers::DocumentPointer],
+    filename: Option<&str>,
+) -> Option<Uuid> {
+    let filename = filename?;
+    let mut found = source
+        .iter()
+        .enumerate()
+        .filter(|(_, attachment)| attachment.filename == filename);
+    let (index, attachment) = found.next()?;
+    if found.next().is_some() || attachment.content_type != "application/pdf" {
+        return None;
+    }
+    pdf::validate_pdf(&attachment.bytes).ok()?;
+    filed
+        .get(index)
+        .map(|pointer| pointer.current_version.asset_id)
+}
+
+async fn record_attachment_entries(
+    state: &crate::api::ApiState,
+    case: &store::cases::Case,
+    main: &store::cases::DocketEntry,
+    notice: &store::nef::Notice,
+    assets: Vec<Option<Uuid>>,
+) -> Result<(), ApiError> {
+    if let Some(number) = main.entry_number.as_deref() {
+        for (attachment, asset) in notice.attachments.iter().zip(assets) {
+            let entry_number = format!("{number}-{}", attachment.number);
+            let entry = store::cases::ensure_entry(
+                &state.application_store,
+                &store::cases::NewDocketEntry {
+                    case_id: case.id,
+                    entry_number: Some(&entry_number),
+                    kind: store::cases::EntryKind::Other,
+                    title: &attachment.description,
+                    party: main.party.as_deref(),
+                    filed_or_served_on: main.filed_or_served_on.as_deref(),
+                    scheduled_on: None,
+                    supersedes: None,
+                    document_asset_id: asset,
+                    notation_id: None,
+                },
+            )
+            .await
+            .map_err(|error| case_error(&error))?;
+            crate::docket_api::capture_stamp(state, case.project_id, entry).await?;
+        }
+    }
+    Ok(())
+}
+
 /// File the notice's attachment assets and, when its raw source survived
 /// the ingest, the original. Returns how many documents were filed and
 /// the asset the docket entry links — an attachment uniquely matching the
@@ -223,9 +286,12 @@ async fn file_notice_documents(
     kind: &'static str,
     notice: &store::nef::Notice,
     raw: Option<&[u8]>,
-) -> Result<(usize, Option<Uuid>), ApiError> {
-    let mut filed_documents = 0usize;
-    let mut document_asset_id: Option<Uuid> = None;
+) -> Result<FiledNotice, ApiError> {
+    let mut documents = FiledNotice {
+        count: 0,
+        main: None,
+        attachments: vec![None; notice.attachments.len()],
+    };
 
     // The DKT documents: every attachment asset the message carries,
     // filed in message-part order as slugged revisions of
@@ -253,20 +319,15 @@ async fn file_notice_documents(
             &attachments,
         )
         .await?;
-        if let Some(filename) = notice.original_filename.as_deref() {
-            let mut matches = attachments
-                .iter()
-                .enumerate()
-                .filter(|(_, attachment)| attachment.filename == filename);
-            if let Some((index, _)) = matches.next() {
-                if matches.next().is_none() {
-                    document_asset_id = filed
-                        .get(index)
-                        .map(|pointer| pointer.current_version.asset_id);
-                }
-            }
+        documents.main = matching_pdf(&attachments, &filed, notice.original_filename.as_deref());
+        for (index, attachment) in notice.attachments.iter().enumerate() {
+            documents.attachments[index] = matching_pdf(
+                &attachments,
+                &filed,
+                attachment.original_filename.as_deref(),
+            );
         }
-        filed_documents += attachments.len();
+        documents.count += attachments.len();
     }
 
     // The original itself, when its bytes survived the ingest — the
@@ -310,10 +371,10 @@ async fn file_notice_documents(
         )
         .await
         .map_err(|error| ApiError::Revision(store::assets::RevisionError::Ingest(error)))?;
-        filed_documents += 1;
+        documents.count += 1;
     }
 
-    Ok((filed_documents, document_asset_id))
+    Ok(documents)
 }
 
 /// The current message's archived RFC 822 source, with a linked email-hop

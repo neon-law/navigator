@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 use crate::api::{ApiError, ApiState, LawyerSession};
 
+mod docket_evidence;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RecordEfilingRequest {
@@ -120,7 +122,28 @@ pub(crate) async fn record_efiling(
     )
     .await
     .map_err(map_efiling)?;
+    if request_has_acceptance(&row.filing) && viewer.is_firm_side() {
+        if let Some(actor) = session.person_id {
+            let evidence = docket_evidence::link(&state, &row.filing, actor).await?;
+            return Ok(Json(FilingRecord {
+                row,
+                docket: evidence,
+            })
+            .into_response());
+        }
+    }
     Ok(Json(row).into_response())
+}
+
+#[derive(serde::Serialize)]
+struct FilingRecord {
+    #[serde(flatten)]
+    row: fees::FilingWithFee,
+    docket: docket_evidence::Link,
+}
+
+fn request_has_acceptance(row: &efiling::EfilingTransaction) -> bool {
+    row.status == efiling::STATUS_ACCEPTED && !row.is_envelope()
 }
 
 #[derive(Deserialize)]
