@@ -1733,6 +1733,23 @@ pub fn bootstrap_with_forgejo_oidc(
                     crate::rate_limit::enforce,
                 )),
         );
+    let firm_mcp = mcp_layered(mcp_state.clone())
+        .route_layer(axum::middleware::from_fn_with_state(
+            mcp_oauth.clone(),
+            mcp_oauth::connector_discovery,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.rate_limit.clone(),
+            crate::rate_limit::enforce,
+        ))
+        .merge(
+            Router::new()
+                .route(
+                    "/.well-known/oauth-protected-resource/mcp",
+                    get(mcp_oauth::firm_metadata),
+                )
+                .with_state(mcp_oauth),
+        );
     // A2A surface — the agent card at `/app/api/mcp.json` and JSON-RPC
     // at `/app/api/mcp/rpc`, the latter behind the same auth stack as
     // authenticated calls to `/app/mcp`. Both A2A routes are private: the
@@ -2567,6 +2584,7 @@ pub fn bootstrap_with_forgejo_oidc(
         .merge(admin)
         .merge(formation_routes)
         .merge(app_mcp)
+        .merge(firm_mcp)
         .merge(a2a_card)
         .merge(a2a_rpc)
         .merge(cli_auth)
@@ -3324,6 +3342,8 @@ pub const RESERVED_PATH_PREFIXES: &[&str] = &[
     "/docs",
     "/glossary",
     "/api",
+    "/mcp",
+    "/.well-known/oauth-protected-resource/mcp",
 ];
 
 /// A host tried to register a portal-owned path.
@@ -4551,7 +4571,9 @@ async fn fallback_not_found(req: axum::extract::Request) -> impl IntoResponse {
 /// than holding a JSON error body.
 #[must_use]
 pub fn wants_json(path: &str) -> bool {
-    path.starts_with("/app/api/") || path.starts_with("/app/mcp/") || path == "/app/mcp"
+    path.starts_with("/app/api/")
+        || path.starts_with("/app/mcp/")
+        || matches!(path, "/app/mcp" | "/mcp")
 }
 
 #[cfg(test)]

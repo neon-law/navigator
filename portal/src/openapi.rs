@@ -4354,12 +4354,14 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/time-entries": {
           "get": {
+            "x-mcp-tool": "list_time",
             "summary": "List a matter's time entries",
             "description": "Returns the Project's time entries with their billing status and the rate snapshotted at creation, newest work first, for the dashboard's Billing tab. Authorization: lawyer tier and a participation row; otherwise 404.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
             "responses": { "200": { "description": "The stored time entries, newest work first", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "404": { "description": "No such Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
           },
           "post": {
+            "x-mcp-tool": "record_time",
             "summary": "Log time by hand",
             "description": "Creates one manual time entry. The attorney must participate in the same Project. The hourly rate is never taken from the request: it is resolved from the attorney's fee structure for the performed date — a matter override over the firm default — and frozen onto the row; a billable entry with no rate is refused. Minutes are whole integers, at most one day. Authorization: lawyer tier and a participation row.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
@@ -4369,6 +4371,7 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/projects/{id}/time-entries/{entry_id}": {
           "patch": {
+            "x-mcp-tool": "edit_time",
             "summary": "Edit a saved time entry",
             "description": "Changes an unbilled entry's date, minutes, or narrative, the same edit the time screen makes; only the fields sent change. Only the attorney who did the work, or an Owner or Admin, may edit it. Time drawn into a billing batch, invoiced or written off is refused. Its audit history keeps the earlier version. Authorization: lawyer tier and a participation row.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
@@ -4451,6 +4454,7 @@ fn canonical_document(base: &str) -> Value {
         },
         "/app/api/attorney-rates": {
           "get": {
+            "x-mcp-tool": "attorney_rate",
             "summary": "List an attorney's rates",
             "description": "Returns the selected timekeeper's authorized hourly-rate history and the rate governing today. The timekeeper defaults to the caller. Within a matter, both the caller and timekeeper must be on the Firm side.",
             "parameters": [{ "name": "person_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }, { "name": "project_id", "in": "query", "required": false, "schema": { "type": "string", "format": "uuid" } }],
@@ -5024,6 +5028,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/projects/{id}/docket": {
           "get": {
             "summary": "Read a Project's docket",
+            "x-mcp-tool": "list_docket_entries",
             "description": "Every Docket Entry on every case of a Project the caller participates in, case by case in insertion order, with the cases themselves. Authorization: lawyer tier and a participation row; otherwise 404.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
@@ -5036,6 +5041,7 @@ fn canonical_document(base: &str) -> Value {
           },
           "post": {
             "summary": "Record a docket entry",
+            "x-mcp-tool": "record_docket_entry",
             "description": "Record one Docket Entry and return the written row. The entry joins the case named by docket_number; a Project with no case opens one from that number on the first write. A hearing or trial requires scheduled_on; every other kind refuses it. An entry number already on the case returns the existing row. The filed document is named by document_id or by its slug.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
@@ -9065,6 +9071,8 @@ pub fn documented_operations() -> Vec<(String, String)> {
 /// of reaching into `store::` on its own — an exemption opts a tool out
 /// of that pressure, so it needs a reason a reader can disagree with.
 pub const TOOLS_WITHOUT_AN_API_OPERATION: &[(&str, &str)] = &[
+    ("list_overdue_work", "Combines the existing Task and Deadline reads into one time-zone-aware connector page."),
+    ("complete_verified_work", "Combines the existing Task Resolution and overdue Deadline transitions in one explicit connector batch."),
     ("search_project_records", "Searches only within the private Assistant Chat context, which is available through the chat turn route."),
     ("read_project_document", "Reads a citation within the private Assistant Chat context, which is available through the chat turn route."),
     ("start_formation", "Opens a Project formation through the same intake engine as the website start form. The web form is outside /app/api."),

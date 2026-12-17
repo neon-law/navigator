@@ -31,7 +31,8 @@ shared workspace keeps the generic unqualified entry, with the Firm skill availa
 
 ## Always
 
-- The installed `navigator` CLI is the authority. Check `navigator <verb> --help` before running a verb a skill names.
+- For an authorized Firm record, use its Navigator MCP connector first. If that connector or tool is unavailable, report
+  the failure and use the installed Navigator CLI. Check `navigator <verb> --help` before running a verb a skill names.
 - Legal documents, notes, and mail never enter Git. A Project repository commits pointers, not bytes.
 - Do not name one matter inside another matter's repository, or in a commit, branch, or pull request.
 - Linear issues carry no personal information: no client, matter, Project code, email, phone, or address.
@@ -51,6 +52,10 @@ reliable match, ask the lawyer for the sender or subject. Keep Gmail links out o
 draft for the lawyer to review and send.
 
 ## MCP connectors
+
+In each Firm-bound Project checkout, `navigator sync` registers the Firm's HTTPS Navigator endpoint for Codex. On first
+use, sign in through the connector's Firm OAuth flow. Keep all confirmation and evidence checks when moving between MCP
+and the CLI. A missing tool or verb belongs in an issue rather than a browser workaround.
 
 Agents work best here with these MCP connectors enabled:
 

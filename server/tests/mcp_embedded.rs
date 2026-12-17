@@ -217,7 +217,7 @@ async fn signed_http_writes_record_the_person_and_decision() {
 }
 
 #[tokio::test]
-async fn app_mcp_is_the_only_mcp_transport_route() {
+async fn root_mcp_exposes_public_discovery_without_opening_tool_calls() {
     let state = state_with(AuthConfig::new(false, Some("test-secret"))).await;
     let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
     let response = app
@@ -229,7 +229,19 @@ async fn app_mcp_is_the_only_mcp_transport_route() {
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(body["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("Formation"));
+    let denied = app.clone().oneshot(mcp_request_at(
+        "/mcp",
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_person"}}),
+        None,
+    )).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
 
     let request = Request::builder()
         .uri("/app/mcp")
@@ -748,6 +760,125 @@ fn firm_verifier() -> (AuthConfig, EncodingKey, Header) {
     (config, key, header)
 }
 
+async fn seed_firm_connector_instructions(
+    db: &store::application_store::ApplicationStore,
+    [primary, sibling, other]: [views::brand::BrandKey; 3],
+) -> (uuid::Uuid, uuid::Uuid) {
+    use store::firm_assumptions::{self, NewFirmAssumption, MCP_INSTRUCTIONS};
+
+    let pg = db.postgres().await.unwrap();
+    let (firm_a, actor_a) = store::test_support::seed_firm_with_new_brand(db, "mcp-firm-a").await;
+    let (firm_b, actor_b) = store::test_support::seed_firm_with_new_brand(db, "mcp-firm-b").await;
+    store::test_support::seed_compiled_brands_postgres(db).await;
+    for (firm, brand) in [(firm_a, primary), (firm_a, sibling), (firm_b, other)] {
+        sqlx::query("UPDATE firm_brand SET firm_id=$1 WHERE brand_key=$2")
+            .bind(firm)
+            .bind(brand.as_str())
+            .execute(pg.pool())
+            .await
+            .unwrap();
+    }
+    for (firm, actor, subject, instruction) in [
+        (firm_a, actor_a, "mcp-a", "Firm A synthetic instructions"),
+        (firm_b, actor_b, "mcp-b", "Firm B synthetic instructions"),
+    ] {
+        store::persons::link_oidc_subject(db, actor, subject)
+            .await
+            .unwrap();
+        firm_assumptions::set(
+            &pg,
+            firm,
+            actor,
+            &NewFirmAssumption {
+                key: MCP_INSTRUCTIONS.into(),
+                value: json!(instruction),
+                reason: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    (firm_a, firm_b)
+}
+
+#[tokio::test]
+async fn firm_brand_hosts_bind_the_audience_and_return_only_the_token_firm_instructions() {
+    store::test_support::with_postgres(async {
+        use views::brand::BrandKey;
+
+        let (config, key, header) = firm_verifier();
+        let state = state_with(config).await;
+        let primary = BrandKey::Neon;
+        let sibling = BrandKey::Vesta;
+        let other = BrandKey::GuiebShook;
+        let (firm_a, firm_b) =
+            seed_firm_connector_instructions(&state.application_store, [primary, sibling, other])
+                .await;
+        let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
+        let token = |firm, subject: &str, audience: &str| {
+            let now = jsonwebtoken::get_current_timestamp();
+            encode(&header, &json!({
+                "iss":"https://id.example.test","aud":["phone",format!("https://{audience}/mcp")],
+                "iat":now,"nbf":now,"exp":now+300,"sub":subject,"typ":"Bearer",
+                "azp":"phone","scope":"navigator:lawyer","custom":{"firm_id":firm},
+            }), &key).unwrap()
+        };
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize"});
+        let request = |host: &str, bearer: Option<&str>| {
+            let mut request = mcp_request_at("/mcp", &initialize, bearer);
+            request.headers_mut().insert("host", host.parse().unwrap());
+            request
+        };
+        for brand in [primary, sibling] {
+            let host = brand.hosts()[0];
+            let access = token(firm_a, "mcp-a", host);
+            let response = app
+                .clone()
+                .oneshot(request(host, Some(&access)))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                body_json(response).await["result"]["instructions"],
+                "Firm A synthetic instructions"
+            );
+        }
+        let host = other.hosts()[0];
+        let access = token(firm_b, "mcp-b", host);
+        let response = app
+            .clone()
+            .oneshot(request(host, Some(&access)))
+            .await
+            .unwrap();
+        assert_eq!(
+            body_json(response).await["result"]["instructions"],
+            "Firm B synthetic instructions"
+        );
+        let wrong_firm = token(firm_a, "mcp-a", host);
+        let response = app
+            .clone()
+            .oneshot(request(host, Some(&wrong_firm)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            body_json(response).await["error"],
+            "use_firm_connector_host"
+        );
+        let wrong_audience = token(firm_a, "mcp-a", primary.hosts()[0]);
+        let response = app
+            .clone()
+            .oneshot(request(sibling.hosts()[0], Some(&wrong_audience)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = app.oneshot(request(host, None)).await.unwrap();
+        let public = body_json(response).await;
+        assert!(!public.to_string().contains("Firm B synthetic instructions"));
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn firm_bearer_scopes_mobile_matter_operations_and_revocation() {
     store::test_support::with_postgres(exercise_mobile_connector()).await;
@@ -832,9 +963,17 @@ async fn exercise_mobile_connector() {
         names,
         [
             "add_matter_note",
+            "attorney_rate",
+            "complete_verified_work",
             "create_person",
             "create_project",
-            "list_projects"
+            "edit_time",
+            "list_docket_entries",
+            "list_overdue_work",
+            "list_projects",
+            "list_time",
+            "record_docket_entry",
+            "record_time"
         ]
         .map(str::to_owned)
         .into_iter()
@@ -901,6 +1040,9 @@ async fn exercise_mobile_connector() {
         .await["isError"],
         true
     );
+    exercise_docket_connector(&app, &db, &token, own, foreign).await;
+    exercise_time_connector(&app, &pg, &token, actor, own, foreign).await;
+
     sqlx::query("DELETE FROM person_firm_role WHERE person_id=$1 AND firm_id=$2")
         .bind(actor)
         .bind(firm)
@@ -922,4 +1064,243 @@ async fn exercise_mobile_connector() {
             .status(),
         StatusCode::OK
     );
+}
+
+async fn assert_connector_rejects(
+    app: &axum::Router,
+    token: &str,
+    name: &str,
+    arguments: Value,
+    reason: &str,
+) {
+    let result = formation_call(app, token, name, arguments).await;
+    assert_eq!(result["isError"], true, "{name}: {result}");
+    let message = result["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains(reason), "{name}: {message}");
+    assert!(
+        result.get("structuredContent").is_none(),
+        "{name}: {result}"
+    );
+}
+
+async fn open_connector_case(
+    db: &store::application_store::ApplicationStore,
+    project: &str,
+) -> uuid::Uuid {
+    store::cases::open_case(
+        db,
+        &store::cases::NewCase {
+            project_id: project.parse().unwrap(),
+            caption: "Synthetic docket fixture",
+            forum: None,
+            jurisdiction: None,
+            docket_number: None,
+            judge: None,
+            posture: "petitioner",
+        },
+    )
+    .await
+    .unwrap()
+    .id
+}
+
+async fn exercise_docket_connector(
+    app: &axum::Router,
+    db: &store::application_store::ApplicationStore,
+    token: &str,
+    project: &str,
+    other_project: &str,
+) {
+    let case = open_connector_case(db, project).await;
+    let other_case = open_connector_case(db, other_project).await;
+    let case_args = json!({"project_id":project,"case_id":case});
+    for invalid in [
+        json!({"project_id":other_project,"case_id":other_case}),
+        json!({"project_id":project,"case_id":other_case}),
+    ] {
+        assert_connector_rejects(app, token, "list_docket_entries", invalid, "Project case").await;
+    }
+
+    let args = json!({
+        "project_id":project,"case_id":case,"request_id":uuid::Uuid::new_v4(),
+        "entry_number":"3-1","kind":"notice","title":"  Synthetic notice  ",
+        "filed_or_served_on":"2026-01-10"
+    });
+    for (key, value, reason) in [
+        ("number_pending", json!(true), "either an entry number"),
+        ("kind", json!("misspelled"), "Unknown Docket Entry kind"),
+        ("kind", json!("hearing"), "scheduled time is required"),
+        ("filed_or_served_on", json!("January 10"), "Use YYYY-MM-DD"),
+        (
+            "document_id",
+            json!(uuid::Uuid::new_v4()),
+            "Project document",
+        ),
+        ("case_id", json!(other_case), "Project case"),
+    ] {
+        let mut invalid = args.clone();
+        invalid[key] = value;
+        assert_connector_rejects(app, token, "record_docket_entry", invalid, reason).await;
+    }
+    let first = formation_call(app, token, "record_docket_entry", args.clone()).await;
+    let entry = &first["structuredContent"]["entry"];
+    assert!(entry["id"].is_string(), "{first}");
+    assert_eq!(entry["entry_number"], "3-1");
+    assert_eq!(entry["title"], "Synthetic notice");
+    assert_eq!(entry["filed_or_served_on"], "2026-01-10");
+    let retry = formation_call(app, token, "record_docket_entry", args).await;
+    assert_eq!(retry["structuredContent"]["entry"], *entry);
+
+    let pending = formation_call(
+        app,
+        token,
+        "record_docket_entry",
+        json!({
+            "project_id":project,"case_id":case,"request_id":uuid::Uuid::new_v4(),
+            "number_pending":true,"kind":"hearing","title":"Synthetic hearing",
+            "scheduled_on":"2026-01-20T20:00:00Z"
+        }),
+    )
+    .await;
+    let hearing = &pending["structuredContent"]["entry"];
+    assert!(hearing["id"].is_string(), "{pending}");
+    assert!(hearing["entry_number"].is_null());
+    assert_eq!(hearing["scheduled_on"], "2026-01-20T20:00:00Z");
+
+    let listed = formation_call(app, token, "list_docket_entries", case_args).await;
+    let entries = listed["structuredContent"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.contains(entry));
+    assert!(entries.contains(hearing));
+}
+
+async fn set_connector_fixture_rate(
+    pg: &store::postgres::PostgresDb,
+    actor: uuid::Uuid,
+    project: Option<&str>,
+    cents: i32,
+    date: &str,
+) {
+    store::attorney_rates::set_hourly_rate(
+        pg,
+        store::attorney_rates::NewAttorneyRate {
+            person_id: actor,
+            project_id: project.map(|project| project.parse().unwrap()),
+            hourly_rate_cents: cents,
+            effective_on: date.parse().unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn exercise_time_connector(
+    app: &axum::Router,
+    pg: &store::postgres::PostgresDb,
+    token: &str,
+    actor: uuid::Uuid,
+    project: &str,
+    other_project: &str,
+) {
+    let rate_args = json!({"project_id":project,"performed_on":"2026-01-15"});
+    set_connector_fixture_rate(pg, actor, None, 40_000, "2026-01-01").await;
+    let ambiguous = formation_call(app, token, "attorney_rate", rate_args.clone()).await;
+    assert_eq!(ambiguous["structuredContent"], json!({"rate":null}));
+
+    let args = json!({
+        "project_id":project,"request_id":uuid::Uuid::new_v4(),
+        "performed_on":"2026-01-15","narrative":"Review synthetic filing",
+        "charge":"bill","hours_tenths":5
+    });
+    assert_connector_rejects(
+        app,
+        token,
+        "record_time",
+        args.clone(),
+        "no unambiguous Attorney Rate",
+    )
+    .await;
+    set_connector_fixture_rate(pg, actor, Some(project), 60_000, "2026-01-01").await;
+    let rate = formation_call(app, token, "attorney_rate", rate_args).await;
+    assert_eq!(
+        rate["structuredContent"]["rate"],
+        json!({"rate_cents_per_hour":60_000,"source":"matter"})
+    );
+
+    for (key, value, reason) in [
+        ("minutes", json!(45), "Use minutes or hours_tenths"),
+        ("hours_tenths", json!(i32::MAX), "Invalid duration"),
+        ("request_id", json!(uuid::Uuid::nil()), "non-nil request ID"),
+        ("timekeeper_id", json!(uuid::Uuid::new_v4()), "Timekeeper"),
+        ("project_id", json!(other_project), "Project"),
+    ] {
+        let mut invalid = args.clone();
+        invalid[key] = value;
+        assert_connector_rejects(app, token, "record_time", invalid, reason).await;
+    }
+
+    let first = formation_call(app, token, "record_time", args.clone()).await;
+    let recorded = &first["structuredContent"];
+    assert!(recorded["entry"]["id"].is_string(), "{first}");
+    assert_eq!(recorded["entry"]["attorney_id"], json!(actor));
+    assert_eq!(recorded["entry"]["minutes"], 30);
+    assert_eq!(recorded["amount_cents"], 30_000);
+    assert_eq!(recorded["rate_source"], "matter");
+
+    set_connector_fixture_rate(pg, actor, Some(project), 90_000, "2026-01-12").await;
+    let retry = formation_call(app, token, "record_time", args).await;
+    assert_eq!(retry["structuredContent"], *recorded);
+    verify_connector_time_edit(app, token, project, other_project, &recorded["entry"]["id"]).await;
+}
+
+async fn verify_connector_time_edit(
+    app: &axum::Router,
+    token: &str,
+    project: &str,
+    other_project: &str,
+    entry: &Value,
+) {
+    assert_connector_rejects(
+        app,
+        token,
+        "edit_time",
+        json!({"project_id":other_project,"entry_id":entry,"minutes":15}),
+        "Project",
+    )
+    .await;
+    let edit = formation_call(
+        app, token, "edit_time",
+        json!({"project_id":project,"entry_id":entry,"minutes":15,"narrative":"Correct synthetic duration"}),
+    )
+    .await;
+    let revised = &edit["structuredContent"];
+    assert_eq!(revised["entry"]["id"], *entry, "{edit}");
+    assert_eq!(
+        revised["entry"]["description"],
+        "Correct synthetic duration"
+    );
+    assert_eq!(revised["rate_cents_per_hour"], 60_000);
+    assert_eq!(revised["amount_cents"], 15_000);
+
+    let charge = formation_call(
+        app,
+        token,
+        "record_time",
+        json!({
+            "project_id":project,"request_id":uuid::Uuid::new_v4(),
+            "performed_on":"2026-01-15","narrative":"Nonbillable synthetic work",
+            "charge":"no-charge","minutes":6
+        }),
+    )
+    .await;
+    let no_charge = &charge["structuredContent"];
+    assert_eq!(no_charge["entry"]["billable"], false, "{charge}");
+    assert_eq!(no_charge["rate_source"], "not_billable");
+    assert_eq!(no_charge["amount_cents"], 0);
+
+    let listed = formation_call(app, token, "list_time", json!({"project_id":project})).await;
+    let entries = listed["structuredContent"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.contains(revised));
+    assert!(entries.contains(no_charge));
 }

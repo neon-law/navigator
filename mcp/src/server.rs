@@ -138,6 +138,30 @@ async fn rpc_handler(
     (StatusCode::OK, Json(serialize(response))).into_response()
 }
 
+/// Public protocol discovery cannot execute tools or read Firm instructions.
+#[must_use]
+pub fn public_discovery(body: &str) -> impl IntoResponse {
+    let request = match parse_request(body) {
+        Ok(request) => request,
+        Err(response) => return Json(serialize(*response)).into_response(),
+    };
+    let Some(id) = request.id else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let response = match request.method.as_str() {
+        "initialize" => initialize(id, true),
+        "tools/list" => Response::ok(
+            id,
+            json!({"tools": tools::advertised_catalog().into_iter()
+                .filter(|tool| tool["name"].as_str().is_some_and(personal_tool))
+                .collect::<Vec<_>>() }),
+        ),
+        "ping" => Response::ok(id, json!({})),
+        _ => return StatusCode::UNAUTHORIZED.into_response(),
+    };
+    Json(serialize(response)).into_response()
+}
+
 fn parse_request(body: &str) -> Result<Request, Box<Response>> {
     // One typed parse: serde_json's own error classification distinguishes
     // malformed JSON (syntax/EOF → PARSE_ERROR) from well-formed JSON that
@@ -180,6 +204,10 @@ fn initialize(id: Value, formation: bool) -> Response {
         instructions.push_str(" For Nevada LLC Formation, offer a personal Project or a participating client Project. Use list_projects to help choose, then start_formation. Ask each returned question in this chat and save the user's reply with answer_formation. Return the authenticated draft PDF for the user to review. Lawyer review is optional. Legal advice requires an active retainer for the matter.");
     }
 
+    initialize_with_instructions(id, &instructions)
+}
+
+fn initialize_with_instructions(id: Value, instructions: &str) -> Response {
     Response::ok(
         id,
         json!({
@@ -192,6 +220,27 @@ fn initialize(id: Value, formation: bool) -> Response {
             "instructions": instructions,
         }),
     )
+}
+
+async fn initialize_firm(state: &McpState, id: Value, firm: uuid::Uuid) -> Response {
+    let instructions = async {
+        let pg = state.application_store.postgres().await.map_err(|_| ())?;
+        store::firm_assumptions::current(&pg, firm, store::firm_assumptions::MCP_INSTRUCTIONS)
+            .await
+            .map_err(|_| ())
+    }
+    .await;
+    match instructions {
+        Ok(Some(record)) => initialize_with_instructions(
+            id,
+            record.value.as_str().unwrap_or_default(),
+        ),
+        Ok(None) => initialize_with_instructions(
+            id,
+            "Use the Navigator tools for authorized Firm records. Keep all email drafts for lawyer review.",
+        ),
+        Err(()) => Response::err(id, codes::INTERNAL_ERROR, "Firm instructions are unavailable"),
+    }
 }
 
 fn serialize(resp: Response) -> Value {
@@ -207,7 +256,10 @@ async fn dispatch(
 ) -> Response {
     let id = req.id.clone().unwrap_or(Value::Null);
     match req.method.as_str() {
-        "initialize" => initialize(id, personal),
+        "initialize" => match principal.and_then(|p| p.firm_id).filter(|_| !personal) {
+            Some(firm) => initialize_firm(state, id, firm).await,
+            None => initialize(id, personal),
+        },
         // The advertised catalog, NOT the whole one: the confirmation-gated
         // tools are withheld from every model client. See
         // `tools::advertised_catalog` for why the two differ.
@@ -215,6 +267,9 @@ async fn dispatch(
             let mut catalog = tools::advertised_catalog();
             if principal.is_some_and(|p| p.firm_id.is_some()) {
                 catalog.retain(|tool| tool["name"].as_str().is_some_and(tools::firm_tool));
+            }
+            if principal.is_none_or(|p| p.firm_id.is_none()) {
+                catalog.retain(|tool| !tool["name"].as_str().is_some_and(tools::firm_record_tool));
             }
             if personal {
                 catalog.retain(|tool| tool["name"].as_str().is_some_and(personal_tool));
@@ -474,34 +529,64 @@ mod tests {
         .await;
     }
 
-    /// The wire catalog exposes only tools the MCP connection advertises.
+    async fn listed_tool_names(router: axum::Router) -> Vec<String> {
+        let (status, body) = call(
+            router,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        body["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     #[tokio::test]
     async fn tools_list_matches_the_advertised_catalog() {
         store::test_support::with_postgres(async {
             let router = build_router(state(&crate::test_fixtures::handle()));
-            let (_, body) = call(
-                router,
-                json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
-            )
-            .await;
-            let names: Vec<String> = body["result"]["tools"]
-                .as_array()
-                .unwrap()
+            let firm_record_names = [
+                "attorney_rate",
+                "complete_verified_work",
+                "edit_time",
+                "list_docket_entries",
+                "list_overdue_work",
+                "list_time",
+                "record_docket_entry",
+                "record_time",
+            ];
+            let names = listed_tool_names(router.clone()).await;
+            let expected: Vec<_> = crate::tools::list_tools()
                 .iter()
-                .filter_map(|t| t["name"].as_str().map(String::from))
-                .collect();
-
-            let expected: Vec<String> = crate::tools::list_tools()
-                .iter()
-                .filter_map(|t| t["name"].as_str())
-                .filter(|n| crate::tools::is_advertised(n))
-                .map(String::from)
+                .filter_map(|tool| tool["name"].as_str())
+                .filter(|name| crate::tools::is_advertised(name))
+                .filter(|name| !firm_record_names.contains(name))
+                .map(str::to_owned)
                 .collect();
             assert_eq!(names, expected);
             assert!(
                 crate::tools::list_tools().len() > expected.len(),
                 "the served catalog must be strictly narrower than the whole one"
             );
+
+            let mut principal = crate::Principal::new("connector@example.test");
+            principal.firm_id = Some(uuid::Uuid::new_v4());
+            let mut names = listed_tool_names(router.layer(axum::Extension(principal))).await;
+            names.sort_unstable();
+            let mut expected: Vec<_> = [
+                "add_matter_note",
+                "create_person",
+                "create_project",
+                "list_projects",
+            ]
+            .into_iter()
+            .chain(firm_record_names)
+            .collect();
+            expected.sort_unstable();
+            assert_eq!(names, expected);
         })
         .await;
     }

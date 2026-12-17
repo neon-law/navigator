@@ -285,13 +285,24 @@ pub(crate) async fn create_in_transaction(
     actor_id: Uuid,
     input: &NewTimeEntry,
 ) -> Result<Uuid, TimeEntryError> {
+    insert_time_entry(tx, project_id, actor_id, input, None, None).await
+}
+
+async fn insert_time_entry(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    actor_id: Uuid,
+    input: &NewTimeEntry,
+    request_id: Option<Uuid>,
+    rate_source: Option<&str>,
+) -> Result<Uuid, TimeEntryError> {
     validate(input)?;
     let id = Uuid::new_v4();
     set_audit_context(tx, actor_id, "created").await?;
     sqlx::query(
         "INSERT INTO time_entry(id,project_id,attorney_id,performed_on,minutes,description,billable,\
-         rate_cents_per_hour,source,billing_status,inserted_at,updated_at,activity) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'unbilled',$10,$10,$11)",
+         rate_cents_per_hour,source,billing_status,inserted_at,updated_at,activity,request_id,rate_source) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'unbilled',$10,$10,$11,$12,$13)",
     )
     .bind(id)
     .bind(project_id)
@@ -304,6 +315,8 @@ pub(crate) async fn create_in_transaction(
     .bind(input.source.as_str())
     .bind(Utc::now())
     .bind(clean_activity(input.activity.as_deref()))
+    .bind(request_id)
+    .bind(rate_source)
     .execute(&mut **tx)
     .await?;
     Ok(id)
@@ -329,6 +342,144 @@ pub async fn create(
     let id = create_in_transaction(&mut tx, project_id, actor_id, input).await?;
     tx.commit().await?;
     fetch(pg, id).await
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TimeEntryRate {
+    pub rate_cents_per_hour: i32,
+    pub source: &'static str,
+}
+
+/// Resolve a matter rate or an unambiguous single-Firm default. A global
+/// default for a timekeeper associated with several Firms has no Firm owner.
+pub async fn connector_rate(
+    pg: &PostgresDb,
+    firm: Uuid,
+    project: Uuid,
+    attorney: Uuid,
+    performed_on: NaiveDate,
+) -> Result<Option<TimeEntryRate>, TimeEntryError> {
+    connector_rate_on(pg.pool(), firm, project, attorney, performed_on).await
+}
+
+async fn connector_rate_on<'c>(
+    read: impl sqlx::Executor<'c, Database = sqlx::Postgres>,
+    firm: Uuid,
+    project: Uuid,
+    attorney: Uuid,
+    performed_on: NaiveDate,
+) -> Result<Option<TimeEntryRate>, TimeEntryError> {
+    let rate: Option<(i32, bool)> = sqlx::query_as(
+        "SELECT rate.hourly_rate_cents, rate.project_id IS NOT NULL
+         FROM attorney_rate AS rate
+         JOIN project ON project.id = $2 AND project.firm_id = $1
+         JOIN person_project_role AS member ON member.project_id = project.id AND member.person_id = $3
+         WHERE rate.person_id = $3 AND rate.effective_on <= $4
+           AND member.participation NOT IN ('client', 'counterparty') AND NOT member.is_client_dri
+           AND (rate.project_id = project.id OR (rate.project_id IS NULL
+              AND EXISTS (SELECT 1 FROM person_firm_role WHERE person_id = $3 AND firm_id = $1)
+              AND NOT EXISTS (SELECT 1 FROM person_firm_role WHERE person_id = $3 AND firm_id <> $1)
+              AND NOT EXISTS (SELECT 1 FROM person_project_role AS other
+                  JOIN project AS other_project ON other_project.id = other.project_id
+                  WHERE other.person_id = $3 AND other.participation NOT IN ('client', 'counterparty')
+                     AND other_project.firm_id <> $1)))
+         ORDER BY rate.project_id NULLS LAST, rate.effective_on DESC, rate.inserted_at DESC LIMIT 1",
+    )
+    .bind(firm)
+    .bind(project)
+    .bind(attorney)
+    .bind(performed_on)
+    .fetch_optional(read)
+    .await?;
+    Ok(rate.map(|(rate_cents_per_hour, matter)| TimeEntryRate {
+        rate_cents_per_hour,
+        source: if matter { "matter" } else { "firm" },
+    }))
+}
+
+/// Capture the connector's request and rate source with the unbilled Time
+/// Entry and its single creation event.
+pub async fn create_connector_entry(
+    pg: &PostgresDb,
+    firm: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    request: Uuid,
+    mut input: NewTimeEntry,
+) -> Result<TimeEntry, TimeEntryError> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"navigator:time-request:v1");
+    hash.update(actor.as_bytes());
+    hash.update(request.as_bytes());
+    let mut key = [0; 16];
+    key.copy_from_slice(&hash.finalize()[..16]);
+    key[6] = (key[6] & 0x0f) | 0x80;
+    key[8] = (key[8] & 0x3f) | 0x80;
+    let request = Uuid::from_bytes(key);
+
+    let mut tx = pg.pool().begin().await?;
+    sqlx::query("SELECT id FROM project WHERE id=$1 AND firm_id=$2 FOR UPDATE")
+        .bind(project)
+        .bind(firm)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(TimeEntryError::NotFound)?;
+    require_participant(&mut tx, project, input.attorney_id).await?;
+    if let Some(id) =
+        sqlx::query_scalar("SELECT id FROM time_entry WHERE project_id=$1 AND request_id=$2")
+            .bind(project)
+            .bind(request)
+            .fetch_optional(&mut *tx)
+            .await?
+    {
+        tx.commit().await?;
+        return fetch(pg, id).await;
+    }
+    let rate = if input.billable {
+        connector_rate_on(
+            &mut *tx,
+            firm,
+            project,
+            input.attorney_id,
+            input.performed_on,
+        )
+        .await?
+        .ok_or(TimeEntryError::Invalid(
+            "no unambiguous Attorney Rate covers the date of service",
+        ))?
+    } else {
+        TimeEntryRate {
+            rate_cents_per_hour: 0,
+            source: "not_billable",
+        }
+    };
+    input.rate_cents_per_hour = rate.rate_cents_per_hour;
+    let id = insert_time_entry(
+        &mut tx,
+        project,
+        actor,
+        &input,
+        Some(request),
+        Some(rate.source),
+    )
+    .await?;
+    tx.commit().await?;
+    fetch(pg, id).await
+}
+
+/// Read frozen rate provenance where it was recorded, without inferring a
+/// source from later Attorney Rates.
+pub async fn recorded_rate_sources(
+    pg: &PostgresDb,
+    project: Uuid,
+) -> Result<std::collections::HashMap<Uuid, String>, TimeEntryError> {
+    Ok(sqlx::query_as("SELECT id, rate_source FROM time_entry WHERE project_id=$1 AND rate_source IS NOT NULL AND billing_status<>'deleted'")
+        .bind(project)
+        .fetch_all(pg.pool())
+        .await?
+        .into_iter()
+        .collect())
 }
 
 /// Flip unbilled entries to `invoiced` under one Matter Invoice. Replaying
@@ -1283,6 +1434,96 @@ mod tests {
             assert_eq!(
                 hidden.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
                 [seed.outsider]
+            );
+        }
+
+        #[tokio::test]
+        async fn connector_time_replay_keeps_one_entry_and_the_frozen_matter_rate() {
+            let (options, database) = fresh_schema().await.expect("disposable PostgreSQL");
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let actor = seed.attorney;
+            let firm = Uuid::new_v4();
+            sqlx::query("INSERT INTO firm (id,name,slug,status) VALUES ($1,'Synthetic Time Firm',$2,'active')")
+                .bind(firm).bind(format!("mtp-{}", firm.simple()))
+                .execute(pg.pool()).await.unwrap();
+            sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
+                .bind(firm)
+                .bind(seed.project_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let performed_on = "2026-01-15".parse().unwrap();
+            crate::attorney_rates::set_hourly_rate(
+                &pg,
+                crate::attorney_rates::NewAttorneyRate {
+                    person_id: actor,
+                    project_id: Some(seed.project_id),
+                    hourly_rate_cents: 70_000,
+                    effective_on: performed_on,
+                },
+            )
+            .await
+            .unwrap();
+            let input = NewTimeEntry {
+                attorney_id: actor,
+                performed_on,
+                minutes: 30,
+                description: "Review synthetic pleading".into(),
+                activity: None,
+                billable: true,
+                rate_cents_per_hour: 0,
+                source: TimeEntrySource::Manual,
+            };
+            let request = Uuid::new_v4();
+            let record = || {
+                super::super::create_connector_entry(
+                    &pg,
+                    firm,
+                    seed.project_id,
+                    actor,
+                    request,
+                    input.clone(),
+                )
+            };
+            let (first, second) = tokio::join!(record(), record());
+            let first = first.unwrap();
+            assert_eq!(first.id, second.unwrap().id);
+            assert_eq!(first.rate_cents_per_hour, 70_000);
+            assert_eq!(
+                super::super::entry_amount_cents(first.minutes, first.rate_cents_per_hour),
+                35_000
+            );
+            assert_eq!(list_events(&pg, first.id).await.unwrap().len(), 1);
+
+            let edited = edit(
+                &pg,
+                first.id,
+                actor,
+                &TimeEntryEdit {
+                    performed_on,
+                    minutes: 6,
+                    description: first.description,
+                    activity: None,
+                    billable: true,
+                    rate_when_newly_billable: None,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                super::super::entry_amount_cents(edited.minutes, edited.rate_cents_per_hour),
+                7_000
+            );
+            assert_eq!(
+                super::super::recorded_rate_sources(&pg, seed.project_id)
+                    .await
+                    .unwrap()[&first.id],
+                "matter"
+            );
+            assert_eq!(
+                list_for_project(&pg, seed.project_id).await.unwrap().len(),
+                1
             );
         }
 

@@ -738,6 +738,59 @@ pub async fn ensure_entry(
     persist_entry(db, new, true).await
 }
 
+/// Record a docket request once per case entry number or pending request.
+pub async fn record_requested_entry(
+    _db: &ApplicationStore,
+    new: &NewDocketEntry<'_>,
+    request_id: Uuid,
+    actor: Uuid,
+) -> Result<DocketEntry, CaseError> {
+    use sha2::{Digest, Sha256};
+
+    if new.kind.is_appearance() != new.scheduled_on.is_some() {
+        return Err(CaseError::ScheduledOnRule);
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"navigator:docket-request:v1");
+    hash.update(new.case_id.as_bytes());
+    hash.update(request_id.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash.finalize()[..16]);
+    // The case and caller request identify this private idempotency UUID.
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let id = Uuid::from_bytes(bytes);
+
+    let pg = authority::authority().await?;
+    let row = docket_entry_input(new, id);
+    let written = sqlx::query(
+        "INSERT INTO case_docket_entry SELECT * FROM \
+         jsonb_populate_record(NULL::case_docket_entry, \
+         $1 || jsonb_build_object('inserted_at', now(), 'updated_at', now())) \
+         ON CONFLICT DO NOTHING RETURNING to_jsonb(case_docket_entry) AS row",
+    )
+    .bind(row)
+    .fetch_optional(pg.pool())
+    .await?;
+    if let Some(row) = written {
+        let entry: DocketEntry = authority::decode::<PgDocketEntryRow>(&row)?.into();
+        tracing::info!(target: "audit", event = "docket.entry.recorded", actor = %actor,
+            case_id = %new.case_id, entry_id = %entry.id, "Docket Entry recorded");
+        return Ok(entry);
+    }
+    let existing = sqlx::query(
+        "SELECT to_jsonb(d) AS row FROM case_docket_entry d \
+         WHERE case_id = $1 AND (id = $2 OR entry_number = $3) \
+         ORDER BY (id = $2) DESC LIMIT 1",
+    )
+    .bind(new.case_id)
+    .bind(id)
+    .bind(new.entry_number)
+    .fetch_one(pg.pool())
+    .await?;
+    Ok(authority::decode::<PgDocketEntryRow>(&existing)?.into())
+}
+
 async fn persist_entry(
     _db: &ApplicationStore,
     new: &NewDocketEntry<'_>,
@@ -1173,6 +1226,17 @@ async fn pg_delete_for_project(
     Ok(())
 }
 
+fn docket_entry_input(new: &NewDocketEntry<'_>, id: Uuid) -> serde_json::Value {
+    serde_json::json!({
+        "id": id, "case_id": new.case_id,
+        "entry_number": new.entry_number, "kind": new.kind.as_str(),
+        "title": new.title, "party": new.party,
+        "filed_or_served_on": new.filed_or_served_on,
+        "scheduled_on": new.scheduled_on, "supersedes": new.supersedes,
+        "document_asset_id": new.document_asset_id, "notation_id": new.notation_id,
+    })
+}
+
 async fn pg_persist_entry(
     pg: &crate::postgres::PostgresDb,
     new: &NewDocketEntry<'_>,
@@ -1183,14 +1247,7 @@ async fn pg_persist_entry(
     if new.kind.is_appearance() != new.scheduled_on.is_some() {
         return Err(CaseError::ScheduledOnRule);
     }
-    let row = serde_json::json!({
-        "id": Uuid::now_v7(), "case_id": new.case_id,
-        "entry_number": new.entry_number, "kind": new.kind.as_str(),
-        "title": new.title, "party": new.party,
-        "filed_or_served_on": new.filed_or_served_on,
-        "scheduled_on": new.scheduled_on, "supersedes": new.supersedes,
-        "document_asset_id": new.document_asset_id, "notation_id": new.notation_id,
-    });
+    let row = docket_entry_input(new, Uuid::now_v7());
     if !reuse {
         let query = sqlx::query(
             "INSERT INTO case_docket_entry SELECT * FROM \
@@ -1461,6 +1518,63 @@ async fn pg_items(
 #[cfg(test)]
 mod tests {
     use super::{Device, EntryKind};
+
+    #[tokio::test]
+    async fn connector_docket_replays_preserve_numbered_and_pending_rows() {
+        crate::test_support::with_postgres(async {
+            let db = crate::test_support::uninitialized_store();
+            let project =
+                crate::test_support::seed_project_on_firm(&db, None, "Synthetic docket replay")
+                    .await;
+            let case = super::open_case(
+                &db,
+                &super::NewCase {
+                    project_id: project.id,
+                    caption: "Synthetic matter",
+                    forum: None,
+                    jurisdiction: None,
+                    docket_number: Some("SYNTHETIC-1"),
+                    judge: None,
+                    posture: "petitioner",
+                },
+            )
+            .await
+            .unwrap();
+            let actor = uuid::Uuid::new_v4();
+            let request = uuid::Uuid::new_v4();
+            let mut input = super::NewDocketEntry {
+                case_id: case.id,
+                entry_number: None,
+                kind: super::EntryKind::Notice,
+                title: "Original notice",
+                party: None,
+                filed_or_served_on: None,
+                scheduled_on: None,
+                supersedes: None,
+                document_asset_id: None,
+                notation_id: None,
+            };
+            let pending = super::record_requested_entry(&db, &input, request, actor)
+                .await
+                .unwrap();
+            input.title = "Different payload under same request";
+            let replay = super::record_requested_entry(&db, &input, request, actor)
+                .await
+                .unwrap();
+            assert_eq!(pending.id, replay.id);
+            assert_eq!(pending.title, replay.title);
+            input.entry_number = Some("1");
+            let numbered = super::record_requested_entry(&db, &input, uuid::Uuid::new_v4(), actor)
+                .await
+                .unwrap();
+            let replay = super::record_requested_entry(&db, &input, uuid::Uuid::new_v4(), actor)
+                .await
+                .unwrap();
+            assert_eq!(numbered.id, replay.id);
+            assert_eq!(super::docket(&db, case.id).await.unwrap().len(), 2);
+        })
+        .await;
+    }
 
     #[test]
     fn every_entry_kind_round_trips() {

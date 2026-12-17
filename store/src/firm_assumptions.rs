@@ -143,6 +143,8 @@ pub enum FirmAssumptionError {
     Invalid(&'static str),
     #[error("unknown assumption key: {0}")]
     UnknownKey(String),
+    #[error("only a Firm principal can edit its MCP instructions")]
+    PrincipalRequired,
     #[error("the assumption value does not match the key's catalog type")]
     TypeMismatch,
     #[error("the repository's assumptions/schema.yaml catalog is invalid")]
@@ -154,6 +156,8 @@ pub enum FirmAssumptionError {
 /// Firm-selected private Notion Projects database for the current deployment.
 pub const NOTION_PROJECTS_DATABASE_ID: &str = "integrations.notion.projects_database_id";
 
+pub const MCP_INSTRUCTIONS: &str = "mcp.instructions";
+
 pub const NOTION_MEETINGS_DATABASE_ID: &str = "integrations.notion.meetings_database_id";
 
 /// Validates a key and its value against the catalog: the pure half of
@@ -164,6 +168,15 @@ fn validate(key: &str, value: &serde_json::Value) -> Result<AssumptionType, Firm
         .ok_or_else(|| FirmAssumptionError::UnknownKey(key.to_string()))?;
     if value.is_null() || !spec.kind.matches(value) {
         return Err(FirmAssumptionError::TypeMismatch);
+    }
+    if key == MCP_INSTRUCTIONS
+        && value
+            .as_str()
+            .is_none_or(|text| text.trim().is_empty() || text.len() > 16_384)
+    {
+        return Err(FirmAssumptionError::Invalid(
+            "MCP instructions must contain 1–16384 bytes of text",
+        ));
     }
     if matches!(
         key,
@@ -360,6 +373,8 @@ pub async fn set(
         "INSERT INTO firm_assumption (firm_id, key, value, version, set_by, reason) \
          SELECT $1, $2, $3, COALESCE(MAX(version), 0) + 1, $4, $5 \
          FROM firm_assumption WHERE firm_id = $1 AND key = $2 \
+         HAVING NOT $6 OR EXISTS (SELECT 1 FROM person_firm_role \
+             WHERE firm_id = $1 AND person_id = $4 AND is_principal) \
          RETURNING id, firm_id, key, value, version, set_by, set_at, reason",
     )
     .bind(firm_id)
@@ -367,8 +382,10 @@ pub async fn set(
     .bind(&new_assumption.value)
     .bind(set_by)
     .bind(new_assumption.reason.as_deref())
-    .fetch_one(pg.pool())
-    .await?;
+    .bind(new_assumption.key == MCP_INSTRUCTIONS)
+    .fetch_optional(pg.pool())
+    .await?
+    .ok_or(FirmAssumptionError::PrincipalRequired)?;
     Ok(from_row(&row))
 }
 
@@ -405,6 +422,7 @@ mod tests {
             ),
             (NOTION_PROJECTS_DATABASE_ID, AssumptionType::Text),
             (super::NOTION_MEETINGS_DATABASE_ID, AssumptionType::Text),
+            (super::MCP_INSTRUCTIONS, AssumptionType::Text),
         ];
         for (key, kind) in known {
             let spec = catalog()
@@ -506,6 +524,43 @@ mod tests {
             value: json!(value),
             reason: Some("The panel keeps returning reviews faster than planned".into()),
         }
+    }
+
+    #[tokio::test]
+    async fn firm_instructions_require_a_principal_and_keep_editor_history() {
+        let (options, database) = fresh_schema().await.expect("disposable PostgreSQL");
+        let pg = connect(&options, &database).await;
+        let own_firm = firm(&pg).await;
+        let other_firm = firm(&pg).await;
+        let actor = person(&pg).await;
+        let mut input = super::NewFirmAssumption {
+            key: super::MCP_INSTRUCTIONS.into(),
+            value: json!("First synthetic instruction"),
+            reason: None,
+        };
+        assert!(matches!(
+            super::set(&pg, own_firm, actor, &input).await,
+            Err(FirmAssumptionError::PrincipalRequired)
+        ));
+        sqlx::query("INSERT INTO person_firm_role (person_id, firm_id, membership, is_principal) VALUES ($1, $2, 'lawyer', true)")
+            .bind(actor).bind(own_firm).execute(pg.pool()).await.unwrap();
+        let first = super::set(&pg, own_firm, actor, &input).await.unwrap();
+        input.value = json!("Revised synthetic instruction");
+        let second = super::set(&pg, own_firm, actor, &input).await.unwrap();
+        assert!(matches!(
+            super::set(&pg, other_firm, actor, &input).await,
+            Err(FirmAssumptionError::PrincipalRequired)
+        ));
+        assert_eq!(second.version, 2);
+        assert_eq!(first.set_by, actor);
+        assert_eq!(second.set_by, actor);
+        assert!(second.set_at >= first.set_at);
+        assert_eq!(
+            super::history(&pg, own_firm, super::MCP_INSTRUCTIONS)
+                .await
+                .unwrap(),
+            vec![second, first]
+        );
     }
 
     #[tokio::test]

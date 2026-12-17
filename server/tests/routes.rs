@@ -191,10 +191,9 @@ async fn wants_json_path_classifier() {
     assert!(portal::wants_json("/app/mcp/foo"));
     assert!(portal::wants_json("/app/api/openapi.json"));
     assert!(!portal::wants_json("/"));
-    // The pre-`/app` MCP path is not served, so it is a page 404 like any
-    // other unrouted path rather than a JSON surface.
-    assert!(!portal::wants_json("/mcp"));
+    assert!(portal::wants_json("/mcp"));
     assert!(!portal::wants_json("/mcp/foo"));
+    assert!(!portal::wants_json("/mcp-extra"));
     assert!(!portal::wants_json("/app/lawyer"));
     assert!(!portal::wants_json("/app/lawyer/people"));
     assert!(!portal::wants_json("/blog/anything"));

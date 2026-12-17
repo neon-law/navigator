@@ -441,9 +441,16 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
         return next.run(req).await;
     };
     let Some(token) = bearer.strip_prefix(PREFIX) else {
-        if let Some(access) = o.app.auth.firm_access(bearer, &o.resource) {
-            if let Err(status) = attach_firm_access(&o, &mut req, access).await {
-                return status.into_response();
+        let root = req
+            .extensions()
+            .get::<OriginalUri>()
+            .is_some_and(|uri| uri.0.path() == "/mcp")
+            || req.uri().path() == "/mcp" && req.extensions().get::<OriginalUri>().is_none();
+        if let Some((resource, brand)) = firm_resource(&o, req.headers(), root) {
+            if let Some(access) = o.app.auth.firm_access(bearer, &resource) {
+                if let Err(response) = attach_firm_access(&o, &mut req, access, brand).await {
+                    return response;
+                }
             }
         }
         return next.run(req).await;
@@ -493,38 +500,142 @@ pub(crate) async fn authenticate(State(o): State<OAuth>, mut req: Request, next:
     next.run(req).await
 }
 
+fn firm_resource(
+    oauth: &OAuth,
+    headers: &HeaderMap,
+    root: bool,
+) -> Option<(String, Option<views::brand::BrandKey>)> {
+    let path = if root { "/mcp" } else { "/app/mcp" };
+    let Some(host) = headers.get(header::HOST) else {
+        return (!root).then(|| (oauth.resource.clone(), None));
+    };
+    let authority = host.to_str().ok()?.parse::<Authority>().ok()?;
+    let issuer = url::Url::parse(&oauth.issuer).ok()?;
+    let brand = views::brand::admitted_brand_key(authority.host());
+    let matching_shared_host = issuer.host_str()?.eq_ignore_ascii_case(authority.host())
+        && issuer.port_or_known_default()
+            == authority.port_u16().or(match issuer.scheme() {
+                "https" => Some(443),
+                "http" => Some(80),
+                _ => None,
+            });
+    if matching_shared_host {
+        return Some((format!("{}{path}", oauth.issuer), brand));
+    }
+    let brand = brand?;
+    if authority.port_u16().is_some_and(|port| port != 443) {
+        return None;
+    }
+    let host = authority.host().to_ascii_lowercase();
+    Some((format!("https://{host}{path}"), Some(brand)))
+}
+
+pub(crate) async fn firm_metadata(State(oauth): State<OAuth>, headers: HeaderMap) -> Response {
+    let Some((resource, _)) = firm_resource(&oauth, &headers, true) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut metadata = oauth.protected_resource(true);
+    metadata["resource"] = json!(resource);
+    Json(metadata).into_response()
+}
+
+pub(crate) async fn connector_discovery(
+    State(oauth): State<OAuth>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let challenge = firm_resource(&oauth, request.headers(), true)
+        .and_then(|(resource, _)| resource.strip_suffix("/mcp").map(str::to_owned))
+        .and_then(|origin| {
+            axum::http::HeaderValue::from_str(&format!(
+                "Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource/mcp\""
+            ))
+            .ok()
+        });
+    let mut response = if request.method() != axum::http::Method::POST
+        || request.headers().contains_key(header::AUTHORIZATION)
+    {
+        next.run(request).await
+    } else {
+        let Ok(bytes) = axum::body::to_bytes(request.into_body(), 65_536).await else {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        };
+        let Ok(body) = std::str::from_utf8(&bytes) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        mcp::server::public_discovery(body).into_response()
+    };
+    if response.status() == StatusCode::UNAUTHORIZED {
+        response.headers_mut().insert(
+            header::WWW_AUTHENTICATE,
+            challenge.unwrap_or_else(|| axum::http::HeaderValue::from_static("Bearer")),
+        );
+    }
+    response
+}
+
 async fn attach_firm_access(
     o: &OAuth,
     req: &mut Request,
     access: crate::auth::FirmAccessToken,
-) -> Result<(), StatusCode> {
+    brand: Option<views::brand::BrandKey>,
+) -> Result<(), Response> {
     use store::firms::FirmMembership;
     let db = &o.app.application_store;
     let person = store::persons::admitted_oidc_person(db, &access.sub)
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?
+        .ok_or_else(|| StatusCode::UNAUTHORIZED.into_response())?;
     let firm = access.custom.firm_id;
     let member = store::firms::membership_for_person(db, person.id, firm)
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .ok_or(StatusCode::FORBIDDEN)?;
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?
+        .ok_or_else(|| StatusCode::FORBIDDEN.into_response())?;
     if !person.role.is_lawyer_tier()
         || member.membership == FirmMembership::Clerk
         || (access.admin()
             && (!person.role.is_admin_tier() || member.membership != FirmMembership::Admin))
     {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into_response());
     }
     let issued = access
         .iat
         .checked_mul(1_000_000)
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+        .ok_or_else(|| StatusCode::UNAUTHORIZED.into_response())?;
     if !store::persons::session_is_current(db, person.id, person.role, issued)
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?
     {
-        return Err(StatusCode::UNAUTHORIZED);
+        return Err(StatusCode::UNAUTHORIZED.into_response());
+    }
+    if let Some(brand) = brand {
+        let host_firm = store::firms::firm_id_for_brand_key(db, brand.as_str())
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+        if host_firm != Some(firm) {
+            let brands = store::firms::brand_keys_for_firm(db, firm)
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
+            let staging = url::Url::parse(&o.issuer)
+                .ok()
+                .and_then(|issuer| issuer.host_str().map(|host| host.starts_with("staging.")))
+                .unwrap_or_default();
+            let hosts: Vec<_> = views::brand::BrandKey::ALL
+                .iter()
+                .copied()
+                .filter(|key| key.is_live() && brands.iter().any(|brand| brand == key.as_str()))
+                .flat_map(views::brand::BrandKey::hosts)
+                .filter(|host| host.starts_with("staging.") == staging)
+                .map(|host| format!("https://{host}/mcp"))
+                .collect();
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error":"use_firm_connector_host","connector_urls":hosts
+                })),
+            )
+                .into_response());
+        }
     }
     let mut user = SessionData::fresh(&access.sub, person.role);
     user.authenticated_at_micros = issued;

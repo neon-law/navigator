@@ -31,6 +31,26 @@ async fn authorize(
     Ok(())
 }
 
+async fn authorize_key(
+    state: &ApiState,
+    session: &crate::SessionData,
+    firm: Uuid,
+    key: &str,
+) -> Result<(), ApiError> {
+    if key != firm_assumptions::MCP_INSTRUCTIONS {
+        return authorize(state, session, firm).await;
+    }
+    let actor = session.person_id.ok_or(ApiError::Forbidden)?;
+    let firms = store::firm_principals::principal_firm_ids(actor)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    if firms.contains(&firm) {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound)
+    }
+}
+
 /// The configured assumption store. Assumptions are PostgreSQL-native; an
 /// unreachable or unconfigured PostgreSQL fails the request rather than
 /// answering from anywhere else.
@@ -42,6 +62,7 @@ async fn assumption_store() -> Result<store::postgres::PostgresDb, ApiError> {
 
 fn assumption_error(error: &FirmAssumptionError) -> Response {
     let status = match error {
+        FirmAssumptionError::PrincipalRequired => StatusCode::FORBIDDEN,
         FirmAssumptionError::Invalid(_)
         | FirmAssumptionError::UnknownKey(_)
         | FirmAssumptionError::TypeMismatch => StatusCode::UNPROCESSABLE_ENTITY,
@@ -85,7 +106,7 @@ pub(super) async fn current(
     LawyerSession(session): LawyerSession,
     Path((firm, key)): Path<(Uuid, String)>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, firm).await?;
+    authorize_key(&state, &session, firm, &key).await?;
     let pg = assumption_store().await?;
     match firm_assumptions::current(&pg, firm, &key).await {
         Ok(Some(assumption)) => Ok(Json(assumption).into_response()),
@@ -100,7 +121,7 @@ pub(super) async fn history(
     LawyerSession(session): LawyerSession,
     Path((firm, key)): Path<(Uuid, String)>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, firm).await?;
+    authorize_key(&state, &session, firm, &key).await?;
     let pg = assumption_store().await?;
     match firm_assumptions::history(&pg, firm, &key).await {
         Ok(assumptions) => Ok(Json(assumptions).into_response()),
@@ -122,7 +143,7 @@ pub(super) async fn set(
     Path((firm, key)): Path<(Uuid, String)>,
     Json(body): Json<SetAssumptionBody>,
 ) -> Result<Response, ApiError> {
-    authorize(&state, &session, firm).await?;
+    authorize_key(&state, &session, firm, &key).await?;
     let pg = assumption_store().await?;
     let input = NewFirmAssumption {
         key,
