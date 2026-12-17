@@ -261,6 +261,7 @@ pub fn parse_schema(sql: &str) -> Result<BTreeMap<String, Table>, Error> {
                     let foreign = foreign.strip_suffix(" NOT VALID").unwrap_or(foreign);
                     let foreign = foreign
                         .strip_suffix(" ON DELETE CASCADE")
+                        .or_else(|| foreign.strip_suffix(" ON DELETE SET NULL"))
                         .unwrap_or(foreign);
                     let (local, reference) =
                         foreign.split_once(") REFERENCES ").ok_or_else(invalid)?;
@@ -1640,6 +1641,7 @@ mod tests {
             ("20261216183000_time_entry_connector_provenance.sql", include_str!("../postgres/migrations/20261216183000_time_entry_connector_provenance.sql")),
             ("20261217020000_inbox_conversation_status.sql", include_str!("../postgres/migrations/20261217020000_inbox_conversation_status.sql")),
             ("20261217120000_efiling_party_service.sql", include_str!("../postgres/migrations/20261217120000_efiling_party_service.sql")),
+            ("20261217130000_closed_pitch_task_retention.sql", include_str!("../postgres/migrations/20261217130000_closed_pitch_task_retention.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

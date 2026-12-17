@@ -3852,6 +3852,46 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/pitch-deletion": {
+          "get": {
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "summary": "Preview deletion of a closed pitch Project",
+            "description": "A participating lawyer can check whether a closed pitch can be deleted and see the number of Deadlines and live Tasks affected. The response supplies the fields required to confirm deletion.",
+            "responses": {
+              "200": { "description": "Project deletion preview", "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ClosedPitchDeletion" }
+              } } },
+              "400": { "description": "The Project is ineligible or preservation is incomplete" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer-tier access required" },
+              "404": { "description": "Project unavailable or outside firm-side participation" },
+              "409": { "description": "Retained records prevent deletion" }
+            }
+          },
+          "delete": {
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "summary": "Permanently delete a closed pitch Project",
+            "description": "A participating lawyer confirms the Project code and sends the preview fields. Navigator checks the Project and counts again before removing the portal mount, Deadlines, and live Tasks. Task audit history and object-storage archives are preserved.",
+            "requestBody": {
+              "required": true,
+              "content": { "application/json": {
+                "schema": { "$ref": "#/components/schemas/ClosedPitchDeletion" }
+              } }
+            },
+            "responses": {
+              "204": { "description": "Project deleted" },
+              "400": { "description": "The confirmation is stale, the Project is ineligible, or preservation is incomplete" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "Lawyer-tier access required" },
+              "404": { "description": "Project unavailable or outside firm-side participation" },
+              "409": { "description": "Retained records prevent deletion" }
+            }
+          }
+        },
         "/app/api/projects/{id}/lifecycle": {
           "post": {
             "summary": "Move a matter through its lifecycle",
@@ -8564,6 +8604,17 @@ fn canonical_document(base: &str) -> Value {
             "additionalProperties": false,
             "example": {
               "repository_url": "https://forge.example/an-organization/acme"
+            }
+          },
+          "ClosedPitchDeletion": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "closed_at", "deadlines", "tasks"],
+            "properties": {
+              "code": { "type": "string" },
+              "closed_at": { "type": "string", "format": "date-time" },
+              "deadlines": { "type": "integer", "format": "int64", "minimum": 0 },
+              "tasks": { "type": "integer", "format": "int64", "minimum": 0 }
             }
           },
           "TransitionProjectRequest": {
