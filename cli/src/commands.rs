@@ -2522,6 +2522,18 @@ pub enum CommunicationCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Post an approved note to the Project's recorded private Slack channel.
+    SlackNote {
+        /// A new UUID for this note. Repeat this ID and file when retrying.
+        #[arg(long)]
+        request_id: uuid::Uuid,
+        #[arg(long)]
+        body_file: PathBuf,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Preview a lawyer-authorized outbound call without dialing.
     CallPreview {
         #[arg(long, required_unless_present = "person_email")]
@@ -4004,6 +4016,20 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     project.as_deref(),
                     id,
                     &reason,
+                )
+                .await
+            }
+            CommunicationCmd::SlackNote {
+                request_id,
+                body_file,
+                project,
+                host,
+            } => {
+                projects::communication::slack_note(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    request_id,
+                    &body_file,
                 )
                 .await
             }

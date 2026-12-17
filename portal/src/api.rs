@@ -1329,6 +1329,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
         ),
         (
             "POST",
+            "/app/api/projects/{id}/communications/slack-note",
+            post(crate::communications_api::slack_note::post_slack_note),
+        ),
+        (
+            "POST",
             "/app/api/projects/{id}/communications/call-preview",
             post(crate::communications_api::preview_call),
         ),

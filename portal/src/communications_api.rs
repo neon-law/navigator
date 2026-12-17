@@ -8,6 +8,8 @@
 //! or an email with its source, counterparty role, and optional call confirmation or receipt relation.
 //! Manually filed SMS records retain the transport channel and stay in the firm view.
 
+pub(crate) mod slack_note;
+
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

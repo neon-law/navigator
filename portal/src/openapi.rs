@@ -5318,6 +5318,23 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/communications/slack-note": {
+          "post": {
+            "summary": "Post and read back a private Project Slack note",
+            "description": "Requires a participating lawyer with current membership in the owning Firm. Retry with the same request ID and text.",
+            "parameters": [{"name":"id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+            "requestBody": {"required":true,"content":{"application/json":{"schema":{"type":"object",
+              "required":["request_id","body"],"properties":{"request_id":{"type":"string","format":"uuid"},
+              "body":{"type":"string"}}}}}},
+            "responses": {
+              "200":{"description":"Verified Slack message timestamp and permalink"},
+              "400":{"description":"The input, Slack integration, or recorded private channel cannot be verified"},
+              "401":{"description":"No authenticated session"},
+              "403":{"description":"Lawyer session required"},
+              "404":{"description":"The Project is outside the caller's scope"}
+            }
+          }
+        },
         "/app/api/projects/{id}/communications/call-preview": {
           "post": {
             "summary": "Preview a lawyer's outbound call",

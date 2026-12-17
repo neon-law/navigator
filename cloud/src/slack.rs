@@ -3,6 +3,9 @@
 //! The adapter accepts only provider-issued member IDs. Navigator never turns
 //! an email address or a client participation row into a Slack invite.
 
+mod notes;
+pub use notes::NoteReceipt;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -132,6 +135,8 @@ pub enum SlackError {
     NameTaken,
     #[error("Slack returned a channel that is not private")]
     NotPrivate,
+    #[error("Slack note request already names different text")]
+    NoteKeyConflict,
 }
 
 /// `is_archived` is `false` on every channel `find_private_channel` can
@@ -184,6 +189,14 @@ pub trait SlackService: Send + Sync {
         channel_id: &str,
         members: &[SlackMemberId],
     ) -> Result<(), SlackError>;
+    /// Post or read back a lawyer-authorized note in the exact private channel.
+    async fn post_private_note(
+        &self,
+        channel_id: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<NoteReceipt, SlackError>;
+
     async fn post_message(&self, channel_id: &str, text: &str) -> Result<(), SlackError>;
     /// Look up the exact channel Navigator already recorded, by id. Unlike a
     /// name search, this sees a channel even after it has been renamed away
@@ -455,6 +468,15 @@ impl FakeSlack {
 
 #[async_trait]
 impl SlackService for FakeSlack {
+    async fn post_private_note(
+        &self,
+        _channel_id: &str,
+        _key: &str,
+        _text: &str,
+    ) -> Result<NoteReceipt, SlackError> {
+        Err(SlackError::MissingCredential)
+    }
+
     async fn find_private_channel(
         &self,
         project_code: &str,
@@ -898,6 +920,15 @@ struct UploadUrlResponse {
 
 #[async_trait]
 impl SlackService for SlackClient {
+    async fn post_private_note(
+        &self,
+        channel_id: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<NoteReceipt, SlackError> {
+        self.deliver_note(channel_id, key, text).await
+    }
+
     async fn find_private_channel(
         &self,
         project_code: &str,
