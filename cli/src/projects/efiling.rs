@@ -44,6 +44,9 @@ use model::efiling_transactions::{
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+mod prepare;
+pub use prepare::{prepare, Preparation};
+
 use crate::{
     projects::{manifest, surfaces},
     remote,
@@ -453,6 +456,8 @@ pub struct Overrides {
     pub accepted_on: Option<String>,
     /// Per party, whether the portal shows it electronically served.
     pub party_service: Vec<PartyService>,
+    pub complete_deadline: Option<Uuid>,
+    pub confirm_deadline: bool,
 }
 
 /// The decision a report records and the note that goes with it: the portal's
@@ -653,39 +658,40 @@ fn filing_text_findings(pages: &[String], submission: NaiveDate) -> Vec<String> 
     findings
 }
 
-/// Read the PDF and fresh Project prerequisites without preparing, filing, or
-/// completing an obligation.
-pub async fn check(
-    host: Option<&str>,
-    project: Option<&str>,
-    file: &Path,
-    submission: NaiveDate,
-) -> ExitCode {
-    let result = async {
-        let mut bytes = Vec::new();
-        std::fs::File::open(file)
-            .with_context(|| format!("open {}", file.display()))?
-            .take((pdf::DEFAULT_MAX_PDF_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .with_context(|| format!("read {}", file.display()))?;
-        pdf::validate_pdf(&bytes)?;
-        let pages = pdf_extract::extract_text_from_mem_by_pages(&bytes)
-            .map_err(|error| anyhow!("extract PDF text: {error}"))?;
-        println!(
-            "{} page(s) · SHA-256 {}",
-            pages.len(),
-            model::documents::sha256_hex(&bytes)
-        );
+struct FilingPreflight {
+    pages: Vec<String>,
+    sha256: String,
+    findings: Vec<String>,
+}
 
-        let mut findings = filing_text_findings(&pages, submission);
-        let filename = file
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        if !rules::c004::is_conventional_filename(filename) {
-            findings.push("C004: name the filing YYYY.MM.DD_short-name.pdf".into());
-        }
-        let at = coordinates(host, project).await?;
+fn read_filing(file: &Path, submission: NaiveDate) -> Result<FilingPreflight> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .with_context(|| format!("open {}", file.display()))?
+        .take((pdf::DEFAULT_MAX_PDF_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("read {}", file.display()))?;
+    pdf::validate_pdf(&bytes)?;
+    let pages = pdf_extract::extract_text_from_mem_by_pages(&bytes)
+        .map_err(|error| anyhow!("extract PDF text: {error}"))?;
+    let mut findings = filing_text_findings(&pages, submission);
+    let filename = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if !rules::c004::is_conventional_filename(filename) {
+        findings.push("C004: name the filing YYYY.MM.DD_short-name.pdf".into());
+    }
+    let sha256 = model::documents::sha256_hex(&bytes);
+    Ok(FilingPreflight {
+        pages,
+        sha256,
+        findings,
+    })
+}
+
+impl FilingPreflight {
+    async fn review(&mut self, at: &Coordinates) -> Result<()> {
         let rows = super::deadline::call(
             reqwest::Client::new()
                 .get(format!(
@@ -698,17 +704,40 @@ pub async fn check(
         .await?;
         let rows: Vec<FilingDeadline> =
             serde_json::from_value(rows).context("parse Project Deadlines")?;
-        for (row, condition) in filing_conditions(&rows) {
-            findings.push(format!("open filing prerequisite {}: {condition}", row.id));
-        }
-        for finding in &findings {
+        self.findings.extend(
+            filing_conditions(&rows).map(|(row, condition)| {
+                format!("open filing prerequisite {}: {condition}", row.id)
+            }),
+        );
+        Ok(())
+    }
+}
+
+/// Read the PDF and fresh Project prerequisites without preparing, filing, or
+/// completing an obligation.
+pub async fn check(
+    host: Option<&str>,
+    project: Option<&str>,
+    file: &Path,
+    submission: NaiveDate,
+) -> ExitCode {
+    let result = async {
+        let mut preflight = read_filing(file, submission)?;
+        println!(
+            "{} page(s) · SHA-256 {}",
+            preflight.pages.len(),
+            preflight.sha256
+        );
+        let at = coordinates(host, project).await?;
+        preflight.review(&at).await?;
+        for finding in &preflight.findings {
             println!("{finding}");
         }
         println!("Review the complete filing before submitting it.");
         anyhow::ensure!(
-            findings.is_empty(),
+            preflight.findings.is_empty(),
             "{} filing preflight finding(s)",
-            findings.len()
+            preflight.findings.len()
         );
         Ok(())
     }
@@ -772,6 +801,57 @@ async fn post_row(at: &Coordinates, body: &Value) -> Result<Value> {
         "record",
     )
     .await
+}
+
+async fn record_filing(
+    at: &Coordinates,
+    body: &Value,
+    deadline: Option<Uuid>,
+    confirmed: bool,
+) -> Result<Value> {
+    let Some(deadline) = deadline else {
+        let stored = post_row(at, body).await?;
+        if body["status"] == STATUS_REJECTED {
+            let transaction = body["transaction_id"].as_str().unwrap_or_default();
+            let case_number = stored["case_number"]
+                .as_str()
+                .or(body["case_number"].as_str())
+                .unwrap_or_default();
+            flag_companions(at, transaction, case_number).await;
+        }
+        return Ok(stored);
+    };
+    anyhow::ensure!(
+        body["status"] == STATUS_ACCEPTED,
+        "--complete-deadline requires an accepted filing"
+    );
+    let mut stored = post_row(at, body).await?;
+    let transaction = stored["transaction_id"].as_str()
+        .filter(|_| stored["status"] == STATUS_ACCEPTED)
+        .ok_or_else(|| anyhow!("the site did not confirm the accepted filing; review before completing the Deadline"))?;
+    let completion = call(
+        reqwest::Client::new()
+            .post(format!(
+                "{}/app/api/projects/{}/deadlines/{deadline}/triage",
+                at.base, at.project_id
+            ))
+            .bearer_auth(&at.token)
+            .json(&json!({
+                "action": "complete",
+                "filing": transaction,
+                "confirmed": confirmed,
+            })),
+        "complete Deadline for",
+    )
+    .await
+    .with_context(|| {
+        format!("filing {transaction} was recorded; review the Deadline completion before retrying")
+    })?;
+    stored
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("the site did not return the recorded transaction"))?
+        .insert("completed_deadline".to_owned(), completion);
+    Ok(stored)
 }
 
 /// What a conformed-copy upload is filed with.
@@ -995,6 +1075,18 @@ async fn file_email_copy(
     .await
 }
 
+fn verify_portal_transaction(transaction: &str, observed: Option<&str>) -> Result<()> {
+    if let Some(observed) = observed {
+        let observed = model::efiling_transactions::normalize_transaction_id(observed)
+            .map_err(|error| anyhow!(error))?;
+        anyhow::ensure!(
+            observed == transaction,
+            "portal transaction does not match the notification"
+        );
+    }
+    Ok(())
+}
+
 async fn record_email(
     host: Option<&str>,
     project: Option<&str>,
@@ -1008,14 +1100,7 @@ async fn record_email(
     model::efiling_transactions::merge_party_service(&[], &overrides.party_service)
         .map_err(|error| anyhow!(error))?;
     let (transaction_id, envelope) = parsed.key(overrides.lead.as_deref())?;
-    if let Some(portal_transaction) = overrides.portal_transaction.as_deref() {
-        let observed = model::efiling_transactions::normalize_transaction_id(portal_transaction)
-            .map_err(|error| anyhow!(error))?;
-        anyhow::ensure!(
-            observed == transaction_id,
-            "portal transaction does not match the notification"
-        );
-    }
+    verify_portal_transaction(&transaction_id, overrides.portal_transaction.as_deref())?;
     let envelope = overrides.envelope.clone().or(envelope);
     let accepted = parsed.status == STATUS_ACCEPTED;
     let filed_on = overrides.filed_on.clone().or(parsed.filed_on.clone());
@@ -1091,15 +1176,13 @@ async fn record_email(
     if overrides.judge_signed {
         mark_judge_signed(&mut body);
     }
-    let stored = post_row(&at, &body).await?;
-    if parsed.status == STATUS_REJECTED {
-        let case_number = stored["case_number"]
-            .as_str()
-            .or(body["case_number"].as_str())
-            .unwrap_or_default();
-        flag_companions(&at, &transaction_id, case_number).await;
-    }
-    Ok(stored)
+    record_filing(
+        &at,
+        &body,
+        overrides.complete_deadline,
+        overrides.confirm_deadline,
+    )
+    .await
 }
 
 /// Say that a rejection made no Docket Entry, and name every companion

@@ -48,7 +48,7 @@ pub fn find_manifest(start: &Path) -> Option<PathBuf> {
 
 /// The `matter:` block exactly as the manifest at `path` declares it, with
 /// the manifest's text.
-fn declared(path: &Path) -> Result<(String, Matter), String> {
+pub(super) fn declared(path: &Path) -> Result<(String, Matter), String> {
     let contents = std::fs::read_to_string(path)
         .map_err(|error| format!("read {}: {error}", manifest::FILE))?;
     let document: serde_yaml::Value = serde_yaml::from_str(&contents)

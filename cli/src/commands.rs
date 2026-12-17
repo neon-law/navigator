@@ -3280,6 +3280,13 @@ pub enum EfilingCmd {
         #[arg(required = true)]
         pdfs: Vec<std::path::PathBuf>,
     },
+    /// Preflight a lead PDF and print the envelope fields for lawyer review.
+    Prepare {
+        #[command(flatten)]
+        preparation: projects::efiling::Preparation,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// List the e-filing transactions recorded on a Project.
     List {
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -3323,6 +3330,12 @@ pub enum EfilingCmd {
         /// A party the portal did not serve, repeatable.
         #[arg(long = "portal-not-served", value_name = "PARTY")]
         portal_not_served: Vec<String>,
+        /// Complete this reviewed filing Deadline only after recording an acceptance.
+        #[arg(long)]
+        complete_deadline: Option<uuid::Uuid>,
+        /// Confirm completion of a court or contract Deadline.
+        #[arg(long, requires = "complete_deadline")]
+        confirm_deadline: bool,
         #[command(flatten)]
         details: EfilingDetails,
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -4699,6 +4712,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 .await
             }
             EfilingCmd::Files { pdfs } => projects::efiling::files(&pdfs),
+            EfilingCmd::Prepare { preparation, host } => {
+                projects::efiling::prepare(host.host.as_deref(), preparation).await
+            }
             EfilingCmd::List { host, project } => {
                 projects::efiling::list(host.host.as_deref(), project.as_deref()).await
             }
@@ -4711,6 +4727,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 accepted_on,
                 portal_served,
                 portal_not_served,
+                complete_deadline,
+                confirm_deadline,
                 details,
                 project,
                 host,
@@ -4737,6 +4755,8 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                         reason,
                         accepted_on,
                         party_service,
+                        complete_deadline,
+                        confirm_deadline,
                         ..details.into_overrides()
                     },
                 )

@@ -67,6 +67,34 @@ entered, use the verified court copy for any **Notice of Entry** the lawyer must
   *entered*.
 - Exhibits ride inside the one PDF unless the court's code calls for separate attachments.
 
+### Prepare a review-only envelope
+
+Run the generic preflight from the Project checkout. Use the latest eFileNV notice for the same case. The filing
+attorney and represented party come from the Project caption. Review the service contacts against the current case list
+before selecting them in the portal.
+
+```bash
+navigator project efiling prepare "File-Ready/<YYYY.MM.DD_short-name>.pdf" \
+  --code <filing-code> --description "<full title>" --submission-date <YYYY-MM-DD> \
+  --service-notice "mail/<notice>.eml" --host <host>
+```
+
+The filing profile covers existing Family Division cases and the listed codes. Confirm the portal's full code label and
+eFile and Serve type on Summary. The signing lawyer submits.
+
+<!-- efiling-prepare -->
+
+```yaml
+court: Eighth Judicial District Court, Clark County, Nevada
+provider: Odyssey eFileNV
+portal: https://nevada.tylertech.cloud/OfsWeb
+location: Clark District Family Domestic
+case_prefix: D-
+court_terms: [clark, district court]
+filing_type: eFile and Serve
+codes: [NOA, NEOJ, NCFN, RPLY]
+```
+
 ## 3. The values
 
 Every lead PDF is its own filing entry in the envelope, in the order the lawyer wants them docketed: the motion before

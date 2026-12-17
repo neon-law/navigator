@@ -203,6 +203,77 @@ async fn a_notification_only_email_records_unknown_and_uploads_nothing() {
 }
 
 #[tokio::test]
+async fn a_reviewed_acceptance_completes_the_named_filing_deadline_after_the_record() {
+    let harness = harness(json!([])).await;
+    let deadline = Uuid::now_v7();
+    harness
+        .mount_record(&json!({"transaction_id": "EX-20261005-0044", "status": "accepted"}))
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!(
+            "/app/api/projects/{}/deadlines/{deadline}/triage",
+            harness.project_id
+        )))
+        .and(body_partial_json(json!({
+            "action": "complete", "filing": "EX-20261005-0044", "confirmed": true
+        })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id": deadline, "status": "complete"})),
+        )
+        .expect(1)
+        .mount(&harness.server)
+        .await;
+    let email = fixture("notification.eml");
+    let output = harness
+        .run(&[
+            "project",
+            "efiling",
+            "record",
+            email.to_str().unwrap(),
+            "--portal-status",
+            "accepted",
+            "--accepted-on",
+            "2026-10-05",
+            "--portal-transaction",
+            "EX-20261005-0044",
+            "--efsp",
+            "Journal Technologies",
+            "--court",
+            "Example Superior Court",
+            "--case-number",
+            "EXAMPLE-42",
+            "--complete-deadline",
+            &deadline.to_string(),
+            "--confirm-deadline",
+        ])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let result: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(result["completed_deadline"]["status"], "complete");
+    let routes: Vec<_> = harness
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            format!("/app/api/projects/{}/efilings", harness.project_id),
+            format!(
+                "/app/api/projects/{}/deadlines/{deadline}/triage",
+                harness.project_id
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_portal_outcome_for_a_different_transaction_is_refused_before_recording() {
     let harness = harness(json!([])).await;
     let email = fixture("notification.eml");

@@ -584,6 +584,13 @@ accepted. Filing a stamped copy needs the submitted revision: pass `--submitted 
 command refuses before uploading. `navigator project efiling list` prints the recorded transactions. See [E-Filing
 Transaction](glossary/e-filing-transaction.md).
 
+`navigator project efiling prepare <pdf>` preflights a file-ready lead, reads its Project caption and latest saved court
+service notice, and prints the filing fields from a supported court's skill. The notice must name the same court case.
+The lawyer reviews the service contacts and portal Summary before submitting. Once the court accepts, `record
+--complete-deadline <uuid>` can complete the named filing Deadline after recording that acceptance. Review a court-order
+or contract Deadline and pass `--confirm-deadline` when completing it. If the completion step is refused, review the
+Deadline and retry the same transaction.
+
 **A hand-downloaded stamped copy is paired, not uploaded.** When the provider's email carries no PDF, the attorney
 downloads the stamped copy in their own signed-in browser and runs `navigator project efiling pair <pdf> --transaction
 <id> --filed-on YYYY-MM-DD`. It files the PDF under the same `efilings/<transaction id>.pdf` slug, records the
