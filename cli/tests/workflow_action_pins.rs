@@ -101,3 +101,36 @@ fn codeql_filters_only_the_sanctioned_queries() {
         "codeql.yml must load the config"
     );
 }
+
+#[test]
+fn the_forgejo_webhook_model_pack_is_a_library_pack() {
+    let root = repository_root().join(".github/codeql/extensions/navigator-rust");
+    let pack: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(root.join("codeql-pack.yml")).unwrap())
+            .unwrap();
+    assert_eq!(
+        pack["name"].as_str(),
+        Some("neon-law/navigator-rust-models")
+    );
+    assert_eq!(pack["library"].as_bool(), Some(true));
+    assert!(pack["dependencies"].is_null() || pack.get("dependencies").is_none());
+    assert_eq!(
+        pack["extensionTargets"]["codeql/rust-all"].as_str(),
+        Some("*")
+    );
+    let patterns = pack["dataExtensions"]
+        .as_sequence()
+        .expect("dataExtensions");
+    assert!(
+        patterns
+            .iter()
+            .any(|pattern| pattern.as_str() == Some("models/*.model.yml")),
+        "the pack must load the Forgejo webhook model"
+    );
+    let model = std::fs::read_to_string(root.join("models/forgejo-webhook.model.yml")).unwrap();
+    assert!(
+        model.contains("portal::forgejo_webhook::verify_webhook_request"),
+        "the verified webhook bytes are the unsafe-deserialization barrier"
+    );
+    assert!(model.contains("unsafe-deserialization"));
+}
