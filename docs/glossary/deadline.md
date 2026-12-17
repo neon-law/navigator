@@ -111,8 +111,8 @@ its alarm or appearance window.
 
 **Calendar description.** Google Calendar, the ICS export, and focus blocks render one description in a fixed order:
 *What*, *Binds* (hard with its authority, or soft for an internal target), *Due*, *Notes*, the source document, the
-matter page, a *Catch up* prompt to paste into Claude, and the Deadline id. The prompt names the Project code and never
-client facts, so it reads the current matter when used. Invitations use a generic event title and omit the authority
+matter page, and the Deadline id. A line with nothing to say, such as *Notes* on a Deadline without notes, is left out.
+The next sync re-renders events already on a calendar. Invitations use a generic event title and omit the authority
 citation, notes, source-document link, and location. The matter page carries those details.
 
 **Effort and capacity.** Use `--effort 30m`, `--effort 4h`, `--effort 3d`, or `--effort 0` on creation or update. A day

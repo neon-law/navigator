@@ -630,6 +630,7 @@ fn navigator_line(line: &str) -> bool {
         "Source document: ",
         "Matter page: ",
         "Deadline: ",
+        // Written before 2026-12-17; still read as Navigator's own on events not yet re-rendered.
         "Catch up (paste into Claude):",
     ];
     if OWN.iter().any(|own| line.starts_with(own)) {
@@ -3327,7 +3328,7 @@ mod tests {
     /// Every event reads in one fixed order: what, why it binds, when, notes,
     /// source document, matter page, the catch-up prompt, and the id.
     #[test]
-    fn event_description_reads_in_one_fixed_order_with_a_catch_up_prompt() {
+    fn event_description_reads_in_one_fixed_order_about_the_deadline() {
         let mut row = stored(sample(Uuid::now_v7()));
         row.title = Some("Answering brief".into());
         row.description = Some("Briefing schedule attached.".into());
@@ -3360,9 +3361,9 @@ mod tests {
             lines[5],
             "Matter page: https://www.example.com/app/projects/ACME"
         );
-        assert!(lines[6].contains("Catch me up on ACME:"));
-        assert!(lines[6].contains("first step toward Answering brief"));
-        assert_eq!(lines[7], format!("Deadline: {}", row.id));
+        assert_eq!(lines[6], format!("Deadline: {}", row.id));
+        assert_eq!(lines.len(), 7, "{description}");
+        assert!(!description.contains("paste into Claude"));
         let without_base = event_description(&row, "ACME", None);
         assert!(!without_base.contains("Matter page:"));
         assert_eq!(event_description(&row, "ACME", Some("   ")), without_base);
