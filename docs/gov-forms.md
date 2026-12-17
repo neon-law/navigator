@@ -106,6 +106,26 @@ The command verifies the pinned blank and prints page one with the review fields
 are present for the party and incoming attorney. Former counsel's anchors are present when the Project identifies them.
 Complete the form's page-two proof of service after mailing.
 
+## Prepare a Washoe D-4 review copy
+
+Download the official D-4 joint petition blank from the [Washoe Courts forms and packets page][washoe-forms]. From the
+Project checkout, pass the blank and the private Answer file to the local form command:
+
+```bash
+navigator form fill washoe-d4 --project <code> --source <blank.pdf> \
+  --answers-file <private-answers.yaml> --out <review.pdf>
+```
+
+The Answer file supplies `nevada_residency` and a `children` list with each child's `name`, `born_on`, optional `sex`,
+and `residences`. Each residence has `moved_on`, `address`, `occupant` (the person's name and current address), and
+`relationship`. Use `text_fields` and `checked_boxes` for the other reviewed PDF fields, including the income and
+child-support worksheets. Enter the exact field names on the pinned blank. The court case comes from the checkout. The
+command checks the source checksum. Child continuation pages come before the income worksheets. The petitioners use the
+original initials and signature lines. Prepare the separate family information sheet and resident-witness declaration
+individually.
+
+[washoe-forms]: <https://www.washoecourts.com/Main/FormsAndPackets/divorce1>
+
 ## Vendoring
 
 `hudson forms sync` closes the loop in both directions, per registry form:

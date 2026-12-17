@@ -8,7 +8,9 @@ use dbos::sysdb::types::{WorkflowFilter, WorkflowStatus};
 use dbos::WorkflowIdReusePolicy;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use store::{application_store::ApplicationStore, persons, relationship_logs};
+use store::{
+    access::MatterViewer, application_store::ApplicationStore, persons, relationship_logs,
+};
 use uuid::Uuid;
 
 use crate::api::{ApiError, ApiState, LawyerSession};
@@ -209,7 +211,7 @@ async fn require_lawyer(
     )
     .await
     .map_err(ApiError::Db)?;
-    if !session.role.is_lawyer_tier() || !viewer.is_some_and(|viewer| viewer.is_firm_side()) {
+    if !session.role.is_lawyer_tier() || !viewer.is_some_and(MatterViewer::is_firm_side) {
         return Err(ApiError::NotFound);
     }
     Ok(())
@@ -284,7 +286,7 @@ pub(crate) async fn enqueue(
         match outcome {
             Ok(_) => report.enqueued += 1,
             Err(dbos::Error::SystemDatabase(dbos::sysdb::Error::WorkflowIdInUse { .. })) => {
-                report.already_queued += 1
+                report.already_queued += 1;
             }
             Err(_) => return Err(unavailable()),
         }
@@ -338,12 +340,162 @@ fn unavailable() -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use store::test_support::{seed_project_on_firm, uninitialized_store, with_postgres};
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Method, Request as HttpRequest, StatusCode};
+    use axum::Router;
+    use serde_json::{json, Value};
+    use sqlx::ConnectOptions as _;
+    use store::test_support::{seed_project_on_firm, with_native_application_fixture};
+    use tower::ServiceExt as _;
+
+    async fn mounted_api(db: &ApplicationStore) -> Router {
+        let state = crate::test_support::app_state(db.clone()).await;
+        crate::api::routes().with_state(ApiState {
+            application_store: db.clone(),
+            email: state.email,
+            bootstrap_owner_email: state.bootstrap_owner_email,
+            bootstrap_company: "Synthetic Firm".into(),
+            questionnaire_runtime: state.questionnaire_runtime,
+            storage: state.storage,
+            workflow_runtime: state.workflow_runtime,
+            assets_storage: state.assets_storage,
+            forms_registry: state.forms_registry,
+            signature_provider: state.signature_provider,
+            contract_reviewer: state.contract_reviewer,
+            integration_providers: state.integration_providers,
+            billing_provider: state.billing_provider,
+            canonical_base_url: None,
+            jev: None,
+        })
+    }
+
+    async fn request(
+        app: &Router,
+        session: &crate::SessionData,
+        method: Method,
+        uri: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let response = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .extension(session.clone())
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    async fn lawyer_session(db: &ApplicationStore, project: Uuid) -> crate::SessionData {
+        let role = persons::Role::Lawyer;
+        let lawyer = persons::create(
+            db,
+            &persons::NewPerson::with_role("Synthetic Counsel", "queue-counsel@example.test", role),
+        )
+        .await
+        .unwrap();
+        store::participation::add_participant(
+            db,
+            &store::participation::AddParticipantCommand {
+                project_id: project,
+                person_id: lawyer.id,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        crate::SessionData {
+            person_id: Some(lawyer.id),
+            ..crate::SessionData::fresh("synthetic-service-list-lawyer", role)
+        }
+    }
+
+    async fn exercise_queue(db: &ApplicationStore, pg: &store::postgres::PostgresDb, job: &Job) {
+        let session = lawyer_session(db, job.project).await;
+        let list = format!("/app/api/projects/{}/docket/service-list", job.project);
+        let enqueue = format!(
+            "/app/api/projects/{}/docket/{}/service-list",
+            job.project, job.entry
+        );
+        let config = workflows::dbos_engine::config(
+            pg.pool().connect_options().to_url_lossy().as_str(),
+            "synthetic-service-list",
+        );
+        let runtime = dbos::DBOS::new(config);
+        let work = register(&runtime, db.clone()).unwrap();
+        runtime.launch().await.unwrap();
+        work.start_queue().await.unwrap();
+        let unmounted = mounted_api(db).await;
+        let (code, _) = request(&unmounted, &session, Method::GET, &list, Value::Null).await;
+        assert!(code.is_server_error());
+        let app = unmounted.layer(Extension(work));
+        let mut denied = session.clone();
+        denied.person_id = Some(Uuid::new_v4());
+        let (code, _) = request(&app, &denied, Method::GET, &list, Value::Null).await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        let (code, empty) = request(&app, &session, Method::GET, &list, Value::Null).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(empty, json!({"written": 0, "pending": 0, "failed": 0}));
+
+        let mut body = json!({
+            "case_number": "  SAMPLE-42  ",
+            "contacts": [{
+                "name": "  Synthetic recipient  ",
+                "email": "  DOCKET-RECIPIENT@EXAMPLE.TEST  ",
+                "represented_party": " "
+            }, {
+                "name": "Synthetic second recipient",
+                "email": "second-recipient@example.test",
+                "represented_party": " Synthetic party "
+            }]
+        });
+        let mut bad_contact = body.clone();
+        bad_contact["contacts"][1]["email"] = json!("no-address");
+        let mut missing_case = body.clone();
+        missing_case["case_number"] = json!(" ");
+        let mut oversized = body.clone();
+        oversized["contacts"] = json!(vec![body["contacts"][0].clone(); 1001]);
+        for invalid in [bad_contact, missing_case, oversized] {
+            let (code, _) = request(&app, &session, Method::POST, &enqueue, invalid).await;
+            assert!(code.is_client_error());
+        }
+        let (code, queued) = request(&app, &session, Method::POST, &enqueue, body.clone()).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(queued, json!({"enqueued": 2, "already_queued": 0}));
+        body["contacts"][0]["email"] = json!("docket-recipient@example.test");
+        let (code, replayed) = request(&app, &session, Method::POST, &enqueue, body).await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(replayed, json!({"enqueued": 0, "already_queued": 2}));
+
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let (code, status) = request(&app, &session, Method::GET, &list, Value::Null).await;
+                assert_eq!(code, StatusCode::OK);
+                assert_eq!(status["failed"], 0);
+                if status["written"] == 2 {
+                    assert_eq!(status["pending"], 0);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .expect("accepted contacts finish writing");
+        runtime.shutdown().await;
+    }
 
     #[tokio::test]
     async fn replayed_docket_service_contact_records_one_observation_without_participation() {
-        with_postgres(async {
-            let db = uninitialized_store();
+        with_native_application_fixture(|db, pg| async move {
             let project = seed_project_on_firm(&db, None, "Synthetic docket service").await;
             let case = store::cases::ensure_case(
                 &db,
@@ -386,6 +538,20 @@ mod tests {
                     represented_party: None,
                 },
             };
+            exercise_queue(&db, &pg, &job).await;
+            let mismatched = Job {
+                case_number: "OTHER-42".into(),
+                contact: Contact {
+                    email: "unmatched-recipient@example.test".into(),
+                    ..job.contact.clone()
+                },
+                ..job.clone()
+            };
+            assert!(persist(&db, &mismatched).await.is_err());
+            assert!(persons::find_by_email_ci(&db, &mismatched.contact.email)
+                .await
+                .unwrap()
+                .is_none());
             persist(&db, &job).await.unwrap();
             persist(&db, &job).await.unwrap();
             let person = persons::find_by_email_ci(&db, &job.contact.email)
@@ -397,6 +563,16 @@ mod tests {
                 .unwrap();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].project_id, Some(project.id));
+            let second = persons::find_by_email_ci(&db, "second-recipient@example.test")
+                .await
+                .unwrap()
+                .unwrap();
+            let represented = relationship_logs::for_subject(&db, "person", second.id)
+                .await
+                .unwrap();
+            assert_eq!(represented.len(), 1);
+            assert_eq!(represented[0].action, "appears_for");
+            assert!(represented[0].detail.contains("Synthetic party"));
             let participants = store::projects::participations_for_project(&db, project.id)
                 .await
                 .unwrap();

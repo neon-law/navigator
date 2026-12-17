@@ -1126,7 +1126,7 @@ async fn record_entries(
         match recorded {
             Ok(row) => {
                 match services.enqueue(&coordinates, entry, &row).await {
-                    Ok(receipt) => queued.add(receipt),
+                    Ok(receipt) => queued.add(&receipt),
                     Err(error) => {
                         eprintln!("service list for {}: {error:#}", entry_label(entry));
                         report.failures += 1;
@@ -1359,7 +1359,7 @@ mod tests {
 
     use crate::credentials::{self, Credentials, HostCredential};
     use uuid::Uuid;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// The flat Docket Filings name the bankruptcy fixture files under.
@@ -1694,10 +1694,15 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path("/app/api/seed"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "model": "person", "created": 1, "updated": 0, "unchanged": 0, "records": []
-            })))
+            .and(path_regex(format!(
+                r"^/app/api/projects/{project_id}/docket/[a-f0-9-]+/service-list$"
+            )))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "enqueued": body["contacts"].as_array().unwrap().len(), "already_queued": 0
+                }))
+            })
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -1725,24 +1730,6 @@ mod tests {
             .iter()
             .filter(|request| request.url.path().ends_with("/docket"))
             .map(|request| serde_json::from_slice(&request.body).unwrap())
-            .collect()
-    }
-
-    /// The seed documents a run posted, as `(model, yaml)`.
-    async fn seeds(server: &MockServer) -> Vec<(String, String)> {
-        server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.path() == "/app/api/seed")
-            .map(|request| {
-                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-                (
-                    body["model"].as_str().unwrap().to_string(),
-                    body["yaml"].as_str().unwrap().to_string(),
-                )
-            })
             .collect()
     }
 
@@ -1797,22 +1784,29 @@ mod tests {
         assert_eq!(uploads[0]["slug"], FILED);
         assert_eq!(uploads[0]["content_type"], "application/pdf");
 
-        let posted = seeds(&server).await;
-        let models: Vec<&str> = posted.iter().map(|(model, _)| model.as_str()).collect();
-        assert_eq!(models, vec!["person", "relationship_log"]);
-        assert!(posted[0].1.contains("email: quentin.quill@example.com"));
-        assert!(posted[1].1.contains(
-            "Quentin Quill appears for Creditor Harbor Recovery Fund in 26-10042-ZZZ, per D.I. 29"
-        ));
-        assert!(
-            !posted[0].1.contains("acme"),
-            "the person seed never names the Project"
-        );
-        assert!(
-            posted[1].1.contains("project:\n    code: acme"),
-            "each relationship_log row names the Project it came from: {}",
-            posted[1].1
-        );
+        let requests = server.received_requests().await.unwrap();
+        let recorded = requests
+            .iter()
+            .position(|request| request.url.path().ends_with("/docket"))
+            .unwrap();
+        let (queued, request) = requests
+            .iter()
+            .enumerate()
+            .find(|(_, request)| request.url.path().ends_with("/service-list"))
+            .unwrap();
+        assert!(recorded < queued);
+        let payload: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(payload["case_number"], "26-10042-ZZZ");
+        let contacts = payload["contacts"].as_array().unwrap();
+        assert_eq!(contacts.len(), 3);
+        assert!(contacts.contains(&serde_json::json!({
+            "name": "Quentin Quill",
+            "email": "quentin.quill@example.com",
+            "represented_party": "Creditor Harbor Recovery Fund",
+        })));
+        assert!(requests
+            .iter()
+            .all(|request| request.url.path() != "/app/api/seed"));
 
         let rerun = ingest(dir.path(), &options, &free_look, &NO_AGENT)
             .await

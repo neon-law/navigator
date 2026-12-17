@@ -33,7 +33,7 @@ pub(super) struct Counts {
 }
 
 impl Counts {
-    pub fn add(&mut self, other: Self) {
+    pub fn add(&mut self, other: &Self) {
         self.enqueued += other.enqueued;
         self.already_queued += other.already_queued;
     }
@@ -129,7 +129,7 @@ impl Lists {
             )
             .await?;
             counts.add(
-                serde_json::from_value(response).context("read the service-list queue receipt")?,
+                &serde_json::from_value(response).context("read the service-list queue receipt")?,
             );
         }
         Ok(counts)

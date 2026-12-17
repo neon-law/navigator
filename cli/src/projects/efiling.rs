@@ -24,11 +24,9 @@
 //! `--reason` with the clerk's words for a rejection, and `--portal-served` /
 //! `--portal-not-served` for each party the portal did or did not serve.
 //!
-//! Recording never creates a Docket Entry. A rejection names, on stderr, every
-//! other transaction in the same case that is still waiting or already
-//! accepted, such as a proof of service accepted while the paper it proves was
-//! rejected. Every write goes through the portal API and prints the row the
-//! store read back.
+//! An accepted court copy can link to a verified Docket Entry. A rejection
+//! reports other waiting or accepted transactions from the same case on stderr.
+//! Writes go through the portal API and print the row the store read back.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -809,6 +807,8 @@ async fn record_filing(
     deadline: Option<Uuid>,
     confirmed: bool,
 ) -> Result<Value> {
+    use model::efiling_transactions::STATUS_ACCEPTED;
+
     let Some(deadline) = deadline else {
         let stored = post_row(at, body).await?;
         if body["status"] == STATUS_REJECTED {

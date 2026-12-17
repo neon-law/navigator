@@ -3308,8 +3308,8 @@ pub enum EfilingCmd {
     /// When the email names the transaction but not its outcome (a Journal
     /// Technologies "Filing Confirmation" or "Filing Notification"), read the
     /// outcome in the portal and pass --portal-status with --accepted-on or
-    /// --reason. Recording never creates a Docket Entry; a rejection lists the
-    /// case's other waiting or accepted transactions on stderr.
+    /// --reason. A verified accepted copy can link to a Docket Entry. A
+    /// rejection lists the case's other waiting or accepted transactions on stderr.
     Record {
         /// The EFSP status email, saved as `.eml`.
         email: std::path::PathBuf,

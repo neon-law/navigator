@@ -38,7 +38,8 @@ fn filing_evidence(
     pdf::validate_pdf(bytes).map_err(|_| "the linked court copy fails PDF validation")?;
     let text = pdf::passage::read_text(bytes).map_err(|_| "the court copy has no readable text")?;
     if let Some(stamp) = cm_ecf_stamp::extract(&text) {
-        let date = ["%m/%d/%Y", "%m/%d/%y"]
+        // Chrono's four-digit format also accepts two digits as an absolute year.
+        let date = ["%m/%d/%y", "%m/%d/%Y"]
             .iter()
             .find_map(|format| NaiveDate::parse_from_str(&stamp.filed_on, format).ok());
         if !cases::same_docket_number(&stamp.case_number, case)
@@ -105,7 +106,7 @@ pub(super) async fn link(
     let db = &state.application_store;
     let case_rows = cases::for_project(db, filing.project_id)
         .await
-        .map_err(case_error)?;
+        .map_err(|error| ApiError::Db(error.to_string()))?;
     let mut matches = case_rows.iter().filter(|case| {
         case.docket_number
             .as_deref()
@@ -133,7 +134,9 @@ pub(super) async fn link(
         Ok(stamp) => stamp,
         Err(reason) => return Ok(review(reason)),
     };
-    let entries = cases::docket(db, case.id).await.map_err(case_error)?;
+    let entries = cases::docket(db, case.id)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
     let existing = entries
         .iter()
         .find(|entry| entry.document_asset_id == Some(asset));
@@ -176,7 +179,7 @@ pub(super) async fn link(
     } else {
         cases::record_requested_entry(db, &new, filing.id, actor).await
     }
-    .map_err(case_error)?;
+    .map_err(|error| ApiError::Db(error.to_string()))?;
     if entry.document_asset_id != Some(asset) {
         return Ok(review(
             "another copy already occupies the related Docket Entry",
@@ -184,10 +187,6 @@ pub(super) async fn link(
     }
     let entry = crate::docket_api::capture_stamp(state, filing.project_id, entry).await?;
     Ok(describe(&entry))
-}
-
-fn case_error(error: cases::CaseError) -> ApiError {
-    ApiError::Db(error.to_string())
 }
 
 #[cfg(test)]
@@ -203,6 +202,15 @@ mod tests {
         assert_eq!(stamp.entry_number, "17");
         assert!(filing_evidence(&stamped, "SAMPLE-43", "2026-12-04").is_err());
         assert!(filing_evidence(&stamped, "SAMPLE-42", "2026-12-05").is_err());
+        let long_year =
+            pdf::render("Case SAMPLE-42 Document 17 Filed 12/04/2026 Page 1 of 1").unwrap();
+        assert_eq!(
+            filing_evidence(&long_year, "SAMPLE-42", "2026-12-04")
+                .unwrap()
+                .unwrap()
+                .entry_number,
+            "17"
+        );
         let unnumbered = pdf::render("Court filing for case SAMPLE-42").unwrap();
         assert!(filing_evidence(&unnumbered, "SAMPLE-42", "2026-12-04")
             .unwrap()

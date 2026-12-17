@@ -81,7 +81,7 @@ async fn efiling_prepares_a_review_only_envelope_for_the_verified_project_case()
     put(
         &site,
         "navigator.yaml",
-        r#"
+        r"
 project:
   name: sample
   host: navigator.example.test
@@ -91,7 +91,7 @@ matter:
   counsel:
     name: Synthetic Attorney
     appears_for: Sample Petitioner
-"#,
+",
     );
     let ready = "2026.12.04_synthetic-notice.pdf";
     put(&site, ready, filing_pdf("Case No. D-26-EXAMPLE\nSynthetic Notice\nDated: December 4, 2026\nDate of service: December 4, 2026"));
