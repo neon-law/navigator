@@ -8794,3 +8794,8 @@ CREATE UNIQUE INDEX time_entry_project_request
 -- `Inbox Work` glossary term.
 ALTER TABLE inbox_conversation ADD COLUMN done_at TIMESTAMPTZ;
 ALTER TABLE inbox_conversation ADD COLUMN snoozed_until TIMESTAMPTZ;
+
+-- Migration: 20261217120000_efiling_party_service.sql
+-- Per party, whether the provider's portal electronically served the filing, read from the portal: a JSON array of
+-- {"party": "<name as the portal shows it>", "served": true|false}. `service_status` stays the row-level answer.
+ALTER TABLE efiling_transactions ADD COLUMN party_service JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(party_service) = 'array');

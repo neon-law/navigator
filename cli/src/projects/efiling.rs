@@ -17,8 +17,18 @@
 //!   list.
 //!
 //! A notification-only email — one that names the transaction but not its
-//! status — records `unknown`, never `accepted`. Every write goes through the
-//! portal API and prints the row the store read back.
+//! status — records `unknown`, never `accepted`. A Journal Technologies portal
+//! sends only that kind ("Filing Confirmation", "Filing Notification"), so
+//! `record --portal-status accepted|rejected` records what the lawyer read in
+//! the portal's own filing list instead: `--accepted-on` for an acceptance,
+//! `--reason` with the clerk's words for a rejection, and `--portal-served` /
+//! `--portal-not-served` for each party the portal did or did not serve.
+//!
+//! Recording never creates a Docket Entry. A rejection names, on stderr, every
+//! other transaction in the same case that is still waiting or already
+//! accepted, such as a proof of service accepted while the paper it proves was
+//! rejected. Every write goes through the portal API and prints the row the
+//! store read back.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -28,6 +38,9 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use chrono::NaiveDate;
 use mail_parser::MessageParser;
+use model::efiling_transactions::{
+    PartyService, STATUS_ACCEPTED, STATUS_REJECTED, STATUS_SUBMITTED, STATUS_UNKNOWN,
+};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -429,6 +442,108 @@ pub struct Overrides {
     pub envelope: Option<String>,
     /// The provider's id for the lead filing inside its envelope.
     pub lead: Option<String>,
+    /// The decision the lawyer read in the provider's portal: `accepted` or
+    /// `rejected`. Wins over an email that reports no decision.
+    pub portal_status: Option<&'static str>,
+    /// The clerk's rejection reason, word for word, as the portal shows it.
+    pub reason: Option<String>,
+    /// The date the portal shows the clerk accepted the filing.
+    pub accepted_on: Option<String>,
+    /// Per party, whether the portal shows it electronically served.
+    pub party_service: Vec<PartyService>,
+}
+
+/// The decision a report records and the note that goes with it: the portal's
+/// decision when the lawyer read one, else the email's. A portal decision that
+/// contradicts the email's own decision is refused, as are a reason on
+/// anything but a rejection, an acceptance date on anything but an acceptance,
+/// a portal rejection without the clerk's reason, and a portal acceptance
+/// without its date.
+fn decision(
+    parsed: &EfspEmail,
+    overrides: &Overrides,
+) -> Result<(&'static str, Option<String>, Option<String>)> {
+    let status = match overrides.portal_status {
+        Some(portal)
+            if matches!(parsed.status, STATUS_ACCEPTED | STATUS_REJECTED)
+                && parsed.status != portal =>
+        {
+            return Err(anyhow!(
+                "the email reports {} but --portal-status says {portal}",
+                parsed.status
+            ))
+        }
+        Some(portal) => portal,
+        None => parsed.status,
+    };
+    let reason = overrides
+        .reason
+        .clone()
+        .filter(|reason| !reason.trim().is_empty());
+    if reason.is_some() && status != STATUS_REJECTED {
+        return Err(anyhow!(
+            "--reason is the clerk's reason for a rejection; this transaction is {status}"
+        ));
+    }
+    if overrides.accepted_on.is_some() && status != STATUS_ACCEPTED {
+        return Err(anyhow!(
+            "--accepted-on records an acceptance; this transaction is {status}"
+        ));
+    }
+    let note = reason.or_else(|| parsed.note.clone());
+    if overrides.portal_status == Some(STATUS_REJECTED) && note.is_none() {
+        return Err(anyhow!(
+            "pass --reason with the clerk's rejection reason, word for word"
+        ));
+    }
+    let accepted_on = overrides
+        .accepted_on
+        .clone()
+        .or_else(|| parsed.accepted_on.clone());
+    if overrides.portal_status == Some(STATUS_ACCEPTED) && accepted_on.is_none() {
+        return Err(anyhow!(
+            "pass --accepted-on YYYY-MM-DD, the date the portal shows the clerk accepted it"
+        ));
+    }
+    Ok((status, note, accepted_on))
+}
+
+/// One line per other transaction in the rejected transaction's case that is
+/// still waiting or already accepted: each may depend on the rejected paper,
+/// as a proof of service depends on the paper it proves. An envelope's own
+/// row holds only its receipt and fee, so it is never named.
+fn companion_flags(rows: &Value, rejected: &str, case_number: &str) -> Vec<String> {
+    let case_number = case_number.trim();
+    if case_number.is_empty() {
+        return Vec::new();
+    }
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            let id = row["transaction_id"].as_str().unwrap_or_default();
+            id != rejected
+                && row["envelope"].as_str() != Some(id)
+                && row["case_number"].as_str().map(str::trim) == Some(case_number)
+                && matches!(
+                    row["status"].as_str(),
+                    Some(STATUS_SUBMITTED | STATUS_UNKNOWN | STATUS_ACCEPTED)
+                )
+        })
+        .map(|row| {
+            let status = row["status"].as_str().unwrap_or_default();
+            let waiting = if status == STATUS_ACCEPTED {
+                "already accepted"
+            } else {
+                "still waiting"
+            };
+            format!(
+                "flag: transaction {} in case {case_number} is {waiting} ({status}) while {rejected} \
+                 was rejected; check whether it depends on the rejected paper",
+                row["transaction_id"].as_str().unwrap_or_default()
+            )
+        })
+        .collect()
 }
 
 struct Coordinates {
@@ -885,14 +1000,18 @@ async fn record_email(
     overrides: Overrides,
 ) -> Result<Value> {
     let raw = std::fs::read(email).with_context(|| format!("read {}", email.display()))?;
-    let parsed = parse_email(&raw)?;
+    let mut parsed = parse_email(&raw)?;
+    let (status, note, accepted_on) = decision(&parsed, &overrides)?;
+    parsed.status = status;
+    model::efiling_transactions::merge_party_service(&[], &overrides.party_service)
+        .map_err(|error| anyhow!(error))?;
     let (transaction_id, envelope) = parsed.key(overrides.lead.as_deref())?;
     let envelope = overrides.envelope.clone().or(envelope);
-    let accepted = parsed.status == model::efiling_transactions::STATUS_ACCEPTED;
+    let accepted = parsed.status == STATUS_ACCEPTED;
     let filed_on = overrides.filed_on.clone().or(parsed.filed_on.clone());
     if !accepted && overrides.filed_on.is_some() {
         return Err(anyhow!(
-            "the email reports {}, so --filed-on would record a pending filing as filed",
+            "the transaction is {}, so --filed-on would record a pending filing as filed",
             parsed.status
         ));
     }
@@ -927,6 +1046,9 @@ async fn record_email(
         "status": parsed.status,
         "served": parsed.served,
     });
+    if !overrides.party_service.is_empty() {
+        body["party_service"] = json!(overrides.party_service);
+    }
     insert_some(&mut body, "envelope", envelope);
     insert_some(
         &mut body,
@@ -947,7 +1069,7 @@ async fn record_email(
     );
     if accepted {
         insert_some(&mut body, "filed_on", filed_on);
-        insert_some(&mut body, "accepted_on", parsed.accepted_on);
+        insert_some(&mut body, "accepted_on", accepted_on);
         insert_some(&mut body, "filed_at", parsed.filed_at);
     }
     insert_some(
@@ -955,11 +1077,36 @@ async fn record_email(
         "conformed_document_id",
         conformed_id.map(|id| id.to_string()),
     );
-    insert_some(&mut body, "note", parsed.note);
+    insert_some(&mut body, "note", note);
     if overrides.judge_signed {
         mark_judge_signed(&mut body);
     }
-    post_row(&at, &body).await
+    let stored = post_row(&at, &body).await?;
+    if parsed.status == STATUS_REJECTED {
+        let case_number = stored["case_number"]
+            .as_str()
+            .or(body["case_number"].as_str())
+            .unwrap_or_default();
+        flag_companions(&at, &transaction_id, case_number).await;
+    }
+    Ok(stored)
+}
+
+/// Say that a rejection made no Docket Entry, and name every companion
+/// transaction in its case. The rejection is already recorded, so a failed
+/// read only says to check by hand.
+async fn flag_companions(at: &Coordinates, rejected: &str, case_number: &str) {
+    eprintln!("no Docket Entry: transaction {rejected} was rejected");
+    match list_rows(at).await {
+        Ok(rows) => {
+            for flag in companion_flags(&rows, rejected, case_number) {
+                eprintln!("{flag}");
+            }
+        }
+        Err(error) => eprintln!(
+            "flag: could not read the case's other transactions; check them by hand: {error:#}"
+        ),
+    }
 }
 
 /// A judge-signed document comes back only as a received copy: flag the row
@@ -1162,6 +1309,104 @@ mod tests {
     const ACCEPTED: &[u8] = include_bytes!("../../tests/fixtures/efiling/accepted.eml");
     const REJECTED: &[u8] = include_bytes!("../../tests/fixtures/efiling/rejected.eml");
     const NOTIFICATION: &[u8] = include_bytes!("../../tests/fixtures/efiling/notification.eml");
+    const JOURNAL_CONFIRMATION: &[u8] =
+        include_bytes!("../../tests/fixtures/efiling/journal-confirmation.eml");
+    const JOURNAL_NOTIFICATION: &[u8] =
+        include_bytes!("../../tests/fixtures/efiling/journal-notification.eml");
+
+    #[test]
+    fn journal_technologies_emails_name_the_transaction_but_no_decision() {
+        for (raw, transaction) in [
+            (JOURNAL_CONFIRMATION, "2612020101"),
+            (JOURNAL_NOTIFICATION, "2612020102"),
+        ] {
+            let email = parse_email(raw).unwrap();
+            assert_eq!(email.transaction_id.as_deref(), Some(transaction));
+            assert_eq!(
+                (email.status, email.note, email.accepted_on),
+                ("unknown", None, None)
+            );
+        }
+    }
+
+    #[test]
+    fn a_portal_decision_needs_its_reason_or_date_and_never_contradicts_the_email() {
+        let unknown = parse_email(JOURNAL_NOTIFICATION).unwrap();
+        let portal = |status, reason: Option<&str>, accepted_on: Option<&str>| Overrides {
+            portal_status: status,
+            reason: reason.map(str::to_owned),
+            accepted_on: accepted_on.map(str::to_owned),
+            ..Overrides::default()
+        };
+        let reason = "Caption does not match the case title.";
+        assert_eq!(
+            decision(&unknown, &portal(Some("rejected"), Some(reason), None)).unwrap(),
+            ("rejected", Some(reason.to_owned()), None)
+        );
+        assert_eq!(
+            decision(
+                &unknown,
+                &portal(Some("accepted"), None, Some("2026-12-03"))
+            )
+            .unwrap(),
+            ("accepted", None, Some("2026-12-03".to_owned()))
+        );
+        assert_eq!(
+            decision(&unknown, &Overrides::default()).unwrap(),
+            ("unknown", None, None)
+        );
+        for (overrides, expected) in [
+            (portal(Some("rejected"), None, None), "pass --reason"),
+            (portal(Some("accepted"), None, None), "pass --accepted-on"),
+            (
+                portal(Some("accepted"), Some(reason), Some("2026-12-03")),
+                "--reason is",
+            ),
+            (
+                portal(Some("rejected"), Some(reason), Some("2026-12-03")),
+                "--accepted-on records",
+            ),
+            (portal(None, Some(reason), None), "--reason is"),
+        ] {
+            let error = decision(&unknown, &overrides).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        let accepted = parse_email(ACCEPTED).unwrap();
+        let error = decision(&accepted, &portal(Some("rejected"), Some(reason), None))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the email reports accepted"), "{error}");
+        let rejected = parse_email(REJECTED).unwrap();
+        assert_eq!(
+            decision(&rejected, &portal(Some("rejected"), None, None))
+                .unwrap()
+                .1
+                .as_deref(),
+            Some("Document is missing the attorney signature.")
+        );
+    }
+
+    #[test]
+    fn a_rejection_flags_only_waiting_or_accepted_transactions_in_its_case() {
+        let rows = json!([
+            {"transaction_id": "T-1", "status": "rejected", "case_number": "26EX0001"},
+            {"transaction_id": "T-2", "status": "accepted", "case_number": "26EX0001"},
+            {"transaction_id": "T-3", "status": "submitted", "case_number": " 26EX0001 "},
+            {"transaction_id": "T-4", "status": "unknown", "case_number": "26EX0001"},
+            {"transaction_id": "T-5", "status": "rejected", "case_number": "26EX0001"},
+            {"transaction_id": "T-6", "status": "accepted", "case_number": "26EX0002"},
+            {"transaction_id": "E-1", "envelope": "E-1", "status": "submitted", "case_number": "26EX0001"},
+        ]);
+        let flags = companion_flags(&rows, "T-1", "26EX0001");
+        assert_eq!(flags.len(), 3, "{flags:?}");
+        assert!(flags[0].starts_with("flag: transaction T-2 in case 26EX0001 is already accepted"));
+        assert!(flags[1].contains("T-3") && flags[1].contains("still waiting"));
+        assert!(flags[2].contains("T-4"));
+        assert!(flags
+            .iter()
+            .all(|flag| flag.contains("while T-1 was rejected")));
+        assert!(companion_flags(&rows, "T-1", " ").is_empty());
+    }
 
     #[test]
     fn envelope_notices_name_their_lead_and_never_record_a_lead_fact_on_the_envelope() {

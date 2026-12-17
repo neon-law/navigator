@@ -3214,12 +3214,37 @@ pub enum EfilingCmd {
         host: HostOpt,
     },
     /// Record the status an EFSP email reports, filing an attached conformed copy.
+    ///
+    /// When the email names the transaction but not its outcome (a Journal
+    /// Technologies "Filing Confirmation" or "Filing Notification"), read the
+    /// outcome in the portal and pass --portal-status with --accepted-on or
+    /// --reason. Recording never creates a Docket Entry; a rejection lists the
+    /// case's other waiting or accepted transactions on stderr.
     Record {
         /// The EFSP status email, saved as `.eml`.
         email: std::path::PathBuf,
         /// Internal Receipt Document UUID for the accepted envelope's fee.
         #[arg(long)]
         fee_receipt: Option<uuid::Uuid>,
+        /// Accepted or rejected, as read in the provider's portal. Use it
+        /// when the email carries no decision.
+        #[arg(long, value_enum)]
+        portal_status: Option<PortalStatus>,
+        /// The clerk's rejection reason, word for word. Required with
+        /// --portal-status rejected.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Date the clerk accepted the filing (YYYY-MM-DD). Required with
+        /// --portal-status accepted.
+        #[arg(long)]
+        accepted_on: Option<String>,
+        /// A party the portal electronically served, repeatable. Name the
+        /// party as the portal does.
+        #[arg(long = "portal-served", value_name = "PARTY")]
+        portal_served: Vec<String>,
+        /// A party the portal did not serve, repeatable.
+        #[arg(long = "portal-not-served", value_name = "PARTY")]
+        portal_not_served: Vec<String>,
         #[command(flatten)]
         details: EfilingDetails,
         /// Project code. Defaults to project.name in navigator.yaml.
@@ -3269,6 +3294,22 @@ pub enum EfilingCmd {
     },
 }
 
+/// The decision a lawyer read in an e-filing provider's portal.
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+pub enum PortalStatus {
+    Accepted,
+    Rejected,
+}
+
+impl PortalStatus {
+    fn as_status(self) -> &'static str {
+        match self {
+            Self::Accepted => model::efiling_transactions::STATUS_ACCEPTED,
+            Self::Rejected => model::efiling_transactions::STATUS_REJECTED,
+        }
+    }
+}
+
 /// Transaction details that override what an email or upload says.
 #[derive(clap::Args)]
 pub struct EfilingDetails {
@@ -3311,6 +3352,7 @@ impl EfilingDetails {
             fee_receipt: None,
             envelope: self.envelope,
             lead: self.lead,
+            ..projects::efiling::Overrides::default()
         }
     }
 }
@@ -4552,16 +4594,36 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             EfilingCmd::Record {
                 email,
                 fee_receipt,
+                portal_status,
+                reason,
+                accepted_on,
+                portal_served,
+                portal_not_served,
                 details,
                 project,
                 host,
             } => {
+                let party_service = portal_served
+                    .into_iter()
+                    .map(|party| (party, true))
+                    .chain(portal_not_served.into_iter().map(|party| (party, false)))
+                    .map(
+                        |(party, served)| model::efiling_transactions::PartyService {
+                            party,
+                            served,
+                        },
+                    )
+                    .collect();
                 projects::efiling::record(
                     host.host.as_deref(),
                     project.as_deref(),
                     &email,
                     projects::efiling::Overrides {
                         fee_receipt,
+                        portal_status: portal_status.map(PortalStatus::as_status),
+                        reason,
+                        accepted_on,
+                        party_service,
                         ..details.into_overrides()
                     },
                 )

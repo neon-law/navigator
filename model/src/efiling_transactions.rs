@@ -16,6 +16,50 @@ pub const SERVICE_PENDING: &str = "pending";
 /// A filing the provider reported served on the case's e-service contacts.
 pub const SERVICE_SERVED: &str = "served";
 
+/// Whether the provider's portal electronically served one party with the
+/// filing, as the portal's own service list shows it. The party is named as
+/// the portal names it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PartyService {
+    pub party: String,
+    pub served: bool,
+}
+
+/// Fold `reported` into `stored`: a party the report names takes the reported
+/// answer, matched by name without regard to case or surrounding space; every
+/// other stored party keeps its answer. Stored order is kept, new parties
+/// follow in report order.
+///
+/// # Errors
+/// A party name is blank, or the report names one party twice.
+pub fn merge_party_service(
+    stored: &[PartyService],
+    reported: &[PartyService],
+) -> Result<Vec<PartyService>, String> {
+    let key = |party: &str| party.trim().to_lowercase();
+    let mut merged: Vec<PartyService> = stored.to_vec();
+    let mut seen = Vec::new();
+    for entry in reported {
+        let party = entry.party.trim();
+        if party.is_empty() {
+            return Err("a served party needs a name".into());
+        }
+        if seen.contains(&key(party)) {
+            return Err(format!("party {party} is named twice"));
+        }
+        seen.push(key(party));
+        let answer = PartyService {
+            party: party.to_owned(),
+            served: entry.served,
+        };
+        match merged.iter_mut().find(|row| key(&row.party) == key(party)) {
+            Some(row) => *row = answer,
+            None => merged.push(answer),
+        }
+    }
+    Ok(merged)
+}
+
 /// Trim and check a transaction id: non-empty, no whitespace, bounded.
 ///
 /// # Errors
@@ -49,7 +93,34 @@ pub fn lead_transaction_id(envelope: &str, lead: &str) -> Result<String, String>
 
 #[cfg(test)]
 mod tests {
-    use super::lead_transaction_id;
+    use super::{lead_transaction_id, merge_party_service, PartyService};
+
+    fn party(name: &str, served: bool) -> PartyService {
+        PartyService {
+            party: name.into(),
+            served,
+        }
+    }
+
+    #[test]
+    fn a_party_service_report_replaces_only_the_parties_it_names() {
+        let stored = [party("Plaintiff A", true), party("Defendant B", false)];
+        let merged = merge_party_service(
+            &stored,
+            &[party(" defendant b ", true), party("Defendant C", false)],
+        )
+        .unwrap();
+        assert_eq!(
+            merged,
+            [
+                party("Plaintiff A", true),
+                party("defendant b", true),
+                party("Defendant C", false)
+            ]
+        );
+        assert!(merge_party_service(&[], &[party(" ", true)]).is_err());
+        assert!(merge_party_service(&[], &[party("X", true), party("x", false)]).is_err());
+    }
 
     #[test]
     fn a_lead_key_joins_its_envelope_and_filing_id() {

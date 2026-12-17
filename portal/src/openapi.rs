@@ -5374,7 +5374,7 @@ fn canonical_document(base: &str) -> Value {
           },
           "post": {
             "summary": "Record an e-filing transaction status",
-            "description": "Record one EFSP status report, keyed by transaction_id, and return the stored row. status is submitted, accepted, rejected, or unknown. filed_on, accepted_on, and conformed_document_id are refused unless the status is accepted, and a report without a decision never replaces a recorded accepted or rejected status. A firm-side participant may supply fee_receipt_document_id for the accepted envelope’s internal Receipt Document.",
+            "description": "Record one EFSP status report, keyed by transaction_id, and return the stored row. status is submitted, accepted, rejected, or unknown. filed_on, accepted_on, and conformed_document_id are refused unless the status is accepted, and a report without a decision never replaces a recorded accepted or rejected status. party_service is an array of {party, served}: per party, whether the provider's portal electronically served the filing; a named party's answer replaces its stored one, and any party served marks the row served. A firm-side participant may supply fee_receipt_document_id for the accepted envelope’s internal Receipt Document.",
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],

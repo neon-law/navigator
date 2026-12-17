@@ -571,12 +571,16 @@ the write without making it. Lawyer or Admin only; the API audit records the act
 **An EFSP status email records an E-Filing Transaction.** `navigator project efiling record <email.eml>` reads a status
 email from an e-filing service provider, uses the transaction id or its envelope-number fallback, and records the status
 (`submitted`, `accepted`, `rejected`, or `unknown`) on the Project. An email that names the transaction but not its
-status records `unknown`, with a note to log in to the provider, never `accepted`. When an acceptance email attaches the
-court-stamped PDF, the command files it as kind `filing` under `efilings/<transaction id>.pdf`, then records its asset
-id, the court-filed date, and the acceptance date on the transaction. The filed date and the acceptance date are kept
-apart, and both are refused on a transaction that is not accepted. Filing a stamped copy needs the submitted revision:
-pass `--submitted <asset_id>` the first time, or the command refuses before uploading. `navigator project efiling list`
-prints the recorded transactions. See [E-Filing Transaction](glossary/e-filing-transaction.md).
+status records `unknown`, with a note to log in to the provider, never `accepted`; after reading the outcome in the
+portal, pass `--portal-status accepted --accepted-on <date>` or
+`--portal-status rejected --reason "<the clerk's words>"`, and `--portal-served` or `--portal-not-served` per party. A
+rejection creates no Docket Entry and lists the case's other waiting or accepted transactions. When an acceptance email
+attaches the court-stamped PDF, the command files it as kind `filing` under `efilings/<transaction id>.pdf`, then
+records its asset id, the court-filed date, and the acceptance date on the transaction. The filed date and the
+acceptance date are kept apart, and both are refused on a transaction that is not accepted. Filing a stamped copy needs
+the submitted revision: pass `--submitted <asset_id>` the first time, or the command refuses before uploading.
+`navigator project efiling list` prints the recorded transactions. See [E-Filing
+Transaction](glossary/e-filing-transaction.md).
 
 **A hand-downloaded stamped copy is paired, not uploaded.** When the provider's email carries no PDF, the attorney
 downloads the stamped copy in their own signed-in browser and runs `navigator project efiling pair <pdf> --transaction

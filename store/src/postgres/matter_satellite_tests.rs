@@ -834,6 +834,80 @@ async fn efiling_reports_keep_court_decisions_and_reject_cross_project_documents
 }
 
 #[tokio::test]
+async fn efiling_party_service_merges_per_party_and_marks_the_row_served() {
+    use crate::efiling_transactions::{
+        self as filing, EfilingReport, STATUS_ACCEPTED, STATUS_SUBMITTED,
+    };
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    activate_family(&pg, Family::Satellites).await;
+    let (_, notation, _) = workflow_fixture(&pg).await;
+    let (_, project) = firm_for_notation(&pg, notation).await;
+    let unavailable = crate::application_store::ApplicationStore::uninitialized();
+    with_test_db(pg.clone(), async {
+        let report = EfilingReport {
+            project_id: project,
+            transaction_id: "SYNTHETIC-2".into(),
+            status: STATUS_ACCEPTED.into(),
+            ..Default::default()
+        };
+        let party = |name: &str, served| filing::PartyService {
+            party: name.into(),
+            served,
+        };
+        let unserved = filing::record(
+            &unavailable,
+            &EfilingReport {
+                party_service: vec![party("Plaintiff A", false)],
+                ..report.clone()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                unserved.service_status.as_str(),
+                unserved.party_service.clone()
+            ),
+            ("pending", vec![party("Plaintiff A", false)])
+        );
+        let served = filing::record(
+            &unavailable,
+            &EfilingReport {
+                party_service: vec![party("Defendant B", true)],
+                ..report.clone()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (served.service_status.as_str(), served.party_service),
+            (
+                "served",
+                vec![party("Plaintiff A", false), party("Defendant B", true)]
+            )
+        );
+        assert!(filing::record(
+            &unavailable,
+            &EfilingReport {
+                transaction_id: "4242".into(),
+                status: STATUS_SUBMITTED.into(),
+                filed_on: None,
+                envelope: Some("4242".into()),
+                party_service: vec![party("Plaintiff A", false)],
+                ..report.clone()
+            }
+        )
+        .await
+        .is_err());
+    })
+    .await;
+    pg.pool().close().await;
+}
+
+#[tokio::test]
 async fn contract_review_patches_keep_findings_and_do_not_touch_another_review() {
     use crate::contract_reviews::{self as review, NewContractReview};
     let Some((options, database)) = fresh_schema().await else {
