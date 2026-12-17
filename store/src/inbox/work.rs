@@ -49,6 +49,8 @@ pub enum WorkChange {
     Snooze {
         until: Option<DateTime<Utc>>,
     },
+    /// Mark unread for the whole team, as a new Message would.
+    MarkUnread,
 }
 
 pub(crate) fn recognize_receipt(subject: Option<&str>) -> Vec<&'static str> {
@@ -108,6 +110,7 @@ pub async fn update_work(
             }
             ("snoozed_until = $3, done_at = NULL", "")
         }
+        WorkChange::MarkUnread => ("unread = true", ""),
     };
     let sql = format!(
         "UPDATE inbox_conversation c SET {change_sql}, work_updated_by = $2, work_updated_at = now()
@@ -125,6 +128,7 @@ pub async fn update_work(
         } => query.bind(needs_review).bind(revision),
         WorkChange::Done { done } => query.bind(done),
         WorkChange::Snooze { until } => query.bind(until),
+        WorkChange::MarkUnread => query,
     };
     let changed = query
         .execute(pg.pool())

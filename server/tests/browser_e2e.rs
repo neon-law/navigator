@@ -5125,6 +5125,71 @@ async fn firm_inbox_displays_the_email_date_and_links_a_text_to_a_contact() {
     c.close().await.unwrap();
 }
 
+/// Front-style triage on one conversation: Done leaves the Inbox for the Done view, Move to Inbox brings it
+/// back, and Snooze moves it to the Snoozed view. Each action is the thread's action-bar form.
+#[tokio::test]
+async fn firm_inbox_marks_a_conversation_done_and_snoozes_it_from_the_action_bar() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_owner(&c).await;
+    let db = postgres_browser_store().await.unwrap();
+    let email = format!("status-{}@example.test", Uuid::now_v7());
+    let mail = seed_inbox_walkthrough(
+        &db,
+        "synthetic-status-email",
+        store::inbox::channel::EMAIL,
+        None,
+        &email,
+    )
+    .await;
+    let id = mail.conversation_id;
+    let row = format!("#inbox-row-{id}");
+    let bar = "#inbox-thread [role=toolbar][aria-label='Conversation actions']";
+    let inbox = format!("{}/app/inbox", base_url());
+
+    c.goto(&format!("{inbox}/{id}")).await.unwrap();
+    scroll_and_js_click(&c, &format!("{bar} button[value=done]")).await;
+    wait_for_path(&c, "/app/inbox", Duration::from_secs(15)).await;
+    assert!(
+        c.find(Locator::Css(&row)).await.is_err(),
+        "a Done conversation leaves the Inbox"
+    );
+    c.goto(&format!("{inbox}?work=done")).await.unwrap();
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(&row))
+        .await
+        .expect("the Done view lists the conversation");
+
+    c.goto(&format!("{inbox}/{id}")).await.unwrap();
+    wait_for_text(&c, "Done", Duration::from_secs(10)).await;
+    scroll_and_js_click(&c, &format!("{bar} button[value=reopen]")).await;
+    wait_for_path(&c, &format!("/app/inbox/{id}"), Duration::from_secs(15)).await;
+    c.goto(&inbox).await.unwrap();
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(&row))
+        .await
+        .expect("Move to Inbox returns the conversation");
+
+    c.goto(&format!("{inbox}/{id}")).await.unwrap();
+    scroll_and_js_click(&c, &format!("{bar} summary")).await;
+    scroll_and_js_click(&c, &format!("{bar} button[value=tomorrow]")).await;
+    wait_for_path(&c, "/app/inbox", Duration::from_secs(15)).await;
+    assert!(
+        c.find(Locator::Css(&row)).await.is_err(),
+        "a snoozed conversation leaves the Inbox"
+    );
+    c.goto(&format!("{inbox}?work=snoozed")).await.unwrap();
+    c.wait()
+        .at_most(Duration::from_secs(10))
+        .for_element(Locator::Css(&row))
+        .await
+        .expect("the Snoozed view lists the conversation");
+    c.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn project_inbox_opens_a_full_email_thread_with_application_chrome() {
     let Some(c) = new_client_or_skip().await else {

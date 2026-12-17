@@ -96,6 +96,7 @@ pub enum WorkAction {
     Done,
     Reopen,
     Snooze,
+    Unread,
 }
 
 /// A snooze preset, as hours from now. Presets keep the choice free of a
@@ -167,6 +168,7 @@ pub async fn update_work(
         },
         WorkAction::Done => WorkChange::Done { done: true },
         WorkAction::Reopen => WorkChange::Done { done: false },
+        WorkAction::Unread => WorkChange::MarkUnread,
         WorkAction::Snooze => {
             let Some(hours) = snooze_hours(form.snooze.as_deref()) else {
                 return redirect_error(&back, "Choose when the conversation should return.");
@@ -176,10 +178,11 @@ pub async fn update_work(
             }
         }
     };
-    // Done and Snooze clear the conversation from the Inbox, so the next one is on the list.
+    // Done and Snooze clear the conversation from the Inbox, so the next one is on the list. Opening the
+    // thread again would mark it read, so Mark unread returns to the list too.
     let leaves_inbox = matches!(
         change,
-        WorkChange::Done { done: true } | WorkChange::Snooze { .. }
+        WorkChange::Done { done: true } | WorkChange::Snooze { .. } | WorkChange::MarkUnread
     );
     let after = if leaves_inbox {
         "/app/inbox"
@@ -436,6 +439,25 @@ mod tests {
             let reopened = work(&db, &actor, conversation, work_form(WorkAction::Reopen)).await;
             assert_eq!(reopened.headers()[LOCATION], format!("/app/inbox/{conversation}"));
             assert_eq!(listed(&db, person, None).await, [conversation]);
+
+            // Mark unread returns to the list, where the row reads unread again.
+            sqlx::query("UPDATE inbox_conversation SET unread = false WHERE id = $1")
+                .bind(conversation)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let unread = work(&db, &actor, conversation, work_form(WorkAction::Unread)).await;
+            assert_eq!(unread.headers()[LOCATION], "/app/inbox");
+            let page = inbox::intake_page(
+                &db,
+                person,
+                inbox::IntakeFilters { unread_only: true, ..Default::default() },
+                0,
+                50,
+            )
+            .await
+            .unwrap();
+            assert_eq!(page.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [conversation]);
 
             let unknown = WorkForm {
                 snooze: Some("someday".into()),

@@ -44,6 +44,14 @@ pub struct InboxWorkView {
     pub snoozed_until: Option<String>,
 }
 
+/// How many open Conversations wait in the views a teammate works from, within the selected mailbox.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxCounts {
+    pub inbox: u64,
+    pub mine: u64,
+    pub review: u64,
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailboxOption {
     pub id: String,
@@ -240,6 +248,9 @@ const PAGE_SIZE: u16 = 50;
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent URL filters, one per rail group.
 pub struct InboxPage {
+    /// Open Conversations per view, from the list's own scoped query. Only the Firm Inbox counts.
+    #[serde(default)]
+    pub counts: InboxCounts,
     #[serde(default)]
     pub mailbox_filter: Option<String>,
     #[serde(default)]
@@ -1280,6 +1291,43 @@ async fn inbox_mailbox_options(actor: uuid::Uuid) -> Result<Vec<MailboxOption>, 
     Ok(mailboxes)
 }
 
+/// The open totals for Inbox, Assigned to me and Needs review in the selected mailbox. Each runs the list's
+/// own query, so a count never includes a Conversation this viewer could not open.
+#[cfg(feature = "server")]
+async fn inbox_counts(
+    db: &store::application_store::ApplicationStore,
+    actor: uuid::Uuid,
+    filters: store::inbox::IntakeFilters<'_>,
+) -> Result<InboxCounts, ServerFnError> {
+    let scope = store::inbox::IntakeFilters {
+        mailbox: filters.mailbox,
+        firm_inbox_only: filters.firm_inbox_only,
+        ..Default::default()
+    };
+    let mut totals = [0; 3];
+    for (total, queue) in totals.iter_mut().zip([None, Some("mine"), Some("review")]) {
+        *total = store::inbox::intake_page(
+            db,
+            actor,
+            store::inbox::IntakeFilters {
+                work_queue: queue,
+                ..scope
+            },
+            0,
+            1,
+        )
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?
+        .total;
+    }
+    let [inbox, mine, review] = totals;
+    Ok(InboxCounts {
+        inbox,
+        mine,
+        review,
+    })
+}
+
 /// Owner list.
 #[server]
 pub async fn owner_inbox_page() -> Result<InboxPage, ServerFnError> {
@@ -1333,8 +1381,10 @@ pub async fn owner_inbox_page() -> Result<InboxPage, ServerFnError> {
             .await
             .map_err(|error| ServerFnError::new(error.to_string()))?
     };
+    let counts = inbox_counts(&application_store, actor, filters).await?;
     let (logo, tokens_href, firm_name) = chrome().await;
     Ok(InboxPage {
+        counts,
         mailbox_filter,
         work_queue,
         search,
@@ -1705,6 +1755,7 @@ async fn project_inbox_metadata(
 }
 
 /// Project inbox list for a participant who is not a Client.
+#[allow(clippy::too_many_lines)] // One page assembly; the rail, rows, and chrome each take their own lines.
 #[server]
 pub async fn project_inbox_page() -> Result<InboxPage, ServerFnError> {
     let role = dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<ViewerRole>, _>()
@@ -1765,6 +1816,7 @@ pub async fn project_inbox_page() -> Result<InboxPage, ServerFnError> {
         .collect::<Vec<_>>();
     let (logo, tokens_href, firm_name) = chrome().await;
     Ok(InboxPage {
+        counts: InboxCounts::default(),
         mailbox_filter: None,
         work_queue: None,
         search: None,
@@ -2536,7 +2588,9 @@ fn inbox_rail(page: &InboxPage) -> Element {
     };
     rsx! {
         div { class: "filters inbox-filters",
-            {seg(&mailbox_options, "Mailboxes")}
+            if page.project_code.is_some() {
+                {seg(&mailbox_options, "Mailboxes")}
+            }
             {seg(&unread_options, "Inbox unread filter")}
             span { class: "grow" }
             details { class: "inbox-more",
@@ -2707,9 +2761,9 @@ pub fn inbox_pane_body(page: &InboxThreadPage, href: &str) -> Element {
                     }
                 }
             }
+            { action_bar(page) }
             { facts_list(page) }
             { work_controls(page) }
-            { gmail_archive_control(page) }
             { assign_control(page, true) }
             { trash_control(page) }
             { link_phone_control(page) }
@@ -2758,17 +2812,7 @@ fn mailbox_navigation(page: &InboxPage) -> Element {
             }
             button { class: "nav-btn", r#type: "submit", "Search" }
         }
-        nav { class: "actions", aria_label: "Inbox work queues",
-            for (key, label) in [(None, "All work"), (Some("mine"), "Assigned to me"),
-                (Some("unassigned"), "Unassigned"), (Some("review"), "Needs review"),
-                (Some("snoozed"), "Snoozed"), (Some("done"), "Done")] {
-                a { class: "btn",
-                    aria_current: (page.work_queue.as_deref() == key).then_some("page"),
-                    href: Filters { work_queue: key, ..filters }.href(&page.base_href),
-                    "{label}"
-                }
-            }
-        }
+        {inbox_views(page, filters)}
         if let Some(mailbox) = active_mailbox.filter(|mailbox| mailbox.manage) {
             { grant_controls(mailbox, None, &page.csrf_token) }
         }
@@ -2788,6 +2832,78 @@ fn mailbox_navigation(page: &InboxPage) -> Element {
                         Field::email("Google Group address", "address", "").required(),
                         Field::email("Dedicated inbound routing address", "receiving_route", "").required(),
                     ],
+                }
+            }
+        }
+    }
+}
+
+/// The views a teammate works from, in one rail: the open Inbox and its work queues with their counts, then
+/// Snoozed, Done, Sent and Trash.
+fn inbox_views(page: &InboxPage, filters: Filters<'_>) -> Element {
+    let open = Filters {
+        sent: false,
+        trash: false,
+        ..filters
+    };
+    let counts = page.counts;
+    let views = [
+        ("Inbox", None, Some(counts.inbox)),
+        ("Assigned to me", Some("mine"), Some(counts.mine)),
+        ("Unassigned", Some("unassigned"), None),
+        ("Needs review", Some("review"), Some(counts.review)),
+        ("Snoozed", Some("snoozed"), None),
+        ("Done", Some("done"), None),
+    ]
+    .into_iter()
+    .map(|(label, queue, count)| {
+        let active = !page.sent_only && !page.trash_only && page.work_queue.as_deref() == queue;
+        (
+            label,
+            Filters {
+                work_queue: queue,
+                ..open
+            }
+            .href(&page.base_href),
+            active,
+            count,
+        )
+    })
+    .chain([
+        (
+            "Sent",
+            Filters {
+                work_queue: None,
+                sent: true,
+                trash: false,
+                ..filters
+            }
+            .href(&page.base_href),
+            page.sent_only && !page.trash_only,
+            None,
+        ),
+        (
+            "Trash",
+            Filters {
+                work_queue: None,
+                sent: false,
+                trash: true,
+                ..filters
+            }
+            .href(&page.base_href),
+            page.trash_only,
+            None,
+        ),
+    ]);
+    rsx! {
+        nav { class: "seg inbox-views", aria_label: "Inbox views",
+            for (label, href, active, count) in views {
+                a { class: if active { "on" } else { "" }, href: "{href}",
+                    aria_current: active.then_some("page"),
+                    "{label}"
+                    if let Some(count) = count {
+                        span { class: "inbox-views__count", "{count}" }
+                    }
                 }
             }
         }
@@ -2856,9 +2972,14 @@ fn gmail_archive_control(page: &InboxThreadPage) -> Element {
     }
 }
 
-/// Done and Snooze: each takes the Conversation out of the Inbox until a new inbound Message,
-/// or until the snooze time passes.
-fn status_controls(page: &InboxThreadPage, action: &str) -> Element {
+/// The thread's action bar, as a shared inbox puts it above the messages: claim, Done, Snooze, Mark unread,
+/// and Archive in Gmail when the thread is ready. Done and Snooze take the Conversation out of the Inbox until
+/// a new inbound Message, or until the snooze time passes.
+fn action_bar(page: &InboxThreadPage) -> Element {
+    let Some(id) = page.workspace_conversation.as_ref() else {
+        return rsx! {};
+    };
+    let action = format!("{INBOX_PATH}/{id}/work");
     let status = if page.work.done {
         Some("Done".to_string())
     } else {
@@ -2867,24 +2988,42 @@ fn status_controls(page: &InboxThreadPage, action: &str) -> Element {
             .as_ref()
             .map(|until| format!("Snoozed until {until}"))
     };
+    let csrf = page.csrf_token.as_str();
     rsx! {
-        if let Some(status) = status {
-            p { role: "status", "{status}" }
-        }
-        form { action: "{action}", method: "post", class: "inbox-mailbox-form",
-            input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
-            if page.work.done || page.work.snoozed_until.is_some() {
-                button { class: "nav-btn", r#type: "submit", name: "action", value: "reopen", "Move to Inbox" }
+        div { class: "inbox-actionbar", role: "toolbar", aria_label: "Conversation actions",
+            if let Some(owner) = page.work.owner_name.as_ref() {
+                span { class: "tag grey", "Work: {owner}" }
+            } else {
+                form { action: "{action}", method: "post",
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                    button { class: "nav-btn", r#type: "submit", name: "action", value: "claim", "Claim" }
+                }
             }
-            if !page.work.done {
-                button { class: "nav-btn", r#type: "submit", name: "action", value: "done", "Done" }
+            form { action: "{action}", method: "post",
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                if page.work.done || page.work.snoozed_until.is_some() {
+                    button { class: "nav-btn", r#type: "submit", name: "action", value: "reopen", "Move to Inbox" }
+                } else {
+                    button { class: "nav-btn", r#type: "submit", name: "action", value: "done", "Done" }
+                }
             }
-        }
-        form { action: "{action}", method: "post", class: "inbox-mailbox-form", aria_label: "Snooze",
-            input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
-            input { r#type: "hidden", name: "action", value: "snooze" }
-            for (value, label) in [("later", "Snooze 3 hours"), ("tomorrow", "Snooze until tomorrow"), ("week", "Snooze a week")] {
-                button { class: "nav-btn", r#type: "submit", name: "snooze", value, "{label}" }
+            details { class: "inbox-actionbar__menu",
+                summary { class: "nav-btn", "Snooze" }
+                form { action: "{action}", method: "post", class: "inbox-actionbar__panel card", aria_label: "Snooze until",
+                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                    input { r#type: "hidden", name: "action", value: "snooze" }
+                    for (value, label) in [("later", "In 3 hours"), ("tomorrow", "Tomorrow"), ("week", "Next week")] {
+                        button { class: "nav-btn", r#type: "submit", name: "snooze", value, "{label}" }
+                    }
+                }
+            }
+            form { action: "{action}", method: "post",
+                input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                button { class: "nav-btn", r#type: "submit", name: "action", value: "unread", "Mark unread" }
+            }
+            { gmail_archive_control(page) }
+            if let Some(status) = status {
+                span { class: "tag grey", role: "status", "{status}" }
             }
         }
     }
@@ -2909,10 +3048,8 @@ fn work_controls(page: &InboxThreadPage) -> Element {
     rsx! {
         section { class: "card", aria_label: "Inbox work",
             p { "Work owner: {owner}" }
-            {status_controls(page, &action)}
             form { action: "{action}", method: "post", class: "inbox-mailbox-form",
                 input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
-                button { class: "nav-btn", r#type: "submit", name: "action", value: "claim", "Claim" }
                 if page.work.owner_name.is_some() {
                     button { class: "nav-btn", r#type: "submit", name: "action", value: "unassign", "Unassign" }
                 }
@@ -3311,6 +3448,7 @@ pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
                 if let Some(error) = page.error.clone() {
                     div { class: "callout warn", role: "alert", style: "margin-bottom:12px", "{error}" }
                 }
+                { action_bar(page) }
                 div { class: "two",
                     div { class: "stack",
                         div { class: "card",
@@ -3363,7 +3501,6 @@ pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
                         }
                         { facts_list(page) }
                 { work_controls(page) }
-                { gmail_archive_control(page) }
                         {note}
                         { link_phone_control(page) }
                         div { class: "callout", "Filed by Navigator’s inbound triage. The original message is kept on the matter as a Communication." }
@@ -3649,6 +3786,7 @@ mod tests {
             .collect();
         let total_rows = u64::try_from(rows.len()).unwrap_or(0);
         InboxPage {
+            counts: InboxCounts::default(),
             mailbox_filter: None,
             work_queue: None,
             search: None,
@@ -3725,23 +3863,59 @@ mod tests {
     }
 
     #[test]
-    fn status_controls_offer_done_snooze_and_the_way_back() {
+    fn action_bar_offers_claim_done_snooze_unread_and_the_way_back() {
         let mut page = base_thread();
-        let render = |page: &InboxThreadPage| {
-            dioxus_ssr::render_element(status_controls(page, "/app/inbox/example/work"))
-        };
+        let render = |page: &InboxThreadPage| dioxus_ssr::render_element(action_bar(page));
+        assert!(render(&page).is_empty());
+        page.workspace_conversation = Some("example".into());
         let open = render(&page);
-        assert!(open.contains(r#"value="done""#));
-        assert!(open.contains("Snooze until tomorrow"));
+        for action in ["claim", "done", "tomorrow", "unread"] {
+            assert!(open.contains(&format!(r#"value="{action}""#)), "{action}");
+        }
         assert!(!open.contains("Move to Inbox"));
+        page.work.owner_name = Some("Synthetic Lawyer".into());
+        let owned = render(&page);
+        assert!(owned.contains("Work: Synthetic Lawyer"));
+        assert!(!owned.contains(r#"value="claim""#));
         page.work.snoozed_until = Some("Dec 17, 9:00 AM UTC".into());
         let snoozed = render(&page);
         assert!(snoozed.contains("Snoozed until Dec 17, 9:00 AM UTC"));
         assert!(snoozed.contains("Move to Inbox"));
         page.work.done = true;
         let done = render(&page);
-        assert!(done.contains(">Done</p>"));
+        assert!(done.contains(r#"role="status">Done</span>"#));
         assert!(!done.contains(r#"value="done""#));
+    }
+
+    #[test]
+    fn the_views_rail_counts_the_open_queues_and_marks_the_current_view() {
+        let mut page = page(ViewerRole::Owner, Vec::new());
+        page.counts = InboxCounts {
+            inbox: 7,
+            mine: 2,
+            review: 3,
+        };
+        page.work_queue = Some("review".into());
+        let html = dioxus_ssr::render_element(inbox_views(&page, Filters::of(&page)));
+        for label in [
+            "Inbox",
+            "Assigned to me",
+            "Unassigned",
+            "Needs review",
+            "Snoozed",
+            "Done",
+            "Sent",
+            "Trash",
+        ] {
+            assert!(html.contains(label), "{label}");
+        }
+        assert!(html.contains(r#"<span class="inbox-views__count">7</span>"#));
+        assert!(
+            html.contains(r#"href="/app/inbox?work=review" aria-current="page""#)
+                || html.contains(r#"aria-current="page""#)
+        );
+        assert!(html.contains("work=snoozed"));
+        assert!(html.contains("trash=true"));
     }
 
     fn base_thread() -> InboxThreadPage {
@@ -3862,13 +4036,13 @@ mod tests {
         assert!(html.contains("<h1>Sent</h1>"), "{html}");
         assert!(
             html.contains(
-                r#"href="/app/inbox?channel=sms&#38;sent=true" aria-current="true">Sent</a>"#
+                r#"href="/app/inbox?channel=sms&#38;sent=true" aria-current="page">Sent</a>"#
             ),
             "{html}"
         );
         // Inbox drops only the Sent filter.
         assert!(
-            html.contains(r#"href="/app/inbox?channel=sms">Inbox</a>"#),
+            html.contains(r#"href="/app/inbox?channel=sms">Inbox<span"#),
             "{html}"
         );
     }
@@ -4505,8 +4679,12 @@ mod tests {
         // on its own link with aria-current, and the Filters chip names it.
         assert!(html.contains("class=\"filters inbox-filters\""), "{html}");
         assert!(html.contains("Filters: Instagram, Neon Law"), "{html}");
-        // Five filter groups plus the Inbox mailbox.
-        assert_eq!(html.matches("aria-current=\"true\"").count(), 6, "{html}");
+        // Five filter groups; the views rail marks the open Inbox as the current page.
+        assert_eq!(html.matches("aria-current=\"true\"").count(), 5, "{html}");
+        assert!(
+            html.contains("aria-current=\"page\">Inbox<span class=\"inbox-views__count\">"),
+            "{html}"
+        );
         assert!(
             html.contains(
                 "inbox-rail__link--active\" href=\"/app/inbox?channel=instagram&#38;brand=neon\" aria-current=\"true\"><span class=\"inbox-channel-icon\" data-channel=\"instagram\""
