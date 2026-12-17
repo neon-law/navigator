@@ -1007,6 +1007,24 @@ pub struct RenderAnswerProjection {
 }
 
 impl RenderAnswerProjection {
+    /// Scalar values for review surfaces, keyed by the Notation state or Question code.
+    /// Extracted proposals stay out until an Answer has been confirmed.
+    #[must_use]
+    pub fn confirmed_primitive_values(&self) -> BTreeMap<String, String> {
+        self.answers
+            .iter()
+            .filter(|answer| answer.source != store::answers::SOURCE_EXTRACTED)
+            .filter_map(|answer| {
+                let state = answer
+                    .state_name
+                    .as_ref()
+                    .or_else(|| self.codes.get(&answer.question_id))?;
+                let value = store::answers::primitive_str(&answer.value)?;
+                Some((state.clone(), value.to_owned()))
+            })
+            .collect()
+    }
+
     /// Whether a typed binding belongs to this route. A verified static
     /// document without a questionnaire retains its bound-record bindings.
     #[must_use]

@@ -155,20 +155,7 @@ async fn read_onboarding_fees(
             workflows::notation_session::render_answer_projection(db, Some(storage), notation.id)
                 .await
                 .map_err(|e| e.to_string())?;
-        let mut answers = BTreeMap::new();
-        for row in &projection.answers {
-            if row.source == store::answers::SOURCE_EXTRACTED {
-                continue;
-            }
-            let state = row
-                .state_name
-                .as_ref()
-                .or_else(|| projection.codes.get(&row.question_id));
-            if let (Some(state), Some(value)) = (state, store::answers::primitive_str(&row.value)) {
-                answers.insert(state.clone(), value.to_owned());
-            }
-        }
-        return Ok(fee_terms(&body, &answers));
+        return Ok(fee_terms(&body, &projection.confirmed_primitive_values()));
     }
 
     let templates = store::templates::list_for_project(db, project)

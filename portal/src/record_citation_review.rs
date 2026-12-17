@@ -103,21 +103,7 @@ async fn load_draft(
     )
     .await
     .map_err(|_| StatusCode::CONFLICT.into_response())?;
-    let values: BTreeMap<_, _> = answers
-        .answers
-        .iter()
-        .filter(|row| row.source != store::answers::SOURCE_EXTRACTED)
-        .filter_map(|row| {
-            let key = row
-                .state_name
-                .as_ref()
-                .or_else(|| answers.codes.get(&row.question_id))?;
-            Some((
-                key.clone(),
-                store::answers::primitive_str(&row.value)?.to_owned(),
-            ))
-        })
-        .collect();
+    let values = answers.confirmed_primitive_values();
     let labels = views::notation::display_answers(&draft, &values);
     let body = views::notation::fill_with_display(text, &values, &labels);
     let assets: HashMap<_, _> = store::assets::for_project(db, project.id)
