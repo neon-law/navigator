@@ -25,6 +25,38 @@ pub fn eml_provenance_id(message_ref: &str) -> String {
         .collect()
 }
 
+/// Suffixes in the Project scaffold gitignore that match a path component in
+/// any directory (`*.local`, `*.pdf`, `*.docx`).
+const GITIGNORED_COMPONENT_SUFFIXES: [&str; 3] = [".local", ".pdf", ".docx"];
+
+/// The `Emails/` folder segment for `message_ref`.
+///
+/// The stored filename keeps [`eml_provenance_id`], dots included, so a refile
+/// still finds the same document. A segment whose name matches the scaffold
+/// gitignore is never committed, so those segments replace `.` with `-` and
+/// append a short digest of the provenance id. Two Message-IDs that differ
+/// only by `.` stay in different folders.
+#[must_use]
+pub fn eml_directory_segment(message_ref: &str) -> String {
+    let id = eml_provenance_id(message_ref);
+    if !gitignored_path_component(&id) {
+        return id;
+    }
+    let safe = id.replace('.', "-");
+    let digest = crate::documents::sha256_hex(id.as_bytes());
+    let short = digest
+        .get(..8)
+        .expect("invariant: sha256 hex is 64 characters");
+    format!("{safe}-{short}")
+}
+
+fn gitignored_path_component(segment: &str) -> bool {
+    let lower = segment.to_ascii_lowercase();
+    GITIGNORED_COMPONENT_SUFFIXES
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+}
+
 /// The largest image still read as a signature or inline graphic whatever
 /// its name. A scan or photo of a document is far larger.
 pub const INLINE_IMAGE_MAX_BYTES: usize = 32 * 1024;
@@ -92,8 +124,28 @@ pub fn is_inline_image(filename: &str, content_type: &str, size: usize) -> bool 
 
 #[cfg(test)]
 mod tests {
-    use super::{filename_with_extension, is_inline_image, slug, INLINE_IMAGE_MAX_BYTES};
+    use super::{
+        eml_directory_segment, eml_provenance_id, filename_with_extension, is_inline_image, slug,
+        INLINE_IMAGE_MAX_BYTES,
+    };
     use chrono::NaiveDate;
+
+    #[test]
+    fn a_message_id_host_git_would_hide_names_a_trackable_folder() {
+        let hidden = "server.root.local";
+        let segment = eml_directory_segment(hidden);
+        assert_eq!(segment, "server-root-local-053d0696");
+        assert_ne!(segment, eml_directory_segment("server-root-local"));
+        assert_eq!(
+            eml_directory_segment("signing-1@example.test"),
+            eml_provenance_id("signing-1@example.test")
+        );
+        let upper = eml_directory_segment("Server.ROOT.LOCAL");
+        assert!(
+            !upper.to_ascii_lowercase().ends_with(".local") && !upper.contains('.'),
+            "{upper}"
+        );
+    }
 
     fn day() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 11, 13).unwrap()

@@ -376,8 +376,11 @@ makes for a whole thread, but for a single message the lawyer points at:
 
 Both mail inputs file an internal original, a Communication, and one document per non-inline attachment. The Message-ID
 (or content digest when absent) and dated attachment names identify each filing. In the Project checkout, `parse` writes
-the dated YAML pointers under `blobs/Emails/`. Repeating the filing with a Gmail URL or its saved copy reuses the same
-documents and pointers. `--kind` classifies the attachments. `--project` and `--host` default to `navigator.yaml`.
+the dated YAML pointers under `blobs/Emails/<segment>/`. The segment is the provenance id. When that name matches a
+scaffold gitignore suffix (`*.local`, `*.pdf`, or `*.docx`), the segment replaces `.` with `-` and appends a short
+digest, so Git can track the Pointer. A message already filed under the provenance-id folder keeps that folder.
+Repeating the filing with a Gmail URL or its saved copy reuses the same documents and pointers. `--kind` classifies the
+attachments. `--project` and `--host` default to `navigator.yaml`.
 
 Use `--body-as receipt` to render the body as a dated Receipt Document. Chrome or Chromium prints the body with embedded
 MIME images in a private profile. Set `CHROME_BINARY` to the executable when Chrome or Chromium is installed elsewhere.

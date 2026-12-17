@@ -329,14 +329,16 @@ outside that guarantee.
 **`navigator project gate --check` answers whether the checkout and the live record name the same documents.** It reads
 the host and Project code from `navigator.yaml`. Every committed pointer must match the operative revision, and every
 live document the lens can see must have a pointer. A drifted pointer is rewritten. A live document with no pointer gets
-`blobs/<slug>.yaml`. The command never writes to the live site. A missing storage object needs a person: `navigator site
-document repair` restores it from a same-hash sibling in the matter. A live row with no slug needs a person: `navigator
-site document slug` sets the slug and, when passed, the kind. A kind the asset lane rejects needs a person: `navigator
-site document kind` replaces it. `--deep` re-hashes each object, and offline hashes the Git-ignored bytes each pointer
-names under `documents/` against its `sha256` and `size_bytes`: each pointer is reported `match`, `modified locally`
-(fails the run), or `missing locally` (passes, since a checkout need not hold the bytes). `--ci` writes nothing: a fix
-it would make fails the job and the output names the fix. Uploading a staged file, or filing a new revision, is
-`navigator project sync`. Plain `navigator project gate`, without `--check`, makes no document request.
+`blobs/<slug>.yaml`. A Pointer whose path Git ignores is an error: the file can sit in the checkout while a commit never
+records it. Move that document with `navigator site document reslug` to a path Git tracks. The command never writes to
+the live site. A missing storage object needs a person: `navigator site document repair` restores it from a same-hash
+sibling in the matter. A live row with no slug needs a person: `navigator site document slug` sets the slug and, when
+passed, the kind. A kind the asset lane rejects needs a person: `navigator site document kind` replaces it. `--deep`
+re-hashes each object, and offline hashes the Git-ignored bytes each pointer names under `documents/` against its
+`sha256` and `size_bytes`: each pointer is reported `match`, `modified locally` (fails the run), or `missing locally`
+(passes, since a checkout need not hold the bytes). `--ci` writes nothing: a fix it would make fails the job and the
+output names the fix. Uploading a staged file, or filing a new revision, is `navigator project sync`. Plain `navigator
+project gate`, without `--check`, makes no document request.
 
 **`navigator project status` reads the live lifecycle.** It takes the Project code and host from `navigator.yaml`, or an
 explicit code and `--host`. `--json` emits the full response. The caller must be a firm-side participant with the Lawyer
