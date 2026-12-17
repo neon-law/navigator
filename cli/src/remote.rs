@@ -7634,11 +7634,11 @@ mod tests {
     use super::reslug_with_local;
     use super::retire_document;
     use super::{
-        archive_repository, create_notation_draft, document_reclassify, document_repair,
-        document_slug, document_transcribe_from, document_upload, document_upload_from,
-        document_visibility, fetch_status, find_visible_person, mail_file, matter_close,
-        notation_answers, notation_approve, notation_create, notation_document, notation_list,
-        notation_request_changes, notation_send, notation_status, notation_update,
+        archive_repository, create_notation_draft, delete_pitch, document_reclassify,
+        document_repair, document_slug, document_transcribe_from, document_upload,
+        document_upload_from, document_visibility, fetch_status, find_visible_person, mail_file,
+        matter_close, notation_answers, notation_approve, notation_create, notation_document,
+        notation_list, notation_request_changes, notation_send, notation_status, notation_update,
         picker_selection_fields, project_code_exists, projects_create, projects_create_named,
         read_reviewed_transcript, seed, seed_directory, select_candidate, source_revision,
         DocumentClient, DocumentExecution, PublishedDraft, RevisionSummary, SeedCredential,
