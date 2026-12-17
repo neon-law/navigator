@@ -180,15 +180,11 @@ pub(crate) fn blocked_row(step: &str, rollout_id: &str, blocked: &Blocked) -> se
 mod tests {
     use super::*;
     use crate::credentials::{self, Credentials, HostCredential};
-    use std::sync::LazyLock;
+    use crate::test_paths::{Override, CREDENTIALS};
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    // `NAVIGATOR_CREDENTIALS_FILE` is process-global; nextest runs each test in its own process.
-    static CREDENTIALS_ENV_LOCK: LazyLock<tokio::sync::Mutex<()>> =
-        LazyLock::new(|| tokio::sync::Mutex::new(()));
-
-    fn logged_in(base: &str) -> tempfile::TempDir {
+    fn logged_in(base: &str) -> (Override, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("navigator.json");
         let mut creds = Credentials::default();
@@ -202,8 +198,7 @@ mod tests {
             },
         );
         credentials::save(&file, &creds).unwrap();
-        std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", file);
-        dir
+        (Override::new(&CREDENTIALS, file), dir)
     }
 
     fn receipt(environment: &str, state: &str) -> serde_json::Value {
@@ -224,7 +219,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn scheduled_receipts_are_read_only_and_must_name_the_capture() {
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let host = server.uri();
         let _creds = logged_in(&host);
@@ -279,7 +273,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn the_gate_requests_idempotently_and_opens_only_on_a_verified_production_receipt() {
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let _creds = logged_in(&server.uri());
         let host = server.uri();

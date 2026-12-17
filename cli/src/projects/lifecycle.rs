@@ -883,27 +883,12 @@ mod tests {
     /// stand-in can refuse, leave empty, or answer.
     #[test]
     fn github_token_prefers_the_environment_and_reports_a_missing_cli_token() {
-        struct Restore {
-            key: &'static str,
-            previous: Option<String>,
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::github_token_prefers_the_environment_and_reports_a_missing_cli_token"
+        )) {
+            return;
         }
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match self.previous.take() {
-                    Some(value) => std::env::set_var(self.key, value),
-                    None => std::env::remove_var(self.key),
-                }
-            }
-        }
-        fn hold(key: &'static str) -> Restore {
-            Restore {
-                key,
-                previous: std::env::var(key).ok(),
-            }
-        }
-        let _gh = hold("GH_TOKEN");
-        let _github = hold("GITHUB_TOKEN");
-        let _path = hold("PATH");
 
         std::env::set_var("GH_TOKEN", "synthetic-env-token");
         std::env::remove_var("GITHUB_TOKEN");
@@ -2004,14 +1989,24 @@ By: {{client.signature}}
             bytes.extend_from_slice(b".md");
             bytes
         });
-        std::fs::write(
+        // macOS filesystems report EILSEQ for names they cannot represent.
+        const MACOS_EILSEQ: i32 = 92;
+        match std::fs::write(
             drafts.join(&name),
             "---\nkind: offboarding\n---\nAuthored.\n",
-        )
-        .expect("write");
-        let error = template_relative(root.path(), OFFBOARDING).unwrap_err();
-        assert!(error.to_string().contains("non-UTF-8 filename"), "{error}");
-        std::fs::remove_file(drafts.join(name)).expect("remove");
+        ) {
+            Ok(()) => {
+                let error = template_relative(root.path(), OFFBOARDING).unwrap_err();
+                assert!(error.to_string().contains("non-UTF-8 filename"), "{error}");
+                std::fs::remove_file(drafts.join(name)).expect("remove");
+            }
+            Err(error)
+                if cfg!(target_os = "macos") && error.raw_os_error() == Some(MACOS_EILSEQ) =>
+            {
+                eprintln!("the fixture filesystem rejects non-UTF-8 filenames: {error}");
+            }
+            Err(error) => panic!("write non-UTF-8 fixture: {error}"),
+        }
         std::fs::set_permissions(&drafts, std::os::unix::fs::PermissionsExt::from_mode(0o0))
             .expect("hide");
         if std::fs::read_dir(&drafts).is_err() {

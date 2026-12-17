@@ -52,6 +52,8 @@ pub mod site_asset;
 pub mod slugless_mail_repair;
 pub mod snapshot_audit;
 mod source_format;
+#[cfg(test)]
+mod test_paths;
 pub mod upload_slug;
 mod video_prepare;
 

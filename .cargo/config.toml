@@ -1,3 +1,5 @@
 # Keep concurrent local libtest fixtures within the test database connection budget.
 [env]
 RUST_TEST_THREADS = "4"
+# Match CI’s thread stack for debug builds of the command parser.
+RUST_MIN_STACK = "33554432"

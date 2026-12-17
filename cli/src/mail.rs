@@ -8687,10 +8687,6 @@ Can I sign electronically?\r\n\
         const FOLLOW_UP: &[u8] = b"From: lawyer@example.test\r\nTo: client@example.test\r\n\
 Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message.";
 
-        /// `NAVIGATOR_CREDENTIALS_FILE` is process-wide; one desk at a time.
-        static SESSION: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-            std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
-
         #[derive(clap::Parser)]
         struct Cli {
             #[command(subcommand)]
@@ -8701,15 +8697,13 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             server: MockServer,
             project: Uuid,
             dir: tempfile::TempDir,
-            previous: Option<String>,
-            _session: tokio::sync::MutexGuard<'static, ()>,
+            _credentials: crate::test_paths::Override,
         }
 
         impl Desk {
             /// A signed-in lawyer whose mailbox is `LAWYER` and who sees one
             /// Project, `PROJECT`.
             async fn open() -> Self {
-                let session = SESSION.lock().await;
                 let server = MockServer::start().await;
                 let dir = tempfile::tempdir().unwrap();
                 let file = dir.path().join("navigator.json");
@@ -8724,14 +8718,14 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                     },
                 );
                 crate::credentials::save(&file, &credentials).unwrap();
-                let previous = std::env::var("NAVIGATOR_CREDENTIALS_FILE").ok();
-                std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", &file);
                 let desk = Self {
                     server,
                     project: Uuid::now_v7(),
                     dir,
-                    previous,
-                    _session: session,
+                    _credentials: crate::test_paths::Override::new(
+                        &crate::test_paths::CREDENTIALS,
+                        file,
+                    ),
                 };
                 let projects = json!([{ "id": desk.project, "code": PROJECT }]);
                 desk.answer("GET", "/app/api/projects", projects).await;
@@ -8791,15 +8785,6 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                     .iter()
                     .map(|request| serde_json::from_slice(&request.body).unwrap())
                     .collect()
-            }
-        }
-
-        impl Drop for Desk {
-            fn drop(&mut self) {
-                match self.previous.take() {
-                    Some(file) => std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", file),
-                    None => std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE"),
-                }
             }
         }
 

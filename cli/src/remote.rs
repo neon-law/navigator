@@ -7630,6 +7630,7 @@ mod tests {
     };
     use super::{fetch_project_list_with, trimmed_body, UploadSessionExpired};
     use crate::credentials::{self, Credentials, HostCredential};
+    use crate::test_paths::{Override, CREDENTIALS};
     use uuid::Uuid;
     use wiremock::matchers::{body_json, header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -7638,8 +7639,8 @@ mod tests {
         LazyLock::new(|| tokio::sync::Mutex::new(()));
 
     struct CredentialsEnv {
+        _path: Override,
         _dir: tempfile::TempDir,
-        previous: Option<String>,
     }
 
     #[derive(Clone, Copy)]
@@ -7663,11 +7664,9 @@ mod tests {
                 },
             );
             credentials::save(&path, &creds).unwrap();
-            let previous = std::env::var("NAVIGATOR_CREDENTIALS_FILE").ok();
-            std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", path);
             Self {
+                _path: Override::new(&CREDENTIALS, path),
                 _dir: dir,
-                previous,
             }
         }
     }
@@ -7836,15 +7835,8 @@ mod tests {
             },
         );
         credentials::save(&path, &creds).unwrap();
-        let previous = std::env::var("NAVIGATOR_CREDENTIALS_FILE").ok();
-        std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", &path);
-
+        let _credentials = Override::new(&CREDENTIALS, path);
         let err = super::resolve(Some(base)).unwrap_err();
-
-        match previous {
-            Some(p) => std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", p),
-            None => std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE"),
-        }
 
         assert!(
             err.to_string().contains("expired"),
@@ -12143,16 +12135,6 @@ mod tests {
                 .find(|request| request.method == "POST")
                 .expect("the fill resumed the completed questionnaire");
             assert_eq!(resume.body, b"_nav_action=resume");
-        }
-    }
-
-    impl Drop for CredentialsEnv {
-        fn drop(&mut self) {
-            if let Some(previous) = self.previous.take() {
-                std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", previous);
-            } else {
-                std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE");
-            }
         }
     }
 

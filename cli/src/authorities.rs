@@ -426,18 +426,13 @@ pub async fn update(
 mod tests {
     use super::{create, create_authority, first_line, update, NewAuthorityArgs};
     use crate::credentials::{self, Credentials, HostCredential};
+    use crate::test_paths::{Override, CREDENTIALS};
     use std::process::ExitCode;
-    use std::sync::LazyLock;
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    // `NAVIGATOR_CREDENTIALS_FILE` is process-global env, so tests that set
-    // it must not run concurrently with each other — the same discipline
-    // `crate::remote`'s own tests use.
-    static CREDENTIALS_ENV_LOCK: LazyLock<tokio::sync::Mutex<()>> =
-        LazyLock::new(|| tokio::sync::Mutex::new(()));
-
     struct CredentialsEnv {
+        _path: Override,
         _dir: tempfile::TempDir,
     }
 
@@ -456,8 +451,10 @@ mod tests {
                 },
             );
             credentials::save(&path, &creds).unwrap();
-            std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", path);
-            Self { _dir: dir }
+            Self {
+                _path: Override::new(&CREDENTIALS, path),
+                _dir: dir,
+            }
         }
 
         /// A credentials file that exists but holds no login for any host.
@@ -465,14 +462,15 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("navigator.json");
             credentials::save(&path, &Credentials::default()).unwrap();
-            std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", path);
-            Self { _dir: dir }
+            Self {
+                _path: Override::new(&CREDENTIALS, path),
+                _dir: dir,
+            }
         }
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn create_refuses_without_a_stored_login() {
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let _env = CredentialsEnv::logged_out();
         let dir = tempfile::tempdir().unwrap();
@@ -503,7 +501,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn create_forms_the_request_correctly_against_a_mock() {
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let server_uri = server.uri();
         let _env = CredentialsEnv::logged_in(&server_uri);
@@ -565,7 +562,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn update_refuses_without_an_identifier() {
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let server_uri = server.uri();
         let _env = CredentialsEnv::logged_in(&server_uri);
@@ -594,7 +590,6 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn update_refuses_both_an_id_and_a_citation() {
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let server_uri = server.uri();
         let _env = CredentialsEnv::logged_in(&server_uri);
@@ -623,7 +618,6 @@ mod tests {
     /// `null` for every field this call did not pass.
     #[tokio::test(flavor = "current_thread")]
     async fn update_forms_a_patch_request_leaving_unset_fields_null() {
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let server_uri = server.uri();
         let _env = CredentialsEnv::logged_in(&server_uri);
@@ -699,7 +693,6 @@ mod tests {
     /// error page is one line of evidence, never a wall.
     #[tokio::test(flavor = "current_thread")]
     async fn create_reports_a_refused_write_through_the_first_line_seam() {
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let server_uri = server.uri();
         let _env = CredentialsEnv::logged_in(&server_uri);
@@ -740,7 +733,6 @@ mod tests {
     /// of the HTML error page.
     #[tokio::test(flavor = "current_thread")]
     async fn create_authority_names_the_status_and_only_the_first_line() {
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let server_uri = server.uri();
         let _env = CredentialsEnv::logged_in(&server_uri);

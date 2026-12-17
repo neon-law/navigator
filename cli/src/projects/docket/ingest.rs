@@ -1353,9 +1353,9 @@ mod tests {
         ingest, is_pdf, text_slug, AgentFetch, FreeLook, Options, Report,
     };
 
+    use crate::test_paths::{Override, CREDENTIALS};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::LazyLock;
 
     use crate::credentials::{self, Credentials, HostCredential};
     use uuid::Uuid;
@@ -1457,12 +1457,8 @@ mod tests {
         }
     }
 
-    // `NAVIGATOR_CREDENTIALS_FILE` is process-global env, so tests that set
-    // it must not run concurrently — the discipline `crate::remote` uses.
-    static CREDENTIALS_ENV_LOCK: LazyLock<tokio::sync::Mutex<()>> =
-        LazyLock::new(|| tokio::sync::Mutex::new(()));
-
     struct CredentialsEnv {
+        _path: Override,
         _dir: tempfile::TempDir,
     }
 
@@ -1485,8 +1481,10 @@ mod tests {
                 },
             );
             credentials::save(&path, &creds).unwrap();
-            std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", path);
-            Self { _dir: dir }
+            Self {
+                _path: Override::new(&CREDENTIALS, path),
+                _dir: dir,
+            }
         }
     }
 
@@ -1738,7 +1736,6 @@ mod tests {
         let project_id = Uuid::now_v7();
         let server = upload_server(project_id).await;
         let dir = checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - 26-10042\n");
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let _env = CredentialsEnv::logged_in(&server.uri());
         let free_look = FakeFreeLook {
             calls: AtomicUsize::new(0),
@@ -1825,7 +1822,6 @@ mod tests {
         let project_id = Uuid::now_v7();
         let server = upload_server(project_id).await;
         let dir = checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - 26-10042\n");
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let _env = CredentialsEnv::logged_in(&server.uri());
         let folder = dir.path().join("documents");
         std::fs::create_dir_all(&folder).unwrap();
@@ -1985,7 +1981,6 @@ mod tests {
         let project_id = Uuid::now_v7();
         let server = upload_server(project_id).await;
         let dir = checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - 26-10042\n");
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let _env = CredentialsEnv::logged_in(&server.uri());
         let agent = FakeAgentFetch {
             calls: AtomicUsize::new(0),
@@ -2066,7 +2061,6 @@ mod tests {
         let project_id = Uuid::now_v7();
         let server = upload_server(project_id).await;
         let dir = checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - 26-10042\n");
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let _env = CredentialsEnv::logged_in(&server.uri());
         let agent = FakeAgentFetch {
             calls: AtomicUsize::new(0),
@@ -2119,7 +2113,6 @@ mod tests {
         let project_id = Uuid::now_v7();
         let server = upload_server(project_id).await;
         let dir = checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - 26-10042\n");
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let _env = CredentialsEnv::logged_in(&server.uri());
         let agent = FakeAgentFetch {
             calls: AtomicUsize::new(0),
@@ -2178,7 +2171,6 @@ mod tests {
         let project_id = Uuid::now_v7();
         let server = upload_server(project_id).await;
         let dir = checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - 26-10042\n");
-        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let _env = CredentialsEnv::logged_in(&server.uri());
         let agent = FakeAgentFetch {
             calls: AtomicUsize::new(0),

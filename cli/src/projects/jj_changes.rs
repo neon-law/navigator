@@ -18,7 +18,7 @@ pub(super) struct JujutsuChange {
 pub(super) fn changes(dir: &Path, revision: &str) -> Result<Vec<JujutsuChange>> {
     ensure!(dir.join(".jj").is_dir(), "run from a Jujutsu checkout root");
     let template = r#"json({"commit_id" => commit_id, "change_id" => change_id, "description" => description, "signed" => if(signature, true, false), "conflict" => conflict, "divergent" => divergent}) ++ "\n""#;
-    let output = Command::new("jj")
+    let output = Command::new(super::jj::program())
         .current_dir(dir)
         .args([
             "log",

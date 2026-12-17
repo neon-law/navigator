@@ -46,7 +46,7 @@ pub fn run(dir: &Path) -> Result<()> {
         );
     }
 
-    let output = Command::new("jj")
+    let output = Command::new(super::jj::program())
         .current_dir(dir)
         .args([
             "log",
