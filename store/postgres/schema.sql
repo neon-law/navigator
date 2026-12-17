@@ -8795,7 +8795,12 @@ CREATE UNIQUE INDEX time_entry_project_request
 ALTER TABLE inbox_conversation ADD COLUMN done_at TIMESTAMPTZ;
 ALTER TABLE inbox_conversation ADD COLUMN snoozed_until TIMESTAMPTZ;
 
--- Migration: 20261217045000_closed_pitch_task_retention.sql
+-- Migration: 20261217120000_efiling_party_service.sql
+-- Per party, whether the provider's portal electronically served the filing, read from the portal: a JSON array of
+-- {"party": "<name as the portal shows it>", "served": true|false}. `service_status` stays the row-level answer.
+ALTER TABLE efiling_transactions ADD COLUMN party_service JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(party_service) = 'array');
+
+-- Migration: 20261217130000_closed_pitch_task_retention.sql
 -- A deleted pitch leaves its Tasks and their immutable events in audit storage.
 -- Only deletion of the owning Project can detach the Tasks.
 ALTER TABLE project_task DROP CONSTRAINT project_task_project_id_fkey;
@@ -8830,8 +8835,3 @@ BEGIN
     RETURN NEW;
 END;
 $$;
-
--- Migration: 20261217120000_efiling_party_service.sql
--- Per party, whether the provider's portal electronically served the filing, read from the portal: a JSON array of
--- {"party": "<name as the portal shows it>", "served": true|false}. `service_status` stays the row-level answer.
-ALTER TABLE efiling_transactions ADD COLUMN party_service JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(party_service) = 'array');
