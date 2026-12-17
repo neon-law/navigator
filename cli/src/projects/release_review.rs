@@ -2593,6 +2593,7 @@ mod tests {
     #[allow(clippy::too_many_lines)] // The interruptions and later readbacks use the same fixture.
     async fn interrupted_fleet_resumes_each_protected_review_and_exact_deployment() -> Result<()> {
         let fleet = tempfile::tempdir()?;
+        let scope = json!({"projects": ["sample-one", "sample-two", "sample-three"]});
         for name in ["sample-one", "sample-two", "sample-three"] {
             let repo = fleet.path().join(name);
             std::fs::create_dir(&repo)?;
@@ -2613,8 +2614,10 @@ mod tests {
             let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
             let source = forge.source().await?;
             let tag = "2.0.0";
-            {
-                let ledger = Ledger::open(fleet.path(), tag)?;
+            let purged = {
+                let mut ledger = Ledger::open(fleet.path(), tag)?;
+                ledger.bind_scope("synthetic-rollout", &scope)?;
+                ledger.start_scratch()?;
                 let mut progress = ledger.repository(&primary)?;
                 let row = review(
                     &dir,
@@ -2628,7 +2631,12 @@ mod tests {
                 .await?;
                 assert_eq!(row["checks"], "passed");
                 assert_eq!(row["draft"], true);
-            }
+                let scratch = progress.scratch.context("release scratch path")?;
+                std::fs::write(scratch.join("discarded"), "synthetic artifact")?;
+                std::fs::remove_dir_all(&scratch)?;
+                scratch
+            };
+            assert!(!purged.exists());
             // The protected review becomes ready and merges during the interruption.
             git_text(&dir, &["switch", "-c", "synthetic-merge"])?;
             git_text(&dir, &["reset", "--", "unrelated"])?;
@@ -2663,9 +2671,12 @@ mod tests {
             };
             get_json(&server, &format!("{api}/actions/runs"), run("running")).await;
             {
-                let ledger = Ledger::open(fleet.path(), tag)?;
+                let mut ledger = Ledger::open(fleet.path(), tag)?;
+                ledger.bind_scope("synthetic-rollout", &scope)?;
+                ledger.start_scratch()?;
                 let mut progress = ledger.repository(&primary)?;
                 assert_eq!(progress.receipt.review.as_ref().unwrap().number, 1);
+                assert_ne!(progress.scratch.as_deref(), Some(purged.as_path()));
                 let watch = review(
                     &dir,
                     tag,
@@ -2710,8 +2721,11 @@ mod tests {
                 .with_priority(2)
                 .mount(&server)
                 .await;
-            let ledger = Ledger::open(fleet.path(), tag)?;
+            let mut ledger = Ledger::open(fleet.path(), tag)?;
+            ledger.bind_scope("synthetic-rollout", &scope)?;
+            ledger.start_scratch()?;
             let mut progress = ledger.repository(&primary)?;
+            let final_scratch = progress.scratch.clone().context("release scratch path")?;
             assert_eq!(progress.receipt.merge.as_deref(), Some(merge.as_str()));
             assert_eq!(progress.receipt.deployments[0].conclusion, None);
             assert_eq!(progress.receipt.head.as_deref(), Some(signed_head.as_str()));
@@ -2749,6 +2763,12 @@ mod tests {
                 "fast-forwarded"
             );
             server.verify().await;
+            drop(ledger);
+            assert!(!final_scratch.exists());
+            assert!(!dir.join(".fleet-2.0.0.local").exists());
+            let persisted = Ledger::open(fleet.path(), tag)?;
+            persisted.bind_scope("synthetic-rollout", &scope)?;
+            assert!(persisted.repository(&primary)?.receipt.verified);
         }
         Ok(())
     }
