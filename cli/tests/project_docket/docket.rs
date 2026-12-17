@@ -126,6 +126,78 @@ fn an_ingest_rerun_can_skip_the_service_list_and_keep_the_docket_entry() {
     assert!(!dir.path().join("documents").exists());
 }
 
+#[tokio::test]
+async fn service_list_status_reads_authenticated_counts_and_surfaces_refusals() {
+    for (code, response) in [
+        (
+            200,
+            serde_json::json!({"written": 3, "pending": 2, "failed": 1}),
+        ),
+        (
+            503,
+            serde_json::json!({"error": "synthetic queue unavailable"}),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let project_id = uuid::Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer test-token",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project_id, "code": "acme"}
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/docket/service-list"
+            )))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer test-token",
+            ))
+            .respond_with(ResponseTemplate::new(code).set_body_json(&response))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = server.uri();
+        let output = std::process::Command::new(cargo_bin("navigator"))
+            .args([
+                "project",
+                "docket",
+                "service-list-status",
+                "--project",
+                "acme",
+                "--host",
+                &base,
+            ])
+            .current_dir(temp.path())
+            .env(
+                "NAVIGATOR_CREDENTIALS_FILE",
+                credentials(temp.path(), &base),
+            )
+            .output()
+            .unwrap();
+        if code == 200 {
+            assert!(output.status.success());
+            let counts: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(counts, response);
+        } else {
+            assert!(!output.status.success());
+            assert!(output.stdout.is_empty());
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("read docket service-list queue"), "{error}");
+            assert!(error.contains("503"), "{error}");
+        }
+    }
+}
+
 /// A notice whose free-look link points at `base`, the mock court.
 fn local_notice(dir: &Path, base: &str) -> PathBuf {
     let template = std::fs::read_to_string(fixture("bankruptcy-transfer.eml")).unwrap();

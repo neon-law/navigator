@@ -122,6 +122,143 @@ impl Harness {
 }
 
 #[tokio::test]
+async fn listing_filing_transactions_preserves_separate_filing_and_acceptance_dates() {
+    let rows = json!([{
+        "transaction_id": "SAMPLE-42",
+        "status": "accepted",
+        "filed_on": "2026-12-04",
+        "accepted_on": "2026-12-07"
+    }]);
+    let harness = harness(rows.clone()).await;
+    let output = harness
+        .run(&["project", "efiling", "list"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), rows);
+    assert!(harness
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+}
+
+#[tokio::test]
+async fn settling_a_reviewed_filing_fee_posts_the_exact_charge_and_prints_its_receipt() {
+    let harness = harness(json!([])).await;
+    let envelope = "SYNTHETIC-ENVELOPE";
+    let account = Uuid::now_v7();
+    let transaction = Uuid::now_v7();
+    let receipt = json!({"cost_id": Uuid::now_v7(), "envelope": envelope});
+    Mock::given(method("POST"))
+        .and(path(format!("/app/api/projects/{}/efilings/settle-fee", harness.project_id)))
+        .and(header("authorization", "Bearer test-token"))
+        .and(body_partial_json(json!({
+            "envelope": envelope, "account_id": account, "transaction_id": transaction, "confirm": true
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&receipt))
+        .expect(1)
+        .mount(&harness.server)
+        .await;
+    let args = [
+        "project",
+        "efiling",
+        "settle-fee",
+        "--envelope",
+        envelope,
+        "--account",
+        &account.to_string(),
+        "--transaction",
+        &transaction.to_string(),
+    ];
+    harness.run(&args).failure();
+    assert!(harness.server.received_requests().await.unwrap().is_empty());
+    let mut confirmed = args.to_vec();
+    confirmed.push("--confirm");
+    let output = harness
+        .run(&confirmed)
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(serde_json::from_slice::<Value>(&output).unwrap(), receipt);
+}
+
+#[test]
+fn staged_pdf_readback_reports_good_files_and_returns_failure_for_missing_or_invalid_files() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("2026.12.04_synthetic-notice.pdf");
+    let missing = root.path().join("absent.pdf");
+    let invalid = root.path().join("invalid.pdf");
+    let bytes = pdf::render("Synthetic filing for readback").unwrap();
+    std::fs::write(&file, &bytes).unwrap();
+    std::fs::write(&invalid, b"this is not a PDF").unwrap();
+    let output = Command::cargo_bin("navigator")
+        .unwrap()
+        .args(["project", "efiling", "files"])
+        .args([&file, &missing, &invalid])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let row = format!(
+        "{} · 1 page(s) · SHA-256 {} · {} bytes",
+        file.display(),
+        model::documents::sha256_hex(&bytes),
+        bytes.len()
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), row);
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("absent.pdf"), "{error}");
+    assert_eq!(error.matches("navigator project efiling files").count(), 2);
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
+}
+
+#[test]
+fn prepare_refuses_an_unverified_code_or_a_notice_without_service_addresses() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("navigator.yaml"),
+        "project:\n  name: sample\n  host: navigator.example.test\nmatter:\n  court: [Eighth Judicial District Court, Clark County, Nevada]\n  case_number: D-26-SAMPLE\n  counsel:\n    name: Synthetic Counsel\n    appears_for: Synthetic Petitioner\n").unwrap();
+    let lead = "2026.12.04_notice.pdf";
+    std::fs::write(
+        root.path().join(lead),
+        pdf::render("Synthetic notice for case D-26-SAMPLE").unwrap(),
+    )
+    .unwrap();
+    let ineligible = "no-address.eml";
+    std::fs::write(root.path().join(ineligible),
+        b"From: Provider <notices@example.test>\r\nSubject: Notification of Service\r\n\r\neFileNV\r\nCase Number: D-26-SAMPLE\r\nService Contact: missing-address\r\n").unwrap();
+    for (code, reason) in [
+        ("SYNTHETIC-CODE", "profile verifies these filing codes"),
+        ("NCFN", "names no service contacts"),
+    ] {
+        Command::cargo_bin("navigator")
+            .unwrap()
+            .current_dir(root.path())
+            .args([
+                "project",
+                "efiling",
+                "prepare",
+                lead,
+                "--code",
+                code,
+                "--description",
+                "Synthetic notice",
+                "--submission-date",
+                "2026-12-04",
+                "--service-notice",
+                ineligible,
+            ])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(reason));
+    }
+}
+
+#[tokio::test]
 async fn an_acceptance_email_files_its_conformed_copy_and_links_it() {
     let harness = harness(json!([])).await;
     let submitted = Uuid::now_v7();
@@ -271,6 +408,55 @@ async fn a_reviewed_acceptance_completes_the_named_filing_deadline_after_the_rec
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn deadline_completion_refusal_keeps_the_recorded_acceptance_visible_for_retry() {
+    let harness = harness(json!([])).await;
+    let deadline = Uuid::now_v7();
+    let filing = "EX-20261005-0044";
+    harness
+        .mount_record(&json!({"transaction_id": filing, "status": "accepted"}))
+        .await;
+    let deadline_path = format!(
+        "/app/api/projects/{}/deadlines/{deadline}/triage",
+        harness.project_id
+    );
+    Mock::given(method("POST"))
+        .and(path(deadline_path))
+        .and(body_partial_json(
+            json!({"action":"complete","filing":filing,"confirmed":true}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .set_body_json(json!({"error":"synthetic deadline unavailable"})),
+        )
+        .expect(1)
+        .mount(&harness.server)
+        .await;
+    let email = fixture("notification.eml");
+    harness
+        .run(&[
+            "project",
+            "efiling",
+            "record",
+            email.to_str().unwrap(),
+            "--portal-status",
+            "accepted",
+            "--accepted-on",
+            "2026-10-05",
+            "--complete-deadline",
+            &deadline.to_string(),
+            "--confirm-deadline",
+        ])
+        .failure()
+        .stderr(predicates::str::contains(
+            "was recorded; review the Deadline completion before retrying",
+        ));
+    let recorded = harness.posted("/efilings").await;
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["status"], "accepted");
+    assert!(harness.posted("/documents").await.is_empty());
 }
 
 #[tokio::test]
