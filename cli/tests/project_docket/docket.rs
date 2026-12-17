@@ -94,7 +94,7 @@ fn a_dry_run_prints_the_plan_and_writes_nothing() {
         "another docket's case number never reaches the output: {out}"
     );
     assert!(
-        out.contains("service list: 3 person(s), 3 relationship log row(s)"),
+        out.contains("service list: 3 contact observation(s)"),
         "{out}"
     );
     assert!(
