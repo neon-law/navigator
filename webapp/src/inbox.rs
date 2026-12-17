@@ -2066,6 +2066,7 @@ fn InboxWorkspace(page: InboxPage) -> Element {
             firms: crate::redesign::ShellFirms { firms: page.shell.firms.clone(), selected: None, path: page.base_href.clone() },
             alerts: page.shell.counts.overdue(),
             div { id: "inbox", class: "inbox-redesign",
+                crate::keyboard::PageShortcuts { shortcuts: crate::keyboard::inbox_shortcuts(true, true) }
                 { inbox_head(&page) }
                 { mailbox_navigation(&page) }
                 { inbox_rail(&page) }
@@ -3422,6 +3423,7 @@ pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
             firms: crate::redesign::ShellFirms { firms: page.shell.firms.clone(), selected: None, path: back.clone() },
             alerts: page.shell.counts.overdue(),
             div { id: "inbox-thread", class: "inbox-redesign",
+                crate::keyboard::PageShortcuts { shortcuts: crate::keyboard::inbox_shortcuts(page.note_action.is_some(), page.reply_action.is_some()) }
                 a { class: "pm-back", href: "{back}", {crate::redesign::ic("left")} "{back_label}" }
                 div { class: "page-head",
                     div {

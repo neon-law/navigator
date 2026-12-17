@@ -5190,6 +5190,73 @@ async fn firm_inbox_marks_a_conversation_done_and_snoozes_it_from_the_action_bar
     c.close().await.unwrap();
 }
 
+/// The inbox answers single keys: `j` selects the next row, `?` lists the triage keys, and `e` on an open
+/// thread marks it Done through the same action-bar button a click presses.
+#[tokio::test]
+async fn firm_inbox_triage_keys_select_rows_and_mark_done() {
+    let Some(c) = new_client_or_skip().await else {
+        return;
+    };
+    login_as_owner(&c).await;
+    let db = postgres_browser_store().await.unwrap();
+    let email = format!("keys-{}@example.test", Uuid::now_v7());
+    let mail = seed_inbox_walkthrough(
+        &db,
+        "synthetic-keys-email",
+        store::inbox::channel::EMAIL,
+        None,
+        &email,
+    )
+    .await;
+    let id = mail.conversation_id;
+    let inbox = format!("{}/app/inbox", base_url());
+
+    c.goto(&inbox).await.unwrap();
+    c.wait()
+        .at_most(Duration::from_secs(15))
+        .for_element(Locator::Css("#inbox .inbox-table__subject a"))
+        .await
+        .expect("the Inbox lists a conversation");
+    c.execute("document.activeElement.blur(); return true;", vec![])
+        .await
+        .unwrap();
+    press_char(&c, 'j').await;
+    let focused = c
+        .execute(
+            "return document.activeElement.matches('#inbox .inbox-table__subject a');",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(focused, true, "j selects the first conversation");
+
+    c.goto(&format!("{inbox}/{id}")).await.unwrap();
+    wait_for_text(&c, "Mark unread", Duration::from_secs(10)).await;
+    c.execute("document.activeElement.blur(); return true;", vec![])
+        .await
+        .unwrap();
+    press_char(&c, '?').await;
+    let listed = c
+        .execute(
+            "const d = document.querySelector('#nav-shortcuts-dialog'); \
+             return d.open && d.textContent.includes('Mark Done');",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed, true, "the help overlay lists Mark Done");
+    press_escape(&c).await;
+    press_char(&c, 'e').await;
+    wait_for_path(&c, "/app/inbox", Duration::from_secs(15)).await;
+    assert!(
+        c.find(Locator::Css(&format!("#inbox-row-{id}")))
+            .await
+            .is_err(),
+        "e marked the conversation Done"
+    );
+    c.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn project_inbox_opens_a_full_email_thread_with_application_chrome() {
     let Some(c) = new_client_or_skip().await else {

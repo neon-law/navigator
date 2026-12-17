@@ -89,6 +89,14 @@ pub enum Action {
     Choose,
     /// Activate the matching court date review control on this page.
     CourtDateReview,
+    /// Press the first control matching [`Shortcut::target`], as a click on it would.
+    Click,
+    /// Move focus into the first field matching [`Shortcut::target`].
+    Focus,
+    /// Move focus to the next element matching [`Shortcut::target`], or the first when none has focus.
+    FocusNext,
+    /// Move focus to the previous element matching [`Shortcut::target`], or the first when none has focus.
+    FocusPrevious,
 }
 
 /// One declaration: a key, what it does, where it applies, and how it is run.
@@ -101,6 +109,9 @@ pub struct Shortcut {
     /// Destination of an [`Action::Navigate`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub href: Option<String>,
+    /// The CSS selector a [`Action::Click`], [`Action::Focus`], or focus move acts on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     /// Fire even while focus is in a text field.
     pub in_fields: bool,
 }
@@ -113,7 +124,15 @@ impl Shortcut {
             scope,
             action,
             href: None,
+            target: None,
             in_fields: false,
+        }
+    }
+
+    fn on(keys: &str, description: &str, action: Action, target: String) -> Self {
+        Self {
+            target: Some(target),
+            ..Self::new(keys, description, Scope::Page, action)
         }
     }
 }
@@ -224,6 +243,58 @@ pub fn court_date_shortcuts(supervised: bool) -> Vec<Shortcut> {
     .into_iter()
     .filter(|(key, _)| !supervised || !matches!(*key, "a" | "Mod+Enter"))
     .map(|(key, label)| Shortcut::new(key, label, Scope::Page, Action::CourtDateReview))
+    .collect()
+}
+
+/// The Inbox triage keys. Each presses the same control its button is, inside the open reading pane or the
+/// full thread page, so a key that has no control here does nothing. `n` and `r` are declared only where a
+/// note or reply form can appear.
+#[must_use]
+pub fn inbox_shortcuts(note: bool, reply: bool) -> Vec<Shortcut> {
+    let rows = "#inbox .inbox-table__subject a".to_string();
+    let control = |selector: &str| {
+        format!(
+            "dialog[open] [aria-label='Conversation actions'] {selector}, \
+             #inbox-thread [aria-label='Conversation actions'] {selector}"
+        )
+    };
+    let field = |path: &str| {
+        format!("dialog[open] form[action$='{path}'] textarea, #inbox-thread form[action$='{path}'] textarea")
+    };
+    vec![
+        Shortcut::on("j", "Next conversation", Action::FocusNext, rows.clone()),
+        Shortcut::on("k", "Previous conversation", Action::FocusPrevious, rows),
+        Shortcut::on(
+            "o",
+            "Open the selected conversation",
+            Action::Click,
+            "#inbox .inbox-table__subject a:focus".into(),
+        ),
+        Shortcut::on(
+            "e",
+            "Mark Done",
+            Action::Click,
+            control("button[value=done]"),
+        ),
+        Shortcut::on("h", "Snooze", Action::Click, control("details > summary")),
+        Shortcut::on(
+            "u",
+            "Mark unread",
+            Action::Click,
+            control("button[value=unread]"),
+        ),
+        Shortcut::on("c", "Claim", Action::Click, control("button[value=claim]")),
+    ]
+    .into_iter()
+    .chain(note.then(|| {
+        Shortcut::on(
+            "n",
+            "Write an internal note",
+            Action::Focus,
+            field("/notes"),
+        )
+    }))
+    .chain(reply.then(|| Shortcut::on("r", "Write a reply", Action::Focus, field("/replies"))))
     .collect()
 }
 
@@ -449,10 +520,53 @@ mod tests {
             (Page::Documents, "/d"),
         ])
         .into_iter()
-        .chain(questionnaire_shortcuts(true, true));
+        .chain(questionnaire_shortcuts(true, true))
+        .chain(inbox_shortcuts(true, true));
         for shortcut in all {
             assert_eq!(validate_keys(&shortcut.keys), Ok(()), "{}", shortcut.keys);
         }
+    }
+
+    #[test]
+    fn inbox_keys_are_bare_unique_and_name_the_controls_they_press() {
+        let shortcuts = inbox_shortcuts(true, true);
+        assert_eq!(inbox_shortcuts(false, false).len(), 7);
+        let keys: Vec<&str> = shortcuts
+            .iter()
+            .map(|shortcut| shortcut.keys.as_str())
+            .collect();
+        assert_eq!(keys, ["j", "k", "o", "e", "h", "u", "c", "n", "r"]);
+        let globals = global_shortcuts(&[(Page::Matters, "/m")]);
+        for shortcut in &shortcuts {
+            assert_eq!(shortcut.scope, Scope::Page);
+            assert!(
+                !shortcut.in_fields,
+                "{} would fire while typing",
+                shortcut.keys
+            );
+            assert!(
+                shortcut.target.is_some(),
+                "{} acts on nothing",
+                shortcut.keys
+            );
+            assert!(globals
+                .iter()
+                .all(|global| !global.keys.starts_with(&shortcut.keys)));
+        }
+        let done = &shortcuts[3];
+        assert_eq!(done.action, Action::Click);
+        let target = done.target.as_deref().unwrap();
+        assert!(
+            target.contains("dialog[open] [aria-label='Conversation actions'] button[value=done]")
+        );
+        assert!(
+            target.contains("#inbox-thread [aria-label='Conversation actions'] button[value=done]")
+        );
+        let json = declarations_json(&shortcuts[..1]);
+        assert!(
+            json.contains(r##""action":"focus_next","target":"#inbox .inbox-table__subject a""##),
+            "{json}"
+        );
     }
 
     #[test]

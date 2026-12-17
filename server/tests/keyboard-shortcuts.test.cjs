@@ -85,3 +85,84 @@ test("ordinary Escape and question mark close shortcut help and restore focus", 
     assert.equal(document.activeElement, opener);
   }
 });
+
+function pageWith(shortcuts, elements) {
+  const document = new EventTarget();
+  const registry = { getAttribute: () => JSON.stringify(shortcuts) };
+  Object.assign(document, {
+    readyState: "complete",
+    activeElement: null,
+    getElementById: () => null,
+    querySelector: (selector) => (elements[selector] || [])[0] || null,
+    querySelectorAll: (selector) =>
+      selector === "[data-nav-shortcuts]" ? [registry] : elements[selector] || [],
+  });
+  runInNewContext(script, { document, window: { setTimeout, clearTimeout } });
+  return {
+    document,
+    press(key, target = document.body) {
+      const event = Object.assign(new Event("keydown", { cancelable: true }), {
+        key,
+        isComposing: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        repeat: false,
+      });
+      Object.defineProperty(event, "target", { value: target });
+      document.dispatchEvent(event);
+      return event;
+    },
+  };
+}
+
+function focusable(document, name) {
+  return { name, focus() { document.activeElement = this; } };
+}
+
+test("inbox keys move through rows and press the matching control", () => {
+  let clicked = 0;
+  const done = { click: () => { clicked += 1; } };
+  const shortcuts = [
+    { keys: "j", action: "focus_next", target: "rows", in_fields: false },
+    { keys: "k", action: "focus_previous", target: "rows", in_fields: false },
+    { keys: "e", action: "click", target: "done", in_fields: false },
+    { keys: "n", action: "focus", target: "note", in_fields: false },
+  ];
+  const elements = { done: [done] };
+  const page = pageWith(shortcuts, elements);
+  const rows = [focusable(page.document, "a"), focusable(page.document, "b")];
+  const note = focusable(page.document, "note");
+  elements.rows = rows;
+  elements.note = [note];
+
+  page.press("j");
+  assert.equal(page.document.activeElement, rows[0]);
+  page.press("j");
+  assert.equal(page.document.activeElement, rows[1]);
+  page.press("j");
+  assert.equal(page.document.activeElement, rows[1], "the last row stays focused");
+  page.press("k");
+  assert.equal(page.document.activeElement, rows[0]);
+
+  assert.equal(page.press("e").defaultPrevented, true);
+  assert.equal(clicked, 1);
+
+  page.press("n");
+  assert.equal(page.document.activeElement, note);
+});
+
+test("inbox keys do nothing while typing or when the control is absent", () => {
+  let clicked = 0;
+  const page = pageWith(
+    [{ keys: "e", action: "click", target: "done", in_fields: false },
+      { keys: "u", action: "click", target: "missing", in_fields: false }],
+    { done: [{ click: () => { clicked += 1; } }] },
+  );
+  const field = { nodeType: 1, tagName: "TEXTAREA", isContentEditable: false, getAttribute: () => null };
+  page.press("e", field);
+  assert.equal(clicked, 0);
+  page.press("u");
+  assert.equal(clicked, 0);
+});
