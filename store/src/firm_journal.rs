@@ -1249,6 +1249,29 @@ pub struct CostPosition {
     pub reimbursed: String,
     pub outstanding: String,
 }
+/// The authoritative Journal positions feeding the lawyer's matter page.
+///
+/// Only entries with a posted cost or reimbursement allocated to this
+/// Project in its own Firm are consulted.
+pub async fn project_cost_positions(
+    pg: &PostgresDb,
+    project: Uuid,
+) -> Result<Vec<CostPosition>, JournalError> {
+    let entries: Vec<(sqlx::types::Json<JournalEntry>,)> = sqlx::query_as(
+        "SELECT e.payload FROM journal_entry e
+         JOIN project j ON j.firm_id=e.firm_id
+         WHERE j.id=$1 AND EXISTS (
+             SELECT 1 FROM journal_posting p WHERE p.entry_id=e.id AND p.firm_id=e.firm_id
+             AND p.project_id=j.id AND p.category IN ('advanced_cost','reimbursement')
+         ) ORDER BY e.inserted_at,e.id",
+    )
+    .bind(project)
+    .fetch_all(pg.pool())
+    .await?;
+    let entries: Vec<_> = entries.into_iter().map(|(entry,)| entry.0).collect();
+    cost_positions(&entries, Some(project))
+}
+
 pub fn cost_positions(
     entries: &[JournalEntry],
     project: Option<Uuid>,

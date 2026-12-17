@@ -88,6 +88,13 @@ pub struct TimeRow {
     /// `lawyer`, `communication`, `document`, `deadline`, `efiling`,
     /// `jujutsu`, `timer`, or `manual`.
     pub source: String,
+    /// Financial values come directly from the saved entry, never today's rate card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_cents_per_hour: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_cents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_id: Option<Uuid>,
     /// The Time Entry an approved proposal created.
@@ -205,6 +212,9 @@ fn proposal_row(row: &sqlx::postgres::PgRow) -> Result<TimeRow, ProposalError> {
         source: SourceKind::parse(&row.try_get::<String, _>("source_kind")?)?
             .as_str()
             .to_owned(),
+        rate_cents_per_hour: None,
+        amount_cents: None,
+        rate_source: None,
         source_id: row.try_get("source_id")?,
         entry_id: row.try_get("entry_id")?,
         recorded_at: Some(row.try_get("inserted_at")?),
@@ -656,6 +666,9 @@ async fn reviewed_annotation(
         status: row.try_get("status")?,
         backfilled: false,
         source: TimeEntrySource::Jujutsu.as_str().to_owned(),
+        rate_cents_per_hour: None,
+        amount_cents: None,
+        rate_source: None,
         source_id: None,
         entry_id: row.try_get("entry_id")?,
         recorded_at: Some(row.try_get("staged_at")?),
@@ -704,6 +717,9 @@ pub async fn list(
                 status: "pending_review".into(),
                 backfilled: false,
                 source: TimeEntrySource::Jujutsu.as_str().to_owned(),
+                rate_cents_per_hour: None,
+                amount_cents: None,
+                rate_source: None,
                 source_id: None,
                 entry_id: None,
                 recorded_at: None,
@@ -722,7 +738,7 @@ pub async fn list(
     if let Some(statuses) = entries {
         for row in sqlx::query(
             "SELECT t.id,t.performed_on,t.minutes,t.attorney_id,t.description,t.billing_status,
-             t.source,t.inserted_at,p.source_kind,p.source_id,
+             t.rate_cents_per_hour,t.billable,t.source,t.inserted_at,p.source_kind,p.source_id,
              coalesce(p.backfilled, t.source='manual' AND t.performed_on < timezone('UTC',t.inserted_at)::date)
                AS backfilled
              FROM time_entry t LEFT JOIN time_entry_proposal p ON p.entry_id=t.id
@@ -734,15 +750,21 @@ pub async fn list(
         .await?
         {
             let source: Option<String> = row.try_get("source_kind")?;
+            let rate = row.try_get("rate_cents_per_hour")?;
+            let minutes = row.try_get("minutes")?;
+            let billable: bool = row.try_get("billable")?;
             rows.push(TimeRow {
                 id: row.try_get("id")?,
                 performed_on: row.try_get("performed_on")?,
-                minutes: row.try_get("minutes")?,
+                minutes,
                 timekeeper_id: row.try_get("attorney_id")?,
                 narrative: row.try_get("description")?,
                 status: row.try_get("billing_status")?,
                 backfilled: row.try_get("backfilled")?,
                 source: source.map_or_else(|| row.try_get("source"), Ok)?,
+                rate_cents_per_hour: Some(rate),
+                amount_cents: Some(if billable { crate::time_entries::entry_amount_cents(minutes, rate) } else { 0 }),
+                rate_source: Some(if billable { "not_recorded" } else { "not_billable" }.to_string()),
                 source_id: row.try_get("source_id")?,
                 entry_id: None,
                 recorded_at: Some(row.try_get("inserted_at")?), activity: None,

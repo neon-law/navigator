@@ -247,6 +247,8 @@ fn line(description: String, cents: i64) -> InvoiceLine {
         quantity: 1,
         unit_amount_cents: cents,
         account_code: "200".to_owned(),
+        project_cost_id: None,
+        cost_source_reference: None,
     }
 }
 

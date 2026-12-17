@@ -64,6 +64,8 @@ pub enum Source {
     Check,
     Wire,
     Other,
+    /// The issuer on an existing Xero invoice or its historical payment.
+    Xero,
     /// An imported invoice retained for reconciliation.
     #[serde(other)]
     Imported,
@@ -78,9 +80,24 @@ impl Source {
             Self::Check => "check",
             Self::Wire => "wire",
             Self::Other => "other",
+            Self::Xero => "xero",
             Self::Imported => "imported",
         }
     }
+
+    fn historical(self) -> bool {
+        matches!(self, Self::Xero | Self::Imported)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn source_preserves_xero_identity_on_readback_and_remains_historical() {
+    let source: Source = serde_json::from_str(r#""xero""#).unwrap();
+    assert_eq!(source, Source::Xero);
+    assert_eq!(source.as_str(), "xero");
+    assert!(source.historical());
+    assert!(!Source::Stripe.historical());
 }
 
 /// An invoice's state. `pending` is a Navigator-composed Stripe invoice
@@ -385,7 +402,7 @@ fn text(value: Option<&str>, limit: usize) -> bool {
 
 impl NewRecord {
     fn validate(&self) -> Result<(), MatterInvoiceError> {
-        if matches!(self.source, Source::Imported) {
+        if self.source.historical() {
             return Err(MatterInvoiceError::Invalid(
                 "record the payment source for a new invoice",
             ));
@@ -470,7 +487,7 @@ async fn record_with_account(
                 Source::InPerson => "Collected in person",
                 Source::Check => "Check",
                 Source::Wire => "Wire",
-                Source::Other | Source::Imported => "Payment",
+                Source::Other | Source::Xero | Source::Imported => "Payment",
             },
             input.external_id.trim()
         )
@@ -739,7 +756,7 @@ pub async fn record_payment(
 ) -> Result<(MatterInvoice, Payment), MatterInvoiceError> {
     if input.amount_cents <= 0
         || input.received_on > Utc::now().date_naive()
-        || matches!(input.source, Source::Imported)
+        || input.source.historical()
         || !text(input.external_id.as_deref(), 200)
         || !text(input.payer.as_deref(), 300)
         || !text(input.memo.as_deref(), 2000)
@@ -847,7 +864,7 @@ pub async fn record_refund(
     if input.amount_cents <= 0
         || input.fee_cents < 0
         || input.received_on > Utc::now().date_naive()
-        || matches!(input.source, Source::Imported)
+        || input.source.historical()
         || !text(Some(input.external_id.as_str()), 200)
         || !text(input.payer.as_deref(), 300)
         || !text(input.memo.as_deref(), 2000)

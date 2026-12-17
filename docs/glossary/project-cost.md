@@ -5,9 +5,12 @@ description: A third-party charge recorded for a Project with a linked receipt D
 
 A **Project Cost** is a third-party charge recorded against a [Project](project.md), backed by a live receipt
 [Document](asset.md). Its amount may be estimated or confirmed; its billing state records whether it remains unbilled,
-was linked to a later invoice, or was resolved another way. A confirmed cost names its [Cost Source
+was linked to an issued invoice, or was resolved another way. A confirmed cost names its [Cost Source
 Reference](cost-source-reference.md). A receipt-backed cost awaiting a Mercury match appears as Unmatched under
 **Finances > Expenses**. Confirming the match updates that cost and records an audit event.
+
+A lawyer can link a later charge to the issued invoice line that already billed it. Select the matching line and give a
+reason. The Project Cost audit shows unmatched invoice lines and candidate matches for unbilled charges.
 
 Confirmed, unbilled costs pass through to a matter invoice at their recorded amount, with quantity one. They remain
 separate from the legal-services fee, including when an agreed flat fee covers the work. The invoice review binds the

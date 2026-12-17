@@ -56,6 +56,27 @@ pub enum CostCmd {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Report expenses that may already appear on an issued invoice. Findings exit with status one.
+    Audit {
+        #[command(flatten)]
+        host: HostOpt,
+        /// Project code. Defaults to the Project checkout's code.
+        #[arg(long, conflicts_with = "all_projects")]
+        project: Option<String>,
+        #[arg(long)]
+        all_projects: bool,
+    },
+    /// Resolve an unbilled expense without linking it to an invoice.
+    Resolve {
+        #[command(flatten)]
+        host: HostOpt,
+        /// Project code. Defaults to the Project checkout's code.
+        #[arg(long)]
+        project: Option<String>,
+        cost_id: Uuid,
+        #[arg(long)]
+        reason: String,
+    },
     /// Delete an unbilled or resolved expense. Its history keeps it, and its receipt can record an expense again;
     /// an invoiced expense is never deleted.
     Delete {
@@ -378,6 +399,44 @@ pub async fn run(action: CostCmd) -> ExitCode {
                 }
             };
         }
+        CostCmd::Audit {
+            host,
+            project,
+            all_projects,
+        } => {
+            return match audit(host.host.as_deref(), project.as_deref(), all_projects).await {
+                Ok(true) => ExitCode::FAILURE,
+                Ok(false) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("navigator project cost audit: {error:#}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        CostCmd::Resolve {
+            host,
+            project,
+            cost_id,
+            reason,
+        } => {
+            return match post_cost(
+                host.host.as_deref(),
+                project.as_deref(),
+                &format!("costs/{cost_id}/resolve"),
+                serde_json::json!({"reason": reason}),
+            )
+            .await
+            {
+                Ok(_) => {
+                    println!("Resolved expense {cost_id}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("navigator project cost: {error:#}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         CostCmd::Delete {
             host,
             project,
@@ -468,6 +527,56 @@ async fn post_cost(
         _ => bail!("{}", remote::server_error(status, &body)),
     };
     Ok((body, created))
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct CostInvoiceAudit {
+    unbilled_matches: Vec<serde_json::Value>,
+    unmatched_expense_lines: Vec<serde_json::Value>,
+}
+
+async fn read_cost_audit(base: &str, token: &str, project_id: Uuid) -> Result<CostInvoiceAudit> {
+    let response = remote::authenticated_client_builder(base)?
+        .build()?
+        .get(format!("{base}/app/api/projects/{project_id}/costs/audit"))
+        .timeout(Duration::from_secs(60))
+        .bearer_auth(token)
+        .send()
+        .await
+        .context("read issued invoice and Project Cost matches")?;
+    let status = response.status();
+    let body = response.text().await.context("read Project Cost audit")?;
+    if !status.is_success() {
+        bail!("{}", remote::server_error(status, &body));
+    }
+    serde_json::from_str(&body).context("parse Project Cost audit")
+}
+
+async fn audit(host: Option<&str>, project: Option<&str>, all_projects: bool) -> Result<bool> {
+    let (base, token, projects) = if all_projects {
+        let (base, token) = remote::resolve(host)?;
+        let projects = remote::visible_projects_on(&base, &token).await?;
+        (base, token, projects)
+    } else {
+        let (host, project) = super::project_target(host, project)?;
+        let (base, token) = remote::resolve(host.as_deref())?;
+        let id = super::surfaces::resolve_project_id(&base, &token, &project).await?;
+        (base, token, vec![(id, project)])
+    };
+    let mut findings = false;
+    for (id, code) in projects {
+        let result = read_cost_audit(&base, &token, id)
+            .await
+            .with_context(|| format!("audit {code}"))?;
+        if !result.unbilled_matches.is_empty() || !result.unmatched_expense_lines.is_empty() {
+            findings = true;
+            println!("{code}: {}", serde_json::to_string(&result)?);
+        }
+    }
+    if !findings {
+        println!("No issued invoice and Project Cost mismatches");
+    }
+    Ok(findings)
 }
 
 /// One line per expense: id, date, amount, payee, description, amount status, billing status.
@@ -703,6 +812,22 @@ async fn create(
         println!("Cost Source Reference {source}");
     } else if cost.amount_status == "estimated" {
         println!("Awaiting a Mercury transaction match");
+    }
+    let (host, project) = super::project_target(host, project)?;
+    let (base, token) = remote::resolve(host.as_deref())?;
+    let id = super::surfaces::resolve_project_id(&base, &token, &project).await?;
+    match read_cost_audit(&base, &token, id).await {
+        Ok(audit) => {
+            for row in audit.unbilled_matches.iter().filter(|row| row["cost_id"].as_str()
+                .and_then(|value| Uuid::parse_str(value).ok()) == Some(cost.id)) {
+                for line in row["invoice_lines"].as_array().into_iter().flatten() {
+                    println!("Possible issued invoice match: {} line {}. If it bills this charge, run invoice link-cost {} {} --line {} --reason <reason>.",
+                        line["invoice_id"].as_str().unwrap_or_default(), line["line"],
+                        line["invoice_id"].as_str().unwrap_or_default(), cost.id, line["line"]);
+                }
+            }
+        }
+        Err(error) => eprintln!("navigator project cost: saved expense {}, but could not check issued invoices: {error:#}", cost.id),
     }
     Ok((cost.id, created))
 }

@@ -122,6 +122,8 @@ async fn exercise(
             quantity: 1,
             unit_amount_cents: 1000,
             account_code: "200".into(),
+            project_cost_id: None,
+            cost_source_reference: None,
         }],
     };
     let invoice = client

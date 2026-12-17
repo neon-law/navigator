@@ -209,6 +209,39 @@ pub async fn rates_for_person(
     .collect()
 }
 
+/// A deployment-wide default has no Firm provenance. A person who works for
+/// more than one Firm needs an explicitly scoped rate before others can read
+/// their default through a Firm or matter.
+pub async fn has_single_rate_firm(
+    pg: &PostgresDb,
+    person: Uuid,
+) -> Result<bool, FeeStructureError> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) = 1 FROM (
+             SELECT firm_id FROM person_firm_role WHERE person_id=$1
+             UNION
+             SELECT j.firm_id FROM person_project_role r JOIN project j ON j.id=r.project_id
+             WHERE r.person_id=$1 AND r.participation IN ('lawyer','clerk') AND j.firm_id IS NOT NULL
+         ) firms",
+    ).bind(person).fetch_one(pg.pool()).await?)
+}
+
+pub async fn is_matter_timekeeper(
+    pg: &PostgresDb,
+    project: Uuid,
+    person: Uuid,
+) -> Result<bool, FeeStructureError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM person_project_role
+         WHERE project_id=$1 AND person_id=$2 AND participation IN ('lawyer','clerk')
+         AND NOT is_client_dri)",
+    )
+    .bind(project)
+    .bind(person)
+    .fetch_one(pg.pool())
+    .await?)
+}
+
 /// One person on a matter's firm side and the rate that prices their hour there on a date.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatterRate {

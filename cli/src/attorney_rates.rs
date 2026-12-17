@@ -11,8 +11,9 @@ use uuid::Uuid;
 pub enum RateAction {
     /// Add an hourly rate effective on the given date. Only a principal of the firm may.
     Set {
+        /// The rate's timekeeper, by email or Person UUID. Defaults to you.
         #[arg(long)]
-        attorney: String,
+        attorney: Option<String>,
         #[arg(long)]
         cents_per_hour: i32,
         #[arg(long)]
@@ -20,8 +21,9 @@ pub enum RateAction {
     },
     /// Show the attorney's effective-dated rate history.
     List {
+        /// The rate's timekeeper, by email or Person UUID. Defaults to you.
         #[arg(long)]
-        attorney: String,
+        attorney: Option<String>,
     },
 }
 
@@ -61,8 +63,11 @@ async fn operate(base: &str, token: &str, scope: Scope, action: RateAction) -> R
     let attorney = match &action {
         RateAction::Set { attorney, .. } | RateAction::List { attorney } => attorney,
     };
-    let person_id = person_id(base, token, attorney).await?;
-    let client = reqwest::Client::new();
+    let person_id = match attorney.as_deref() {
+        Some(identifier) => Some(person_id(base, token, identifier).await?),
+        None => None,
+    };
+    let client = crate::remote::authenticated_client_builder(base)?.build()?;
     match action {
         RateAction::Set {
             cents_per_hour,
@@ -83,8 +88,9 @@ async fn operate(base: &str, token: &str, scope: Scope, action: RateAction) -> R
         .await,
         RateAction::List { .. } => {
             let mut url = reqwest::Url::parse(&format!("{base}/app/api/attorney-rates"))?;
-            url.query_pairs_mut()
-                .append_pair("person_id", &person_id.to_string());
+            if let Some(person_id) = person_id {
+                url.query_pairs_mut().append_pair("person_id", &person_id.to_string());
+            }
             if let Scope::Project(project_id) = scope {
                 url.query_pairs_mut()
                     .append_pair("project_id", &project_id.to_string());
@@ -99,13 +105,20 @@ async fn operate(base: &str, token: &str, scope: Scope, action: RateAction) -> R
     }
 }
 
-async fn person_id(base: &str, token: &str, email: &str) -> Result<Uuid> {
+async fn person_id(base: &str, token: &str, identifier: &str) -> Result<Uuid> {
+    let email = identifier.trim();
+    if let Ok(id) = Uuid::parse_str(email) {
+        return Ok(id);
+    }
     let mut url = reqwest::Url::parse(&format!("{base}/app/api/people"))?;
     url.query_pairs_mut()
         .append_pair("filter[email]", email)
         .append_pair("page[size]", "10");
     let directory = request(
-        reqwest::Client::new().get(url).bearer_auth(token),
+        crate::remote::authenticated_client_builder(base)?
+            .build()?
+            .get(url)
+            .bearer_auth(token),
         "find Attorney",
     )
     .await?;
@@ -115,9 +128,9 @@ async fn person_id(base: &str, token: &str, email: &str) -> Result<Uuid> {
         .into_iter()
         .flatten()
         .find_map(|person| {
-            let matches = person
-                .pointer("/attributes/email")
-                .and_then(Value::as_str)
+            let matches = person["email"]
+                .as_str()
+                .or_else(|| person.pointer("/attributes/email").and_then(Value::as_str))
                 .is_some_and(|candidate| candidate.eq_ignore_ascii_case(email));
             matches
                 .then(|| person.get("id").and_then(Value::as_str))
@@ -169,13 +182,13 @@ mod tests {
 
     fn listed() -> RateAction {
         RateAction::List {
-            attorney: EMAIL.into(),
+            attorney: Some(EMAIL.into()),
         }
     }
 
     fn set_rate() -> RateAction {
         RateAction::Set {
-            attorney: EMAIL.into(),
+            attorney: Some(EMAIL.into()),
             cents_per_hour: 35_000,
             effective_on: NaiveDate::from_ymd_opt(2026, 4, 1).unwrap(),
         }
@@ -260,7 +273,7 @@ mod tests {
                 person("not-a-uuid", EMAIL),
                 {"attributes": {"email": EMAIL}},
                 person(&attorney.to_string(), "other@example.test"),
-                person(&attorney.to_string(), "Lawyer@Example.test")
+                {"id": attorney, "email": "Lawyer@Example.test"}
             ]),
         )
         .await;
@@ -331,6 +344,42 @@ mod tests {
         let query = rates.url.query().unwrap_or_default();
         assert!(query.contains(&attorney.to_string()), "{query}");
         assert!(query.contains(&project_id.to_string()), "{query}");
+    }
+
+    #[tokio::test]
+    async fn a_person_id_or_default_scope_does_not_require_a_directory_search() {
+        let server = MockServer::start().await;
+        let attorney = Uuid::new_v4();
+        let project = Uuid::new_v4();
+        Mock::given(method("GET"))
+            .and(path("/app/api/attorney-rates"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rates": []})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let base = server.uri();
+        for attorney in [Some(attorney.to_string()), None] {
+            operate(
+                &base,
+                "test-token",
+                Scope::Project(project),
+                RateAction::List { attorney },
+            )
+            .await
+            .unwrap();
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests.len(),
+            2,
+            "neither call consults the people directory"
+        );
+        assert!(requests[0]
+            .url
+            .query()
+            .unwrap()
+            .contains(&attorney.to_string()));
+        assert!(!requests[1].url.query().unwrap().contains("person_id"));
     }
 
     #[tokio::test]

@@ -700,12 +700,16 @@ async fn import_one(
         outcome.disposition = "planned".into();
         return outcome;
     }
-    let evidence_bytes = serde_json::to_vec_pretty(transaction).unwrap_or_default();
+    let Ok(evidence_bytes) = serde_json::to_vec_pretty(transaction) else {
+        skip(&mut outcome, "evidence_unavailable");
+        return outcome;
+    };
+    let digest = store::documents::sha256_hex(&evidence_bytes);
     let Ok(evidence_document) = private_evidence(
         context.application_store,
         context.storage,
         project_id,
-        &format!("accounting-source-{}.json", transaction.id),
+        &format!("accounting-source-{digest}.json"),
         "application/json",
         &evidence_bytes,
     )

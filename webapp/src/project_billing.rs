@@ -353,6 +353,9 @@ pub struct FeeStructureView {
     /// Whether the viewer edits the team's rates here: a Lawyer DRI of the matter or a principal of its firm.
     #[serde(default)]
     pub edit_team: bool,
+    /// A principal whose default applies to only this Firm may edit it here.
+    #[serde(default)]
+    pub edit_firm_default: bool,
 }
 
 /// One lawyer or clerk in the matter's editable rate list.
@@ -1068,6 +1071,23 @@ pub fn BillingTab(
                     "A matter override takes effect on its effective date. Otherwise, your firm-wide rate applies. New rates never change Time Entries already recorded."
                 }
                 TeamRates { code: code.clone(), csrf: csrf.clone(), today: today.clone(), team: fees.team.clone(), edit: fees.edit_team }
+                if fees.edit_firm_default {
+                    form { class: "nav-form", method: "post", action: "/app/projects/{code}/rates/firm-default",
+                        input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                        fieldset {
+                            legend { "Set your Firm default hourly rate" }
+                            label { "Dollars per hour"
+                                input { class: "nav-input", name: "hourly_rate", r#type: "number", min: "0",
+                                    step: "0.01", required: true }
+                            }
+                            label { "Effective date"
+                                input { class: "nav-input", name: "effective_on", r#type: "date", value: "{today}",
+                                    required: true }
+                            }
+                            button { class: "nav-button", r#type: "submit", "Save Firm default" }
+                        }
+                    }
+                }
                 if !fees.rate_history.is_empty() {
                     h4 { "Rate history" }
                     div { class: "nav-table-wrap",
@@ -1524,7 +1544,7 @@ pub fn BillingTab(
                                     th { scope: "col", "Billing" }
                                     if link_costs { th { scope: "col", "Invoice" } }
                                     th { scope: "col", "Receipt" }
-                                    th { scope: "col", span { class: "nav-visually-hidden", "Delete" } }
+                                    th { scope: "col", span { class: "nav-visually-hidden", "Actions" } }
                                 }
                             }
                             tbody {
@@ -1573,6 +1593,17 @@ pub fn BillingTab(
                                             }
                                         }
                                         td {
+                                            if let Some(id) = row.id.filter(|_| row.billing_status == "unbilled") {
+                                                form { method: "post", action: "/app/projects/{code}/costs/{id}/resolve",
+                                                    input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                                                    {Field::text("Resolution reason", "reason", "")
+                                                        .id(format!("resolution-reason-{id}"))
+                                                        .required()
+                                                        .maxlength(1000)
+                                                        .render()}
+                                                    button { class: "nav-link", r#type: "submit", "Resolve" }
+                                                }
+                                            }
                                             if let Some(id) = row.id.filter(|_| expense_deletable(&row.billing_status)) {
                                                 form { method: "post", action: "/app/projects/{code}/costs/{id}/delete",
                                                     "data-confirm": "Delete this expense? It leaves every list and total, and its receipt can be recorded again.",
@@ -1957,6 +1988,12 @@ pub(crate) async fn read_billing(
             .contains(&firm_id),
         _ => false,
     };
+    let edit_firm_default = match (principal, viewer_person_id) {
+        (true, Some(viewer)) => store::attorney_rates::has_single_rate_firm(pg, viewer)
+            .await
+            .map_err(crate::lawyer_project_detail::server_error)?,
+        _ => false,
+    };
     let edit_team = principal
         || card
             .iter()
@@ -1991,6 +2028,7 @@ pub(crate) async fn read_billing(
             flat_fee,
             team,
             edit_team,
+            edit_firm_default,
         },
     })
 }
@@ -2666,6 +2704,7 @@ mod tests {
                     flat_fee: None,
                     team: Vec::new(),
                     edit_team: false,
+                    edit_firm_default: false,
                 },
                 invoices,
                 expenses: Vec::new(),
@@ -3117,6 +3156,7 @@ mod tests {
                     flat_fee: Some("$5,000.00".to_string()),
                     team: Vec::new(),
                     edit_team: false,
+                    edit_firm_default: false,
                 },
                 invoices: Vec::new(),
                 expenses: Vec::new(),
@@ -3187,6 +3227,7 @@ mod tests {
                         },
                     ],
                     edit_team: true,
+                    edit_firm_default: true,
                 },
                 invoices: Vec::new(),
                 expenses: Vec::new(),
@@ -3205,7 +3246,8 @@ mod tests {
             "the rate's date opens on today"
         );
         // One editable row per lawyer and clerk, each posting its person beside its rate.
-        assert_eq!(html.matches(r#"name="hourly_rate""#).count(), 2);
+        assert_eq!(html.matches(r#"name="hourly_rate""#).count(), 3);
+        assert!(html.contains("/rates/firm-default"), "{html}");
         assert_eq!(html.matches(r#"name="person""#).count(), 2);
         assert!(html.contains(r#"value="300.00""#));
         assert!(html.contains("Hourly rate for Casey Clerk"));

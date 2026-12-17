@@ -18,7 +18,9 @@ fn error(
     cost_id: Option<Uuid>,
 ) -> Response {
     let status = match error {
-        costs::ProjectCostError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        costs::ProjectCostError::Invalid(reason) => {
+            return receipt_refused(StatusCode::UNPROCESSABLE_ENTITY, reason)
+        }
         costs::ProjectCostError::Conflict
         | costs::ProjectCostError::ReceiptTaken
         | costs::ProjectCostError::SourceTaken => StatusCode::CONFLICT,
@@ -456,6 +458,8 @@ pub(crate) async fn confirm(
 pub(crate) struct InvoiceInput {
     /// The Matter Invoice on this Project that bills the cost.
     matter_invoice_id: Uuid,
+    line: Option<usize>,
+    reason: Option<String>,
 }
 pub(crate) async fn link_invoice(
     State(state): State<ApiState>,
@@ -476,14 +480,24 @@ pub(crate) async fn link_invoice(
         return Err(ApiError::NotFound);
     }
     ensure_project_access(&state, session.person_id, session.role, project_id, true).await?;
+    let selection = match (input.line, input.reason) {
+        (Some(line), Some(reason)) => Some(costs::InvoiceCostLink { line, reason }),
+        (None, None) => None,
+        _ => {
+            return Ok(receipt_refused(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "give both the issued invoice line and the reason",
+            ))
+        }
+    };
     Ok(
-        match costs::link_invoice(
-            &state.application_store,
+        match costs::link_invoice_line(
             &pg,
             cost_id,
             actor_id,
             input.matter_invoice_id,
             false,
+            selection,
         )
         .await
         {
@@ -491,6 +505,22 @@ pub(crate) async fn link_invoice(
             Err(e) => error(&e, "link_invoice", project_id, Some(cost_id)),
         },
     )
+}
+
+pub(crate) async fn audit(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path(project_id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    ensure_project_access(&state, session.person_id, session.role, project_id, true).await?;
+    let pg = match postgres("audit", project_id, None).await {
+        Ok(pg) => pg,
+        Err(response) => return Ok(response),
+    };
+    Ok(match costs::audit_invoice_costs(&pg, project_id).await {
+        Ok(audit) => Json(audit).into_response(),
+        Err(e) => error(&e, "audit", project_id, None),
+    })
 }
 
 #[derive(Deserialize)]
