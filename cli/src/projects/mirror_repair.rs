@@ -91,6 +91,13 @@ async fn run_inner(dir: &Path, host: Option<&str>, dry_run: bool) -> Result<()> 
                 );
                 None
             }
+            Some("unknown") => {
+                ensure!(
+                    existing.is_none(),
+                    "Forgejo could not verify the configured mirror; check repository visibility before repair"
+                );
+                None
+            }
             Some("present") => Some(mirror_url(&body, &name)?),
             _ => bail!("mirror repair preview has no known outcome"),
         };
@@ -106,6 +113,11 @@ async fn run_inner(dir: &Path, host: Option<&str>, dry_run: bool) -> Result<()> 
                     }
                 }
                 println!("Forgejo mirror: {verified}");
+            } else if body["mirror_status"] == "unknown" {
+                println!(
+                    "Forgejo did not confirm whether the mirror exists. A Firm administrator should verify the repository independently before repair."
+                );
+                return Ok(());
             } else {
                 println!(
                     "Forgejo mirror is missing. Repair would create it and configure the remote."

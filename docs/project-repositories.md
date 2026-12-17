@@ -859,9 +859,10 @@ never opens a database connection of its own, even against a local deployment. P
 onto the forge.
 
 Use `navigator project repository repair-mirror --dry-run` from the checkout to preview mirror creation or adoption. The
-preview reads the provider and checks the local remote without changing either repository. For a missing mirror, it
-reads the token account and its repository creation permission in the Firm organization. Forgejo checks write scopes
-when repair creates the repository. If Forgejo rejects the token, rotate it in the Firm's Integration secrets and retry.
+preview reads the provider and checks the local remote without changing either repository. If a scoped read does not
+find the mirror, the preview checks repository creation permission separately and leaves mirror existence unknown. A
+Firm administrator verifies the repository independently before repair. Forgejo checks write scopes when repair creates
+the repository. If Forgejo rejects the token, rotate it in the Firm's Integration secrets and retry.
 
 For a GitHub-backed Project whose secondary mirror is missing, run `navigator project repository repair-mirror --dir
 <checkout> [--host <site>]`. The admin API checks the caller's `use_integrations` access on the owning Firm, then

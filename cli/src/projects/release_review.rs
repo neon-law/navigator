@@ -1371,7 +1371,9 @@ async fn review(
         return Ok(row);
     }
     let draft = if land && draft && mode.prepares() {
-        forge.verify_protection(&source.default_branch).await?;
+        read_with_backoff(|| forge.verify_protection(&source.default_branch))
+            .await
+            .context("recheck protection before marking the saved review ready")?;
         forge.mark_ready(&review).await?;
         row["draft"] = json!(false);
         false
@@ -1857,6 +1859,85 @@ mod tests {
         assert!(remote_ref(&dir, origin, "refs/heads/release/2.0.0")
             .await?
             .is_none());
+        server.verify().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_saved_draft_stays_draft_if_the_required_check_disappears_on_resume() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("checkout");
+        let origin = temp.path().join("origin.git");
+        let mirror = temp.path().join("mirror.git");
+        let head = signed_topic(temp.path(), &dir, &origin, &mirror)?;
+        let primary = origin.to_str().unwrap();
+        let targets = Targets {
+            primary: primary.into(),
+            reference: primary.into(),
+            destinations: vec![primary.into()],
+        };
+        let server = MockServer::start().await;
+        let rules = "/repos/example/sample/rules/branches/main";
+        let retained = json!([
+            {"type":"required_signatures"},
+            {"type":"pull_request","parameters":{"allowed_merge_methods":["squash"]}}
+        ]);
+        let mut initial = retained.clone();
+        initial.as_array_mut().unwrap().push(json!({
+            "type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci / ci"}]}
+        }));
+        Mock::given(method("GET"))
+            .and(path(rules))
+            .respond_with(ResponseTemplate::new(200).set_body_json(initial))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(rules))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        get_json(&server, rules, retained).await;
+        get_json(
+            &server,
+            "/repos/example/sample/pulls/1",
+            json!({
+                "number":1,"html_url":"https://forge.example.test/pull/1","draft":true,
+                "head":{"sha":head,"ref":"release/2.0.0"},"base":{"sha":"base","ref":"main"}
+            }),
+        )
+        .await;
+
+        let forge = GitHubForge::new(&server.uri(), "example", "sample", "test")?;
+        let mut progress = Progress::default();
+        progress.receipt.head = Some(head.clone());
+        progress.receipt.review = Some(ReviewRef {
+            number: 1,
+            url: "https://forge.example.test/pull/1".into(),
+            head_sha: head,
+        });
+        let error = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source("example/sample", false, true, true),
+            Mode::Bump { draft: false },
+            &mut progress,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("does not require ci"));
+        assert_eq!(progress.receipt.review.unwrap().number, 1);
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method == reqwest::Method::GET));
         server.verify().await;
         Ok(())
     }
@@ -2593,6 +2674,7 @@ mod tests {
     #[allow(clippy::too_many_lines)] // The interruptions and later readbacks use the same fixture.
     async fn interrupted_fleet_resumes_each_protected_review_and_exact_deployment() -> Result<()> {
         let fleet = tempfile::tempdir()?;
+        let scope = json!({"projects": ["sample-one", "sample-two", "sample-three"]});
         for name in ["sample-one", "sample-two", "sample-three"] {
             let repo = fleet.path().join(name);
             std::fs::create_dir(&repo)?;
@@ -2613,8 +2695,10 @@ mod tests {
             let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
             let source = forge.source().await?;
             let tag = "2.0.0";
-            {
-                let ledger = Ledger::open(fleet.path(), tag)?;
+            let purged = {
+                let mut ledger = Ledger::open(fleet.path(), tag)?;
+                ledger.bind_scope("synthetic-rollout", &scope)?;
+                ledger.start_scratch()?;
                 let mut progress = ledger.repository(&primary)?;
                 let row = review(
                     &dir,
@@ -2628,7 +2712,12 @@ mod tests {
                 .await?;
                 assert_eq!(row["checks"], "passed");
                 assert_eq!(row["draft"], true);
-            }
+                let scratch = progress.scratch.context("release scratch path")?;
+                std::fs::write(scratch.join("discarded"), "synthetic artifact")?;
+                std::fs::remove_dir_all(&scratch)?;
+                scratch
+            };
+            assert!(!purged.exists());
             // The protected review becomes ready and merges during the interruption.
             git_text(&dir, &["switch", "-c", "synthetic-merge"])?;
             git_text(&dir, &["reset", "--", "unrelated"])?;
@@ -2663,9 +2752,12 @@ mod tests {
             };
             get_json(&server, &format!("{api}/actions/runs"), run("running")).await;
             {
-                let ledger = Ledger::open(fleet.path(), tag)?;
+                let mut ledger = Ledger::open(fleet.path(), tag)?;
+                ledger.bind_scope("synthetic-rollout", &scope)?;
+                ledger.start_scratch()?;
                 let mut progress = ledger.repository(&primary)?;
                 assert_eq!(progress.receipt.review.as_ref().unwrap().number, 1);
+                assert_ne!(progress.scratch.as_deref(), Some(purged.as_path()));
                 let watch = review(
                     &dir,
                     tag,
@@ -2710,8 +2802,11 @@ mod tests {
                 .with_priority(2)
                 .mount(&server)
                 .await;
-            let ledger = Ledger::open(fleet.path(), tag)?;
+            let mut ledger = Ledger::open(fleet.path(), tag)?;
+            ledger.bind_scope("synthetic-rollout", &scope)?;
+            ledger.start_scratch()?;
             let mut progress = ledger.repository(&primary)?;
+            let final_scratch = progress.scratch.clone().context("release scratch path")?;
             assert_eq!(progress.receipt.merge.as_deref(), Some(merge.as_str()));
             assert_eq!(progress.receipt.deployments[0].conclusion, None);
             assert_eq!(progress.receipt.head.as_deref(), Some(signed_head.as_str()));
@@ -2749,6 +2844,12 @@ mod tests {
                 "fast-forwarded"
             );
             server.verify().await;
+            drop(ledger);
+            assert!(!final_scratch.exists());
+            assert!(!dir.join(".fleet-2.0.0.local").exists());
+            let persisted = Ledger::open(fleet.path(), tag)?;
+            persisted.bind_scope("synthetic-rollout", &scope)?;
+            assert!(persisted.repository(&primary)?.receipt.verified);
         }
         Ok(())
     }

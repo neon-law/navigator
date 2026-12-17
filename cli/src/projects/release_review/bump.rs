@@ -744,6 +744,22 @@ async fn check_registries(
 }
 
 /// Verify fleet readiness and publish missing releases without opening reviews.
+fn forgejo_session_holds(
+    code: &str,
+    projects_by_host: &BTreeMap<String, BTreeSet<String>>,
+    sessions: &BTreeMap<&str, Value>,
+) -> Vec<String> {
+    projects_by_host
+        .iter()
+        .filter(|(_, projects)| projects.contains(code))
+        .filter_map(|(host, _)| {
+            sessions.get(host.as_str())?["login"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 async fn readiness(
     fleet: &Fleet,
     tag: &str,
@@ -760,10 +776,12 @@ async fn readiness(
             .to_string_lossy();
         let mut row = json!({"status":"ready", "holds":[]});
         let mut holds = Vec::new();
+        let forgejo_holds = forgejo_session_holds(&name, &fleet.forgejo_sessions, forgejo_sessions);
         match project_readiness(
             dir,
             dir == &fleet.staging,
             sessions,
+            forgejo_holds,
             &mut row,
             &mut registries,
         )
@@ -893,6 +911,7 @@ async fn project_readiness(
     dir: &Path,
     staging: bool,
     sessions: &BTreeMap<&str, Value>,
+    mut session_holds: Vec<String>,
     row: &mut Value,
     registries: &mut RegistrySites,
 ) -> Result<Vec<String>> {
@@ -904,17 +923,14 @@ async fn project_readiness(
         .context("missing Project code")?;
     let coordinates = Coordinates::read(dir, code)?;
     row["host"] = json!(coordinates.host);
-    let site_holds: Vec<_> = coordinates
-        .site_hosts()
-        .filter_map(|host| {
-            sessions
-                .get(host)
-                .and_then(|session| session["login"].as_str())
-        })
-        .map(str::to_owned)
-        .collect();
-    if !site_holds.is_empty() {
-        return Ok(site_holds);
+    session_holds.extend(
+        coordinates
+            .site_hosts()
+            .filter_map(|host| sessions.get(host)?["login"].as_str())
+            .map(str::to_owned),
+    );
+    if !session_holds.is_empty() {
+        return Ok(session_holds);
     }
     if let Err(error) = project_team_preflight(dir, code, false).await {
         return Ok(vec![format!("Forgejo Project team (ENG-1498): {error:#}")]);
@@ -1583,6 +1599,35 @@ mod tests {
         let rows = forgejo_sessions(&fleet.forgejo_sessions, |_| Some(now + 3_600), now);
         assert!(rows["https://forge.example.test"].get("login").is_none());
         Ok(())
+    }
+
+    #[test]
+    fn an_expired_forge_session_holds_only_its_project_rows() {
+        let shared = "https://forge.example.test";
+        let elsewhere = "https://other-forge.example.test";
+        let hosts = BTreeMap::from([
+            (
+                shared.into(),
+                BTreeSet::from(["alpha".into(), "beta".into()]),
+            ),
+            (elsewhere.into(), BTreeSet::from(["gamma".into()])),
+        ]);
+        let now = 10_000;
+        let one_expired = forgejo_sessions(
+            &hosts,
+            |host| (host == elsewhere).then_some(now + 3_600),
+            now,
+        );
+        let renewed = forgejo_sessions(&hosts, |_| Some(now + 3_600), now);
+        for code in ["alpha", "beta"] {
+            assert_eq!(
+                forgejo_session_holds(code, &hosts, &one_expired),
+                [format!("Sign in using the Git OAuth helper for {shared}")]
+            );
+            assert!(forgejo_session_holds(code, &hosts, &renewed).is_empty());
+        }
+        assert!(forgejo_session_holds("gamma", &hosts, &one_expired).is_empty());
+        assert!(forgejo_session_holds("gamma", &hosts, &renewed).is_empty());
     }
 
     #[test]

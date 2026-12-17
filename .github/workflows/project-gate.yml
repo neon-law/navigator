@@ -203,18 +203,40 @@ jobs:
         run: |
           set -euo pipefail
           # A notice failure must never fail cd (continue-on-error above), but a
-          # lost notice must be visible: each curl retries transient errors and,
-          # on final failure, emits a warning annotation naming what was not sent.
-          notify_gave_up() { echo "::warning::[notify the Project channel of this push] $1 after 3 curl retries — the gate notice was not sent (cd is unaffected)"; }
+          # lost notice emits a warning annotation naming what was not sent.
+          notify_gave_up() { echo "::warning::[notify the Project channel of this push] $1 — the gate notice was not sent (cd is unaffected)"; }
           base="https://${HOST}"
-          if ! oidc="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${base}" | jq -r '.value')"; then
-            notify_gave_up "could not fetch the OIDC token"
-            exit 0
-          fi
-          if ! minted="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -X POST -H 'Content-Type: application/json' \
-            -d "$(jq -cn --arg token "${oidc}" '{token: $token}')" \
-            "${base}/auth/ci/document-token")"; then
+          mint_document_session() {
+            local attempt oidc response body
+            local submitted=$'\n'
+            for attempt in 1 2 3 4; do
+              oidc="$(curl -sSf --max-time 15 --retry 3 --retry-connrefused --retry-all-errors \
+                -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${base}" | jq -er '.value | strings | select(length > 0)')" || return 1
+              if [[ "$submitted" != *$'\n'"$oidc"$'\n'* ]]; then
+                submitted+="$oidc"$'\n'
+                if response="$(curl -sS --max-time 15 -w $'\n%{http_code}' -X POST -H 'Content-Type: application/json' \
+                  -d "$(jq -cn --arg token "$oidc" '{token: $token}')" "${base}/auth/ci/document-token")"; then
+                  case "${response##*$'\n'}" in
+                    2??)
+                      body="${response%$'\n'*}"
+                      if jq -e '.token | strings | length > 0' <<< "$body" >/dev/null 2>&1; then
+                        printf '%s' "$body"
+                        return 0
+                      fi
+                      ;;
+                    408|425|429|5??) ;;
+                    *) return 1 ;;
+                  esac
+                fi
+              fi
+              if (( attempt < 4 )); then sleep "$attempt"; fi
+            done
+            return 1
+          }
+          # A dropped response may have spent the OIDC assertion. Retry the
+          # complete exchange with a fresh assertion, never the original POST.
+          if ! minted="$(mint_document_session)"; then
             notify_gave_up "could not mint the CI session"
             exit 0
           fi
@@ -309,14 +331,37 @@ jobs:
             exit 0
           fi
           base="https://${HOST}"
-          if ! oidc="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${base}" | jq -r '.value')"; then
-            notify_gave_up "could not fetch the OIDC token"
-            exit 0
-          fi
-          if ! minted="$(curl -sSf --retry 3 --retry-connrefused --retry-all-errors -X POST -H 'Content-Type: application/json' \
-            -d "$(jq -cn --arg token "${oidc}" '{token: $token}')" \
-            "${base}/auth/ci/document-token")"; then
+          mint_document_session() {
+            local attempt oidc response body
+            local submitted=$'\n'
+            for attempt in 1 2 3 4; do
+              oidc="$(curl -sSf --max-time 15 --retry 3 --retry-connrefused --retry-all-errors \
+                -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+                "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${base}" | jq -er '.value | strings | select(length > 0)')" || return 1
+              if [[ "$submitted" != *$'\n'"$oidc"$'\n'* ]]; then
+                submitted+="$oidc"$'\n'
+                if response="$(curl -sS --max-time 15 -w $'\n%{http_code}' -X POST -H 'Content-Type: application/json' \
+                  -d "$(jq -cn --arg token "$oidc" '{token: $token}')" "${base}/auth/ci/document-token")"; then
+                  case "${response##*$'\n'}" in
+                    2??)
+                      body="${response%$'\n'*}"
+                      if jq -e '.token | strings | length > 0' <<< "$body" >/dev/null 2>&1; then
+                        printf '%s' "$body"
+                        return 0
+                      fi
+                      ;;
+                    408|425|429|5??) ;;
+                    *) return 1 ;;
+                  esac
+                fi
+              fi
+              if (( attempt < 4 )); then sleep "$attempt"; fi
+            done
+            return 1
+          }
+          # A dropped response may have spent the OIDC assertion. Retry the
+          # complete exchange with a fresh assertion, never the original POST.
+          if ! minted="$(mint_document_session)"; then
             notify_gave_up "could not mint the CI session"
             exit 0
           fi

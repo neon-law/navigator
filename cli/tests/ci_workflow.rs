@@ -382,6 +382,80 @@ fn the_project_gate_notifies_the_project_channel_on_a_main_push_without_failing_
     );
 }
 
+#[test]
+fn project_notice_jobs_mint_again_with_a_fresh_assertion_after_a_gateway_failure() {
+    let workflow = project_gate_workflow();
+    for job in ["notify", "notify-pull-request"] {
+        let steps = workflow["jobs"][job]["steps"].as_sequence().unwrap();
+        let run = steps
+            .iter()
+            .find_map(|step| step["run"].as_str())
+            .expect("notice script");
+        let (_, body) = run
+            .split_once("mint_document_session() {\n")
+            .expect("notice uses the bounded identity exchange");
+        let (body, _) = body
+            .split_once("\n}\n")
+            .expect("end of the exchange helper");
+        let dir = tempfile::tempdir().unwrap();
+        for (reply, expected) in [(502, "fresh"), (403, "refused")] {
+            let fixture = format!(
+                r#"
+set -euo pipefail
+ACTIONS_ID_TOKEN_REQUEST_TOKEN=fixture
+ACTIONS_ID_TOKEN_REQUEST_URL='https://identity.example.test/issue?api=1'
+base='https://app.example.test'
+sleep() {{ :; }}
+curl() {{
+  local url="${{@: -1}}" count body
+  if [[ "$url" == "$ACTIONS_ID_TOKEN_REQUEST_URL"* ]]; then
+    count="$(cat issue-count 2>/dev/null || printf '0')"
+    count=$(( count + 1 ))
+    printf '%s' "$count" > issue-count
+    printf '{{"value":"assertion-%s"}}\n' "$count"
+    return
+  fi
+  [[ "$url" == "$base/auth/ci/document-token" ]] || return 22
+  while [[ "$1" != -d ]]; do shift; done
+  body="$(jq -er .token <<< "$2")"
+  printf '%s\n' "$body" >> submitted
+  if [[ "$body" == assertion-1 ]]; then
+    printf '{{}}\n%s' "{reply}"
+  else
+    printf '{{"token":"synthetic-session"}}\n200'
+  fi
+}}
+mint_document_session() {{
+{body}
+}}
+if result="$(mint_document_session)"; then
+  [[ "$(jq -r .token <<< "$result")" == synthetic-session ]]
+  [[ "$(cat submitted)" == $'assertion-1\nassertion-2' ]]
+  printf 'fresh'
+else
+  [[ "$(cat submitted)" == assertion-1 ]]
+  printf 'refused'
+fi
+"#
+            );
+            let out = std::process::Command::new("bash")
+                .arg("-c")
+                .arg(fixture)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{job}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{job}");
+            fs::remove_file(dir.path().join("issue-count")).unwrap();
+            fs::remove_file(dir.path().join("submitted")).unwrap();
+        }
+    }
+}
+
 /// The required `ci` job holds the tree to `Y024` itself (ENG-1139): it runs
 /// the installed CLI's `--tracked-files` pass with no script or interpreter of
 /// its own, before it gathers every other job's result.
