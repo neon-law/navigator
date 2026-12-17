@@ -1081,17 +1081,21 @@ where
         let missing = before["live_documents"]["repairs"]
             .as_array()
             .context("the saved review's live pointer delta is unavailable")?;
-        let expected: std::collections::BTreeSet<_> = missing
+        let expected: std::collections::BTreeMap<_, _> = missing
             .iter()
             .map(|change| {
                 ensure!(
                     change["action"] == super::document_check::WRITE_POINTER,
                     "the saved review needs an existing pointer changed"
                 );
-                change["path"]
+                let path = change["path"]
                     .as_str()
                     .filter(|path| path.starts_with("blobs/"))
-                    .context("the repair is outside the pointer directory")
+                    .context("the repair is outside the pointer directory")?;
+                let digest = change["pointer_sha256"]
+                    .as_str()
+                    .context("the saved review did not report the expected Pointer digest")?;
+                Ok((path, digest))
             })
             .collect::<Result<_>>()?;
         ensure!(
@@ -1113,15 +1117,28 @@ where
             })
             .collect::<Result<_>>()?;
         ensure!(
-            actual == expected,
+            actual.iter().copied().eq(expected.keys().copied()),
             "approved pointer paths differ from the exact live delta"
         );
         for path in &actual {
-            let blob = git_text(dir, &["show", &format!("{head}:{path}")])?;
-            let pointer: model::document_pointers::DocumentPointer = serde_yaml::from_str(&blob)?;
+            let blob =
+                super::lifecycle::git(dir, &["cat-file", "blob", &format!("{head}:{path}")])?;
+            ensure!(
+                blob.status.success(),
+                "could not read approved Pointer {path}"
+            );
+            let pointer = model::document_pointers::DocumentPointer::from_yaml(
+                std::str::from_utf8(&blob.stdout)?,
+            )?;
             ensure!(
                 pointer.visibility == "internal",
                 "the repair includes a client-visible pointer"
+            );
+            ensure!(
+                expected
+                    .get(path)
+                    .is_some_and(|digest| *digest == model::documents::sha256_hex(&blob.stdout)),
+                "approved Pointer at {path} no longer matches the exact live repair"
             );
         }
         let report = preflight(dir, head).await?;
@@ -3092,7 +3109,8 @@ mod tests {
                 "local_repairs": [],
                 "live_documents": {"errors": [], "repairs": paths.iter().map(|path| json!({
                     "action": crate::projects::document_check::WRITE_POINTER,
-                    "path": path
+                    "path": path,
+                    "pointer_sha256": model::documents::sha256_hex(INTERNAL_POINTER.as_bytes())
                 })).collect::<Vec<_>>()}
             });
             std::future::ready(Ok(report))
@@ -3176,7 +3194,7 @@ mod tests {
                 "base": {"sha": "base", "ref": "main"},
                 "draft": false, "merged": false, "mergeable": false
             })))
-            .up_to_n_times(2)
+            .up_to_n_times(3)
             .mount(&server)
             .await;
         let forge = GitHubForge::new(&server.uri(), "example", "sample", "test")?;
@@ -3286,6 +3304,33 @@ mod tests {
         .unwrap_err()
         .to_string()
         .contains("client-visible"));
+        git_text(&dir, &["switch", "-q", "--detach", &head])?;
+        std::fs::create_dir_all(dir.join("blobs"))?;
+        std::fs::write(
+            dir.join("blobs/receipt-9.yaml"),
+            INTERNAL_POINTER.replace("size_bytes: 1024", "size_bytes: 1025"),
+        )?;
+        git_text(&dir, &["add", "blobs/receipt-9.yaml"])?;
+        git_text(&dir, &["commit", "-qm", "Changed Pointer metadata"])?;
+        let changed = git_text(&dir, &["rev-parse", "HEAD"])?;
+        let error = planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &changed,
+            &mut refused,
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no longer matches the exact live repair"),
+            "{error:#}"
+        );
         git_text(&dir, &["switch", "-q", "release/2.0.0"])?;
         for url in [origin.to_str().unwrap(), mirror.to_str().unwrap()] {
             assert_eq!(

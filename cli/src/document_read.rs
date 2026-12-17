@@ -175,16 +175,55 @@ struct Chain {
     client: DocumentClient,
 }
 
-/// Fetch the live chain and check it against the local pointer, if one is
-/// committed. Shared by `log`, `get`, and `diff` so all fail identically on
-/// drift.
+/// Read the pointer's chain under the caller's Project lens. A path miss can
+/// be a different spelling of the same Asset, so bind any fallback to the
+/// pointer identity and require the revision door to confirm it.
+pub(crate) async fn read_pointer_chain(
+    client: &DocumentClient,
+    slug: String,
+    local: Option<&DocumentPointer>,
+) -> Result<(String, RevisionsResponse)> {
+    let (slug, live) = match client.list_revisions(&slug).await {
+        Ok(live) => (slug, live),
+        Err(error) if error.is::<crate::remote::RevisionNotFound>() => {
+            let Some(pointer) = local else {
+                return Err(error);
+            };
+            let alternate = client
+                .list_documents()
+                .await?
+                .into_iter()
+                .find(|document| document.id == pointer.current_version.asset_id)
+                .and_then(|document| document.slug)
+                .filter(|alternate| !alternate.is_empty() && alternate != &slug);
+            let Some(alternate) = alternate else {
+                return Err(error);
+            };
+            let Ok(live) = client.list_revisions(&alternate).await else {
+                return Err(error);
+            };
+            if !live
+                .revisions
+                .iter()
+                .any(|revision| revision.asset_id == pointer.current_version.asset_id)
+            {
+                return Err(error);
+            }
+            (alternate, live)
+        }
+        Err(error) => return Err(error),
+    };
+    check_pointer_drift(local, &live.revisions)?;
+    Ok((slug, live))
+}
+
+/// Fetch a document chain using the Project and pointer in this checkout.
 async fn revisions_for(root: &Path, pointer: &Path) -> Result<Chain> {
     let (project_code, host) = read_manifest(root)?;
     let slug = slug_from_pointer(root, pointer)?;
-    let client = DocumentClient::connect(host.as_deref(), &project_code).await?;
-    let live = client.list_revisions(&slug).await?;
     let local = read_pointer(&pointer_yaml_path(root, pointer)?)?;
-    check_pointer_drift(local.as_ref(), &live.revisions)?;
+    let client = DocumentClient::connect(host.as_deref(), &project_code).await?;
+    let (slug, live) = read_pointer_chain(&client, slug, local.as_ref()).await?;
     Ok(Chain {
         slug,
         live,
@@ -763,6 +802,88 @@ mod tests {
             retired,
             "an existing .yml pointer must be found rather than a .yaml that is not there"
         );
+    }
+
+    #[tokio::test]
+    async fn an_extensionless_live_slug_is_resolved_by_the_pointer_asset() {
+        for visibility in ["visible", "hidden", "foreign"] {
+            check_extensionless_pointer_resolution(visibility).await;
+        }
+    }
+
+    async fn check_extensionless_pointer_resolution(visibility: &str) {
+        use wiremock::matchers::{header, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let project = Uuid::now_v7();
+        let asset = Uuid::now_v7();
+        let digest = "a".repeat(64);
+        let local = store::document_pointers::DocumentPointer::from_yaml(&format!(
+            "kind: filing\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {asset}\n  created_at: '2026-09-06T00:00:00Z'\n  sha256: '{digest}'\n  size_bytes: 10\n"
+        ))
+        .unwrap();
+        let route = format!("/app/api/projects/{project}/documents");
+        let revisions = format!("{route}/revisions");
+        Mock::given(method("GET"))
+            .and(path(&revisions))
+            .and(query_param("slug", "mail/source/0.pdf"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(&route))
+            .and(header("Authorization", "Bearer synthetic"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "id": asset, "slug": "mail/source/0", "filename": "notice.pdf",
+                    "visibility": "internal", "inserted_at": "2026-09-06T00:00:00Z",
+                    "byte_size": 10, "sha256_hex": digest
+                }])),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let alternate = match visibility {
+            "hidden" => ResponseTemplate::new(404),
+            _ => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "kind": "filing",
+                "revisions": [{
+                    "version": 1,
+                    "asset_id": if visibility == "foreign" { Uuid::now_v7() } else { asset },
+                    "filename": "notice.pdf", "visibility": "internal",
+                    "created_at": "2026-09-06T00:00:00Z",
+                    "size_bytes": 10, "sha256": digest, "operative": true
+                }]
+            })),
+        };
+        Mock::given(method("GET"))
+            .and(path(&revisions))
+            .and(query_param("slug", "mail/source/0"))
+            .respond_with(alternate)
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = crate::remote::DocumentClient::from_project(
+            server.uri(),
+            "synthetic".into(),
+            project,
+            "fixture".into(),
+        )
+        .unwrap();
+        let result =
+            super::read_pointer_chain(&client, "mail/source/0.pdf".into(), Some(&local)).await;
+        if visibility == "visible" {
+            let (slug, live) = result.unwrap();
+            assert_eq!(slug, "mail/source/0");
+            assert_eq!(live.revisions[0].asset_id, asset);
+        } else {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("`mail/source/0.pdf`"), "{error}");
+            assert!(!error.contains("`mail/source/0`"), "{error}");
+        }
     }
 
     #[test]

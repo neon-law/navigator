@@ -1868,6 +1868,9 @@ pub enum ProjectsCmd {
         /// staged file is `navigator project sync`.
         #[arg(long)]
         check: bool,
+        /// Read only the tracked Pointers changed since the merge base with this ref.
+        #[arg(long, requires = "check", conflicts_with_all = ["ci", "deep"])]
+        since: Option<String>,
         /// Re-hash every stored object while `--check` is running, and hash
         /// the local bytes under `documents/` against their pointers. Bytes
         /// that differ from their pointer fail the run; bytes never
@@ -2291,6 +2294,9 @@ pub enum ProjectRepositoryCmd {
         /// The review-request body (Markdown).
         #[arg(long)]
         body: Option<String>,
+        /// File an explicitly selected, Git-ignored document and review its Pointer.
+        #[arg(long = "document", value_name = "PATH")]
+        documents: Vec<PathBuf>,
         /// Run the preflight and print the plan without pushing anything.
         #[arg(long)]
         dry_run: bool,
@@ -5079,6 +5085,10 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             ..
         } => projects::pinned_gate::dispatch(GateMode::TrackedFiles).await,
         ProjectsCmd::Gate {
+            since: Some(reference),
+            ..
+        } => projects::pinned_gate::dispatch(GateMode::ChangedPointers(reference)).await,
+        ProjectsCmd::Gate {
             ci,
             check,
             deep,
@@ -5204,15 +5214,17 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 branch,
                 title,
                 body,
+                documents,
                 dry_run,
             } => {
-                match projects::push::dispatch(
+                match projects::push::dispatch_with_documents(
                     &dir,
                     &base,
                     branch.as_deref(),
                     &title,
                     body.as_deref(),
                     dry_run,
+                    &documents,
                 )
                 .await
                 {
@@ -6915,6 +6927,31 @@ pub async fn run_document_check_gate(dir: &std::path::Path, ci: bool, deep: bool
     projects::gate::live_status(dir, true).await
 }
 
+pub(crate) async fn run_changed_pointer_gate(dir: &Path, reference: &str) -> ExitCode {
+    if let Some(refusal) =
+        projects::gate::ci_flag_refusal(false, std::env::var("CI").ok().as_deref())
+    {
+        eprintln!("{refusal}");
+        return ExitCode::from(2);
+    }
+    match projects::document_check::check_since(dir, reference).await {
+        Ok(outcome) => {
+            for failure in &outcome.errors {
+                eprintln!("{}: {}", failure.location, failure.message);
+            }
+            if outcome.errors.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(error) => {
+            eprintln!("navigator: {error:#}");
+            crate::remote::exit_code_for(&error)
+        }
+    }
+}
+
 /// ENG-879: extend `--check` to resolve every `skills:` pin in this
 /// Project's `navigator.yaml` against the compiled-in Project Skill catalog
 /// — an offline question `--check` can answer with no live-status door,
@@ -8458,6 +8495,7 @@ mod gate_helpers_tests {
             fixes: vec![projects::document_check::CheckFix {
                 path: "documents/a.pdf".into(),
                 action: "rename".into(),
+                pointer_sha256: None,
             }],
             warnings: vec![projects::document_check::CheckFailure {
                 location: "blobs/a.yaml".into(),

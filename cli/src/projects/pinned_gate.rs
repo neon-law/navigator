@@ -14,6 +14,7 @@ const DELEGATED_RELEASE: &str = "NAVIGATOR_PINNED_GATE_DELEGATED";
 /// The mutually exclusive gate modes admitted by the command parser.
 pub enum GateMode {
     TrackedFiles,
+    ChangedPointers(String),
     Content {
         ci: bool,
         check: bool,
@@ -24,14 +25,15 @@ pub enum GateMode {
 
 /// Select the manifest's release for every gate mode before any content pass.
 pub async fn dispatch(mode: GateMode) -> ExitCode {
-    let (ci, check, deep, offline, tracked_files) = match mode {
-        GateMode::TrackedFiles => (false, false, false, false, true),
+    let (ci, check, deep, offline, tracked_files, since) = match &mode {
+        GateMode::TrackedFiles => (false, false, false, false, true, None),
+        GateMode::ChangedPointers(reference) => (false, true, false, false, false, Some(reference)),
         GateMode::Content {
             ci,
             check,
             deep,
             offline,
-        } => (ci, check, deep, offline, false),
+        } => (*ci, *check, *deep, *offline, false, None),
     };
     let root = match crate::gate_root() {
         Ok(root) => root,
@@ -41,6 +43,10 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
         }
     };
     if super::firm_workspace::recognizes(&root) {
+        if since.is_some() {
+            eprintln!("navigator: --since checks changed pointers in a Project repository");
+            return ExitCode::from(2);
+        }
         if let Some(refusal) = super::gate::ci_flag_refusal(ci, std::env::var("CI").ok().as_deref())
         {
             eprintln!("{refusal}");
@@ -48,7 +54,7 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
         }
         return super::firm_workspace::gate(&root);
     }
-    let arguments: Vec<_> = [
+    let mut arguments: Vec<_> = [
         (ci, "--ci"),
         (check, "--check"),
         (deep, "--deep"),
@@ -58,10 +64,16 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
     .into_iter()
     .filter_map(|(enabled, flag)| enabled.then_some(flag))
     .collect();
+    if let Some(reference) = since {
+        arguments.extend(["--since", reference.as_str()]);
+    }
     match run(&root, crate::published_cli_version(), &arguments).await {
         Ok(Some(outcome)) => outcome,
         Ok(None) if tracked_files => crate::run_tracked_files_gate(),
-        Ok(None) => crate::run_gate(ci, check, deep, offline).await,
+        Ok(None) => match since {
+            Some(reference) => crate::commands::run_changed_pointer_gate(&root, reference).await,
+            None => crate::run_gate(ci, check, deep, offline).await,
+        },
         Err(error) => {
             eprintln!("navigator: pinned Project gate is unavailable: {error:#}");
             ExitCode::from(2)
