@@ -367,11 +367,11 @@ makes for a whole thread, but for a single message the lawyer points at:
 - **Gmail reference.** Use a message ID, a one-message thread ID, or its Gmail web URL. For a thread with several
   messages, select one message ID. The CLI fetches its RFC 822 bytes and warns if participants differ from the Project
   contact.
-- **Local .eml.** A saved message files from its own MIME bytes. A matching Firm mailbox marks the message outbound.
-  Pass `--mailbox` for an export from another Firm mailbox. On a refile, verified sender information can correct the
-  direction of the existing Communication. Use `--visibility client` to share the full original, including its embedded
-  parts. The evidence source uses the saved Gmail thread ID, the `X-GM-THRID` header, or the message reference. For an
-  older saved copy, pass a verified `--gmail-thread-id`.
+- **Local .eml.** A saved message files from its own MIME bytes. A Gmail save receipt supplies the source mailbox,
+  message ID, and SENT label. For other exports, pass `--mailbox` to identify the Firm mailbox. On a refile, verified
+  sender information can correct the direction of the existing Communication. Use `--visibility client` to share the
+  full original, including its embedded parts. The evidence source uses the saved Gmail thread ID, the `X-GM-THRID`
+  header, or the message reference. For an older saved copy, pass a verified `--gmail-thread-id`.
 - **Other local files.** The path uploads as an internal document of kind `letter`. Use `--kind` to classify it.
 
 Both mail inputs file an internal original, a Communication, and one document per non-inline attachment. The Message-ID
@@ -402,10 +402,10 @@ navigator mail save "https://mail.google.com/mail/u/0/#inbox/18fa3bc2d4e5f6a7"
 ```
 
 Both `mail save` and `mail parse` accept a Gmail message ID or a one-message Gmail thread ID, as a bare ID or a web URL.
-For a thread with several messages, choose a message ID before saving or filing. A saved Gmail copy carries the SENT
-classification beside its original bytes. Parsing a Gmail message and parsing the saved copy use the same RFC 822
-identifier, or the message digest when there is no Message-ID, to file the Communication exactly once. URL filing also
-records the Gmail message ID under the source mailbox.
+For a thread with several messages, choose a message ID before saving or filing. The save receipt beside the original
+bytes records the source mailbox, Gmail message ID, and SENT and DRAFT labels. URL filing and saved-copy filing record
+the same Gmail identity. They use the RFC 822 identifier, or the message digest when there is no Message-ID, to file the
+Communication once.
 
 - **Default path.** `mail/` in the current directory. An explicit `--dir` saves locally without filing.
 - **Filename convention.** The default name is `YYYY.MM.DD_<subject>.eml`, the send date first, the subject as a

@@ -526,7 +526,7 @@ async fn grouped_communications(
         .await
         .map_err(attachment_inbox_error)?
     {
-        let thread = store::inbox::project_thread(db, person, project, conversation.id)
+        let thread = store::inbox::preview_project_thread(db, person, project, conversation.id)
             .await
             .map_err(attachment_inbox_error)?;
         let mut messages = Vec::new();

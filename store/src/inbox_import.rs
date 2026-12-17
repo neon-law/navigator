@@ -291,27 +291,36 @@ fn email_author(message: &mail_parser::Message<'_>) -> Option<(String, Option<St
 }
 
 /// Every attachment part of a parsed email, in header order.
-fn email_attachments(message: &mail_parser::Message<'_>) -> Vec<ImportAttachment> {
+#[must_use]
+pub fn email_attachments(message: &mail_parser::Message<'_>) -> Vec<ImportAttachment> {
     message
         .attachments()
-        .map(|part| {
-            let content_type = part.content_type().map_or_else(
-                || "application/octet-stream".to_owned(),
-                |mime| {
-                    format!(
-                        "{}/{}",
-                        mime.ctype(),
-                        mime.subtype().unwrap_or("octet-stream")
-                    )
-                },
-            );
-            ImportAttachment {
-                filename: part.attachment_name().unwrap_or("attachment").to_string(),
-                content_type,
-                bytes: part.decoded().into_owned(),
-            }
-        })
+        .map(|part| email_attachment(&part))
         .collect()
+}
+
+/// The original attachment's decoded bytes and normalized MIME metadata.
+#[must_use]
+pub fn email_attachment(part: &mail_parser::MessagePart<'_>) -> ImportAttachment {
+    let content_type = part.content_type().map_or_else(
+        || "application/octet-stream".to_owned(),
+        |mime| {
+            format!(
+                "{}/{}",
+                mime.ctype(),
+                mime.subtype().unwrap_or("octet-stream")
+            )
+        },
+    );
+    ImportAttachment {
+        filename: part
+            .attachment_name()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("attachment")
+            .to_string(),
+        content_type,
+        bytes: part.decoded().into_owned(),
+    }
 }
 
 /// An RFC 5322 date as RFC 3339 UTC — `to_timestamp` resolves the header's

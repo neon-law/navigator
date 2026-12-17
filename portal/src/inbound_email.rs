@@ -228,21 +228,7 @@ pub fn parse_raw_eml(raw: &[u8]) -> Option<InboundEmail> {
     let text = message.body_text(0).unwrap_or_default().to_string();
     let attachments = message
         .attachments()
-        .filter_map(|part| {
-            let filename = part.attachment_name()?.to_string();
-            let content_type = part.content_type().map_or_else(
-                || "application/octet-stream".to_string(),
-                |ct| match ct.subtype() {
-                    Some(sub) => format!("{}/{}", ct.ctype(), sub),
-                    None => ct.ctype().to_string(),
-                },
-            );
-            Some(InboundAttachment {
-                filename,
-                content_type,
-                bytes: part.decoded().into_owned(),
-            })
-        })
+        .map(|part| inbound_attachment(&part))
         .collect();
     Some(InboundEmail {
         from,
@@ -747,20 +733,11 @@ pub fn attachments_from_raw(raw: &[u8]) -> Vec<InboundAttachment> {
 /// One MIME attachment part as filing reads it: name, type, decoded bytes.
 #[must_use]
 pub fn inbound_attachment(part: &mail_parser::MessagePart<'_>) -> InboundAttachment {
-    let content_type = part.content_type().map_or_else(
-        || "application/octet-stream".to_owned(),
-        |mime| {
-            format!(
-                "{}/{}",
-                mime.ctype(),
-                mime.subtype().unwrap_or("octet-stream")
-            )
-        },
-    );
+    let part = store::inbox_import::email_attachment(part);
     InboundAttachment {
-        filename: non_empty_metadata(part.attachment_name().unwrap_or_default(), "attachment"),
-        content_type: non_empty_metadata(&content_type, "application/octet-stream"),
-        bytes: part.decoded().into_owned(),
+        filename: part.filename,
+        content_type: part.content_type,
+        bytes: part.bytes,
     }
 }
 
@@ -1480,6 +1457,51 @@ filename*=UTF-8''signed%20intake.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\
         assert_eq!(attachments[0].filename, "signed intake.pdf");
         assert_eq!(attachments[0].content_type, "application/pdf");
         assert_eq!(attachments[0].bytes, b"%PDF-1.7");
+    }
+
+    #[tokio::test]
+    async fn raw_email_and_sendgrid_preserve_all_mime_attachments() {
+        use axum::extract::FromRequest;
+        use store::inbox_import::ImportSource;
+
+        let raw = concat!(
+            "From: Sender <sender@example.test>\r\n",
+            "To: intake@example.test\r\n",
+            "Subject: Notice\r\nDate: Tue, 15 Dec 2026 15:00:00 +0000\r\n",
+            "Message-ID: <notice@example.test>\r\n",
+            "Content-Type: multipart/mixed; boundary=sample\r\n\r\n",
+            "--sample\r\nContent-Type: text/plain\r\n\r\nNotice text\r\n",
+            "--sample\r\nContent-Type: application/pdf\r\n",
+            "Content-Disposition: attachment; filename=notice.pdf\r\n\r\nfirst\r\n",
+            "--sample\r\nContent-Type: application/octet-stream\r\n",
+            "Content-Disposition: attachment\r\n\r\nsecond\r\n--sample--\r\n",
+        );
+        let body = format!(
+            "--fixture\r\nContent-Disposition: form-data; name=\"email\"\r\n\r\n{raw}\r\n--fixture--\r\n"
+        );
+        let request = axum::http::Request::builder()
+            .header("content-type", "multipart/form-data; boundary=fixture")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let form = axum::extract::Multipart::from_request(request, &())
+            .await
+            .unwrap();
+        let webhook = super::parse_multipart(form).await.unwrap();
+        let raw_email = super::parse_raw_eml(raw.as_bytes()).unwrap();
+        let imported = store::inbox_import::EmailAdapter
+            .parse("intake@example.test", raw.as_bytes())
+            .unwrap();
+        assert_eq!(webhook.raw, raw.as_bytes());
+        assert_eq!(webhook.message_id, raw_email.message_id);
+        assert_eq!(webhook.text, raw_email.text);
+        assert_eq!(webhook.attachments, raw_email.attachments);
+        assert_eq!(webhook.attachments.len(), 2);
+        for (webhook, import) in webhook.attachments.iter().zip(&imported[0].attachments) {
+            assert_eq!(webhook.filename, import.filename);
+            assert_eq!(webhook.content_type, import.content_type);
+            assert_eq!(webhook.bytes, import.bytes);
+        }
+        assert_eq!(webhook.attachments[1].filename, "attachment");
     }
 
     #[test]

@@ -56,7 +56,9 @@ pub async fn update_work(
             " AND ($3::uuid IS NULL OR (inbox_mailbox_visible(c, $3) AND EXISTS (
                  SELECT 1 FROM person p JOIN person_firm_role f ON f.person_id = p.id
                  WHERE p.id = $3 AND p.is_admitted AND p.role IN ('owner', 'admin', 'lawyer', 'clerk')
-                    AND f.firm_id = c.firm_id)))",
+                    AND f.firm_id = c.firm_id
+                    AND (c.mailbox_id IS NOT NULL OR p.role = 'owner' OR f.membership = 'admin'
+                        OR f.is_principal OR f.intake_access))))",
         ),
         WorkChange::ReceiptTag { tag, .. } => {
             if !RECEIPT_TAGS.contains(&tag.as_str()) {

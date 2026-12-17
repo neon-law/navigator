@@ -2342,6 +2342,29 @@ pub async fn project_thread(
     .await
 }
 
+/// Read a Project conversation for a communication listing, preserving its unread state.
+///
+/// # Errors
+///
+/// Refuses the same unauthorized readers and unrelated conversations as [`project_thread`].
+pub async fn preview_project_thread(
+    db: &ApplicationStore,
+    actor_id: Uuid,
+    project_id: Uuid,
+    conversation_id: Uuid,
+) -> Result<ThreadView, InboxError> {
+    let pg = inbox_authority().await?;
+    Box::pin(crate::postgres::inbox::read_project_thread_on(
+        &pg,
+        db,
+        actor_id,
+        project_id,
+        conversation_id,
+        false,
+    ))
+    .await
+}
+
 /// Conversations assigned to one Project, for a participant who may open
 /// the Project inbox.
 ///

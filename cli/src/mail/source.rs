@@ -5,6 +5,7 @@ use anyhow::{ensure, Context, Result};
 use model::document_pointers::{DocumentPointer, MatterFolder};
 use model::documents::Evidence;
 use model::mail_attachments::eml_provenance_id;
+use serde::{Deserialize, Serialize};
 
 use crate::remote::{DocumentClient, DocumentExecution};
 
@@ -21,23 +22,79 @@ pub(super) fn direction_receipt(path: &Path, digest: &str) -> PathBuf {
     path.with_file_name(format!(".{digest}.gmail-direction"))
 }
 
-pub(super) fn saved_gmail_direction(path: &Path, bytes: &[u8]) -> Result<Option<bool>> {
+#[derive(Deserialize, Serialize)]
+pub(super) struct GmailReceipt {
+    pub mailbox: String,
+    pub message_id: String,
+    pub sent: bool,
+    pub draft: bool,
+}
+
+impl GmailReceipt {
+    pub(super) fn write(
+        &self,
+        path: &Path,
+        digest: &str,
+        save: impl Fn(&Path, &[u8]) -> Result<super::SavedMail>,
+    ) -> Result<()> {
+        let direction: &[u8] = if self.sent { b"outbound" } else { b"inbound" };
+        save(&direction_receipt(path, digest), direction)?;
+        save(&identity_receipt(path, digest), &serde_json::to_vec(self)?)?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct GmailEvidence {
+    pub identity: Option<GmailReceipt>,
+    pub sent: Option<bool>,
+}
+
+pub(super) fn identity_receipt(path: &Path, digest: &str) -> PathBuf {
+    path.with_file_name(format!(".{digest}.gmail-identity"))
+}
+
+pub(super) fn saved_gmail_evidence(path: &Path, bytes: &[u8]) -> Result<GmailEvidence> {
     let digest = model::documents::sha256_hex(bytes);
-    match std::fs::read(direction_receipt(path, &digest)) {
-        Ok(value) if value == b"outbound" => Ok(Some(true)),
-        Ok(value) if value == b"inbound" => Ok(Some(false)),
+    match std::fs::read(identity_receipt(path, &digest)) {
+        Ok(value) => {
+            let receipt: GmailReceipt =
+                serde_json::from_slice(&value).context("the saved Gmail receipt is invalid")?;
+            ensure!(
+                !receipt.draft,
+                "drafts are not filed; wait until the lawyer sends the message"
+            );
+            ensure!(
+                super::is_gmail_id(&receipt.message_id) && receipt.mailbox.contains('@'),
+                "the saved Gmail receipt has an invalid identity"
+            );
+            return Ok(GmailEvidence {
+                sent: Some(receipt.sent),
+                identity: Some(receipt),
+            });
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("read the saved Gmail identity"),
+    }
+    let sent = match std::fs::read(direction_receipt(path, &digest)) {
+        Ok(value) if value == b"outbound" => Some(true),
+        Ok(value) if value == b"inbound" => Some(false),
         Ok(_) => anyhow::bail!("the saved Gmail direction receipt is invalid"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let sent = path.with_file_name(format!(".{digest}.gmail-sent"));
             match std::fs::read(sent) {
-                Ok(value) if value == b"sent" => Ok(Some(true)),
+                Ok(value) if value == b"sent" => Some(true),
                 Ok(_) => anyhow::bail!("the saved Gmail direction receipt is invalid"),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(error).context("read the saved Gmail direction"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error).context("read the saved Gmail direction"),
             }
         }
-        Err(error) => Err(error).context("read the saved Gmail direction"),
-    }
+        Err(error) => return Err(error).context("read the saved Gmail direction"),
+    };
+    Ok(GmailEvidence {
+        sent,
+        identity: None,
+    })
 }
 
 pub(super) struct SourceFile<'a> {
@@ -301,19 +358,53 @@ mod direction_tests {
     use super::*;
 
     #[test]
+    fn saved_gmail_drafts_remain_unfileable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draft.eml");
+        let bytes = b"synthetic original";
+        let digest = model::documents::sha256_hex(bytes);
+        let receipt = GmailReceipt {
+            mailbox: "lawyer@example.test".into(),
+            message_id: "message-01".into(),
+            sent: false,
+            draft: true,
+        };
+        std::fs::write(
+            identity_receipt(&path, &digest),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            saved_gmail_evidence(&path, bytes),
+            Err(error) if error.to_string().contains("drafts are not filed")
+        ));
+        assert_eq!(
+            saved_gmail_evidence(&path, b"another original")
+                .unwrap()
+                .sent,
+            None
+        );
+    }
+
+    #[test]
     fn a_saved_message_preserves_both_gmail_directions_and_allows_unknown() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("example.eml");
         let bytes = b"synthetic original";
         let digest = model::documents::sha256_hex(bytes);
-        assert_eq!(saved_gmail_direction(&path, bytes).unwrap(), None);
+        assert_eq!(saved_gmail_evidence(&path, bytes).unwrap().sent, None);
         let receipt = direction_receipt(&path, &digest);
         std::fs::write(&receipt, b"inbound").unwrap();
-        assert_eq!(saved_gmail_direction(&path, bytes).unwrap(), Some(false));
-        std::fs::write(&receipt, b"outbound").unwrap();
-        assert_eq!(saved_gmail_direction(&path, bytes).unwrap(), Some(true));
         assert_eq!(
-            saved_gmail_direction(&path, b"another original").unwrap(),
+            saved_gmail_evidence(&path, bytes).unwrap().sent,
+            Some(false)
+        );
+        std::fs::write(&receipt, b"outbound").unwrap();
+        assert_eq!(saved_gmail_evidence(&path, bytes).unwrap().sent, Some(true));
+        assert_eq!(
+            saved_gmail_evidence(&path, b"another original")
+                .unwrap()
+                .sent,
             None
         );
     }

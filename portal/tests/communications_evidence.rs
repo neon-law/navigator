@@ -423,6 +423,16 @@ async fn thread_reads_distinguish_duplicate_filed_and_unfiled_messages() {
         assert_eq!(forbidden, StatusCode::NOT_FOUND, "{body:#}");
         let (status, body) = f.request(&f.lawyer, Method::GET, suffix, Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{body:#}");
+        let unread: bool =
+            sqlx::query_scalar("SELECT unread FROM inbox_conversation WHERE id = $1")
+                .bind(duplicate.conversation_id)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+        assert!(
+            unread,
+            "grouped communication listing must leave the thread unread"
+        );
         let groups = body.as_array().unwrap();
         assert!(groups
             .iter()

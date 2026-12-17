@@ -3945,7 +3945,14 @@ async fn parse_eml_file(
     // storage, and the filing request carries only references (LAW-470).
     let parsed = parse_eml_for_filing(&bytes)
         .ok_or_else(|| anyhow!("{} is not a fileable email message", path.display()))?;
-    let sent = source::saved_gmail_direction(path, &bytes)?;
+    let gmail = source::saved_gmail_evidence(path, &bytes)?;
+    let identity = gmail.identity.as_ref();
+    if let (Some(identity), Some(mailbox)) = (identity, options.mailbox) {
+        anyhow::ensure!(
+            identity.mailbox.eq_ignore_ascii_case(mailbox.trim()),
+            "the selected mailbox differs from the saved Gmail receipt"
+        );
+    }
     let client = crate::remote::DocumentClient::connect(host, project_code).await?;
     let (filed, _) = upload_and_file_eml(
         &client,
@@ -3954,9 +3961,11 @@ async fn parse_eml_file(
         &bytes,
         EmlFiling {
             kind: options.kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND),
-            mailbox: options.mailbox,
-            gmail_message_id: None,
-            sent,
+            mailbox: identity
+                .map(|receipt| receipt.mailbox.as_str())
+                .or(options.mailbox),
+            gmail_message_id: identity.map(|receipt| receipt.message_id.as_str()),
+            sent: gmail.sent,
             body_receipt: options.body_receipt,
             land: options.land,
         },
@@ -4446,6 +4455,7 @@ async fn save_message_command(
             .ok_or_else(|| anyhow!("the message has no Date header; pass --name"))?;
         conventional_mail_name(&sent_on, message.subject().unwrap_or(""))
     };
+    let profile = gmail.profile().await?;
     let directory = dir.map_or_else(|| checkout.join(MAIL_DIRECTORY), Path::to_path_buf);
     let save = |path: &Path, bytes: &[u8]| {
         if project.is_some() {
@@ -4471,12 +4481,13 @@ async fn save_message_command(
     if let Some(id) = raw_field.thread_id {
         save(&source::thread_receipt(&path, &digest), id.as_bytes())?;
     }
-    let direction: &[u8] = if raw_field.label_ids.iter().any(|label| label == "SENT") {
-        b"outbound"
-    } else {
-        b"inbound"
+    let receipt = source::GmailReceipt {
+        mailbox: profile.email_address,
+        message_id,
+        sent: raw_field.label_ids.iter().any(|label| label == "SENT"),
+        draft: raw_field.label_ids.iter().any(|label| label == "DRAFT"),
     };
-    save(&source::direction_receipt(&path, &digest), direction)?;
+    receipt.write(&path, &digest, save)?;
     match saved {
         SavedMail::Written => println!("Saved {}", path.display()),
         SavedMail::AlreadySaved => println!("Already saved: {}", path.display()),
@@ -9051,39 +9062,52 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 .await
                 .unwrap();
 
+            desk.run(&["parse", url, "--project", PROJECT])
+                .await
+                .unwrap();
+
+            let error = desk
+                .run(&[
+                    "parse",
+                    saved.to_str().unwrap(),
+                    "--project",
+                    PROJECT,
+                    "--mailbox",
+                    "other@example.test",
+                ])
+                .await
+                .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("differs from the saved Gmail receipt"));
+
             let uploads = desk.bodies(&documents).await;
             assert_eq!(
                 uploads.len(),
-                4,
-                "two dated document uploads and their retries"
+                6,
+                "the original and attachment on each replay"
             );
-            assert_eq!(&uploads[..2], &uploads[2..]);
+            assert_eq!(&uploads[..2], &uploads[2..4]);
+            assert_eq!(&uploads[..2], &uploads[4..]);
             assert_filed_eml_documents(
                 &uploads[..2],
                 &parse_eml_for_filing(SIGNING_QUESTION).unwrap(),
                 "Gmail thread thread-02",
             );
             let eml = desk.bodies(&desk.door("mail/eml")).await;
-            assert_eq!(eml.len(), 2);
-            let mut gmail_filing = eml[0].clone();
-            assert_eq!(
-                gmail_filing.as_object_mut().unwrap().remove("mailbox"),
-                Some(json!(LAWYER))
-            );
-            assert_eq!(
-                gmail_filing
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("gmail_message_id"),
-                Some(json!("message-02"))
-            );
-            assert_eq!(gmail_filing, eml[1]);
+            assert_eq!(eml.len(), 3);
+            assert_eq!(eml[0]["mailbox"], LAWYER);
+            assert_eq!(eml[0]["gmail_message_id"], "message-02");
+            assert_eq!(eml[0], eml[1]);
+            assert_eq!(eml[1], eml[2]);
             assert_eq!(eml[0]["gmail_sent"], true);
-            assert_eq!(eml[1]["gmail_sent"], true);
-            assert_eq!(eml[0]["source_ref"], eml[1]["source_ref"]);
             assert_reference_filing_body(&eml[0]);
             assert_eq!(eml[0]["attachment_documents"], json!([attachment]));
+        }
 
+        #[tokio::test]
+        async fn gmail_url_refuses_drafts_and_local_filing_flags() {
+            let desk = Desk::open().await;
             desk.message("message-03", "full", text_message("message-03", &["DRAFT"]))
                 .await;
             let draft = desk
@@ -9245,10 +9269,12 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             let receipt = source::thread_receipt(&saved, &model::documents::sha256_hex(FOLLOW_UP));
             assert_eq!(std::fs::read_to_string(receipt).unwrap(), "thread-01");
             assert_eq!(
-                source::saved_gmail_direction(&saved, FOLLOW_UP).unwrap(),
+                source::saved_gmail_evidence(&saved, FOLLOW_UP)
+                    .unwrap()
+                    .sent,
                 Some(false)
             );
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
 
             let error = desk
                 .run(&["save", "message-02", "--dir", dir.to_str().unwrap()])
@@ -9365,7 +9391,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                     "thread-01"
                 );
             }
-            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 6);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 8);
             let error = desk
                 .run(&[
                     "save",
