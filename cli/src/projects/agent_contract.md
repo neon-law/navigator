@@ -86,8 +86,8 @@ the gap in the private matter handoff.
   `origin/main`, run the Project gate, and run `navigator jj push`. Follow the required checks, confirm the merge, and
   verify successful deployment of the exact merge commit. Reconcile any configured mirror, update this checkout, and
   report the review, merge commit, and deployment. Saving persists committed history and files published by the merge.
-  Preserve needed uncommitted and ignored files before cleanup. Record actual time manually. Use the Project's Tasks and
-  private Slack channel for follow-up, and its Git history to fill the Time entries form.
+  Preserve needed uncommitted and ignored files before cleanup. Delivery records no time and creates no Task; the lawyer
+  records time in Navigator.
 * The required check is `ci`, which runs `navigator project gate`.
 * The forge enforces branch and merge settings; client-visibility decisions remain part of human review. A pre-commit
   hook is a convenience only.

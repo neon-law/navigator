@@ -24,8 +24,7 @@ jj setup` when needed. Fetch current main and rebase the intended change if main
 final signature, and run `navigator project gate`. Review every client-visible Matter Page and document Pointer before
 delivery. Keep document bytes, private notes, and credentials outside the change.
 
-Record hours supplied by the author as a manual entry in Navigator. Use the Project’s Git history to draft the entry
-description, and use the author’s supplied time and work date.
+Delivery records no time and creates no Task. The lawyer records time in Navigator.
 
 Run `navigator jj push` from the checkout root. To select a particular change, use `--revision <change-id>`. The command
 opens or resumes a ready review request on the configured forge. Confirm that squash auto-merge is armed or that the
