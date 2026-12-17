@@ -8800,10 +8800,8 @@ ALTER TABLE inbox_conversation ADD COLUMN snoozed_until TIMESTAMPTZ;
 -- Only deletion of the owning Project can detach the Tasks.
 ALTER TABLE project_task DROP CONSTRAINT project_task_project_id_fkey;
 ALTER TABLE project_task ALTER COLUMN project_id DROP NOT NULL;
-ALTER TABLE project_task ADD CONSTRAINT project_task_project_id_fkey
-    FOREIGN KEY (project_id) REFERENCES project(id) ON DELETE SET NULL;
-ALTER TABLE project_task ADD CONSTRAINT project_task_detached_is_deleted
-    CHECK (project_id IS NOT NULL OR (deleted_at IS NOT NULL AND assignee_id IS NULL));
+ALTER TABLE project_task ADD CONSTRAINT project_task_project_id_fkey FOREIGN KEY (project_id) REFERENCES project(id) ON DELETE SET NULL;
+ALTER TABLE project_task ADD CONSTRAINT project_task_detached_is_deleted CHECK (project_id IS NOT NULL OR (deleted_at IS NOT NULL AND assignee_id IS NULL));
 
 CREATE OR REPLACE FUNCTION enforce_project_task_audit() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE actor_id UUID;

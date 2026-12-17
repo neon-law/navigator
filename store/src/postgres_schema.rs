@@ -261,6 +261,7 @@ pub fn parse_schema(sql: &str) -> Result<BTreeMap<String, Table>, Error> {
                     let foreign = foreign.strip_suffix(" NOT VALID").unwrap_or(foreign);
                     let foreign = foreign
                         .strip_suffix(" ON DELETE CASCADE")
+                        .or_else(|| foreign.strip_suffix(" ON DELETE SET NULL"))
                         .unwrap_or(foreign);
                     let (local, reference) =
                         foreign.split_once(") REFERENCES ").ok_or_else(invalid)?;
