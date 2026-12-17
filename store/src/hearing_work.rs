@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, FixedOffset, Utc};
 use model::hearing_work::{
-    self, CoverageAction, CoverageOffer, HearingWork, OutcomeReport, ReportInput,
+    self, BriefInput, CoverageAction, CoverageOffer, HearingBrief, HearingRevision, HearingWork,
+    OutcomeReport, ReportInput,
 };
 use sqlx::types::Json;
 use uuid::Uuid;
@@ -80,6 +81,48 @@ pub async fn activity(pg: &PostgresDb, project: Uuid) -> Result<Vec<DateTime<Utc
          FROM project_deadlines WHERE project_id=$1 AND jsonb_typeof(hearing_work->'report') = 'object'
          ORDER BY filed_at DESC",
     ).bind(project).fetch_all(pg.pool()).await?)
+}
+
+/// Record preparation against the current hearing revision.
+pub async fn brief(
+    pg: &PostgresDb,
+    project: Uuid,
+    deadline: Uuid,
+    actor: Uuid,
+    revision: HearingRevision,
+    input: BriefInput,
+    now: DateTime<Utc>,
+) -> Result<HearingWork, Error> {
+    let input = input.validate().map_err(Error::Invalid)?;
+    let mut tx = pg.pool().begin().await?;
+    let row = lock(&mut tx, project, deadline).await?;
+    if row.owner_person_id != Some(actor) {
+        return Err(Error::Forbidden);
+    }
+    let Json(mut work) = row.hearing_work;
+    if now >= row.due_at || work.report.is_some() {
+        return Err(Error::Invalid(
+            "the hearing brief closes when the hearing starts",
+        ));
+    }
+    if revision.starts_at != row.due_at || revision.calendar_sequence != row.calendar_sequence {
+        return Err(Error::Invalid("reload the Hearing before saving the brief"));
+    }
+    if work
+        .current_brief(row.due_at, row.calendar_sequence)
+        .is_some_and(|brief| brief.details == input)
+    {
+        return Ok(work);
+    }
+    work.brief = Some(HearingBrief {
+        recorded_by: actor,
+        recorded_at: now,
+        revision,
+        details: input,
+    });
+    save(&mut tx, deadline, &work).await?;
+    tx.commit().await?;
+    Ok(work)
 }
 
 /// Set ordered objectives before the hearing starts.

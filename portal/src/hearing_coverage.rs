@@ -7,6 +7,7 @@ use axum::Json;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
 use model::hearing_coverage::{self, Board, Filter, Mode, Row};
+use store::assets::Asset;
 use store::calendar_links::LinkedItem;
 use store::project_deadlines::{BatchFilter, Deadline};
 use store::projects::Project;
@@ -325,6 +326,28 @@ fn is_court_event(title: &str) -> bool {
             .any(|word| matches!(*word, "hearing" | "arraignment" | "trial"))
 }
 
+pub(crate) fn brief_source(assets: &[Asset], id: Uuid) -> bool {
+    assets.iter().any(|asset| asset.id == id)
+}
+
+pub(crate) fn file_ready_paper(assets: &[Asset], id: Uuid) -> Option<&Asset> {
+    let (index, asset) = assets
+        .iter()
+        .enumerate()
+        .find(|(_, asset)| asset.id == id)?;
+    let slug = asset.slug.as_deref()?;
+    if assets[..index]
+        .iter()
+        .any(|current| current.slug.as_deref() == Some(slug))
+    {
+        return None;
+    }
+    let path = asset.documents_path();
+    let (parent, filename) = path.rsplit_once('/')?;
+    (!filename.starts_with('.') && parent.split('/').any(|part| part == "File-Ready"))
+        .then_some(asset)
+}
+
 // The route admits authenticated sessions. Project participation and the current host's
 // client visibility rule decide whether a hearing can be rendered.
 #[allow(clippy::too_many_lines)] // Keep the lens checks beside each section that uses them.
@@ -373,7 +396,7 @@ pub(crate) async fn show(
     let mut active = cases.iter().filter(|case| case.status != "closed");
     let case = active.next().filter(|_| active.next().is_none());
     let lawyer = lens.is_firm_side();
-    let work = if lawyer {
+    let work = if lawyer || client {
         store::hearing_work::read(&crate::court_dates_api::database().await?, &[id])
             .await
             .map_err(db_error)?
@@ -382,6 +405,16 @@ pub(crate) async fn show(
     } else {
         model::hearing_work::HearingWork::default()
     };
+    let brief = work.current_brief(row.starts_at, deadline.calendar_sequence);
+    let brief_assets = if brief.is_some() {
+        store::assets::for_project(db, project.id)
+            .await
+            .map_err(db_error)?
+    } else {
+        Vec::new()
+    };
+    let brief = brief.filter(|brief| brief_source(&brief_assets, brief.details.source_document_id));
+    let details = brief.map(|brief| &brief.details);
     let verified = !deadline.calendar_review_pending
         && (!deadline.authority.trim().is_empty() || deadline.source_document_id.is_some());
     let source = verified.then(|| {
@@ -400,6 +433,9 @@ pub(crate) async fn show(
         href: None,
     };
     let recorded = |label: &str, value| fact(label, value, source.clone());
+    let prepared = |label: &str, value: Option<&String>| {
+        fact(label, value.cloned(), Some("Hearing brief".into()))
+    };
     let case_fact = |label, value| fact(label, value, case.map(|_| "Case record".into()));
     let section = |title: &str, facts| Section {
         title: title.into(),
@@ -433,12 +469,21 @@ pub(crate) async fn show(
                     .map(|minutes| format!("{minutes} minutes")),
             ),
             case_fact("Court", case.and_then(|case| case.forum.clone())),
-            fact("Department", None, None),
+            prepared(
+                "Department",
+                details.and_then(|brief| brief.department.as_ref()),
+            ),
             case_fact("Judicial officer", case.and_then(|case| case.judge.clone())),
             recorded("Address or remote link", location),
-            fact("Meeting ID", None, None),
-            fact("Passcode", None, None),
-            fact("Dial-in", None, None),
+            prepared(
+                "Meeting ID",
+                details.and_then(|brief| brief.meeting_id.as_ref()),
+            ),
+            prepared(
+                "Passcode",
+                details.and_then(|brief| brief.passcode.as_ref()),
+            ),
+            prepared("Dial-in", details.and_then(|brief| brief.dial_in.as_ref())),
             recorded("Attendance mode", mode.clone()),
         ],
     )];
@@ -451,26 +496,61 @@ pub(crate) async fn show(
                 .map(|person| person.name),
             None => None,
         };
+        let current_coverage =
+            work.current_coverage(row.responsible, deadline.calendar_sequence, row.starts_at);
+        let covering = match current_coverage {
+            Some(offer) => store::persons::find_by_id(db, offer.substitute)
+                .await
+                .map_err(db_error)?
+                .map(|person| {
+                    let status = if offer.accepted_at.is_some() {
+                        "Accepted"
+                    } else {
+                        "Proposed"
+                    };
+                    format!("{} ({status})", person.name)
+                }),
+            None => None,
+        };
         let mut who = vec![
             fact(
                 "Responsible lawyer",
                 owner,
                 Some("Deadline assignment".into()),
             ),
-            fact("Covering lawyer and acceptance", None, None),
-            fact("Client attendance", None, None),
-            fact("Opposing party or prosecutor and counsel", None, None),
+            fact(
+                "Covering lawyer and acceptance",
+                covering,
+                Some("Coverage offer".into()),
+            ),
+            prepared(
+                "Client attendance",
+                details.and_then(|brief| brief.client_attendance.as_ref()),
+            ),
+            prepared(
+                "Opposing party or prosecutor and counsel",
+                details.and_then(|brief| brief.opposition.as_ref()),
+            ),
         ];
         if lawyer {
-            who.push(fact("Client day-of phone", None, None));
+            who.push(prepared(
+                "Client day-of phone",
+                details.and_then(|brief| brief.client_phone.as_ref()),
+            ));
         }
         sections.push(section("Who", who));
         sections.push(section(
             "What this hearing is",
             vec![
                 recorded("Hearing type", deadline.title.clone()),
-                fact("What the court decides", None, None),
-                fact("What is outside the scope", None, None),
+                prepared(
+                    "What the court decides",
+                    details.and_then(|brief| brief.hearing_scope.as_ref()),
+                ),
+                prepared(
+                    "What is outside the scope",
+                    details.and_then(|brief| brief.outside_scope.as_ref()),
+                ),
             ],
         ));
         if lawyer {
@@ -573,8 +653,40 @@ pub(crate) async fn show(
         None,
     )];
     if client {
+        bring[0] = prepared(
+            "What to bring",
+            details.and_then(|brief| brief.what_to_bring.as_ref()),
+        );
         bring.push(recorded("How to attend", mode));
     } else if lawyer {
+        if let Some(details) = details {
+            bring.clear();
+            bring.push(prepared("What to bring", details.what_to_bring.as_ref()));
+            let source = brief_assets
+                .iter()
+                .find(|asset| asset.id == details.source_document_id);
+            if let Some(source) = source {
+                bring.push(document_fact(
+                    "Brief source",
+                    "Project document",
+                    &project.code,
+                    source,
+                ));
+            }
+            bring.extend(details.paper_ids.iter().map(|id| {
+                file_ready_paper(&brief_assets, *id).map_or_else(
+                    || fact("File-Ready paper or exhibit", None, None),
+                    |asset| {
+                        document_fact(
+                            "File-Ready paper or exhibit",
+                            "File-Ready folder",
+                            &project.code,
+                            asset,
+                        )
+                    },
+                )
+            }));
+        }
         let console = store::matter_pages::list_for_project(db, project.id)
             .await
             .map_err(db_error)?
@@ -628,7 +740,10 @@ pub(crate) async fn show(
         } else {
             bring.push(fact("Script and Argument Exchange", None, None));
         }
-        bring.push(fact("Stipulations and offers", None, None));
+        bring.push(prepared(
+            "Stipulations and offers",
+            details.and_then(|brief| brief.stipulations.as_ref()),
+        ));
     }
     sections.push(section(
         if client {
@@ -656,37 +771,6 @@ pub(crate) async fn show(
     let coverage = if lawyer {
         let current =
             work.current_coverage(row.responsible, deadline.calendar_sequence, row.starts_at);
-        let ids: Vec<_> = [row.responsible, current.map(|offer| offer.substitute)]
-            .into_iter()
-            .flatten()
-            .collect();
-        let people = store::persons::find_by_ids(db, &ids)
-            .await
-            .map_err(db_error)?;
-        let name = |id| {
-            people
-                .iter()
-                .find(|person| person.id == id)
-                .map(|person| person.name.clone())
-        };
-        let status = current.map_or("No coverage offer", |offer| {
-            if offer.accepted_at.is_some() {
-                "Accepted"
-            } else {
-                "Proposed"
-            }
-        });
-        sections.push(section(
-            "Coverage",
-            vec![
-                recorded("Responsible lawyer", row.responsible.and_then(name)),
-                recorded(
-                    "Covering lawyer",
-                    current.and_then(|offer| name(offer.substitute)),
-                ),
-                recorded("Coverage", Some(status.to_owned())),
-            ],
-        ));
         if deadline.status == store::project_deadlines::STATUS_OPEN && now < row.starts_at {
             coverage_form_options(db, project.id, viewer.person, row.responsible, current).await?
         } else {
@@ -701,6 +785,13 @@ pub(crate) async fn show(
         .then(|| webapp::hearing_coverage::HearingForms {
             action: format!("{}/work", hearing_coverage::hearing_href(id)),
             csrf: String::new(),
+            brief: can_edit_objectives.then(|| webapp::hearing_coverage::BriefForm {
+                revision: model::hearing_work::HearingRevision {
+                    starts_at: row.starts_at,
+                    calendar_sequence: deadline.calendar_sequence,
+                },
+                details: details.cloned().unwrap_or_default(),
+            }),
             objectives: work.objectives,
             can_edit_objectives,
             can_report: now >= row.starts_at,
@@ -712,6 +803,25 @@ pub(crate) async fn show(
         sections,
         forms,
     }))
+}
+
+fn document_fact(
+    label: &str,
+    source: &str,
+    code: &str,
+    asset: &Asset,
+) -> webapp::hearing_coverage::Fact {
+    webapp::hearing_coverage::Fact {
+        label: label.into(),
+        value: Some(
+            asset
+                .filename
+                .clone()
+                .unwrap_or_else(|| "Open document".into()),
+        ),
+        source: Some(source.into()),
+        href: Some(format!("/app/projects/{code}/documents/{}", asset.id)),
+    }
 }
 
 async fn coverage_form_options(

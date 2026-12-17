@@ -5,6 +5,7 @@ use model::hearing_coverage::{Board, Flag, Mode};
 use serde::{Deserialize, Serialize};
 
 use crate::app_chrome::HEARINGS_PATH;
+use crate::components::{Choice, Field, FormCard};
 
 #[cfg(feature = "server")]
 pub struct Reader {
@@ -38,6 +39,13 @@ pub struct HearingForms {
     pub can_edit_objectives: bool,
     pub can_report: bool,
     pub coverage: Option<CoverageForms>,
+    pub brief: Option<BriefForm>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BriefForm {
+    pub revision: model::hearing_work::HearingRevision,
+    pub details: model::hearing_work::BriefInput,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,9 +273,14 @@ fn page_body(page: &Page) -> Element {
                     if section.title == "Objectives" && forms.can_edit_objectives {
                         {objectives_form(forms)}
                     }
-                    if section.title == "Coverage" {
+                    if section.title == "Who" {
                         if let Some(coverage) = &forms.coverage {
                             {coverage_forms(forms, coverage)}
+                        }
+                    }
+                    if section.title == "Bring and say" {
+                        if let Some(brief) = &forms.brief {
+                            {brief_form(forms, brief)}
                         }
                     }
                     if section.title == "After" && forms.can_report {
@@ -287,6 +300,107 @@ fn page_body(page: &Page) -> Element {
                     }
                 }
             }
+        }
+    }
+}
+
+fn brief_form(forms: &HearingForms, brief: &BriefForm) -> Element {
+    let details = &brief.details;
+    let source_document_id = if details.source_document_id.is_nil() {
+        String::new()
+    } else {
+        details.source_document_id.to_string()
+    };
+    let mut fields = vec![Field::text(
+        "Source document ID",
+        "source_document_id",
+        source_document_id,
+    )
+    .required()];
+    fields.extend(
+        [
+            ("Department", "department", &details.department),
+            ("Meeting ID", "meeting_id", &details.meeting_id),
+            ("Passcode", "passcode", &details.passcode),
+            ("Dial-in", "dial_in", &details.dial_in),
+            (
+                "Client attendance",
+                "client_attendance",
+                &details.client_attendance,
+            ),
+            ("Client day-of phone", "client_phone", &details.client_phone),
+            (
+                "Opposing party or prosecutor and counsel",
+                "opposition",
+                &details.opposition,
+            ),
+            (
+                "What the court decides",
+                "hearing_scope",
+                &details.hearing_scope,
+            ),
+            (
+                "What is outside the scope",
+                "outside_scope",
+                &details.outside_scope,
+            ),
+            (
+                "What to bring (client-visible)",
+                "what_to_bring",
+                &details.what_to_bring,
+            ),
+            (
+                "Stipulations and offers",
+                "stipulations",
+                &details.stipulations,
+            ),
+        ]
+        .map(|(label, name, value)| {
+            Field::text(label, name, value.as_deref().unwrap_or_default()).maxlength(500)
+        }),
+    );
+    fields.push(Field::select(
+        "Client attendance confirmation",
+        "client_confirmed",
+        vec![
+            Choice::new("", "Unverified"),
+            Choice::new("true", "Confirmed"),
+            Choice::new("false", "Awaiting confirmation"),
+        ],
+        details
+            .client_confirmed
+            .map(|confirmed| confirmed.to_string()),
+    ));
+    fields.push(
+        Field::textarea(
+            "File-Ready document IDs",
+            "paper_ids",
+            details
+                .paper_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            3,
+        )
+        .help("Enter one document ID per line."),
+    );
+    let start = brief.revision.starts_at.to_rfc3339();
+    rsx! {
+        FormCard {
+            title: "Edit hearing brief".to_owned(),
+            action: forms.action.clone(),
+            csrf_token: Some(forms.csrf.clone()),
+            submit_label: "Save hearing brief".to_owned(),
+            disclosure: Some(false),
+            fields,
+            extra_fields: Some(rsx! {
+                input { r#type: "hidden", name: "action", value: "brief" }
+                input { r#type: "hidden", name: "brief_starts_at", value: "{start}" }
+                if let Some(sequence) = brief.revision.calendar_sequence {
+                    input { r#type: "hidden", name: "brief_sequence", value: "{sequence}" }
+                }
+            }),
         }
     }
 }

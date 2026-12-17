@@ -3,7 +3,9 @@
 use axum::extract::{Path, State};
 use axum::response::Redirect;
 use axum::{Form, Json};
-use model::hearing_work::{CoverageAction, HearingWork, ObjectiveResult, ReportInput};
+use model::hearing_work::{
+    BriefInput, CoverageAction, HearingRevision, HearingWork, ObjectiveResult, ReportInput,
+};
 use model::project_deadlines::HearingMode;
 use serde::Deserialize;
 use uuid::Uuid;
@@ -13,6 +15,10 @@ use crate::api::{ApiError, ApiState, LawyerSession};
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Write {
+    Brief {
+        revision: HearingRevision,
+        brief: Box<BriefInput>,
+    },
     Objectives {
         lines: Vec<String>,
         #[serde(default)]
@@ -59,6 +65,71 @@ pub(crate) struct WorkForm {
     result1: Option<ObjectiveResult>,
     result2: Option<ObjectiveResult>,
     result3: Option<ObjectiveResult>,
+    brief_starts_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    brief_sequence: Option<i64>,
+    source_document_id: Option<Uuid>,
+    department: Option<String>,
+    meeting_id: Option<String>,
+    passcode: Option<String>,
+    dial_in: Option<String>,
+    client_attendance: Option<String>,
+    client_confirmed: Option<String>,
+    client_phone: Option<String>,
+    opposition: Option<String>,
+    hearing_scope: Option<String>,
+    outside_scope: Option<String>,
+    what_to_bring: Option<String>,
+    stipulations: Option<String>,
+    paper_ids: Option<String>,
+}
+
+impl WorkForm {
+    fn into_brief(self) -> Result<Write, ApiError> {
+        let brief = BriefInput {
+            source_document_id: self
+                .source_document_id
+                .ok_or_else(|| ApiError::DeadlineInvalid("select a source document".into()))?,
+            department: self.department,
+            meeting_id: self.meeting_id,
+            passcode: self.passcode,
+            dial_in: self.dial_in,
+            client_attendance: self.client_attendance,
+            client_confirmed: self
+                .client_confirmed
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| {
+                    ApiError::DeadlineInvalid("choose a client confirmation status".into())
+                })?,
+            client_phone: self.client_phone,
+            opposition: self.opposition,
+            hearing_scope: self.hearing_scope,
+            outside_scope: self.outside_scope,
+            what_to_bring: self.what_to_bring,
+            stipulations: self.stipulations,
+            paper_ids: self
+                .paper_ids
+                .as_deref()
+                .unwrap_or_default()
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|id| !id.is_empty())
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .map_err(|_| ApiError::DeadlineInvalid("use File-Ready document IDs".into()))?,
+        };
+        let revision = HearingRevision {
+            starts_at: self.brief_starts_at.ok_or_else(|| {
+                ApiError::DeadlineInvalid("reload the Hearing before saving the brief".into())
+            })?,
+            calendar_sequence: self.brief_sequence,
+        };
+        Ok(Write::Brief {
+            revision,
+            brief: Box::new(brief),
+        })
+    }
 }
 
 pub(crate) async fn submit(
@@ -72,6 +143,7 @@ pub(crate) async fn submit(
         .map_err(crate::deadlines_api::map_deadline)?
         .ok_or(ApiError::NotFound)?;
     let request = match form.action.as_str() {
+        "brief" => form.into_brief()?,
         "objectives" => Write::Objectives {
             lines: [form.objective1, form.objective2, form.objective3]
                 .into_iter()
@@ -140,6 +212,22 @@ async fn apply(
     let pg = crate::court_dates_api::database().await?;
     let now = chrono::Utc::now();
     let work = match request {
+        Write::Brief { brief, revision } => {
+            let assets = store::assets::for_project(&state.application_store, project)
+                .await
+                .map_err(|error| ApiError::Db(error.to_string()))?;
+            if !crate::hearing_coverage::brief_source(&assets, brief.source_document_id)
+                || !brief
+                    .paper_ids
+                    .iter()
+                    .all(|id| crate::hearing_coverage::file_ready_paper(&assets, *id).is_some())
+            {
+                return Err(ApiError::DeadlineInvalid(
+                    "select a source and current File-Ready papers from this Project".into(),
+                ));
+            }
+            store::hearing_work::brief(&pg, project, deadline, actor, revision, *brief, now).await
+        }
         Write::OfferCoverage {
             offer_id,
             substitute,
