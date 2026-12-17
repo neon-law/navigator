@@ -625,13 +625,15 @@ pub async fn check_with(
 }
 
 /// A Pointer Git will not commit is an error even when its bytes match the
-/// live document. The filesystem walk still sees the file.
+/// live document. The filesystem walk still sees the file. A checkout whose
+/// `.git` entry is not a work tree skips the scan; `git ls-files` there is
+/// not a document finding.
 fn report_git_ignored_pointers(
     dir: &Path,
     fixes: &[CheckFix],
     errors: &mut Vec<CheckFailure>,
 ) -> Result<()> {
-    if !dir.join(".git").exists() {
+    if !inside_git_work_tree(dir) {
         return Ok(());
     }
     for path in super::push::ignored_pointer_paths(dir, fixes)? {
@@ -641,6 +643,12 @@ fn report_git_ignored_pointers(
         });
     }
     Ok(())
+}
+
+fn inside_git_work_tree(dir: &Path) -> bool {
+    super::lifecycle::git(dir, &["rev-parse", "--is-inside-work-tree"])
+        .ok()
+        .is_some_and(|output| output.status.success() && output.stdout.starts_with(b"true"))
 }
 
 /// The checked-in path and live slug can move independently. Match the
