@@ -216,6 +216,9 @@ pub struct Caption {
     pub counsel: Vec<String>,
     pub court: Vec<String>,
     pub parties: Vec<String>,
+    /// A cross-complaint's block, printed under a rule beneath `parties`
+    /// in the same cell, which widens to hold both.
+    pub cross_parties: Vec<String>,
     pub case: Vec<String>,
     /// The short title the footer prints. An explicit empty value suppresses
     /// it, while a missing field uses the paper's `#` heading.
@@ -241,6 +244,7 @@ impl Caption {
             ("counsel", &self.counsel),
             ("court", &self.court),
             ("parties", &self.parties),
+            ("cross_parties", &self.cross_parties),
             ("case", &self.case),
         ];
         for (field, lines) in fields {
@@ -748,6 +752,7 @@ fn parse_caption(block: &str) -> Result<Caption, PaperError> {
             "counsel" => &mut caption.counsel,
             "court" => &mut caption.court,
             "parties" => &mut caption.parties,
+            "cross_parties" => &mut caption.cross_parties,
             "case" => &mut caption.case,
             "office" => &mut caption.office,
             "footer" => {
@@ -892,6 +897,7 @@ mod tests {
             counsel: Vec::new(),
             court: vec!["SUPERIOR COURT OF WASHINGTON, COUNTY OF SAMPLE".into()],
             parties: vec!["In re the Marriage of:".into(), "Petitioner:".into()],
+            cross_parties: vec!["D CORP,".into(), "Cross-Complainant.".into()],
             case: vec!["No. __________".into()],
             footer: Some("NOTICE OF APPEARANCE".into()),
             office: vec!["SAMPLE LAW".into(), "1 Example Way".into()],

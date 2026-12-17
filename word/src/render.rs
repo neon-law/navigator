@@ -1541,22 +1541,58 @@ fn grid_lines_for(frame: &PleadingFrame, lines: &[String], width_twips: u32, min
     needed.max(min)
 }
 
-fn caption_paragraph(frame: &PleadingFrame, text: &str, bold: bool) -> String {
+/// A caption line; `border` is any paragraph border it carries, such as the
+/// rule under a main action that a cross-action follows.
+fn caption_paragraph(frame: &PleadingFrame, text: &str, border: &str) -> String {
     let pitch = frame.type_size_half_points * 10 + CAPTION_LEADING_TWIPS;
-    let weight = if bold { "<w:rPr><w:b/></w:rPr>" } else { "" };
     format!(
-        r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="{pitch}" w:lineRule="exact"/></w:pPr><w:r>{weight}<w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr>{border}<w:spacing w:before="0" w:after="0" w:line="{pitch}" w:lineRule="exact"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
         xml(text)
     )
 }
 
-fn caption_cell(frame: &PleadingFrame, width: u32, borders: &str, lines: &[String]) -> String {
+/// The rule under the main action's last line (`Defendants.`) when a
+/// cross-action's block follows it in the same cell.
+const CROSS_ACTION_RULE: &str =
+    r#"<w:pBdr><w:bottom w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr>"#;
+
+/// The caption's left cell lines: the main action, then any cross-action,
+/// with the index of the line the rule sits under.
+fn party_cell_lines(caption: &crate::paper::Caption) -> (Vec<String>, Option<usize>) {
+    if caption.cross_parties.is_empty() {
+        return (caption.parties.clone(), None);
+    }
+    let rule = caption.parties.len().checked_sub(1);
+    let lines = caption
+        .parties
+        .iter()
+        .chain(&caption.cross_parties)
+        .cloned()
+        .collect();
+    (lines, rule)
+}
+
+fn caption_cell(
+    frame: &PleadingFrame,
+    width: u32,
+    borders: &str,
+    lines: &[String],
+    rule: Option<usize>,
+) -> String {
     let paragraphs = if lines.is_empty() {
         "<w:p/>".to_string()
     } else {
         lines
             .iter()
-            .map(|line| caption_paragraph(frame, line, false))
+            .enumerate()
+            .map(|(index, line)| {
+                let border = if rule == Some(index) {
+                    CROSS_ACTION_RULE
+                } else {
+                    ""
+                };
+                caption_paragraph(frame, line, border)
+            })
             .collect()
     };
     format!(
@@ -1616,8 +1652,8 @@ fn caption_xml(frame: &PleadingFrame, caption: &crate::paper::Caption) -> String
             [counsel_width, text_width - counsel_width],
             counsel_height,
             &[
-                caption_cell(frame, counsel_width, "", &caption.counsel),
-                caption_cell(frame, text_width - counsel_width, "", &[]),
+                caption_cell(frame, counsel_width, "", &caption.counsel, None),
+                caption_cell(frame, text_width - counsel_width, "", &[], None),
             ],
             false,
         ));
@@ -1630,13 +1666,18 @@ fn caption_xml(frame: &PleadingFrame, caption: &crate::paper::Caption) -> String
         );
     }
     if !caption.parties.is_empty() || !caption.case.is_empty() {
-        let left = if caption.california {
+        let (party_lines, rule) = party_cell_lines(caption);
+        let left = if rule.is_some() {
+            // Two actions' parties take the wider share, 5400 of 9360 twips
+            // on a 6.5in text column, so the caption stays on page 1.
+            text_width * 15 / 26
+        } else if caption.california {
             frame.to_page_center_twips()
         } else {
             text_width / 2
         };
         let right = text_width - left;
-        let height = grid_lines_for(frame, &caption.parties, left, 1).max(grid_lines_for(
+        let height = grid_lines_for(frame, &party_lines, left, 1).max(grid_lines_for(
             frame,
             &caption.case,
             right,
@@ -1650,13 +1691,15 @@ fn caption_xml(frame: &PleadingFrame, caption: &crate::paper::Caption) -> String
                     frame,
                     left,
                     r#"<w:tcBorders><w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders>"#,
-                    &caption.parties,
+                    &party_lines,
+                    rule,
                 ),
                 caption_cell(
                     frame,
                     right,
                     r#"<w:tcMar><w:left w:w="160" w:type="dxa"/></w:tcMar>"#,
                     &caption.case,
+                    None,
                 ),
             ],
             caption.california

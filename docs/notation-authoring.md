@@ -519,8 +519,27 @@ line reads "…, in pro per". The court prints centred from line 8 (at or below 
 the counsel block stays clear for the clerk through line 7. Parties print in the caption's left cell, each role once
 with `v.` between sides; the right cell runs case number, the filing's title, department, judge, any hearing, then the
 action-filed and trial dates on California paper. Counsel and caption lines are single-spaced, then padded to whole grid
-lines so the body after them starts on a numbered line. `navigator project gate` warns on an incomplete `matter:`
-(`Y019`), naming each missing field as `matter.<path>`, and `notation pdf` and `notation word` refuse the same way.
+lines so the body after them starts on a numbered line. `fictitious: DOES 1 through 50, inclusive` prints after the last
+named defendant. A case with a cross-complaint declares it as its own block, each party under the role it has in that
+action, so a party in both actions appears in both lists:
+
+```yaml
+  cross_action:
+    parties:
+      - name: EXAMPLE DEFENDANT, A CORPORATION
+        role: Cross-Complainant
+      - name: SAMPLE PLAINTIFF, A LIMITED LIABILITY COMPANY
+        role: Cross-Defendant
+    fictitious: ROES 1 through 20, inclusive
+```
+
+The caption's left cell then prints the main action, a rule under its last line, and the cross-action, each with its own
+`v.`, and the party column widens so both blocks stay on page 1. A role naming more than one party takes its plural
+(`Plaintiffs`, `Cross-Defendants`, `Real Parties in Interest`).
+
+`navigator project gate` warns on an incomplete `matter:` (`Y019`), naming each missing field as `matter.<path>` —
+`matter.cross_action.parties` when a cross-action lacks either side — and `notation pdf` and `notation word` refuse the
+same way.
 
 **Nevada paper.** A template with `jurisdiction: NV` prints a Clark County caption on the standard numbered paper: the
 right cell reads only `Case No.` and `Dept. No.` (a blank fill line until a department is assigned), the sides are

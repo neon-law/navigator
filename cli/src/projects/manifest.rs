@@ -1849,6 +1849,23 @@ mod tests {
             !codes(&unassigned).contains(&"Y019"),
             "an unassigned department, judge, and filed date are not findings"
         );
+        let cross = "  cross_action:\n    parties:\n      - name: EXAMPLE CROSS\n        role: Cross-Complainant\n    fictitious: ROES 1 through 5, inclusive\n  counsel:\n";
+        let lone = complete.replacen("  counsel:\n", cross, 1);
+        let findings = lint_contents(Path::new("navigator.yaml"), &lone);
+        let finding = findings.iter().find(|f| f.code == "Y019").unwrap();
+        assert!(
+            finding.message.contains("matter.cross_action.parties"),
+            "a cross-action needs both its sides: {finding:?}"
+        );
+        let paired = complete.replacen(
+            "  counsel:\n",
+            &cross.replace(
+                "    fictitious:",
+                "      - name: EXAMPLE CROSS-DEFENDANT\n        role: Cross-Defendant\n    fictitious:",
+            ),
+            1,
+        );
+        assert!(!codes(&paired).contains(&"Y019"), "{paired}");
         let typo = complete.replace("case_number:", "case_numbr:");
         let findings = lint_contents(Path::new("navigator.yaml"), &typo);
         let finding = findings.iter().find(|f| f.code == "Y019").unwrap();

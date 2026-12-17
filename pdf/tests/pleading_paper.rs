@@ -642,3 +642,107 @@ fn a_washington_pattern_form_numbers_its_items_and_draws_its_check_boxes() {
         "expected two drawn check boxes: {content}"
     );
 }
+
+/// LAW-738 in `notation pdf`: a synthetic case with a cross-complaint
+/// prints the main action, a rule, then the cross-action, every line in
+/// order and all of it — with the body's first line — on page 1.
+#[test]
+fn a_cross_complaint_caption_prints_both_blocks_in_order_on_page_one() {
+    use word::matter::{compose, CaptionStyle, Counsel, CrossAction, Filing, Matter, Party};
+
+    let party = |name: &str, role: &str| Party {
+        name: name.into(),
+        role: role.into(),
+    };
+    let matter = Matter {
+        court: vec![
+            "SUPERIOR COURT OF THE STATE OF CALIFORNIA".into(),
+            "COUNTY OF SAMPLE".into(),
+        ],
+        case_number: "00CV000000".into(),
+        judicial_officer: "Hon. Sample Jurist".into(),
+        department: "12".into(),
+        filed_on: "2026-02-02".into(),
+        parties: vec![
+            party("ALPHA SAMPLE", "Plaintiff"),
+            party("BETA SAMPLE", "Plaintiff"),
+            party("GAMMA CORP", "Defendant"),
+            party("DELTA CORP", "Defendant"),
+            party("EPSILON LLC", "Defendant"),
+            party("ZETA SAMPLE", "Defendant"),
+        ],
+        fictitious: "DOES 1 through 20, inclusive".into(),
+        cross_action: CrossAction {
+            parties: vec![
+                party("GAMMA CORP", "Cross-Complainant"),
+                party("ALPHA SAMPLE", "Cross-Defendant"),
+                party("BETA SAMPLE", "Cross-Defendant"),
+                party("KAPPA SAMPLE", "Cross-Defendant"),
+                party("THETA LLC", "Cross-Defendant"),
+            ],
+            fictitious: "ROES 1 through 20, inclusive".into(),
+        },
+        counsel: Counsel {
+            name: "Pat Sample".into(),
+            bar_jurisdiction: "California".into(),
+            bar_number: "000000".into(),
+            firm: "SAMPLE LAW GROUP".into(),
+            address: vec![
+                "100 Example Boulevard".into(),
+                "Sampleton, California 90000".into(),
+            ],
+            telephone: "(000) 555-0100".into(),
+            email: "pat@example.invalid".into(),
+            appears_for: "Defendant and Cross-Complainant GAMMA CORP".into(),
+            pro_per: false,
+        },
+        ..Matter::default()
+    };
+    let filing = Filing {
+        caption_title: "ANSWER TO COMPLAINT".into(),
+        footer_title: "ANSWER".into(),
+        hearing_date: Some("2027-01-15".into()),
+        ..Filing::default()
+    };
+    let caption = compose(&matter, &filing, CaptionStyle::California);
+    let bytes = render(&format!(
+        "{}# ANSWER\n\nThe answering body begins here.\n",
+        caption.to_fence()
+    ));
+    let mut seen = std::collections::HashMap::new();
+    let mut last = 0.0;
+    for line in caption.parties.iter().chain(&caption.cross_parties) {
+        let quote = line.as_str();
+        let ordinal = seen.entry(quote.to_string()).or_insert(0);
+        *ordinal += 1;
+        let located = pdf::locate(&bytes, quote, *ordinal)
+            .unwrap_or_else(|e| panic!("locate `{quote}` #{ordinal}: {e}"));
+        let rect = located.rects[0];
+        assert_eq!(rect.page_index, 0, "`{line}` is off page 1");
+        let y = rect.rect.y * PAGE_H;
+        assert!(y > last, "`{line}` prints out of order");
+        last = y;
+    }
+    let body = pdf::locate(&bytes, "The answering body begins", 1).unwrap();
+    assert_eq!(body.rects[0].page_index, 0);
+}
+
+/// A cross-complaint too long for page 1 still compiles and continues on
+/// the next numbered page, its rule drawn between the two actions.
+#[test]
+fn a_long_cross_complaint_caption_continues_on_the_next_page() {
+    let mut source = caption(&SEVEN_COUNSEL);
+    let closing_fence = source.rfind("```").unwrap();
+    let mut cross = String::from("california: true\ncross_parties: CROSSER,\ncross_parties: Cross-Complainant,\ncross_parties: v.\n");
+    for n in 1..=40 {
+        writeln!(cross, "cross_parties: ROE{n:02},").unwrap();
+    }
+    cross.push_str("cross_parties: Cross-Defendants.\n");
+    source.insert_str(closing_fence, &cross);
+    source.push_str("# ANSWER\n\nThe answering body begins here.\n");
+    let bytes = render(&source);
+    let page = |quote: &str| pdf::locate(&bytes, quote, 1).unwrap().rects[0].page_index;
+    assert_eq!(page("CROSSER"), page("SAMPLE PLAINTIFF"));
+    assert!(page("ROE40") > page("ROE01"));
+    assert!(page("ROE40") <= page("The answering body"));
+}
