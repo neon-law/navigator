@@ -204,13 +204,6 @@ async fn apply(
             },
             |plan| plan.confirmation_needed,
         );
-        let court_review = deferral
-            .as_ref()
-            .is_some_and(|plan| plan.requires_court_review);
-        ensure!(
-            dry_run || already || !court_review,
-            "queue the revised court date for evidence-backed Lawyer Review"
-        );
         ensure!(
             dry_run || confirmed || !confirmation_needed,
             "Deadline {} requires --confirm; use --dry-run to review the complete plan",

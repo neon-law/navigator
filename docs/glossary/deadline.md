@@ -58,8 +58,10 @@ internal lead. Updates preserve visibility unless a new choice is supplied. No s
 
 **Authority.** Each Deadline records why its date binds. The authority kinds are `statute`, `court_rule`, `case_law`,
 `court_order`, `court_setting`, `contract`, and `internal`. The authority citation identifies the governing source.
-Court dates enter the [Deadline Proposal](deadline-proposal.md) queue with filed evidence. The separate `source` field
-records the producing workflow or the lawyer who entered the date.
+Court dates read from filed evidence enter the [Deadline Proposal](deadline-proposal.md) queue. A lawyer changes any
+Deadline, a court date or trial day included, at once in the drawer, the CLI, or Google Calendar; an agent's change to a
+court date through Navigator MCP goes through a Deadline Proposal. The separate `source` field records the producing
+workflow or the lawyer who entered the date.
 
 Use `navigator project deadline list --overdue` to find overdue rows by short ID. Pass one or more IDs to `navigator
 project deadline complete` or `navigator project deadline cancel` with `--dry-run` to preview status changes across
@@ -68,7 +70,7 @@ shorter IDs can collide. Use the full `id` from `deadline list --json` to resolv
 
 Run `navigator project deadline defer <id> --to YYYY-MM-DD --dry-run` to preview a move. Use an ISO date or `+3d` from
 the current day in each Deadline’s time zone. Timed entries keep the same local clock time. Drop `--dry-run` to apply.
-The Deadline keeps its ID, history and replay key. Confirm contract deferrals and submit court dates for Lawyer Review.
+The Deadline keeps its ID, history and replay key. A court or contract deferral needs `--confirm`.
 
 **Stored, never derived.** The due date is written down, not recomputed at read time. A rule can change — a statute is
 amended, a court rule is revised — and recomputing would silently move a date the firm already docketed and relied on.
@@ -107,7 +109,8 @@ days use the longer of the Firm's hearing buffer and ordinary buffer. The hearin
 unknown attendance, and 60 minutes plus recorded travel for in-person attendance. Other appointments and the filing
 submit-by target use the Firm's ordinary buffer, which defaults to 15 minutes. A civil date without a legal cutoff uses
 the Firm's end of business in the matter's zone for its submit-by target. ICS preserves the recorded date and exports
-its alarm or appearance window.
+its alarm or appearance window. An automated write is refused when an appearance overlaps another or passes the Firm's
+daily hearing cap; a lawyer's own write is recorded, since the court sets the date.
 
 **Calendar description.** Google Calendar, the ICS export, and focus blocks render one description in a fixed order:
 *What*, *Binds* (hard with its authority, or soft for an internal target), *Due*, *Notes*, the source document, the

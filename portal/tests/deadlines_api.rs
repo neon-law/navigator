@@ -221,7 +221,7 @@ async fn deferring_an_overdue_contract_is_confirmed_and_replay_keeps_one_history
         let mut request = json!({"action":"defer","target_due_on":future,"expected_due_at":original["due_at"]});
         let (status, refused) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
         assert_eq!(status,400,"{refused}");
-        assert_eq!(refused["message"],"confirm before moving a contract Deadline");
+        assert_eq!(refused["message"],"confirm before moving a court or contract Deadline");
         request["confirmed"] = json!(true);
         let (status, saved) = send(&fixture.app,"POST",&triage,&fixture.participant,bytes(&request)).await;
         assert_eq!(status,200,"{saved}");
@@ -837,6 +837,53 @@ async fn a_title_is_stored_changed_and_cleared() {
         .await;
         assert_eq!(status, 200, "{cleared}");
         assert!(cleared["title"].is_null(), "{cleared}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_lawyer_moves_a_confirmed_court_date_through_the_api() {
+    with_postgres(async {
+        let fixture = fixture().await;
+        let uri = format!("/app/api/projects/{}/deadlines", fixture.project_id);
+        let mut input: Value = serde_json::from_slice(&body("Synthetic scheduling order")).unwrap();
+        input["authority_kind"] = json!("court_order");
+        input["category"] = json!("court");
+        let (status, created) = send(
+            &fixture.app,
+            "POST",
+            &uri,
+            &fixture.participant,
+            serde_json::to_vec(&input).unwrap(),
+        )
+        .await;
+        assert_eq!(status, 201, "{created}");
+        let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+        let store = store::application_store::ApplicationStore::uninitialized();
+        let confirmed = store::project_deadlines::update_by_lawyer(
+            &store,
+            fixture.project_id,
+            id,
+            &store::project_deadlines::DeadlinePatch::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!confirmed.calendar_review_pending);
+
+        let (status, moved) = send(
+            &fixture.app,
+            "PATCH",
+            &format!("{uri}/{id}"),
+            &fixture.participant,
+            serde_json::to_vec(
+                &json!({"due_at": "2026-11-09T17:00:00-08:00", "title": "Opening brief"}),
+            )
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(status, 200, "{moved}");
+        assert_eq!(moved["title"], "Opening brief");
+        assert_eq!(moved["calendar_review_pending"], false, "{moved}");
     })
     .await;
 }

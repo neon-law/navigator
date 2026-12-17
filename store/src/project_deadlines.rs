@@ -1706,27 +1706,6 @@ async fn transition(
             return Err(DeadlineError::Conflict);
         }
     }
-    if existing.category.as_deref() == Some("trial_day")
-        && existing.status != next
-        && matches!(next, STATUS_CANCELLED | STATUS_OPEN)
-    {
-        return Err(DeadlineError::Invalid(
-            "amend the trial day through a Deadline Proposal with the source order or stipulation"
-                .into(),
-        ));
-    }
-    if existing.category.as_deref() == Some("trial_day")
-        && next == STATUS_COMPLETE
-        && existing.status == STATUS_OPEN
-        && existing
-            .due_at
-            .parse::<DateTime<FixedOffset>>()
-            .is_ok_and(|date| date > chrono::Utc::now())
-    {
-        return Err(DeadlineError::Invalid(
-            "a future trial day requires reviewed evidence to remove".into(),
-        ));
-    }
     let allowed = existing.status == next
         || (existing.status == STATUS_OPEN && next != STATUS_OPEN)
         || (existing.status == STATUS_CANCELLED && next == STATUS_OPEN)
@@ -2171,7 +2150,8 @@ pub async fn preview_deferral(
     .map(|(plan, _)| plan)
 }
 
-/// Move an overdue Deadline against the expected date. Court dates retain the evidence review path.
+/// Move an overdue Deadline against the expected date, as the lawyer's own change. A court or contract date needs the
+/// lawyer's confirmation.
 pub async fn defer_overdue(
     application_store: &ApplicationStore,
     project_id: Uuid,
@@ -2194,14 +2174,9 @@ pub async fn defer_overdue(
     if plan.already_applied {
         return Ok(existing);
     }
-    if plan.requires_court_review {
-        return Err(DeadlineError::Invalid(
-            "queue the revised court date for evidence-backed Lawyer Review".into(),
-        ));
-    }
     if plan.confirmation_needed && !confirmed {
         return Err(DeadlineError::Invalid(
-            "confirm before moving a contract Deadline".into(),
+            "confirm before moving a court or contract Deadline".into(),
         ));
     }
     update_existing(
@@ -2213,7 +2188,7 @@ pub async fn defer_overdue(
             due_on,
             ..DeadlinePatch::default()
         },
-        false,
+        true,
     )
     .await
 }

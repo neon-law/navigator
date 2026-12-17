@@ -11,6 +11,6 @@ Navigator records the link each time it sees or writes an event, and drops it wh
 linked event that Google reports deleted while its deadline or task is still open was deleted in Google Calendar. The
 deadline is cancelled and the task checked off, each with a note saying so, and its history names Google as the source;
 a lawyer can reopen the deadline. A deadline or task changed in Navigator after the deletion is newer and gets a new
-event. A trial day changes only through a Deadline Proposal, so its event comes back.
+event.
 
 The table is `project_calendar_event_link`. Its key is the Calendar ID and the provider event ID.
