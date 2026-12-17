@@ -861,10 +861,10 @@ service secrets, read from stdin:
 ```bash
 hudson ops deployments set "$DEPLOYMENT" --project-id "$PROJECT" \
   NAVIGATOR_FORGEJO_SIGNING_NAME="$SIGNING_NAME" NAVIGATOR_FORGEJO_SIGNING_EMAIL="$SIGNING_EMAIL"
-hudson ops secrets set "$DEPLOYMENT" NAVIGATOR_FORGEJO_SIGNING_PRIVATE_KEY \
-  --project-id "$PROJECT" --service forgejo < signing_key
-hudson ops secrets set "$DEPLOYMENT" NAVIGATOR_FORGEJO_SIGNING_PUBLIC_KEY \
-  --project-id "$PROJECT" --service forgejo < signing_key.pub
+cat signing_key | hudson ops secrets set "$DEPLOYMENT" NAVIGATOR_FORGEJO_SIGNING_PRIVATE_KEY \
+  --project-id "$PROJECT" --service forgejo
+cat signing_key.pub | hudson ops secrets set "$DEPLOYMENT" NAVIGATOR_FORGEJO_SIGNING_PUBLIC_KEY \
+  --project-id "$PROJECT" --service forgejo
 hudson ops secrets apply --deployment "$DEPLOYMENT" --project-id "$PROJECT" --service forgejo
 ```
 

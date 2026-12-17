@@ -99,9 +99,8 @@ fn both_surfaces_state_the_branch_contract() {
         "squash-merged",
         "deleted on merge",
         "Open pull requests ready for review by default",
-        "App-owned automatic squash auto-merge",
-        "`autoMergeRequest` is non-null",
-        "On another forge",
+        "merges a ready pull request when its required checks pass",
+        "if the merge is not scheduled, inspect and report the blocker",
         "retain `visibility: internal`",
         "visibility: client",
         "`client:` lens",
@@ -113,19 +112,18 @@ fn both_surfaces_state_the_branch_contract() {
         );
     }
     assert!(!AGENT_CONTRACT.contains("gh pr merge"));
+    assert!(!AGENT_CONTRACT.contains("autoMergeRequest"));
     assert!(!doc.contains("gh pr merge"));
     for required in [
         "squash-merged",
         "Open pull requests ready for review by default",
-        "App-owned automatic squash auto-merge",
-        "`autoMergeRequest` is non-null",
-        "On another forge",
-        "The required check is `ci`, which runs `navigator project gate`",
+        "schedules Forgejo's merge when checks succeed",
+        "The required check is `gate / gate (pull_request)`, which runs `navigator project gate`",
         "retain `visibility: internal`",
         "visibility: client",
         "Claude Code Gmail send, reply and forward tools while preserving draft creation",
         "Deadline",
-        "`navigator github setup` reconciles the repository contract",
+        "`hudson ops forgejo setup` reconciles each repository's `main` protection",
         "Forgejo",
     ] {
         assert!(

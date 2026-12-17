@@ -495,10 +495,10 @@ Use a synthetic change to inspect a failing gate and its explanation. Correct th
 
 ### Read a run
 
-Each run's page on Forgejo shows its number. An operator reads every job log of that run:
+Each run's page on Forgejo shows its number. An operator reads every job log of that run, here run 12:
 
 ```bash
-hudson ops forgejo logs example-firm/sample-litigation --run <n> \
+hudson ops forgejo logs example-firm/sample-litigation --run 12 \
   --url https://forge.example.test/ --context <context>
 ```
 
