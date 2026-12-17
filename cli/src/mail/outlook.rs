@@ -698,8 +698,10 @@ where
             thread,
             project,
             kind,
+            land,
             ..
         } => {
+            ensure!(!land, "mail file --land is available for Gmail threads");
             let project = filing_project(project.as_deref(), host, binding.firm_id).await?;
             let client = connect(binding).await?;
             let messages = client.conversation(&thread).await?;

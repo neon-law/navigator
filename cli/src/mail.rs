@@ -356,6 +356,9 @@ pub enum MailAction {
         /// documents. Defaults to `letter`.
         #[arg(long, value_parser = crate::parse_asset_kind)]
         kind: Option<String>,
+        /// Land every Gmail message and attachment pointer before reporting archive readiness.
+        #[arg(long)]
+        land: bool,
     },
     /// File one provider message as a matter Communication, or upload a
     /// local .eml, or a PDF/file path through the document-upload lane.
@@ -883,6 +886,7 @@ struct MailThread {
 
 #[derive(Debug, Deserialize)]
 struct RawGmailMessage {
+    id: Option<String>,
     #[serde(rename = "threadId")]
     thread_id: Option<String>,
     #[serde(default, rename = "labelIds")]
@@ -2679,9 +2683,10 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             project,
             host,
             kind,
+            land,
         } => {
             let target = (project.as_deref(), host.as_deref());
-            file_thread(&thread, target, kind.as_deref(), connect).await
+            file_thread(&thread, target, kind.as_deref(), land, connect).await
         }
         MailAction::Parse {
             visibility,
@@ -3478,7 +3483,14 @@ async fn sync_mail(
         let gmail = connect().await?;
         let threads = gmail.search(&query, true).await?;
         for thread in threads {
-            file_thread(&thread.id, (Some(project), host), Some(kind), connect).await?;
+            file_thread(
+                &thread.id,
+                (Some(project), host),
+                Some(kind),
+                false,
+                connect,
+            )
+            .await?;
         }
         if !watch {
             return Ok(());
@@ -3533,6 +3545,22 @@ impl FilingProject {
         )
     }
 
+    fn require_landing_checkout(&self) -> Result<()> {
+        let manifest = self
+            .local
+            .as_ref()
+            .filter(|manifest| manifest.project.as_deref() == Some(self.code.as_str()))
+            .context("--land requires this Project's checkout")?;
+        if let Some(host) = &manifest.host {
+            anyhow::ensure!(
+                crate::credentials::base_url(host) == self.base,
+                "the selected host differs from the Project checkout"
+            );
+        }
+        crate::projects::pointer_land::require_checkout(Path::new("."))?;
+        Ok(())
+    }
+
     fn target<'a>(&'a self, mailbox: &'a str) -> FileTarget<'a> {
         FileTarget {
             base: &self.base,
@@ -3547,10 +3575,14 @@ async fn file_thread(
     thread_id: &str,
     flags: ProjectFlags<'_>,
     kind: Option<&str>,
+    land: bool,
     connect: Connect<'_>,
 ) -> Result<()> {
     let kind = kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     let project = FilingProject::resolve(flags).await?;
+    if land {
+        project.require_landing_checkout()?;
+    }
     let gmail = connect().await?;
     let profile = Provider::profile(&gmail).await?;
     let thread = read_project_thread(
@@ -3560,6 +3592,9 @@ async fn file_thread(
         project.contact().as_deref(),
     )
     .await?;
+    if land {
+        return land_gmail_thread(&gmail, &project, &profile, &thread, kind).await;
+    }
     let target = project.target(&profile.email_address);
     let (messages_filed, attachments_filed) =
         file_thread_messages(&gmail, &target, &thread, kind).await?;
@@ -3570,6 +3605,128 @@ async fn file_thread(
     if attachments_filed > 0 {
         println!("Filed {attachments_filed} attachment(s) as {kind} documents");
     }
+    Ok(())
+}
+
+async fn land_gmail_thread(
+    gmail: &GmailClient,
+    project: &FilingProject,
+    profile: &MailProfile,
+    thread: &MailThread,
+    kind: &str,
+) -> Result<()> {
+    let messages = gmail_thread_message_ids(thread)?;
+    let client = crate::remote::DocumentClient::from_project(
+        project.base.clone(),
+        project.token.clone(),
+        project.id,
+        project.code.clone(),
+    )?;
+    let root = Path::new(".");
+    let mut pointers = HashSet::new();
+    let mut receipts = Vec::new();
+    for message in thread
+        .messages
+        .iter()
+        .filter(|message| messages.contains(message.id.as_str()))
+    {
+        let raw = gmail.raw_message(&message.id).await?;
+        anyhow::ensure!(
+            raw.id.as_deref() == Some(message.id.as_str())
+                && raw.thread_id.as_deref() == Some(thread.id.as_str())
+                && !raw.label_ids.iter().any(|label| label == "DRAFT"),
+            "Gmail returned a different message or a draft; verify the thread again"
+        );
+        let bytes = decode_gmail_raw(raw.raw.as_deref().context("Gmail returned no raw copy")?)?;
+        let parsed =
+            parse_eml_for_filing(&bytes).context("Gmail returned an unfileable email message")?;
+        let name = conventional_mail_name(
+            &parsed.dated_at.format("%Y.%m.%d").to_string(),
+            parsed.subject.as_deref().unwrap_or(""),
+        );
+        let source = source::SourceFile {
+            path: Path::new(&name),
+            saved: false,
+            checkout: Some(root),
+            visibility: "internal",
+            thread_id: Some(&thread.id),
+        };
+        let staged = stage_eml_filing(
+            &client,
+            &source,
+            &parsed,
+            &bytes,
+            EmlFiling {
+                land: false,
+                kind,
+                mailbox: Some(&profile.email_address),
+                gmail_message_id: Some(&message.id),
+                sent: Some(raw.label_ids.iter().any(|label| label == "SENT")),
+                body_receipt: receipt_body::Request::Skip,
+            },
+        )
+        .await?;
+        anyhow::ensure!(
+            staged.filed["communication_id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .is_some(),
+            "Navigator returned no verified Communication receipt for a message"
+        );
+        for pointer in &staged.pointers {
+            anyhow::ensure!(
+                pointers.insert(pointer.clone()),
+                "two thread messages resolved to the same pointer: {}",
+                pointer.display()
+            );
+        }
+        receipts.push(staged);
+    }
+    let mut pointers: Vec<_> = pointers.into_iter().collect();
+    pointers.sort();
+    crate::projects::pointer_land::land(root, &pointers).await?;
+    for receipt in &receipts {
+        print_filing_receipt(
+            &receipt.filed,
+            receipt.evidence_source.as_deref(),
+            &receipt.pointers,
+        );
+    }
+    let current = gmail
+        .thread(&thread.id)
+        .await
+        .context("verify current Gmail thread before archiving")?;
+    verify_thread_archive_readiness(&thread.id, &messages, &current)?;
+    println!("{}", json!({"safe_to_archive_gmail_thread": thread.id}));
+    Ok(())
+}
+
+fn gmail_thread_message_ids(thread: &MailThread) -> Result<HashSet<&str>> {
+    let mut ids = HashSet::new();
+    for message in &thread.messages {
+        if !message.label_ids.iter().any(|label| label == "DRAFT") {
+            anyhow::ensure!(
+                is_gmail_id(&message.id) && ids.insert(message.id.as_str()),
+                "Gmail returned a missing, invalid, or duplicate message ID"
+            );
+        }
+    }
+    anyhow::ensure!(
+        !ids.is_empty(),
+        "the Gmail thread has no non-draft Messages"
+    );
+    Ok(ids)
+}
+
+fn verify_thread_archive_readiness(
+    thread_id: &str,
+    filed: &HashSet<&str>,
+    current: &MailThread,
+) -> Result<()> {
+    anyhow::ensure!(
+        current.id == thread_id && gmail_thread_message_ids(current)? == *filed,
+        "the Gmail thread changed during filing; file the current thread before archiving"
+    );
     Ok(())
 }
 
@@ -3766,6 +3923,9 @@ async fn parse_gmail_message(
 ) -> Result<()> {
     let kind = kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     let project = FilingProject::resolve(flags).await?;
+    if land {
+        project.require_landing_checkout()?;
+    }
     let checkout = project
         .local
         .as_ref()
@@ -3775,13 +3935,6 @@ async fn parse_gmail_message(
             crate::credentials::base_url(host) == project.base,
             "the selected host differs from the Project checkout"
         );
-    }
-    if land {
-        anyhow::ensure!(
-            checkout.is_some(),
-            "--land requires this Project's checkout"
-        );
-        crate::projects::pointer_land::require_checkout(Path::new("."))?;
     }
     let gmail = connect().await?;
     let profile = gmail.profile().await?;
@@ -4024,13 +4177,44 @@ async fn upload_and_file_eml(
     bytes: &[u8],
     filing: EmlFiling<'_>,
 ) -> Result<(serde_json::Value, Option<Delivery>)> {
+    let land = filing.land;
+    let staged = stage_eml_filing(client, source, parsed, bytes, filing).await?;
+    let mut delivery = None;
+    if let Some(root) = source.checkout {
+        if land {
+            delivery = Some(crate::projects::pointer_land::land(root, &staged.pointers).await?);
+            print_filing_receipt(
+                &staged.filed,
+                staged.evidence_source.as_deref(),
+                &staged.pointers,
+            );
+        } else {
+            println!("Pointers are staged; use --land or project repository push to land them.");
+        }
+    }
+    Ok((staged.filed, delivery))
+}
+
+struct StagedEml {
+    filed: serde_json::Value,
+    pointers: Vec<PathBuf>,
+    evidence_source: Option<String>,
+}
+
+async fn stage_eml_filing(
+    client: &crate::remote::DocumentClient,
+    source: &source::SourceFile<'_>,
+    parsed: &ParsedEmlFile,
+    bytes: &[u8],
+    filing: EmlFiling<'_>,
+) -> Result<StagedEml> {
     let EmlFiling {
-        land,
         kind,
         mailbox,
         gmail_message_id,
         sent,
         body_receipt,
+        ..
     } = filing;
     let provenance = json!({
         "message_id": parsed.source_ref,
@@ -4099,9 +4283,8 @@ async fn upload_and_file_eml(
         request["gmail_sent"] = json!(sent);
     }
     let filed = post_eml(client.base(), client.token(), client.project_id(), &request).await?;
-    let mut delivery = None;
+    let mut pointers = Vec::new();
     if let Some(root) = source.checkout {
-        let mut selected = Vec::new();
         for (slug, mut pointer) in std::iter::once((source_slug, source_pointer)).chain(attachments)
         {
             // The upload can return existing bytes. A filed pointer still
@@ -4115,16 +4298,14 @@ async fn upload_and_file_eml(
             }
             let path = crate::document_sync::write_uploaded_pointer(root, &slug, &pointer)?;
             println!("Staged pointer {}", path.display());
-            selected.push(path);
-        }
-        if land {
-            delivery = Some(crate::projects::pointer_land::land(root, &selected).await?);
-            print_filing_receipt(&filed, evidence.source.as_deref(), &selected);
-        } else {
-            println!("Pointers are staged; use --land or project repository push to land them.");
+            pointers.push(path);
         }
     }
-    Ok((filed, delivery))
+    Ok(StagedEml {
+        filed,
+        pointers,
+        evidence_source: evidence.source,
+    })
 }
 
 fn print_filing_receipt(filed: &serde_json::Value, source: Option<&str>, pointers: &[PathBuf]) {
@@ -7147,7 +7328,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
             "{error}"
         );
 
-        let error = file_thread("thread-1", (None, None), None, &no_gmail)
+        let error = file_thread("thread-1", (None, None), None, false, &no_gmail)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("pass --project"), "{error}");
@@ -7458,6 +7639,51 @@ SYNTHETIC-DOCX-BYTES\r\n\
         assert_eq!(body["source_ref"], "eml:signing-1@example.test");
         assert_eq!(body["from"], "Client <client@example.test>");
         assert_eq!(body["text_body"], "Can I sign electronically?");
+    }
+
+    #[test]
+    fn thread_landing_is_available_from_the_existing_mail_file_command() {
+        use clap::Parser;
+
+        let parsed = crate::commands::Cli::try_parse_from([
+            "navigator",
+            "mail",
+            "file",
+            "synthetic-thread",
+            "--land",
+        ]);
+        assert!(parsed.is_ok());
+    }
+
+    #[test]
+    fn thread_archive_readiness_requires_every_current_non_draft_message() {
+        let thread = |ids: &[&str]| {
+            serde_json::from_value::<MailThread>(json!({
+                "id": "thread-01",
+                "messages": ids.iter().map(|id| json!({
+                    "id": id,
+                    "labelIds": if *id == "draft-01" { vec!["DRAFT"] } else { vec![] },
+                })).collect::<Vec<_>>(),
+            }))
+            .unwrap()
+        };
+        let original = thread(&["filed-01", "filed-02"]);
+        let filed = gmail_thread_message_ids(&original).unwrap();
+        assert!(verify_thread_archive_readiness(
+            &original.id,
+            &filed,
+            &thread(&["filed-02", "draft-01", "filed-01"])
+        )
+        .is_ok());
+        for current in [
+            thread(&["filed-01"]),
+            thread(&["filed-01", "filed-02", "late-reply-03"]),
+            thread(&["filed-01", "filed-02", "filed-02"]),
+            thread(&["draft-01"]),
+        ] {
+            assert!(verify_thread_archive_readiness(&original.id, &filed, &current).is_err());
+        }
+        assert!(verify_thread_archive_readiness("different-thread", &filed, &original).is_err());
     }
 
     #[test]
