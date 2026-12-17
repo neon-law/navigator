@@ -1050,14 +1050,29 @@ pub async fn record(
 async fn file_email_copy(
     at: &Coordinates,
     transaction_id: &str,
-    attachment: &Attachment,
-    filed_on: &str,
+    attachment: Option<&Attachment>,
+    filed_on: Option<&str>,
     overrides: &Overrides,
-    existing: Option<&Value>,
-) -> Result<Uuid> {
-    require_linkable(existing, overrides.submitted, transaction_id)?;
+) -> Result<Option<Uuid>> {
+    let check_scope = overrides.portal_status.is_some()
+        && [&overrides.case_number, &overrides.court, &overrides.efsp]
+            .iter()
+            .any(|value| value.is_some());
+    let existing = if check_scope || attachment.is_some() {
+        find_row(at, transaction_id).await?
+    } else {
+        None
+    };
+    if check_scope {
+        require_same_portal_scope(existing.as_ref(), overrides)?;
+    }
+    let (Some(attachment), Some(filed_on)) = (attachment, filed_on) else {
+        return Ok(None);
+    };
+    require_linkable(existing.as_ref(), overrides.submitted, transaction_id)?;
     let submitted = overrides.submitted.map(|id| id.to_string()).or_else(|| {
         existing
+            .as_ref()
             .and_then(|row| row["submitted_document_id"].as_str())
             .map(str::to_string)
     });
@@ -1072,6 +1087,7 @@ async fn file_email_copy(
         },
     )
     .await
+    .map(Some)
 }
 
 fn verify_portal_transaction(transaction: &str, observed: Option<&str>) -> Result<()> {
@@ -1128,32 +1144,14 @@ async fn record_email(
     }
 
     let at = coordinates(host, project).await?;
-    let check_scope = overrides.portal_status.is_some()
-        && [&overrides.case_number, &overrides.court, &overrides.efsp]
-            .iter()
-            .any(|value| value.is_some());
-    let existing = if check_scope || conformed.is_some() {
-        find_row(&at, &transaction_id).await?
-    } else {
-        None
-    };
-    if check_scope {
-        require_same_portal_scope(existing.as_ref(), &overrides)?;
-    }
-    let conformed_id = match (conformed, filed_on.as_deref()) {
-        (Some(attachment), Some(filed_on)) => Some(
-            file_email_copy(
-                &at,
-                &transaction_id,
-                attachment,
-                filed_on,
-                &overrides,
-                existing.as_ref(),
-            )
-            .await?,
-        ),
-        _ => None,
-    };
+    let conformed_id = file_email_copy(
+        &at,
+        &transaction_id,
+        conformed,
+        filed_on.as_deref(),
+        &overrides,
+    )
+    .await?;
 
     let mut body = json!({
         "transaction_id": transaction_id,
