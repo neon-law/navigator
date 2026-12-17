@@ -475,6 +475,13 @@ async fn run_host(
             lookup,
         )
         .context("configure Forgejo Git backups")?;
+        let postgres_backup = dbos_engine::postgres_backup::Context::from_lookup(
+            postgres.clone(),
+            Arc::clone(&slack_bot),
+            slack_bot_enabled,
+            lookup,
+        )
+        .context("configure the PostgreSQL backup monitor")?;
         let archive = dbos_engine::iceberg_archive::Context::from_lookup(
             postgres.clone(),
             slack_bot,
@@ -495,6 +502,9 @@ async fn run_host(
                 let mut launchers = register_external(dbos)?;
                 if let Some(backup) = forgejo_backup {
                     launchers.push(dbos_engine::forgejo_backup::register(dbos, backup)?);
+                }
+                if let Some(monitor) = postgres_backup {
+                    launchers.push(dbos_engine::postgres_backup::register(dbos, monitor)?);
                 }
                 if let Some(archive) = archive {
                     launchers.push(dbos_engine::iceberg_archive::register(dbos, archive)?);

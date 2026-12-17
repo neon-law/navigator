@@ -1,0 +1,85 @@
+# Every 10 minutes, check the age of the newest base backup and WAL object in
+# the backup bucket. The probe holds the backup identity's read access, so the
+# web application never reads the bucket: it reads this CronJob's pods.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: navigator-postgres-backup-health
+spec:
+  schedule: "*/10 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app: navigator-postgres-backup-health
+        spec:
+          restartPolicy: Never
+          serviceAccountName: navigator-postgres-backup
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: probe
+              image: google-cloud-cli:540.0.0-slim
+              imagePullPolicy: IfNotPresent
+              command:
+                - /bin/bash
+                - /etc/navigator/postgres/scripts/check-backup-health.sh
+              env:
+                - name: BACKUP_BUCKET
+                  valueFrom:
+                    configMapKeyRef:
+                      name: navigator-postgres-backup-target
+                      key: bucket
+                - name: POSTGRES_ARCHIVE
+                  valueFrom:
+                    configMapKeyRef:
+                      name: navigator-postgres-archive
+                      key: name
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: HOME
+                  value: /tmp
+                - name: CLOUDSDK_CONFIG
+                  value: /tmp/gcloud
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 256Mi
+                  ephemeral-storage: 64Mi
+                limits:
+                  memory: 512Mi
+                  ephemeral-storage: 64Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /etc/navigator/postgres/scripts
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: scripts
+              configMap:
+                name: navigator-postgres-backup-scripts
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi

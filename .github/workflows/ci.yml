@@ -380,8 +380,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: bash scripts/tests/check-postgres-image-rollout.sh
 
-      - name: Exercise WAL receiver startup
+      - name: Exercise WAL receiver startup and slot recovery
         run: bash scripts/tests/check-postgres-wal-receiver.sh
+
+      - name: Exercise the backup health probe
+        run: bash scripts/tests/check-postgres-backup-health.sh
 
       - name: Exercise immutable base backup uploads
         run: bash scripts/tests/check-postgres-base-upload.sh
