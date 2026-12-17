@@ -5,6 +5,9 @@
 //! applies are the tested functions in `mod.rs`, and the CI KIND job proves
 //! the whole path.
 
+#[path = "kind_release.rs"]
+pub(in crate::devx) mod kind_release;
+
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,6 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use serde::Deserialize;
 
 use super::super::KindConfig;
 use super::{
@@ -285,6 +289,10 @@ pub(in crate::devx) fn up(cfg: &KindConfig) -> Result<()> {
     kube.wait_job("navigator-forgejo-database")?;
     kube.wait_rollout(&format!("statefulset/{STATEFULSET}"), "600s")?;
 
+    finish_forgejo(&root, cfg, &kube, &seed)
+}
+
+fn finish_forgejo(root: &Path, cfg: &KindConfig, kube: &Kube, seed: &Seed) -> Result<()> {
     eprintln!("==> registering the Actions runner");
     kube.forgejo(
         &[
@@ -307,7 +315,7 @@ pub(in crate::devx) fn up(cfg: &KindConfig) -> Result<()> {
     ])?;
     kube.wait_rollout(&format!("deployment/{RUNNER_DEPLOYMENT}"), "300s")?;
 
-    let pid = port_forward(&root, cfg, STATEFULSET, cfg.forgejo_port, 3000)?;
+    let pid = port_forward(root, cfg, STATEFULSET, cfg.forgejo_port, 3000)?;
     eprintln!(
         "==> Forgejo is at {} (kubectl port-forward pid {pid}); sign in through Rauthy at {}",
         root_url(cfg.forgejo_port),
@@ -333,6 +341,51 @@ pub(in crate::devx) fn kustomize(root: &Path, overlay: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Compare the fixture in the Secret representation Kubernetes stores. Applying
+/// stringData repeatedly reports a change even when the values are identical.
+fn stable_rauthy_fixture(rendered: &str) -> Result<String> {
+    let mut fixture = String::new();
+    for document in serde_yaml::Deserializer::from_str(rendered) {
+        let mut value =
+            serde_json::Value::deserialize(document).context("parse the Rauthy fixture")?;
+        if value["kind"] == "Secret" {
+            let secret = value
+                .as_object_mut()
+                .context("Rauthy fixture Secret is invalid")?;
+            if let Some(strings) = secret.remove("stringData") {
+                let fields = strings
+                    .as_object()
+                    .context("Rauthy fixture Secret stringData is invalid")?;
+                let bytes = secret
+                    .entry("data")
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+                    .context("Rauthy fixture Secret data is invalid")?;
+                for (key, clear) in fields {
+                    let clear = clear
+                        .as_str()
+                        .context("Rauthy fixture Secret value is not text")?;
+                    bytes.insert(key.clone(), STANDARD.encode(clear).into());
+                }
+            }
+        }
+        fixture.push_str("---\n");
+        fixture.push_str(&serde_yaml::to_string(&value)?);
+    }
+    Ok(fixture)
+}
+
+#[cfg(test)]
+#[test]
+fn rauthy_fixture_applies_the_persisted_secret_fields() -> Result<()> {
+    let rendered = "kind: Secret\nmetadata: {name: rauthy}\ndata: {keep: a2VlcA==}\nstringData: {new: synthetic}\n";
+    let normalized: serde_json::Value = serde_yaml::from_str(&stable_rauthy_fixture(rendered)?)?;
+    assert!(normalized.get("stringData").is_none());
+    assert_eq!(normalized["data"]["keep"], "a2VlcA==");
+    assert_eq!(normalized["data"]["new"], "c3ludGhldGlj");
+    Ok(())
+}
+
 /// Make sure the tier's Rauthy carries the current fixture, including the
 /// `navigator-forgejo` client and the synthetic smoke users. A bare cluster
 /// (CI) gets Rauthy itself. A fixture change restarts Rauthy, which
@@ -340,7 +393,7 @@ pub(in crate::devx) fn kustomize(root: &Path, overlay: &str) -> Result<String> {
 fn ensure_rauthy(root: &Path, cfg: &KindConfig, kube: &Kube) -> Result<()> {
     eprintln!("==> converging the Rauthy fixture");
     let fixture = align_issuer(&kustomize(root, RAUTHY_FIXTURE)?, cfg.rauthy_port);
-    let changes = kube.apply(&fixture)?;
+    let changes = kube.apply(&stable_rauthy_fixture(&fixture)?)?;
     eprint!("{changes}");
     if super::super::rauthy_deployment_exists(cfg) {
         if changes

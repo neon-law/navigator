@@ -32,6 +32,9 @@
 //! and credential is synthetic. Shells out to `kubectl` and `git`
 //! and talks HTTP to a port-forward, so it is excluded from the coverage gate.
 
+#[path = "release_proof.rs"]
+mod release_proof;
+
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -91,10 +94,26 @@ struct Forward {
 
 impl Forward {
     fn open(kube: &Kube) -> Result<Self> {
+        Self::to(kube, &format!("service/{STATEFULSET}"), 3000)
+    }
+
+    fn to(kube: &Kube, resource: &str, port: u16) -> Result<Self> {
+        Self::bind(kube, port_forward_args(resource, port), "127.0.0.1")
+    }
+
+    fn web(kube: &Kube, port: u16) -> Result<Self> {
+        Self::bind(
+            kube,
+            ["deployment/navigator-web".into(), format!("{port}:3001")],
+            "localhost",
+        )
+    }
+
+    fn bind(kube: &Kube, args: [String; 2], host: &str) -> Result<Self> {
         let mut child = kube
             .command()
             .args(["port-forward"])
-            .args(port_forward_args(&format!("service/{STATEFULSET}"), 3000))
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -124,7 +143,7 @@ impl Forward {
         };
         // Keep draining so kubectl never blocks on a full pipe.
         std::thread::spawn(move || for _ in lines {});
-        forward.origin = format!("http://127.0.0.1:{port}");
+        forward.origin = format!("http://{host}:{port}");
         Ok(forward)
     }
 
@@ -207,6 +226,10 @@ pub(in crate::devx) fn smoke(
             .context("no KIND Forgejo here; run `hudson dev forgejo up` first")?,
     )?;
     let postgres = smoke_postgres_options(cfg, &kube, &seed)?;
+    // The fixture provisioner can preload AGE. The runtime login cannot.
+    let provisioner = postgres
+        .clone()
+        .options([("session_preload_libraries", "age")]);
 
     if !current_allowlist(&kube)?.is_empty() {
         set_allowlist(&kube, "")?;
@@ -216,6 +239,23 @@ pub(in crate::devx) fn smoke(
 
     step("PostgreSQL: TLS, an unprivileged login, and no reach into Navigator");
     database_proofs(&kube, &seed)?;
+
+    let release = match (
+        std::env::var("NAVIGATOR_KIND_RELEASE_WEB_IMAGE").ok(),
+        std::env::var("NAVIGATOR_KIND_RELEASE_OPERATOR_IMAGE").ok(),
+    ) {
+        (Some(web), Some(operator)) => {
+            ensure!(
+                cfg.cluster.starts_with("navigator-release-"),
+                "release verification requires a disposable KIND cluster"
+            );
+            let proof =
+                release_proof::verify_application(cfg, &kube, &runtime, &http, &postgres, &seed)?;
+            Some((web, operator, proof))
+        }
+        (None, None) => None,
+        _ => bail!("the release proof requires both application and operator images"),
+    };
 
     let forward = Forward::open(&kube)?;
     step("registration: closed to local signup, the API, and OIDC");
@@ -275,7 +315,7 @@ pub(in crate::devx) fn smoke(
     runtime.block_on(squash_merge_proofs(&kube, &http, &forward.origin, &token))?;
 
     step("repository path: a seeded Firm's organization holds its Project's repository");
-    let path = runtime.block_on(seeded_repository_path(&postgres))?;
+    let path = runtime.block_on(seeded_repository_path(&provisioner))?;
     ensure!(
         path.to_string() == format!("example-law-pc/{SMOKE_PROJECT}"),
         "the seeded Firm and Project map to {path}"
@@ -290,8 +330,20 @@ pub(in crate::devx) fn smoke(
         &token,
         &path,
         &seed,
-        &postgres,
+        &provisioner,
     ))?;
+    let release = if let Some((web, operator, proof)) = release {
+        let attachment = runtime.block_on(release_proof::create_attachment(
+            &http,
+            &forward.origin,
+            &token,
+            &session,
+            &sha,
+        ))?;
+        Some((web, operator, proof, attachment))
+    } else {
+        None
+    };
     drop(forward);
 
     let claim = uid(&kube, "pvc", DATA_CLAIM)?;
@@ -347,6 +399,13 @@ pub(in crate::devx) fn smoke(
         &forward.origin,
         &subject,
     ))?;
+
+    drop(forward);
+    if let Some((web, operator, proof, attachment)) = release {
+        release_proof::verify(
+            cfg, &kube, &runtime, &http, &token, &sha, proof, attachment, &web, &operator,
+        )?;
+    }
 
     println!(
         "PASS: Forgejo on KIND PostgreSQL (TLS, isolated login), closed registration, \
@@ -1588,8 +1647,7 @@ fn smoke_postgres_options(cfg: &KindConfig, kube: &Kube, seed: &Seed) -> Result<
         .password(&seed.postgres_password)
         .database("postgres")
         .ssl_mode(PgSslMode::VerifyFull)
-        .ssl_root_cert_from_pem(root.as_bytes().to_vec())
-        .options([("session_preload_libraries", "age")]))
+        .ssl_root_cert_from_pem(root.as_bytes().to_vec()))
 }
 
 async fn create_smoke_postgres(
