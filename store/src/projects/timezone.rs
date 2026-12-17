@@ -62,6 +62,9 @@ fn venue_zone<'a>(venues: impl Iterator<Item = (Option<&'a str>, Option<&'a str>
     selected
 }
 
+/// The clock the Firm's lawyers keep in New York. A matter time in another zone is shown with this time beside it.
+pub const FIRM_CLOCK: Tz = America::New_York;
+
 /// An explicit Project setting, its governing jurisdiction, the zone shared by
 /// its current case venues, or Eastern Time. This only selects a default.
 ///
@@ -91,7 +94,7 @@ pub async fn calendar_timezone(
             .filter(|case| case.status != "closed")
             .map(|case| (case.forum.as_deref(), case.jurisdiction.as_deref())),
     )
-    .unwrap_or(America::New_York))
+    .unwrap_or(FIRM_CLOCK))
 }
 
 #[cfg(test)]

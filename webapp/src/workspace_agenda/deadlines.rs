@@ -325,7 +325,6 @@ fn row(e: &Entry, today: NaiveDate, csrf: &str) -> Element {
     let action = d
         .and_then(|d| d.complete_href.as_deref())
         .filter(|_| !is_done);
-    let hearing = e.category.as_deref() == Some("hearing");
     let client = d.and_then(|d| d.client_lead_days).is_some();
     rsx! {
         tr { class: if is_done { "is-done" } else { "" }, "data-href": "{e.href}", "data-tabs": "{tabs_of(e, today)}",
@@ -342,7 +341,7 @@ fn row(e: &Entry, today: NaiveDate, csrf: &str) -> Element {
             td { style: "white-space:nowrap", title: d.map(|d| format!("Due {}", d.cutoff)),
                 if let Some(date) = e.date {
                     b { style: "font-weight:600", {date.format("%b %-d").to_string()} }
-                    if let Some(t) = &e.time { " " span { class: "muted", {crate::matter_redesign::time_label(t)} } }
+                    if let Some(t) = e.when.clone().or_else(|| e.time.as_deref().map(crate::matter_redesign::time_label)) { " " span { class: "muted", "{t}" } }
                     div { {due_tag(today, date, is_done)} }
                 }
             }
@@ -356,8 +355,11 @@ fn row(e: &Entry, today: NaiveDate, csrf: &str) -> Element {
             }
             td { if let Some(code) = code_of(e) { span { class: "code", title: "{e.project}", "{code}" } } }
             td { class: "hide-sm",
-                span { class: if hearing { "tag hearing" } else { "tag deadline" },
-                    {e.category.as_deref().map_or("Deadline", crate::project_deadlines::category_label)}
+                {
+                    let (kind, label) = crate::matter_redesign::deadline_tag(
+                        e.category.as_deref().map_or("", crate::project_deadlines::category_label),
+                    );
+                    rsx! { span { class: "tag {kind}", "{label}" } }
                 }
             }
             td { class: "hide-sm small",

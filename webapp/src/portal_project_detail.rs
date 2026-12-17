@@ -778,6 +778,11 @@ async fn project_detail_data() -> Result<ProjectDetailView, ServerFnError> {
             .map_err(server_error)?,
         chrono::Utc::now(),
         true,
+        Some(
+            store::projects::calendar_timezone(&application_store, &project)
+                .await
+                .map_err(server_error)?,
+        ),
     );
     let viewer = preview.map_or_else(
         || {

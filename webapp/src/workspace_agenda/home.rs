@@ -213,10 +213,12 @@ pub(super) fn item_row(
     let when = match (show_date, entry.date) {
         (true, Some(date)) => date.format("%b %-d").to_string(),
         _ if entry.kind == "Task" => "Task".into(),
-        _ => entry
-            .time
-            .as_deref()
-            .map_or_else(|| "All day".into(), crate::matter_redesign::time_label),
+        _ => entry.when.clone().unwrap_or_else(|| {
+            entry
+                .time
+                .as_deref()
+                .map_or_else(|| "All day".into(), crate::matter_redesign::time_label)
+        }),
     };
     rsx! {
         div { class: if is_done { "item done" } else { "item" }, "data-href": "{entry.href}",
@@ -696,6 +698,7 @@ mod tests {
             state: "open".into(),
             done_href: None,
             time: None,
+            when: None,
             owner: None,
         }
     }

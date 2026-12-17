@@ -29,6 +29,8 @@ pub struct DocketInputs<'a> {
     pub code: &'a str,
     pub client_lens: bool,
     pub now: DateTime<Utc>,
+    /// The matter calendar's zone, the clock a timed Deadline reads on.
+    pub zone: Option<store::projects::CalendarZone>,
 }
 
 /// A word with its first letter capitalised and underscores spaced.
@@ -255,8 +257,9 @@ pub fn deadline_board(
     deadlines: &[store::project_deadlines::Deadline],
     now: DateTime<Utc>,
     client_lens: bool,
+    zone: Option<store::projects::CalendarZone>,
 ) -> Vec<DeadlineCard> {
-    crate::project_deadlines::deadline_rows(deadlines, now, client_lens)
+    crate::project_deadlines::deadline_rows(deadlines, now, client_lens, zone)
         .into_iter()
         .map(|row| {
             let kind = deadlines
@@ -582,10 +585,15 @@ fn entry_rows(inputs: &DocketInputs<'_>) -> Vec<Dated> {
 /// The open Deadlines this lens sees, as future cards.
 fn deadline_rows(inputs: &DocketInputs<'_>) -> Vec<Dated> {
     let states: std::collections::HashMap<String, crate::project_deadlines::DeadlineRow> =
-        crate::project_deadlines::deadline_rows(inputs.deadlines, inputs.now, inputs.client_lens)
-            .into_iter()
-            .map(|row| (row.id.clone(), row))
-            .collect();
+        crate::project_deadlines::deadline_rows(
+            inputs.deadlines,
+            inputs.now,
+            inputs.client_lens,
+            inputs.zone,
+        )
+        .into_iter()
+        .map(|row| (row.id.clone(), row))
+        .collect();
     inputs
         .deadlines
         .iter()
@@ -794,6 +802,7 @@ mod tests {
             code: "m",
             client_lens: false,
             now: now(),
+            zone: None,
         });
         assert!(items[0].superseded);
         assert_eq!(
@@ -825,6 +834,7 @@ mod tests {
             code: "m",
             client_lens,
             now: now(),
+            zone: None,
         };
         let Docket {
             items: lawyer,
@@ -862,6 +872,7 @@ mod tests {
             code: "m",
             client_lens: false,
             now: now(),
+            zone: None,
         });
         assert_eq!(key_dates.len(), 2);
         assert_eq!(key_dates[0].status, "Court · Upcoming");
@@ -999,13 +1010,14 @@ mod tests {
         let mut internal = deadline("2026-07-01T17:00:00-07:00", "firm", None);
         internal.authority_kind = "internal".to_string();
         let ordered = deadline("2026-08-01T17:00:00-07:00", "firm", Some(2));
-        let board = deadline_board(&[internal, ordered], now(), false);
+        let board = deadline_board(&[internal, ordered], now(), false, None);
         let cells: Vec<&str> = board.iter().map(|row| row.binding.as_str()).collect();
         assert_eq!(cells, ["Soft", "Hard"]);
         let client = deadline_board(
             &[deadline("2026-08-01T17:00:00-07:00", "firm", None)],
             now(),
             true,
+            None,
         );
         assert!(client.is_empty(), "no client lead time, no client row");
         assert_eq!(binding("statute"), "Hard");

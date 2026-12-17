@@ -1108,6 +1108,9 @@ async fn load_docket(
         .await
         .map_err(|e| e.to_string())?;
     let people = matter_people(application_store, project).await?;
+    let zone = store::projects::calendar_timezone(application_store, project)
+        .await
+        .map_err(|e| e.to_string())?;
     let matter = store::matter_captions::for_project(application_store, project.id)
         .await
         .map_err(|e| e.to_string())?
@@ -1122,8 +1125,9 @@ async fn load_docket(
         code: &project.code,
         client_lens,
         now,
+        zone: Some(zone),
     });
-    cx.deadlines = deadline_section_rows(&deadlines, now, cx.lens);
+    cx.deadlines = deadline_section_rows(&deadlines, now, cx.lens, Some(zone));
     // The service list and the references are the firm's conflicts record;
     // the client lens never loads them.
     let (services, references) = if client_lens {
@@ -1309,11 +1313,12 @@ pub fn deadline_section_rows(
     deadlines: &[store::project_deadlines::Deadline],
     now: chrono::DateTime<chrono::Utc>,
     lens: PageLens,
+    zone: Option<store::projects::CalendarZone>,
 ) -> Vec<super::DeadlineCard> {
     if lens == PageLens::Clerk {
         return Vec::new();
     }
-    super::derive::deadline_board(deadlines, now, lens == PageLens::Client)
+    super::derive::deadline_board(deadlines, now, lens == PageLens::Client, zone)
 }
 
 /// [`MatterPageBody`] rendered to an HTML fragment. `navigator project

@@ -216,7 +216,11 @@ pub struct DatedLine {
     pub title: String,
     /// `yyyy-mm-dd`, empty when unknown.
     pub date: String,
+    /// `HH:MM` on the matter's clock, for ordering; empty for an all-day date.
     pub time: String,
+    /// The time as shown, with its zone (`10 AM PT (1 PM ET)`); empty for an all-day date.
+    #[serde(default)]
+    pub when: String,
     pub state: String,
     pub overdue: bool,
 }
@@ -473,7 +477,7 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
     let pg = store::postgres::PostgresDb::application()
         .await
         .map_err(server_error)?;
-    fill_dated_and_inbox(&mut view, &pg, &projects, person).await?;
+    fill_dated_and_inbox(&mut view, &db, &pg, &projects, person).await?;
     fill_people_and_files(&mut view, &db, &projects).await?;
 
     if page == ClientPage::Chat && view.preview.is_none() {
@@ -495,6 +499,7 @@ async fn client_workspace_data() -> Result<ClientWorkspace, ServerFnError> {
 #[cfg(feature = "server")]
 async fn fill_dated_and_inbox(
     view: &mut ClientWorkspace,
+    db: &store::application_store::ApplicationStore,
     pg: &store::postgres::PostgresDb,
     projects: &[store::projects::Project],
     person: uuid::Uuid,
@@ -520,13 +525,18 @@ async fn fill_dated_and_inbox(
             .filter(|d| d.project_id == project.id)
             .cloned()
             .collect();
-        for row in crate::project_deadlines::deadline_groups(&rows, now, true).open {
+        let zone = store::projects::calendar_timezone(db, project)
+            .await
+            .map_err(server_error)?;
+        for row in crate::project_deadlines::deadline_groups(&rows, now, true, Some(zone)).open {
+            let when = crate::project_deadlines::when_label(&row);
             view.deadlines.push(DatedLine {
                 matter: project.name.clone(),
                 code: project.code.clone(),
                 title: row.title,
                 date: row.date,
                 time: row.time,
+                when,
                 state: row.state,
                 overdue: row.overdue,
             });
@@ -551,6 +561,7 @@ async fn fill_dated_and_inbox(
                 title: task.title,
                 date: task.due_on.map(|d| d.to_string()).unwrap_or_default(),
                 time: String::new(),
+                when: String::new(),
                 state: if done { "Done".into() } else { "Open".into() },
                 overdue: !done && task.due_on.is_some_and(|d| d < today),
             }
@@ -800,7 +811,7 @@ fn dated_rows<'a>(rows: impl Iterator<Item = &'a DatedLine>, empty: &'static str
                     b { "{row.title}" }
                     span { class: "meta",
                         if row.date.is_empty() { "No date" } else { time { datetime: "{row.date}", "{row.date}" } }
-                        if !row.time.is_empty() { " {row.time}" }
+                        if !row.when.is_empty() { " {row.when}" }
                         " · {row.matter} · {row.state}"
                     }
                 }
@@ -1069,6 +1080,7 @@ mod tests {
             matter: "Sample Matter".into(),
             title: "Upload the lease".into(),
             time: "09:00".into(),
+            when: "9 AM PT (12 PM ET)".into(),
             state: "Open".into(),
             overdue: true,
             ..DatedLine::default()

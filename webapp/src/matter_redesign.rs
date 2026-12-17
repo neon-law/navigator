@@ -43,14 +43,17 @@ pub(crate) fn is_hard(authority_kind: &str) -> bool {
     matches!(authority_kind, "Statute" | "Court rule" | "Court order")
 }
 
-/// A deadline's type chip: a court date (hearing) or its category.
+/// A deadline's type chip, colored as the home agenda colors its kind: a court date (hearing or trial day), discovery,
+/// a court deadline, a meeting, an internal task, or a plain deadline.
 pub(crate) fn deadline_tag(category: &str) -> (&'static str, String) {
-    if category == "Hearing" {
-        ("hearing", "Court date".into())
-    } else if category.is_empty() || category == "Uncategorized" {
-        ("deadline", "Deadline".into())
-    } else {
-        ("deadline", category.to_string())
+    match category {
+        "Hearing" | "Trial day" => ("hearing", "Court date".into()),
+        "" | "Uncategorized" => ("deadline", "Deadline".into()),
+        "Discovery" | "Deposition" => ("discovery", category.into()),
+        "Court" => ("court", category.into()),
+        "Conference" | "Consult" | "Call" => ("meeting", category.into()),
+        "Internal" | "Tickler" => ("task", category.into()),
+        _ => ("deadline", category.into()),
     }
 }
 
@@ -368,6 +371,7 @@ pub fn MatterPageInShell(view: crate::sections::page::MatterPageView) -> Element
 struct Upcoming<'a> {
     date: NaiveDate,
     time: &'a str,
+    when: String,
     title: String,
     href: String,
     tag: (&'static str, String),
@@ -385,6 +389,7 @@ fn upcoming(view: &LawyerDetailView) -> Vec<Upcoming<'_>> {
             Some(Upcoming {
                 date: parse_day(&d.date)?,
                 time: &d.time,
+                when: crate::project_deadlines::when_label(d),
                 title: deadline_name(d),
                 href: format!("{deadlines}#deadline-{}", d.id),
                 tag: deadline_tag(&d.category),
@@ -400,6 +405,7 @@ fn upcoming(view: &LawyerDetailView) -> Vec<Upcoming<'_>> {
                     Some(Upcoming {
                         date: parse_day(t.due_on.as_deref()?)?,
                         time: "",
+                        when: String::new(),
                         title: t.title.clone(),
                         href: tasks.clone(),
                         tag: ("task", "Task".into()),
@@ -430,10 +436,10 @@ fn key_dates(view: &LawyerDetailView, today: NaiveDate) -> Element {
             for (date, d) in key {
                 {
                     let (kind, label) = deadline_tag(&d.category);
-                    let time = time_label(&d.time);
+                    let time = crate::project_deadlines::when_label(d);
                     rsx! {
                         a { class: "card kd", href: "{deadlines}#deadline-{d.id}",
-                            span { class: "label", style: if kind == "hearing" { "color:var(--t-hearing)" } else { "color:var(--t-deadline)" }, "{label}" }
+                            span { class: "label", style: "color:var(--t-{kind})", "{label}" }
                             b { {deadline_name(d)} }
                             span { class: "kd-date",
                                 {date.format("%a, %b %-d").to_string()}
@@ -470,7 +476,7 @@ fn upcoming_card(view: &LawyerDetailView, today: NaiveDate) -> Element {
                         span {
                             span { class: "tag {row.tag.0}", "{row.tag.1}" }
                             if let Some(hard) = row.hard { span { class: "tag grey", if hard { "Hard" } else { "Soft" } } }
-                            if !row.time.is_empty() { " · {time_label(row.time)}" }
+                            if !row.when.is_empty() { " · {row.when}" }
                         }
                     }
                     div { class: "end",
@@ -701,7 +707,7 @@ fn deadline_row(
     let done = d.status == "complete";
     let date = parse_day(&d.date);
     let (kind, label) = deadline_tag(&d.category);
-    let time = time_label(&d.time);
+    let time = crate::project_deadlines::when_label(d);
     let name = deadline_name(d);
     rsx! {
         div { class: if done { "tl-row done" } else { "tl-row" }, id: "deadline-{d.id}",
@@ -747,7 +753,7 @@ fn next_up(next: Option<&crate::project_deadlines::DeadlineRow>, today: NaiveDat
                         let date = parse_day(&next.date);
                         let late = next.overdue;
                         let n = date.map(|d| (d - today).num_days());
-                        let time = time_label(&next.time);
+                        let time = crate::project_deadlines::when_label(next);
                         rsx! {
                             span { class: "label", style: if late { "color:var(--red)" } else { "color:var(--accent)" }, if late { "Overdue" } else { "Next up" } }
                             h2 { {deadline_name(next)} }
@@ -1152,10 +1158,31 @@ mod tests {
     }
 
     #[test]
+    fn each_kind_of_deadline_takes_its_agenda_color() {
+        for (category, class, label) in [
+            ("Hearing", "hearing", "Court date"),
+            ("Trial day", "hearing", "Court date"),
+            ("Discovery", "discovery", "Discovery"),
+            ("Deposition", "discovery", "Deposition"),
+            ("Court", "court", "Court"),
+            ("Conference", "meeting", "Conference"),
+            ("Consult", "meeting", "Consult"),
+            ("Call", "meeting", "Call"),
+            ("Internal", "task", "Internal"),
+            ("Tickler", "task", "Tickler"),
+            ("", "deadline", "Deadline"),
+            ("Uncategorized", "deadline", "Deadline"),
+        ] {
+            assert_eq!(
+                deadline_tag(category),
+                (class, label.to_string()),
+                "{category}"
+            );
+        }
+    }
+
+    #[test]
     fn hearings_are_court_dates_and_statutes_are_hard() {
-        assert_eq!(deadline_tag("Hearing").1, "Court date");
-        assert_eq!(deadline_tag("").1, "Deadline");
-        assert_eq!(deadline_tag("Discovery").1, "Discovery");
         assert!(is_hard("Court order"));
         assert!(!is_hard("Internal target"));
         assert_eq!(time_label("09:30"), "9:30 AM");
