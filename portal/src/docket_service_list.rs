@@ -518,45 +518,54 @@ mod tests {
         runtime.shutdown().await;
     }
 
+    async fn seed_numbered_entry(
+        db: &ApplicationStore,
+        project_id: Uuid,
+        case_number: &str,
+    ) -> Uuid {
+        let case = store::cases::ensure_case(
+            db,
+            &store::cases::NewCase {
+                project_id,
+                caption: "Sample docket",
+                forum: None,
+                jurisdiction: None,
+                docket_number: Some(case_number),
+                judge: None,
+                posture: "unknown",
+            },
+        )
+        .await
+        .unwrap();
+        let entry = store::cases::ensure_entry(
+            db,
+            &store::cases::NewDocketEntry {
+                case_id: case.id,
+                entry_number: Some("17"),
+                kind: store::cases::EntryKind::Notice,
+                title: "Synthetic notice",
+                party: None,
+                filed_or_served_on: None,
+                scheduled_on: None,
+                supersedes: None,
+                document_asset_id: None,
+                notation_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        entry.id
+    }
+
     #[tokio::test]
     async fn replayed_docket_service_contacts_keep_each_observation_on_the_existing_person() {
         with_native_application_fixture(|db, pg| async move {
             let project = seed_project_on_firm(&db, None, "Synthetic docket service").await;
-            let case = store::cases::ensure_case(
-                &db,
-                &store::cases::NewCase {
-                    project_id: project.id,
-                    caption: "Sample docket",
-                    forum: None,
-                    jurisdiction: None,
-                    docket_number: Some("SAMPLE-42"),
-                    judge: None,
-                    posture: "unknown",
-                },
-            )
-            .await
-            .unwrap();
-            let entry = store::cases::ensure_entry(
-                &db,
-                &store::cases::NewDocketEntry {
-                    case_id: case.id,
-                    entry_number: Some("17"),
-                    kind: store::cases::EntryKind::Notice,
-                    title: "Synthetic notice",
-                    party: None,
-                    filed_or_served_on: None,
-                    scheduled_on: None,
-                    supersedes: None,
-                    document_asset_id: None,
-                    notation_id: None,
-                },
-            )
-            .await
-            .unwrap();
+            let case_number = "SAMPLE-42";
             let job = Job {
                 project: project.id,
-                entry: entry.id,
-                case_number: "SAMPLE-42".into(),
+                entry: seed_numbered_entry(&db, project.id, case_number).await,
+                case_number: case_number.to_owned(),
                 contact: Contact {
                     name: "Synthetic recipient".into(),
                     email: "docket-recipient@example.test".into(),
