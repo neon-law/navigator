@@ -46,7 +46,7 @@ pub(crate) async fn run(host: Option<&str>, extra: &[String]) -> Result<()> {
     }
     // The one interactive sign-in is spent; the door mints the rest.
     let (site, session) = remote::resolve(host)?;
-    let mut hosts = forge_hosts_from_checkout(&std::env::current_dir()?).await?;
+    let mut hosts = forge_hosts_from_checkout(&std::env::current_dir()?)?;
     hosts.extend(extra.iter().map(String::as_str).map(str::to_owned));
     if hosts.is_empty() {
         bail!(
@@ -76,42 +76,27 @@ fn exchange_session_needed(entry: Option<&credentials::HostCredential>, now: i64
     entry.is_none_or(|entry| entry.expires_at.saturating_sub(now) <= PUSH_RESERVE_SECONDS)
 }
 
-/// The Forgejo origins the checkout's `origin` and `forgejo` remotes name.
-/// GitHub-backed remotes ride the GitHub token path, so they never enter the
-/// exchange; an `OpenSSH` alias is resolved through the local SSH
-/// configuration before it is judged.
-async fn forge_hosts_from_checkout(dir: &std::path::Path) -> Result<BTreeSet<String>> {
+/// The Forgejo origins the checkout's `origin` remote names.
+fn forge_hosts_from_checkout(dir: &std::path::Path) -> Result<BTreeSet<String>> {
     let mut hosts = BTreeSet::new();
-    if !dir.join(".git").exists() {
+    if !dir.join(".git").exists()
+        || !crate::projects::lifecycle::git_text(dir, &["remote"])?
+            .lines()
+            .any(|remote| remote == "origin")
+    {
         return Ok(hosts);
     }
-    let remotes = crate::projects::lifecycle::git_text(dir, &["remote"])?
-        .lines()
-        .filter(|remote| matches!(*remote, "origin" | "forgejo"))
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    for remote in remotes {
-        for urls in [
-            crate::projects::lifecycle::git_text(dir, &["remote", "get-url", "--all", &remote])?,
-            crate::projects::lifecycle::git_text(
-                dir,
-                &["remote", "get-url", "--push", "--all", &remote],
-            )?,
-        ] {
-            for url in urls.lines() {
-                // GitHub origins (direct or alias) are skipped: the GitHub
-                // token path covers them.
-                if crate::projects::lifecycle::github_origin(dir, url)
-                    .await
-                    .is_some()
-                {
-                    continue;
-                }
-                if let Some(root) = crate::projects::release_review::bump::forgejo_host(url) {
-                    hosts.insert(root);
-                }
-            }
-        }
+    for urls in [
+        crate::projects::lifecycle::git_text(dir, &["remote", "get-url", "--all", "origin"])?,
+        crate::projects::lifecycle::git_text(
+            dir,
+            &["remote", "get-url", "--push", "--all", "origin"],
+        )?,
+    ] {
+        hosts.extend(
+            urls.lines()
+                .filter_map(crate::projects::release_review::bump::forgejo_host),
+        );
     }
     Ok(hosts)
 }

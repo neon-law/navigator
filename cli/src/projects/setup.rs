@@ -113,7 +113,6 @@ fn surface_results(
 
 fn repository_provider(url: Option<&str>) -> &'static str {
     match url {
-        Some(url) if super::lifecycle::github_owner_name(url).is_ok() => "github",
         Some(url) if super::forge_forgejo::ForgejoForge::remote_root(url).is_ok() => "forgejo",
         _ => "repository",
     }
@@ -125,10 +124,6 @@ fn setup_names_the_provider_returned_by_repository_reconciliation() {
     assert_eq!(
         repository_provider(Some("https://forge.example.test/firm/sample")),
         "forgejo"
-    );
-    assert_eq!(
-        repository_provider(Some("https://github.com/example/sample")),
-        "github"
     );
     assert_eq!(repository_provider(None), "repository");
 }

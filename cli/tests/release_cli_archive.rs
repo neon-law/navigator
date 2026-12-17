@@ -285,8 +285,6 @@ fn releases_build_and_attach_a_macos_cli_archive() {
         "release pins --help",
         "release version --help",
         "project repository push --help",
-        "project repository repair-mirror --help",
-        "project repository reconcile --help",
     ] {
         assert!(
             proof.contains(required),
@@ -540,8 +538,6 @@ fn release_archive_proves_the_complete_project_workflow_lives_in_navigator() {
         "release pins --help",
         "release version --help",
         "project repository push --help",
-        "project repository repair-mirror --help",
-        "project repository reconcile --help",
     ] {
         assert!(
             proof.contains(required),

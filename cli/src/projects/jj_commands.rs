@@ -75,12 +75,6 @@ pub async fn run(action: JjCommand) -> ExitCode {
 
 async fn policy(dir: &Path, dry_run: bool, review_team: Option<&str>) -> Result<()> {
     let origin = lifecycle::git_text(dir, &["remote", "get-url", "origin"])?;
-    anyhow::ensure!(
-        crate::github_setup::RepositoryTarget::from_origin(&origin)?.is_none(),
-        "this checkout's origin is on GitHub, and Project repositories live on the Firm's \
-         Forgejo. Send the source there with `navigator project import-source`, point origin \
-         at the Forgejo repository, then re-run"
-    );
     if let Some(team) = review_team {
         anyhow::ensure!(
             model::workspace::is_valid_slug(team),
@@ -163,19 +157,5 @@ mod tests {
         assert!(error
             .to_string()
             .contains("checkout origin must match the Project's recorded source URL"));
-    }
-
-    #[tokio::test]
-    async fn a_github_origin_is_refused_before_any_policy_is_read() {
-        let manifest = "project:\n  name: sample-matter\n  host: https://site.example.test\n";
-        let origin = format!(
-            "https://{}/neon-law/sample-matter",
-            cloud::workspace::DEFAULT_GIT_HOST
-        );
-        let dir = checkout(manifest, Some(&origin));
-        for review_team in [None, Some("reviewers")] {
-            let error = policy(dir.path(), true, review_team).await.unwrap_err();
-            assert!(error.to_string().contains("Firm's Forgejo"), "{error}");
-        }
     }
 }

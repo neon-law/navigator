@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 
-use super::{forge_forgejo::ForgejoForge, forge_github::GitHubForge, lifecycle, workspace};
+use super::{forge_forgejo::ForgejoForge, lifecycle, workspace};
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Review {
@@ -33,13 +33,8 @@ struct Team {
 pub(super) async fn list(dir: &Path) -> Result<()> {
     let origin = lifecycle::git_text(dir, &["remote", "get-url", "origin"])?;
     workspace::verify_checkout_binding(dir, &origin).await?;
-    let reviews = if lifecycle::github_origin(dir, &origin).await.is_some() {
-        let forge = GitHubForge::from_checkout(dir).await?;
-        all_pages(async |page| forge.review_page(page).await).await?
-    } else {
-        let forge = ForgejoForge::from_checkout(dir)?;
-        all_pages(async |page| forge.review_page(page).await).await?
-    };
+    let forge = ForgejoForge::from_checkout(dir)?;
+    let reviews = all_pages(async |page| forge.review_page(page).await).await?;
     println!("{}", serde_json::to_string_pretty(&reviews)?);
     Ok(())
 }
@@ -68,50 +63,36 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
-    async fn triage_reads_drafts_and_team_requests_on_both_forges() -> Result<()> {
+    async fn triage_reads_drafts_and_team_requests_across_pages() -> Result<()> {
         let server = MockServer::start().await;
-        for (github, endpoint, teams) in [
-            (true, "/repos/example/matter/pulls", "requested_teams"),
-            (
-                false,
-                "/api/v1/repos/example/matter/pulls",
-                "requested_reviewers_teams",
-            ),
-        ] {
-            for page in 1..=3 {
-                let rows = if page == 3 {
-                    vec![]
-                } else {
-                    vec![serde_json::json!({
-                        "number": page, "title": "Update template", "draft": page == 1,
-                        "user": {"login": "contributor"}, "html_url": "https://forge.example.test/example/matter",
-                        (teams): [{"name": "counsel"}], "requested_reviewers": null
-                    })]
-                };
-                Mock::given(method("GET"))
-                    .and(path(endpoint))
-                    .and(query_param("state", "open"))
-                    .and(query_param("page", page.to_string()))
-                    .respond_with(ResponseTemplate::new(200).set_body_json(rows))
-                    .expect(1)
-                    .mount(&server)
-                    .await;
-            }
-            let reviews = if github {
-                let forge = GitHubForge::new(&server.uri(), "example", "matter", "test")?;
-                all_pages(async |page| forge.review_page(page).await).await?
+        for page in 1..=3 {
+            let rows = if page == 3 {
+                vec![]
             } else {
-                let forge = ForgejoForge::new(&server.uri(), "example/matter", "test".into())?;
-                all_pages(async |page| forge.review_page(page).await).await?
+                vec![serde_json::json!({
+                    "number": page, "title": "Update template", "draft": page == 1,
+                    "user": {"login": "contributor"}, "html_url": "https://forge.example.test/example/matter",
+                    "requested_reviewers_teams": [{"name": "counsel"}], "requested_reviewers": null
+                })]
             };
-            assert_eq!(reviews.len(), 2);
-            assert!(reviews[0].draft);
-            assert!(!reviews[1].draft);
-            assert_eq!(
-                reviews[1].requested_teams.as_ref().unwrap()[0].name,
-                "counsel"
-            );
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/example/matter/pulls"))
+                .and(query_param("state", "open"))
+                .and(query_param("page", page.to_string()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(rows))
+                .expect(1)
+                .mount(&server)
+                .await;
         }
+        let forge = ForgejoForge::new(&server.uri(), "example/matter", "test".into())?;
+        let reviews = all_pages(async |page| forge.review_page(page).await).await?;
+        assert_eq!(reviews.len(), 2);
+        assert!(reviews[0].draft);
+        assert!(!reviews[1].draft);
+        assert_eq!(
+            reviews[1].requested_teams.as_ref().unwrap()[0].name,
+            "counsel"
+        );
         Ok(())
     }
 }

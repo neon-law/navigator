@@ -8,9 +8,7 @@ fn navigator_discoveries_cover_project_release_and_forge_workflows() {
     for args in [
         vec!["github", "setup", "--help"],
         vec!["forgejo", "release", "mirror", "--help"],
-        vec!["project", "repository", "repair-mirror", "--help"],
         vec!["project", "repository", "push", "--help"],
-        vec!["project", "repository", "reconcile", "--help"],
         vec!["release", "default-tag", "--help"],
         vec!["release", "check", "--help"],
         vec!["release", "pins", "--help"],

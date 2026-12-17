@@ -225,8 +225,7 @@ const CODEQL_CHECK: &str = "codeql";
 /// order they are looked for.
 ///
 /// Two spellings are live at once. A repository the Firm has always
-/// administered carries `ci.yml`, and so does a Project repository's thin
-/// gate caller. A retired `gate.yml` is still
+/// administered carries `ci.yml`. A retired `gate.yml` is still
 /// accepted so a repository that has not been regenerated continues to bind
 /// the required `ci` check. What they share is the invariant that actually
 /// matters — a job whose check run is named `ci` — so the gate accepts either
@@ -428,28 +427,6 @@ impl RepositoryTarget {
             &GovernedForge::from_lookup(|key| env::var(key).ok())?,
             optional_env(API_BASE_ENV),
         )
-    }
-
-    pub(crate) fn from_origin(remote: &str) -> Result<Option<Self>> {
-        let Some((host, _)) = split_remote(remote) else {
-            return Ok(None);
-        };
-        if env::var("NAVIGATOR_FORGEJO_ROOT_URL")
-            .ok()
-            .and_then(|root| url::Url::parse(&root).ok())
-            .is_some_and(|root| {
-                root.host_str()
-                    .is_some_and(|configured| host.eq_ignore_ascii_case(configured))
-            })
-        {
-            return Ok(None);
-        }
-        let forge = GovernedForge::from_lookup(|key| env::var(key).ok())?;
-        if !host_matches_governed(host, &forge.host) {
-            return Ok(None);
-        }
-        let slug = slug_from_remote(remote, &forge.host)?;
-        Self::resolve_within(Some(slug), &forge, optional_env(API_BASE_ENV)).map(Some)
     }
 
     /// The resolution itself, with every environment read already done.

@@ -14,9 +14,8 @@ use regex::Regex;
 use super::super::feedback_check::{private_terms, ProjectRead};
 use super::super::forge::{Forge, ReviewRequest};
 use super::super::forge_forgejo::ForgejoForge;
-use super::super::forge_github::GitHubForge;
 use super::super::lifecycle::{git_text, github_token};
-use super::super::release_review::ReleaseForge;
+use super::super::navigator_github::NavigatorGitHub;
 use super::{
     folders, inventory, read_owned, workspace, Destination, LayerTarget, Ledger, Pending, Snapshot,
     CLAUDE_SKILLS, FIRM_DIRECTORY, SKILLS,
@@ -337,8 +336,8 @@ async fn deliver(
     match dest {
         Destination::Release => {
             let token = github_token()?;
-            let forge =
-                GitHubForge::new("https://api.github.com", "neon-law", "navigator", &token)?;
+            let github =
+                NavigatorGitHub::new("https://api.github.com", "neon-law", "navigator", &token)?;
             push(
                 checkout.path(),
                 RELEASE_REPO,
@@ -350,7 +349,7 @@ async fn deliver(
                 snapshot,
                 true,
             )?;
-            Ok(forge.open_release_review(request, true).await?.0.url)
+            Ok(github.open_draft(request).await?.url)
         }
         Destination::Firm(slug) => {
             let local = root.join(FIRM_DIRECTORY).join(slug);

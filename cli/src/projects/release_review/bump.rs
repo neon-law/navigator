@@ -10,7 +10,7 @@ use crate::{
         workspace_root, workspace_skills,
     },
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,7 +28,10 @@ struct Fleet {
     /// Navigator deployments that serve real Projects; their rollout is gated on Archive Receipts.
     production_hosts: BTreeSet<String>,
     site_sessions: BTreeMap<String, BTreeSet<String>>,
+    /// Each forge host's Project codes.
     forgejo_sessions: BTreeMap<String, BTreeSet<String>>,
+    /// Each forge host's organizations, whose membership the preflight reads.
+    forgejo_orgs: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Fleet {
@@ -60,6 +63,7 @@ impl Fleet {
         let mut production_hosts = BTreeSet::new();
         let mut site_sessions = BTreeMap::<String, BTreeSet<String>>::new();
         let mut forgejo_sessions = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut forgejo_orgs = BTreeMap::<String, BTreeSet<String>>::new();
         let mut staging_projects = Vec::new();
         for (code, dir) in directories {
             if excluded.contains(&code) {
@@ -72,7 +76,8 @@ impl Fleet {
                     .or_default()
                     .insert(code.clone());
             }
-            for host in checkout_forgejo_hosts(&dir)? {
+            if let Some((host, org)) = checkout_forgejo_repository(&dir)? {
+                forgejo_orgs.entry(host.clone()).or_default().insert(org);
                 forgejo_sessions
                     .entry(host)
                     .or_default()
@@ -109,7 +114,8 @@ impl Fleet {
                     .or_default()
                     .insert(code.to_owned());
             }
-            for host in checkout_forgejo_hosts(&staging)? {
+            if let Some((host, org)) = checkout_forgejo_repository(&staging)? {
+                forgejo_orgs.entry(host.clone()).or_default().insert(org);
                 forgejo_sessions
                     .entry(host)
                     .or_default()
@@ -126,6 +132,7 @@ impl Fleet {
             production_hosts,
             site_sessions,
             forgejo_sessions,
+            forgejo_orgs,
         })
     }
 }
@@ -204,51 +211,40 @@ impl Coordinates {
     }
 }
 
-fn checkout_forgejo_hosts(dir: &Path) -> Result<BTreeSet<String>> {
-    let mut hosts = BTreeSet::new();
-    if dir.join(".git").exists() {
-        let remotes = git_text(dir, &["remote"])?;
-        for remote in remotes
-            .lines()
-            .filter(|remote| matches!(*remote, "origin" | "forgejo"))
-        {
-            for urls in [
-                git_text(dir, &["remote", "get-url", "--all", remote])?,
-                git_text(dir, &["remote", "get-url", "--push", "--all", remote])?,
-            ] {
-                hosts.extend(urls.lines().filter_map(forgejo_host));
-            }
-        }
+/// The forge host and organization of the checkout's `origin`.
+fn checkout_forgejo_repository(dir: &Path) -> Result<Option<(String, String)>> {
+    if !dir.join(".git").exists() {
+        return Ok(None);
     }
-    Ok(hosts)
+    let origin = git_text(dir, &["remote", "get-url", "origin"])?;
+    Ok(forgejo_host(&origin).and_then(|root| {
+        let repository = ForgejoForge::remote_repository(&root, &origin).ok()?;
+        let (org, _) = repository.split_once('/')?;
+        Some((root, org.to_owned()))
+    }))
 }
 
 pub(crate) fn forgejo_host(remote: &str) -> Option<String> {
-    let root = ForgejoForge::remote_root(remote).ok()?;
-    let url = url::Url::parse(&root).ok()?;
-    let host = url.host_str()?;
-    (!matches!(host, "github.com" | "ssh.github.com")).then_some(root)
+    ForgejoForge::remote_root(remote).ok()
 }
 
 const FORGEJO_PUSH_RESERVE: i64 = 5 * 60;
 
-fn forgejo_sessions(
-    hosts: &BTreeMap<String, BTreeSet<String>>,
-    expiry_at: impl Fn(&str) -> Option<i64>,
-    now: i64,
+/// Read each forge host's standing credential and prove it before any work.
+async fn forgejo_credentials(
+    fleet: &Fleet,
+    token_at: impl Fn(&str) -> Option<String>,
 ) -> BTreeMap<&str, Value> {
-    hosts.iter().map(|(host, codes)| {
-        let expiry = expiry_at(host);
-        let mut row = json!({"expires_at":expiry.and_then(|expiry| chrono::DateTime::from_timestamp(expiry, 0)),"projects":codes.len()});
-        // The helper issues at most one hour at a time and can refresh on reuse.
-        if expiry.is_none_or(|expiry| expiry.saturating_sub(now) <= FORGEJO_PUSH_RESERVE) {
-            row["login"] = json!(format!("Sign in using the Git OAuth helper for {host}"));
-        }
-        (host.as_str(), row)
-    }).collect()
+    let mut rows = BTreeMap::new();
+    for (host, codes) in &fleet.forgejo_sessions {
+        let orgs = fleet.forgejo_orgs.get(host).cloned().unwrap_or_default();
+        let row = super::forgejo_credentials::check(host, &orgs, codes.len(), token_at(host)).await;
+        rows.insert(host.as_str(), row);
+    }
+    rows
 }
 
-pub(super) fn recheck_sessions(dir: &Path, destinations: &[String]) -> Result<()> {
+pub(super) fn recheck_sessions(dir: &Path, primary: &str) -> Result<()> {
     let code = dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -262,15 +258,12 @@ pub(super) fn recheck_sessions(dir: &Path, destinations: &[String]) -> Result<()
             "Navigator session needs renewal before publishing: navigator site login --host {host}"
         );
     }
-    for host in destinations
-        .iter()
-        .filter_map(|remote| forgejo_host(remote))
-        .collect::<BTreeSet<_>>()
-    {
+    if let Some(host) = forgejo_host(primary) {
         let expiry = crate::forgejo_release::git_credential_expiry(&host)?;
         ensure!(
             expiry.saturating_sub(now) > FORGEJO_PUSH_RESERVE,
-            "Forgejo credential expires within five minutes; sign in using git credential-oauth on {host}"
+            "the Forgejo credential for {host} expires within five minutes; store the standing {} token",
+            super::forgejo_credentials::TOKEN_NAME
         );
     }
     Ok(())
@@ -438,20 +431,17 @@ async fn bump_approved(
     let now = chrono::Utc::now().timestamp();
     let sessions = sessions(&fleet.site_sessions, &credentials, now);
     let sites_ready = sessions.values().all(|row| row.get("login").is_none());
-    let forgejo = forgejo_sessions(
-        &fleet.forgejo_sessions,
-        |host| {
-            if dry_run || !sites_ready {
-                crate::forgejo_release::cached_git_credential(host)
-                    .ok()
-                    .map(|(_, expires)| expires)
-            } else {
-                crate::forgejo_release::git_credential_expiry(host).ok()
-            }
-        },
-        now,
-    );
-    let ready = sites_ready && forgejo.values().all(|row| row.get("login").is_none());
+    let forgejo = forgejo_credentials(&fleet, |host| {
+        if dry_run || !sites_ready {
+            crate::forgejo_release::cached_git_credential(host)
+                .ok()
+                .map(|(token, _)| token)
+        } else {
+            crate::forgejo_release::git_credential_token(host, &[]).ok()
+        }
+    })
+    .await;
+    let ready = sites_ready && forgejo.values().all(|row| row.get("fix").is_none());
     if dry_run {
         let plan = readiness(&fleet, tag, rollout_id, &sessions, &forgejo).await;
         println!("{plan}");
@@ -461,7 +451,7 @@ async fn bump_approved(
         println!(
             "{}",
             json!({"release":tag,"rollout_id":rollout_id,
-            "sessions":sessions,"forgejo_sessions":forgejo,"ready":false,
+            "sessions":sessions,"forgejo_credentials":forgejo,"ready":false,
             "projects":fleet.projects.keys().collect::<Vec<_>>(),"excluded":excluded})
         );
         return Ok(false);
@@ -545,7 +535,7 @@ async fn bump_approved(
         return Ok(false);
     }
 
-    let (verified, drafts, warnings) = deliver(&fleet, tag, draft, &ledger, &mut attention).await;
+    let (verified, drafts) = deliver(&fleet, tag, draft, &ledger, &mut attention).await;
     let receipts = if !draft && attention.is_empty() && drafts.is_empty() {
         post_rollout_receipts(&pre_rollout, tag, rollout_id, &mut attention).await?
     } else {
@@ -555,7 +545,7 @@ async fn bump_approved(
     println!(
         "{}",
         json!({
-            "release":tag,"rollout_id":rollout_id,"verified":verified,"drafts":drafts,"warnings":warnings,
+            "release":tag,"rollout_id":rollout_id,"verified":verified,"drafts":drafts,
             "archive_receipts":receipts,"complete":complete,"attention":attention,
         })
     );
@@ -569,12 +559,11 @@ async fn deliver<'a>(
     draft: bool,
     ledger: &Ledger,
     attention: &mut BTreeMap<String, Value>,
-) -> (usize, BTreeMap<&'a String, Value>, BTreeMap<String, Value>) {
+) -> (usize, BTreeMap<&'a String, Value>) {
     let mut live = BTreeMap::new();
     let mut paused = false;
     let mut verified = 0;
     let mut drafts = BTreeMap::new();
-    let mut warnings = BTreeMap::new();
     for (code, dir) in &fleet.projects {
         if attention.contains_key(code) {
             continue;
@@ -588,10 +577,7 @@ async fn deliver<'a>(
             }
         };
         match classify(&row) {
-            RowOutcome::Verified => {
-                verified += 1;
-                collect_mirror_warnings(code, &row, &mut warnings);
-            }
+            RowOutcome::Verified => verified += 1,
             RowOutcome::Draft => {
                 drafts.insert(code, row);
             }
@@ -601,7 +587,7 @@ async fn deliver<'a>(
             }
         }
     }
-    (verified, drafts, warnings)
+    (verified, drafts)
 }
 
 /// A production rollout starts only on a verified pre-rollout receipt for this exact rollout, on every production
@@ -751,11 +737,46 @@ fn forgejo_session_holds(
         .iter()
         .filter(|(_, projects)| projects.contains(code))
         .filter_map(|(host, _)| {
-            sessions.get(host.as_str())?["login"]
+            sessions.get(host.as_str())?["fix"]
                 .as_str()
                 .map(str::to_owned)
         })
         .collect()
+}
+
+/// Each production host's pre-rollout Archive Receipt for this rollout.
+async fn pre_rollout_archives<'a>(
+    fleet: &'a Fleet,
+    tag: &str,
+    rollout_id: &str,
+    sessions: &BTreeMap<&str, Value>,
+) -> BTreeMap<&'a String, Value> {
+    let mut archives = BTreeMap::new();
+    for host in &fleet.production_hosts {
+        use model::archive_receipts::{verified, Expected, Phase};
+        let expected = Expected {
+            environment: "production",
+            release: tag,
+            rollout_id,
+            phase: Phase::Pre,
+        };
+        let result = if sessions
+            .get(host.as_str())
+            .is_some_and(|site| site.get("login").is_some())
+        {
+            json!({"status":"held","reason":"Navigator session needs renewal"})
+        } else {
+            match crate::archive_receipts::read(host, rollout_id, Phase::Pre).await {
+                Ok(receipt) => match verified(receipt.as_ref(), expected) {
+                    Ok(facts) => json!({"status":"verified","generation":facts.generation_id}),
+                    Err(blocked) => json!({"status":"held","reason":blocked.to_string()}),
+                },
+                Err(error) => json!({"status":"held","reason":format!("{error:#}")}),
+            }
+        };
+        archives.insert(host, result);
+    }
+    archives
 }
 
 async fn readiness(
@@ -803,31 +824,7 @@ async fn readiness(
     {
         verify_preview_archive(row, &registries, tag).await;
     }
-    let mut archives = BTreeMap::new();
-    for host in &fleet.production_hosts {
-        use model::archive_receipts::{verified, Expected, Phase};
-        let expected = Expected {
-            environment: "production",
-            release: tag,
-            rollout_id,
-            phase: Phase::Pre,
-        };
-        let result = if sessions
-            .get(host.as_str())
-            .is_some_and(|site| site.get("login").is_some())
-        {
-            json!({"status":"held","reason":"Navigator session needs renewal"})
-        } else {
-            match crate::archive_receipts::read(host, rollout_id, Phase::Pre).await {
-                Ok(receipt) => match verified(receipt.as_ref(), expected) {
-                    Ok(facts) => json!({"status":"verified","generation":facts.generation_id}),
-                    Err(blocked) => json!({"status":"held","reason":blocked.to_string()}),
-                },
-                Err(error) => json!({"status":"held","reason":format!("{error:#}")}),
-            }
-        };
-        archives.insert(host, result);
-    }
+    let archives = pre_rollout_archives(fleet, tag, rollout_id, sessions).await;
     let mut workspace_holds = Vec::new();
     if let Some(host) = fleet.hosts.keys().next() {
         let selected = fleet.hosts.values().flatten().cloned().collect();
@@ -848,18 +845,22 @@ async fn readiness(
         "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,"registries":registries,
         "workspace_holds":workspace_holds,
         "ready":workspace_holds.is_empty() && release_matches && sessions.values().all(|row| row.get("login").is_none())
-            && forgejo_sessions.values().all(|row| row.get("login").is_none())
+            && forgejo_sessions.values().all(|row| row.get("fix").is_none())
             && projects.values().all(|row| row["status"] == "ready")
             && registries.values().all(|row| row["status"] == "available")
             && archives.values().all(|row| row["status"] == "verified")});
     plan["session_holds"] = json!(sessions
         .iter()
-        .chain(forgejo_sessions.iter())
         .filter_map(|(host, report)| report["login"].as_str().map(|reason| (*host, reason)))
+        .chain(
+            forgejo_sessions
+                .iter()
+                .filter_map(|(host, report)| report["fix"].as_str().map(|fix| (*host, fix))),
+        )
         .collect::<BTreeMap<_, _>>());
     plan["id"] = json!(model::documents::sha256_hex(plan.to_string().as_bytes()));
     plan["sessions"] = json!(sessions);
-    plan["forgejo_sessions"] = json!(forgejo_sessions);
+    plan["forgejo_credentials"] = json!(forgejo_sessions);
     plan
 }
 
@@ -941,30 +942,18 @@ async fn project_readiness(
     let origin = inventory
         .origin
         .context("Project has no recorded source repository")?;
-    for forge in std::iter::once(origin.as_str())
-        .chain(inventory.forgejo.as_deref())
-        .filter_map(forgejo_host)
-    {
+    if let Some(forge) = forgejo_host(&origin) {
         registries
             .entry(forge)
             .or_default()
             .insert(coordinates.host.clone());
     }
     let mut holds = Vec::new();
-    let verified_mirror = inventory
-        .forgejo
-        .as_deref()
-        .filter(|_| inventory.forgejo_status == "verified");
-    if let Err(error) = watch::verify_release_remotes(dir, &origin, verified_mirror, false) {
+    if let Err(error) = watch::verify_release_remotes(dir, &origin) {
         holds.push(format!("{error:#}"));
     }
-    let github = super::super::lifecycle::github_owner_name(&origin).is_ok();
     row["primary"] = json!(origin);
-    let primary = if github {
-        super::backend(dir, &origin).await?
-    } else {
-        Box::new(cached_forgejo(&origin)?) as Box<dyn super::ReleaseForge>
-    };
+    let primary = cached_forgejo(&origin)?;
     let source = primary.source().await?;
     source.matches_project(code)?;
     if source.default_branch != "main" {
@@ -991,63 +980,24 @@ async fn project_readiness(
         // ENG-1492: prove the gate workflow main defines still posts the
         // check the protection requires — a renamed or removed gate holds
         // every review on a check run that never posts.
-        match primary.required_check_contexts("main").await {
-            Ok(required) => match gate_workflow_row(dir, sha, github, &required) {
-                Ok(workflow) => row["gate_workflow"] = workflow,
-                Err(error) => holds.push(format!("gate workflow: {error:#}")),
-            },
-            Err(error) => holds.push(format!("required checks: {error:#}")),
+        match gate_workflow_row(dir, sha) {
+            Ok(workflow) => row["gate_workflow"] = workflow,
+            Err(error) => holds.push(format!("gate workflow: {error:#}")),
         }
         // ENG-1492: standing-runner readiness — the same queue the standing
         // controller polls must be readable with this credential, or no
         // runner can ever pick the gate job up.
-        if !github {
-            row["runner_queue"] = match primary.standing_runner_queue().await {
-                Ok(queue) => queue,
-                Err(error) => {
-                    holds.push(format!("standing runner: {error:#}"));
-                    json!({"status": "unavailable"})
-                }
-            };
-        }
-    }
-    if github {
-        if let Some(mirror) = inventory
-            .forgejo
-            .filter(|_| inventory.forgejo_status == "verified")
-        {
-            row["mirror"] = json!(mirror);
-            match async {
-                let forge = cached_forgejo(&mirror)?;
-                let source = forge.source().await?;
-                source.matches_project(code)?;
-                source.writable()?;
-                forge.main_revision().await
+        row["runner_queue"] = match primary.standing_runner_queue().await {
+            Ok(queue) => queue,
+            Err(error) => {
+                holds.push(format!("standing runner: {error:#}"));
+                json!({"status": "unavailable"})
             }
-            .await
-            {
-                Ok(sha) => {
-                    if revision.as_ref().is_ok_and(|head| *head != sha) {
-                        holds.push("Forgejo mirror main differs from authoritative main".into());
-                    }
-                    row["mirror_head"] = json!(sha);
-                }
-                Err(error) => holds.push(format!("Forgejo mirror: {error:#}")),
-            }
-        } else {
-            let detail = super::super::mirror_repair::issue_detail(&inventory.forgejo_issue)
-                .unwrap_or(inventory.forgejo_status);
-            holds.push(format!("Forgejo mirror is unverified: {detail}"));
-        }
+        };
     }
     if staging {
-        if github {
-            holds.push("staging delivery requires a recorded Forgejo primary".into());
-        } else {
-            let forge = cached_forgejo(&origin)?;
-            if let Err(error) = forge.verify_workspace().await {
-                holds.push(format!("staging Actions settings: {error:#}"));
-            }
+        if let Err(error) = primary.verify_workspace().await {
+            holds.push(format!("staging Actions settings: {error:#}"));
         }
     }
     if let Ok(sha) = &revision {
@@ -1100,40 +1050,9 @@ async fn snapshot_documents(
 
 /// ENG-1492: the gate workflow on the authoritative main, proven in the
 /// preview instead of after every review waits for a check run that never
-/// posts. GitHub primaries compare the context the workflow actually posts
-/// with the contexts the branch protection requires; a Forgejo primary
-/// carries the byte-exact generated gate, whose presence on main is the
-/// readiness fact (`sync-skills` restores it).
-#[allow(clippy::too_many_arguments)] // The row needs the checkout, revision, forge kind, and required contexts.
-fn gate_workflow_row(
-    dir: &Path,
-    revision: &str,
-    github: bool,
-    required: &[String],
-) -> Result<Value> {
-    if github {
-        for path in crate::github_setup::CI_WORKFLOW_PATHS {
-            let Ok(workflow) = git_text(dir, &["show", &format!("{revision}:{path}")]) else {
-                continue;
-            };
-            let Some(context) = crate::github_setup::required_check_context_in(
-                &workflow,
-                repository::DEFAULT_WORKFLOW_HOME,
-            )?
-            else {
-                continue;
-            };
-            ensure!(
-                required.is_empty() || required.contains(&context),
-                "main's {path} posts check context {context:?}, which main's protection does not require"
-            );
-            return Ok(json!({"path": path, "context": context}));
-        }
-        bail!(
-            "no workflow on main defines the required {} job; every review would wait for a check run that never posts",
-            crate::host::REQUIRED_CHECK
-        )
-    }
+/// posts. The Project carries the byte-exact generated gate, whose presence
+/// on main is the readiness fact (`sync-skills` restores it).
+fn gate_workflow_row(dir: &Path, revision: &str) -> Result<Value> {
     let gate = format!("{revision}:{}", repository::FORGEJO_GATE_WORKFLOW);
     git_text(dir, &["cat-file", "-e", &gate]).with_context(|| {
         "the Forgejo gate workflow is absent from authoritative main; run `navigator project repository sync-skills`".to_string()
@@ -1155,7 +1074,7 @@ fn cached_forgejo(remote: &str) -> Result<ForgejoForge> {
 /// What `deliver` does with one Project's release row.
 #[derive(Debug, PartialEq, Eq)]
 enum RowOutcome {
-    /// Counted toward the verified total; mirror warnings are collected.
+    /// Counted toward the verified total.
     Verified,
     /// A draft review URL, kept out of the attention map.
     Draft,
@@ -1177,18 +1096,6 @@ fn classify(row: &Value) -> RowOutcome {
     }
 }
 
-/// A delivered release can still leave a mirror behind; the warning is the
-/// run's record that the mirror needs a hand.
-fn collect_mirror_warnings(code: &str, row: &Value, warnings: &mut BTreeMap<String, Value>) {
-    if let Some(delivery_warnings) = row
-        .pointer("/delivery/warnings")
-        .and_then(Value::as_array)
-        .filter(|delivery_warnings| !delivery_warnings.is_empty())
-    {
-        warnings.insert(code.to_owned(), json!(delivery_warnings));
-    }
-}
-
 async fn verify_staging_delivery(
     fleet: &Fleet,
     tag: &str,
@@ -1204,12 +1111,6 @@ async fn verify_staging_delivery(
         .origin
         .as_deref()
         .context("the staging Project has no recorded forge")?;
-    ensure!(
-        super::github_origin(&fleet.staging, primary)
-            .await
-            .is_none(),
-        "the staging review must run on the recorded Forgejo primary"
-    );
     let forge = super::ForgejoForge::from_remote(primary)?;
     let registry = forge.release_registry()?;
     if let Err(err) = super::read_with_backoff(|| registry.verify_archive(tag)).await {
@@ -1219,14 +1120,7 @@ async fn verify_staging_delivery(
             "runner":"unverified until the staging review queues",
         })));
     }
-    let stage = review_checkout(
-        &fleet.staging,
-        tag,
-        false,
-        Mode::Bump { draft: false },
-        ledger,
-    )
-    .await?;
+    let stage = review_checkout(&fleet.staging, tag, Mode::Bump { draft: false }, ledger).await?;
     if stage.get("error").is_some() {
         return Ok(Some(stage));
     }
@@ -1298,7 +1192,7 @@ async fn release_project(
     if let Some(reason) = skip_reason(dir, live).await? {
         return Ok(json!({"status":"held","reason":reason}));
     }
-    review_checkout(dir, tag, false, Mode::Bump { draft }, ledger).await
+    review_checkout(dir, tag, Mode::Bump { draft }, ledger).await
 }
 
 /// A private Git ref retains the signed object across a process interruption.
@@ -1523,16 +1417,6 @@ mod tests {
                     "remote",
                     "add",
                     "origin",
-                    &format!("git@github.com:firm/{name}.git"),
-                ],
-            )?;
-            git_text(
-                &path,
-                &[
-                    "remote",
-                    "set-url",
-                    "--push",
-                    "origin",
                     &format!("git@forge.example.test:firm/{name}.git"),
                 ],
             )?;
@@ -1564,17 +1448,20 @@ mod tests {
             assert!(!fleet.hosts.contains_key(host));
         }
         assert!(rows[shared_host].get("login").is_none());
-        let rows = forgejo_sessions(&fleet.forgejo_sessions, |_| Some(now + 60), now);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows["https://forge.example.test"]["projects"], 2);
-        assert!(rows["https://forge.example.test"].get("login").is_some());
-        let rows = forgejo_sessions(&fleet.forgejo_sessions, |_| Some(now + 3_600), now);
-        assert!(rows["https://forge.example.test"].get("login").is_none());
+        assert_eq!(fleet.forgejo_sessions.len(), 1);
+        assert_eq!(
+            fleet.forgejo_sessions["https://forge.example.test"].len(),
+            2
+        );
+        assert_eq!(
+            fleet.forgejo_orgs["https://forge.example.test"],
+            BTreeSet::from(["firm".to_owned()])
+        );
         Ok(())
     }
 
     #[test]
-    fn an_expired_forge_session_holds_only_its_project_rows() {
+    fn a_held_forge_credential_holds_only_its_project_rows() {
         let shared = "https://forge.example.test";
         let elsewhere = "https://other-forge.example.test";
         let hosts = BTreeMap::from([
@@ -1584,32 +1471,20 @@ mod tests {
             ),
             (elsewhere.into(), BTreeSet::from(["gamma".into()])),
         ]);
-        let now = 10_000;
-        let one_expired = forgejo_sessions(
-            &hosts,
-            |host| (host == elsewhere).then_some(now + 3_600),
-            now,
-        );
-        let renewed = forgejo_sessions(&hosts, |_| Some(now + 3_600), now);
+        let held = BTreeMap::from([
+            (
+                shared,
+                json!({"status": "missing", "fix": "store the token"}),
+            ),
+            (elsewhere, json!({"status": "ready"})),
+        ]);
         for code in ["alpha", "beta"] {
             assert_eq!(
-                forgejo_session_holds(code, &hosts, &one_expired),
-                [format!("Sign in using the Git OAuth helper for {shared}")]
+                forgejo_session_holds(code, &hosts, &held),
+                ["store the token"]
             );
-            assert!(forgejo_session_holds(code, &hosts, &renewed).is_empty());
         }
-        assert!(forgejo_session_holds("gamma", &hosts, &one_expired).is_empty());
-        assert!(forgejo_session_holds("gamma", &hosts, &renewed).is_empty());
-    }
-
-    #[test]
-    fn release_preflight_keeps_github_ssh_transport_out_of_forgejo_logins() {
-        assert!(forgejo_host("git@ssh.github.com:firm/matter.git").is_none());
-        assert!(forgejo_host("ssh://git@ssh.github.com:443/firm/matter.git").is_none());
-        assert_eq!(
-            forgejo_host("ssh://git@forge.example.test/firm/matter.git").as_deref(),
-            Some("https://forge.example.test")
-        );
+        assert!(forgejo_session_holds("gamma", &hosts, &held).is_empty());
     }
 
     #[test]
@@ -1794,12 +1669,9 @@ mod tests {
             run(Some(&root), "26.12.3", false, true, &[], None, None).await,
             ExitCode::FAILURE
         );
-        let error = recheck_sessions(&root.join("matter"), &[]).unwrap_err();
+        let error = recheck_sessions(&root.join("matter"), "").unwrap_err();
         assert!(error.to_string().contains("needs renewal"), "{error:#}");
-        recheck_sessions(
-            &root.join("canary"),
-            &["https://github.com/firm/canary.git".into()],
-        )?;
+        recheck_sessions(&root.join("canary"), "")?;
         let ledger = Ledger::open(temp.path(), "26.12.3")?;
         let row = release_project(
             &root.join("matter"),
@@ -1885,19 +1757,6 @@ mod tests {
         checkout(&root, "canary", "staging.example.test")?;
         assert!(Fleet::read(&root, &[], None).is_err());
         Ok(())
-    }
-
-    #[test]
-    fn only_a_nonempty_delivery_warning_list_is_recorded() {
-        let mut warnings = BTreeMap::new();
-        collect_mirror_warnings("a", &json!({"delivery": {"warnings": []}}), &mut warnings);
-        collect_mirror_warnings("b", &json!({"status": "review"}), &mut warnings);
-        collect_mirror_warnings(
-            "c",
-            &json!({"delivery": {"warnings": ["mirror behind"]}}),
-            &mut warnings,
-        );
-        assert_eq!(warnings.keys().collect::<Vec<_>>(), ["c"]);
     }
 
     /// ENG-1416 (A1): across the fleet, the empty repository lands in
@@ -2010,52 +1869,13 @@ mod tests {
         Ok((temp, sha))
     }
 
-    /// ENG-1492: the preview proves main still defines the gate check the
-    /// protection requires — a direct job posts `ci`, a thin caller of the
-    /// shared gate posts `ci / ci`, and a workflow posting anything the
-    /// protection does not require is a hold, not a silent wait.
-    #[tokio::test]
-    async fn the_preview_proves_the_gate_workflow_on_main_posts_the_required_check() -> Result<()> {
-        let direct = "jobs:\n  ci:\n    steps:\n      - run: 'true'\n";
-        let caller = format!(
-            "jobs:\n  ci:\n    uses: {}/.github/workflows/project-gate.yml@26.12.3\n",
-            repository::DEFAULT_WORKFLOW_HOME
-        );
-        let contexts = |names: &[&str]| {
-            names
-                .iter()
-                .copied()
-                .map(String::from)
-                .collect::<Vec<String>>()
-        };
-        let (temp, sha) = workflow_checkout(Some(direct))?;
-        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci"]))?;
-        assert_eq!(row["path"], ".github/workflows/ci.yml");
-        assert_eq!(row["context"], "ci");
-
-        let (temp, sha) = workflow_checkout(Some(&caller))?;
-        let row = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci / ci"]))?;
-        assert_eq!(row["context"], "ci / ci");
-        let error = gate_workflow_row(temp.path(), &sha, true, &contexts(&["ci"]))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("does not require"), "{error}");
-
-        let (temp, sha) = workflow_checkout(None)?;
-        let error = gate_workflow_row(temp.path(), &sha, true, &[])
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("no workflow on main defines"), "{error}");
-        Ok(())
-    }
-
     /// ENG-1492: a Forgejo primary's preview holds on a missing generated
     /// gate workflow with its sync-skills remedy, and passes once main
     /// carries it.
     #[tokio::test]
     async fn the_preview_holds_on_a_missing_forgejo_gate_and_passes_when_present() -> Result<()> {
         let (temp, sha) = workflow_checkout(None)?;
-        let error = gate_workflow_row(temp.path(), &sha, false, &[])
+        let error = gate_workflow_row(temp.path(), &sha)
             .unwrap_err()
             .to_string();
         assert!(error.contains("sync-skills"), "{error}");
@@ -2068,7 +1888,7 @@ mod tests {
         git_text(dir, &["add", "-A"])?;
         git_text(dir, &["commit", "-qm", "forgejo gate"])?;
         let sha = git_text(dir, &["rev-parse", "HEAD"])?;
-        let row = gate_workflow_row(dir, &sha, false, &[])?;
+        let row = gate_workflow_row(dir, &sha)?;
         assert_eq!(row["path"], repository::FORGEJO_GATE_WORKFLOW);
         Ok(())
     }

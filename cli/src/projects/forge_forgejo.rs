@@ -144,12 +144,6 @@ impl ForgejoForge {
         Ok(path.trim_end_matches(".git").to_owned())
     }
 
-    pub(super) fn repository_name(&self) -> &str {
-        self.repository
-            .rsplit_once('/')
-            .map_or(&self.repository, |(_, name)| name)
-    }
-
     pub(super) async fn archive_state(&self) -> Result<super::archive::ForgeState> {
         let source = super::release_review::ReleaseForge::source(self).await?;
         let archived = source.archive_state(&self.repository)?;
@@ -267,8 +261,9 @@ impl ForgejoForge {
         let response = request.send().await?;
         ensure!(
             !matches!(response.status().as_u16(), 401 | 403),
-            "Forgejo refused {}; sign in again with the Git OAuth helper for this host",
-            self.credential
+            "Forgejo refused {}; the `{}` token for this host is revoked or missing a scope: create it again and store it with `git credential approve`",
+            self.credential,
+            super::release_review::TOKEN_NAME
         );
         response
             .error_for_status()
@@ -545,12 +540,6 @@ impl super::release_review::ReleaseForge for ForgejoForge {
             "repository does not enforce squash-only reviews"
         );
         Ok(())
-    }
-
-    /// ENG-1492: Forgejo governance binds the base branch to exactly one
-    /// required check context.
-    async fn required_check_contexts(&self, _base: &str) -> Result<Vec<String>> {
-        Ok(vec![REQUIRED_CHECK_CONTEXT.to_owned()])
     }
 
     /// ENG-1492: the org runner queue endpoint the standing controller polls
@@ -1544,13 +1533,32 @@ mod tests {
         let error = git_credential_token("https://other.example.test", &env).unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("other.example.test"), "{message}");
-        assert!(message.contains("Git OAuth helper"), "{message}");
+        assert!(message.contains("navigator-release"), "{message}");
         assert!(!message.contains("oauth-token"), "{message}");
         let mismatched = std::fs::read_to_string(&config).unwrap().replace(
             "echo username=oauth",
             "echo host=other.example.test; echo username=oauth",
         );
         std::fs::write(&config, mismatched).unwrap();
+        assert!(git_credential_token("https://forge.example.test", &env).is_err());
+        // The standing token carries no expiry; a minted one past an hour is refused.
+        let expiry = format!(
+            "; echo password_expiry_utc={}",
+            chrono::Utc::now().timestamp() + 300
+        );
+        let standing = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("echo host=other.example.test; ", "");
+        std::fs::write(&config, standing.replace(&expiry, "")).unwrap();
+        assert_eq!(
+            git_credential_token("https://forge.example.test", &env).unwrap(),
+            "oauth-token"
+        );
+        let long_lived = format!(
+            "; echo password_expiry_utc={}",
+            chrono::Utc::now().timestamp() + 7200
+        );
+        std::fs::write(&config, standing.replace(&expiry, &long_lived)).unwrap();
         assert!(git_credential_token("https://forge.example.test", &env).is_err());
     }
 
@@ -1570,7 +1578,7 @@ mod tests {
                 message.contains("the git credential for forge.example.test"),
                 "{message}"
             );
-            assert!(message.contains("sign in"), "{message}");
+            assert!(message.contains("navigator-release"), "{message}");
             server.reset().await;
         }
     }

@@ -149,7 +149,8 @@ fn read_git_credential(
         .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
     let missing = || {
         format!(
-            "no short-lived Forgejo credential for {authority}: sign in using the Git OAuth helper"
+            "no usable Forgejo credential for {authority}: store the `{}` token with `git credential approve` (docs/project-repositories.md#the-navigator-release-token)",
+            crate::projects::release_review::TOKEN_NAME
         )
     };
     let mut command = Command::new("git");
@@ -197,11 +198,18 @@ fn read_git_credential(
         "{}",
         missing()
     );
-    let expires = field("password_expiry_utc")
-        .and_then(|value| value.parse::<i64>().ok())
-        .with_context(missing)?;
-    let ttl = expires.saturating_sub(chrono::Utc::now().timestamp());
-    ensure!((1..=3600).contains(&ttl), "{}", missing());
+    // The standing `navigator-release` token carries no expiry and never
+    // needs renewal. A credential that does carry one is a minted session
+    // and stays within its one-hour lifetime.
+    let expires = match field("password_expiry_utc") {
+        None => i64::MAX,
+        Some(value) => {
+            let expires = value.parse::<i64>().ok().with_context(missing)?;
+            let ttl = expires.saturating_sub(chrono::Utc::now().timestamp());
+            ensure!((1..=3600).contains(&ttl), "{}", missing());
+            expires
+        }
+    };
     field("password")
         .filter(|password| !password.is_empty())
         .map(|password| {
