@@ -168,6 +168,18 @@ pub fn plain_text(description: &str) -> String {
         .replace("&amp;", "&")
 }
 
+pub(crate) fn ambiguous_sources(
+    events: &[cloud::calendar::StoredEvent],
+    source: impl Fn(&cloud::calendar::StoredEvent) -> Option<Uuid>,
+) -> std::collections::BTreeSet<Uuid> {
+    let mut seen = std::collections::BTreeSet::new();
+    events
+        .iter()
+        .filter_map(source)
+        .filter(|id| !seen.insert(*id))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

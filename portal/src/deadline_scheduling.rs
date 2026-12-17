@@ -258,13 +258,13 @@ async fn reconcile_work_blocks(
         .mirrored_events(target, MARKER, VERSION)
         .await
         .map_err(|e| e.to_string())?;
-    if stored
+    // Rule 1: a focus block the attorney edited on their own calendar is theirs. Navigator leaves it exactly as it is,
+    // never writes over or removes it, and schedules the rest around it.
+    let mut keep: BTreeSet<&str> = stored
         .iter()
-        .any(|row| !row.can_write() || !row.private_properties.contains_key(KEY))
-    {
-        return Err("an existing Deadline work event could not be verified".into());
-    }
-    let mut keep = BTreeSet::new();
+        .filter(|row| !row.can_write() || !row.private_properties.contains_key(KEY))
+        .map(|row| row.id.as_str())
+        .collect();
     for (id, blocks) in &plan.schedule.blocks {
         let (code, row) = plan
             .deadlines
@@ -272,7 +272,7 @@ async fn reconcile_work_blocks(
             .ok_or_else(|| "Deadline Project code is missing".to_owned())?;
         let summary = focus_summary(code, row);
         let description = focus_description(code, row, base_url);
-        let body = store::deadline_calendar::body_sha(row, code, base_url);
+        let body = store::deadline_calendar::body_sha(row, code, base_url, None);
         for block in blocks {
             let key = format!("{id}/{}/{}", block.start.timestamp(), block.end.timestamp());
             let event = CalendarEvent {
@@ -295,7 +295,7 @@ async fn reconcile_work_blocks(
                 .iter()
                 .find(|row| row.private_properties.get(KEY) == Some(&key))
             {
-                if row.private_properties.get(BODY) != Some(&body) {
+                if row.can_write() && row.private_properties.get(BODY) != Some(&body) {
                     writer
                         .patch_event(target, row, &event)
                         .await
@@ -323,12 +323,12 @@ async fn reconcile_work_blocks(
 
 /// A focus block names the Project and what the time is for.
 fn focus_summary(code: &str, row: &store::project_deadlines::Deadline) -> String {
-    store::deadline_calendar::event_details(row, code, None, |details| {
+    store::deadline_calendar::event_details(row, code, None, None, |details| {
         model::projects::calendar_event_title(code, &format!("Focus — {}", details.what()))
     })
 }
 
-/// A focus block carries the Deadline's own description, catch-up prompt included.
+/// A focus block carries the Deadline's own description.
 fn focus_description(
     code: &str,
     row: &store::project_deadlines::Deadline,
@@ -336,7 +336,7 @@ fn focus_description(
 ) -> String {
     format!(
         "Focus time reserved for this Deadline.\n{}",
-        store::deadline_calendar::event_description(row, code, base_url)
+        store::deadline_calendar::event_description(row, code, base_url, None)
     )
 }
 

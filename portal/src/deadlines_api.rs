@@ -210,6 +210,7 @@ static MIRROR_STATE: std::sync::OnceLock<ApiState> = std::sync::OnceLock::new();
 /// Install the state [`mirror_soon`] uses. A second call keeps the first.
 pub(crate) fn install_mirror(state: ApiState) {
     let _ = MIRROR_STATE.set(state);
+    mcp::tools::project_deadlines::on_calendar_write(mirror_soon);
 }
 
 /// Reconcile a matter's calendar (its deadlines and tasks) in the background, after a write that does not wait for
@@ -336,12 +337,28 @@ pub(crate) async fn list_deadlines(
         .await
         .map_err(map_deadline)?;
     let policy = policy(&state, id).await?;
+    // Each source document by its path in the matter folder, so an export names it rather than showing an id.
+    let names = store::deadline_calendar::source_document_names(&state.application_store, &rows)
+        .await
+        .unwrap_or_default();
     Ok(Json(
         rows.iter()
-            .map(|row| scheduled_row(row, policy))
+            .map(|row| {
+                let mut result = scheduled_row(row, policy);
+                if let Some(name) = row.source_document_id.and_then(|id| names.get(&id)) {
+                    result["source_document_name"] = serde_json::json!(name);
+                }
+                result
+            })
             .collect::<Vec<_>>(),
     )
     .into_response())
+}
+
+/// A firm principal (`Owner` or `Admin`) in a person's own session, the browser or the CLI. Rule 1: their edits take
+/// effect at once, with no review queue. An automated (CI) session never counts as one.
+fn principal(session: &crate::SessionData) -> bool {
+    session.role.is_principal() && session.source != crate::session::SessionSource::Ci
 }
 
 /// `POST /app/api/projects/{id}/deadlines`
@@ -352,14 +369,19 @@ pub(crate) async fn create_deadline(
     Json(input): Json<CreateDeadlineRequest>,
 ) -> Result<Response, ApiError> {
     require_participant(&state, session.person_id, session.role, id).await?;
-    if model::project_deadlines::requires_court_review(
-        &input.calendar_role.to_string(),
-        &input.authority_kind.to_string(),
-        input
-            .category
-            .map(|category| category.to_string())
-            .as_deref(),
-    ) {
+    // Rule 1: a principal enters a court date directly. Anyone else, and any automated (CI) session, queues it for
+    // review.
+    let attorney = principal(&session);
+    if !attorney
+        && model::project_deadlines::requires_court_review(
+            &input.calendar_role.to_string(),
+            &input.authority_kind.to_string(),
+            input
+                .category
+                .map(|category| category.to_string())
+                .as_deref(),
+        )
+    {
         return Err(ApiError::DeadlineInvalid("Queue this court date with navigator project deadline review queue and confirm its evidence in Navigator.".into()));
     }
     let reminders = checked_reminders(input.reminder_minutes.as_deref())?;
@@ -373,9 +395,12 @@ pub(crate) async fn create_deadline(
     .await
     .map_err(map_deadline)?;
     let policy = policy(&state, id).await?;
+    // Rule 1: an overlap never stops an attorney docketing an appearance the court set; it is reported with the saved
+    // Deadline instead. Only an automated (CI) session is refused.
+    let mut overlap = None;
     if input.category.is_some_and(Category::is_appearance) {
         if let Ok(start) = due_at.parse() {
-            crate::deadline_scheduling::check_appearance(
+            match crate::deadline_scheduling::check_appearance(
                 &state,
                 &session,
                 id,
@@ -384,7 +409,11 @@ pub(crate) async fn create_deadline(
                 policy,
                 input.replay_key.is_some(),
             )
-            .await?;
+            .await
+            {
+                Err(ApiError::DeadlineInvalid(warning)) if attorney => overlap = Some(warning),
+                result => result?,
+            }
         }
     }
 
@@ -398,7 +427,7 @@ pub(crate) async fn create_deadline(
     } else {
         None
     };
-    let row = store::project_deadlines::create_as(
+    let row = store::project_deadlines::create_reviewed(
         &state.application_store,
         &store::project_deadlines::NewDeadline {
             project_id: id,
@@ -421,6 +450,7 @@ pub(crate) async fn create_deadline(
             replay_key: input.replay_key,
         },
         prep_actor,
+        attorney,
     )
     .await
     .map_err(map_deadline)?;
@@ -430,6 +460,9 @@ pub(crate) async fn create_deadline(
     let mut result = saved_deadline(&state, &row, policy, session.person_id).await;
     if let Some(list) = reminders {
         result["reminder_minutes"] = serde_json::json!(list);
+    }
+    if let Some(warning) = overlap {
+        result["warning"] = serde_json::json!(warning);
     }
     Ok((StatusCode::CREATED, Json(result)).into_response())
 }
@@ -461,8 +494,8 @@ pub(crate) async fn update_deadline(
         (None, None)
     };
     let policy = policy(&state, id).await?;
-    // A lawyer's own change takes effect at once, a court date included, as it does in the drawer.
-    let row = store::project_deadlines::update_by_lawyer(
+    // Interactive lawyers can edit a court date in the API as they can in the drawer.
+    let row = store::project_deadlines::update_as(
         &state.application_store,
         id,
         deadline_id,
@@ -486,6 +519,7 @@ pub(crate) async fn update_deadline(
             internal_lead_days: input.internal_lead_days,
             client_lead_days: input.client_lead_days,
         },
+        session.source != crate::session::SessionSource::Ci,
     )
     .await
     .map_err(map_deadline)?;

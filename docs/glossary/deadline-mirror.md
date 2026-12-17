@@ -19,13 +19,12 @@ before, plus any distinct internal lead. Google reminder settings are personal t
 The mirror records the Deadline ID, a hash of its source fields, and a fingerprint of the event Google returned after
 the last write. Before updating or deleting the event, Navigator checks that fingerprint and sends Google the version it
 just read. The sync runs both ways: when the event changed in Google, the later change stands. A date, time, title or
-note changed in Google after the Deadline last changed is applied to the Deadline; otherwise Navigator's version is
-written over the event. An older event without a fingerprint gives up only its date, since its description cannot be
-told apart from a lawyer's notes. An event deleted in Google cancels its Deadline with a note, unless the Deadline
-changed afterward; see [Project Calendar Event Link](project-calendar-event-link.md). Guests, a call link or attachments
-a lawyer adds to a mirrored event stay on it through every write. An unmarked event that carries meeting material may be
-someone else's meeting and is never adopted or written. The mirror reconciles upcoming invitations against the [Project
-Calendar](project-calendar.md) setting and explicit event guest choices.
+note changed in Google after the Deadline last changed is applied to the Deadline. The lawyer's rewritten description
+stays on the event until the Deadline's notes change in Navigator. Guests, a call link or attachments the lawyer adds
+stay on a mirrored event through each update. An unstamped event with meeting material stays as it is. The mirror
+reconciles invitations against the [Project Calendar](project-calendar.md) setting and explicit event guest choices.
+
+[Project Calendar Event Links](project-calendar-event-link.md) let the mirror process deletions.
 
 For a verified event, completing its Deadline marks the title as complete and clears its guests and reminders.
 Cancelling or removing the Deadline clears its event. A sync with no changes leaves the event alone.
@@ -42,6 +41,6 @@ the calendar scope.
 Every outcome other than `mirrored` and `skipped_closed` means requested writes did not happen, and the verb exits
 nonzero with the next step. `calendar_unprovisioned` says the matter has no recorded calendar and the provider refused
 to create or adopt one; `provider_unauthorized` says Workspace refused the delegated owner; `provider_unavailable` is a
-failure a retry clears; `mirror_incomplete` lists each refused row. A dry run of a matter with no calendar asks the
-provider first, so a plan the provider would refuse fails the same way. A retry is always safe: each event carries its
-Deadline id, so a second pass patches rather than duplicates.
+failure a retry clears; `mirror_incomplete` lists each row a store or provider failure stopped. A dry run of a matter
+with no calendar asks the provider first, so a plan the provider would refuse fails the same way. A retry is always
+safe: each event carries its Deadline id, so a second pass patches rather than duplicates.

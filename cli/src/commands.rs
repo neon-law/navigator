@@ -3048,7 +3048,8 @@ pub enum DeadlineCmd {
         #[arg(long)]
         calendar_role: model::project_deadlines::CalendarRole,
         /// Deadline category, including `deposition`, `conference`, `consult`, and `call`.
-        /// Court dates and `trial_day` use the court-date review queue.
+        /// A signed-in Firm principal can enter court dates and `trial_day` directly.
+        /// Proposed court dates use the review queue.
         #[arg(long)]
         category: Option<String>,
         /// Whole days. Never shorter than the client lead.

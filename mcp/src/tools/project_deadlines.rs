@@ -402,7 +402,21 @@ fn map_deadline(error: DeadlineError) -> ToolError {
     }
 }
 
+/// What brings a matter's Google Calendar up to date after a Deadline write. The web application installs its calendar
+/// mirror here, so a change an attorney asks an agent to make reaches Google Calendar at once, as it does from the
+/// drawer or the CLI (Rule 1). Unset, as in tests, the nightly pass carries it.
+static CALENDAR_WRITTEN: std::sync::OnceLock<fn(Uuid)> = std::sync::OnceLock::new();
+
+/// Install [`CALENDAR_WRITTEN`]. A second call keeps the first.
+pub fn on_calendar_write(hook: fn(Uuid)) {
+    let _ = CALENDAR_WRITTEN.set(hook);
+}
+
+/// The written Deadline as a tool result, after starting its matter's calendar update.
 fn row_result(deadline: &Deadline, summary: &str) -> Value {
+    if let Some(hook) = CALENDAR_WRITTEN.get() {
+        hook(deadline.project_id);
+    }
     json!({
         "content": [{ "type": "text", "text": summary }],
         "structuredContent": { "deadline": deadline }

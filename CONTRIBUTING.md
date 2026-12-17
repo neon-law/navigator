@@ -23,6 +23,8 @@ captures. See [public contributor safety](docs/public-contributor-safety.md).
 Start changes in an isolated worktree. Run focused tests while implementing, then `cargo run -p cli --quiet -- validate`
 and `git diff --check`. Keep changes scoped and describe their validation in the pull request.
 
+See [attorney control of scheduling](AGENTS.md#attorney-control-of-scheduling) for calendar and scheduling changes.
+
 Legal template bodies require licensed attorney review before merge. A source contribution or use of a template does not
 create an attorney-client relationship or establish that generated work is legally correct.
 

@@ -140,7 +140,11 @@ fn when(change: &ProjectChange, zone: Tz) -> Option<String> {
             {
                 return Some(match (on.cutoff, on.instant()) {
                     (Some(_), Ok(at)) => slack_timed(at),
-                    _ => format!("{} ({})", on.display_date(), on.timezone),
+                    _ => format!(
+                        "{} ({})",
+                        on.display_date(),
+                        store::project_deadlines::zone_name(on.timezone)
+                    ),
                 });
             }
             text(after, "due_at").and_then(instant).map(timed)
@@ -151,7 +155,13 @@ fn when(change: &ProjectChange, zone: Tz) -> Option<String> {
             }
             text(after, "due_on")
                 .and_then(|on| on.parse::<NaiveDate>().ok())
-                .map(|on| format!("{} ({zone})", on.format("%A, %-d %b %Y")))
+                .map(|on| {
+                    format!(
+                        "{} ({})",
+                        store::project_deadlines::readable_date(on),
+                        store::project_deadlines::zone_name(zone)
+                    )
+                })
         }
     }
 }
@@ -552,7 +562,7 @@ mod tests {
         );
         assert_eq!(
             when(&all_day, zone).unwrap(),
-            "Monday, 14 Dec 2026 (America/Los_Angeles)"
+            "Monday, December 14, 2026 (Pacific Time)"
         );
         let civil = change(
             ChangedItem::Deadline,
@@ -563,7 +573,7 @@ mod tests {
         );
         assert_eq!(
             when(&civil, zone).unwrap(),
-            "Monday, 14 Dec 2026 (America/Chicago)"
+            "Monday, December 14, 2026 (Central Time)"
         );
         let undated = change(ChangedItem::Task, Some("created"), None, json!({}));
         assert_eq!(when(&undated, zone), None);
@@ -585,7 +595,7 @@ mod tests {
         let post = message(
             Change::DeadlineRescheduled,
             "Reply <!channel>",
-            Some("Monday, 14 Dec 2026 (America/Chicago)"),
+            Some("Monday, December 14, 2026 (Central Time)"),
             Some("Ada <Lawyer>"),
             true,
             &link,
@@ -594,7 +604,7 @@ mod tests {
             post,
             format!(
                 "*Deadline rescheduled* — Reply &lt;!channel&gt; _(changed on the Project Calendar)_\n\
-                 When: Monday, 14 Dec 2026 (America/Chicago) · Assigned: Ada &lt;Lawyer&gt;\n<{link}|Open in Navigator>"
+                 When: Monday, December 14, 2026 (Central Time) · Assigned: Ada &lt;Lawyer&gt;\n<{link}|Open in Navigator>"
             )
         );
         assert_eq!(
@@ -766,7 +776,7 @@ mod tests {
             assert!(posted.iter().all(|(channel, _)| channel == "CPRIVATE"));
             assert!(posted[0]
                 .1
-                .starts_with("*Task created* — Call the clerk\nWhen: Monday, 14 Dec 2026 ("));
+                .starts_with("*Task created* — Call the clerk\nWhen: Monday, December 14, 2026 ("));
             assert!(posted[1].1.starts_with("*Task completed* — Call the clerk"));
             assert!(posted[2]
                 .1

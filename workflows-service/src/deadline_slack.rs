@@ -905,7 +905,7 @@ mod tests {
             "https://example.test/app/projects/example",
         );
         assert!(message.starts_with("<@ULAWYER> *Due today* — File response &lt;!channel&gt;"));
-        assert!(message.contains("17:00:00 America/Los_Angeles · Your time <!date^"));
+        assert!(message.contains("at 5 p.m. Pacific Time · Your time <!date^"));
         assert!(message.contains("Order &lt;@UOTHER&gt;"));
         assert!(message.contains("<https://example.test/app/projects/example|Open matter>"));
         assert!(message.contains(&deadline.id.to_string()));

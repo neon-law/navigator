@@ -4,6 +4,14 @@ Navigator is a general-purpose agentic lawyering engine. This public Rust reposi
 templates, tests, website copy, documentation, and Agent Skills. Keep client data and legal work product in
 Navigator-managed systems and approved stores. Follow [public contributor safety](docs/public-contributor-safety.md).
 
+## Attorney control of scheduling
+
+Lawyers can directly edit the Deadlines and Tasks they are authorized to manage. The calendar mirror carries each edit
+and keeps later edits from a lawyer on a managed event. The history records each change. Firm and Project access, record
+integrity, and review of proposed court dates apply.
+
+Render calendar descriptions in readable English using the lawyer's notes and the facts about the record.
+
 ## Repository boundary
 
 - Private marketing strategy and business plans belong in Notion; use
