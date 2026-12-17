@@ -1038,6 +1038,7 @@ erDiagram
     inbox_conversation {
         string brand_key
         string channel
+        datetime done_at
         uuid email_conversation_id
         string external_address
         string external_name
@@ -1059,6 +1060,7 @@ erDiagram
         boolean receipt_tags_overridden
         boolean requires_mailbox
         int review_revision
+        datetime snoozed_until
         string source_channel
         string source_page
         string subject

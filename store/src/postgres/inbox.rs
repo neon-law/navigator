@@ -54,7 +54,7 @@ fn db_error(error: sqlx::Error) -> InboxError {
 const CONVERSATION_COLUMNS: &str = "id, firm_id, brand_key, interaction_type, provider_post_id, \
     project_id, channel, external_address, external_name, subject, unread, provider_account, \
     provider_thread_ref, source_page, source_channel, matter_consent, promotional_opt_in, \
-    promotional_opt_out, email_conversation_id, person_id, trashed_at, inserted_at, updated_at, mailbox_id, work_owner_person_id, receipt_tags, needs_review, review_revision";
+    promotional_opt_out, email_conversation_id, person_id, trashed_at, inserted_at, updated_at, mailbox_id, work_owner_person_id, receipt_tags, needs_review, review_revision, done_at, snoozed_until";
 
 /// The read image of a Message: the columns `store::inbox`'s Surreal reads
 /// select. The alert trio stays delivery-alert surface, outside the reads
@@ -129,6 +129,10 @@ fn conversation(row: &sqlx::postgres::PgRow) -> Result<Conversation, sqlx::Error
             receipt_tags: row.try_get("receipt_tags")?,
             needs_review: row.try_get("needs_review")?,
             review_revision: row.try_get("review_revision")?,
+            done: row
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("done_at")?
+                .is_some(),
+            snoozed_until: row.try_get("snoozed_until")?,
         },
         brand_key: row.try_get("brand_key")?,
         interaction_type: row.try_get("interaction_type")?,
@@ -635,6 +639,8 @@ async fn ingest_on(
     }
     sqlx::query(
         "UPDATE inbox_conversation SET unread = true, trashed_at = NULL, updated_at = now(),
+             done_at = CASE WHEN $2 THEN NULL ELSE done_at END,
+             snoozed_until = CASE WHEN $2 THEN NULL ELSE snoozed_until END,
              needs_review = needs_review OR $2,
              review_revision = review_revision + CASE WHEN $2 THEN 1 ELSE 0 END,
              receipt_tags = CASE WHEN receipt_tags_overridden THEN receipt_tags ELSE ARRAY(
@@ -739,11 +745,17 @@ pub(crate) async fn ingest_fi_message_in(
         .await?
     };
     if existing.is_none() {
-        sqlx::query("UPDATE inbox_conversation SET unread=true,trashed_at=NULL,updated_at=now() WHERE id=$1")
-            .bind(conversation_id)
-            .execute(&mut *connection)
-            .await
-            .map_err(|_| Error::Storage)?;
+        sqlx::query(
+            "UPDATE inbox_conversation SET unread=true,trashed_at=NULL,updated_at=now(),
+                 done_at = CASE WHEN $2 THEN NULL ELSE done_at END,
+                 snoozed_until = CASE WHEN $2 THEN NULL ELSE snoozed_until END
+             WHERE id=$1",
+        )
+        .bind(conversation_id)
+        .bind(row.metadata.direction.as_str() == direction::INBOUND)
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| Error::Storage)?;
     }
     Ok(IngestedInbound {
         conversation_id,
@@ -2197,6 +2209,11 @@ WITH ranked AS (
           WHEN 'review' THEN c.needs_review
           ELSE true
       END
+      AND ($2 OR $8 OR CASE $14::text
+          WHEN 'done' THEN c.done_at IS NOT NULL
+          WHEN 'snoozed' THEN c.done_at IS NULL AND c.snoozed_until > now()
+          ELSE c.done_at IS NULL AND (c.snoozed_until IS NULL OR c.snoozed_until <= now())
+      END)
       AND (c.trashed_at IS NOT NULL) = $2
       AND ($3::text IS NULL OR c.brand_key = $3)
       AND ($4::text IS NULL OR c.channel = $4)

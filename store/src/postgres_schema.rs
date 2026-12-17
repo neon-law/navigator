@@ -1638,6 +1638,7 @@ mod tests {
             ("20261215090000_person_simulated_matters_hidden.sql", include_str!("../postgres/migrations/20261215090000_person_simulated_matters_hidden.sql")),
             ("20261216170000_daily_time_review.sql", include_str!("../postgres/migrations/20261216170000_daily_time_review.sql")),
             ("20261216183000_time_entry_connector_provenance.sql", include_str!("../postgres/migrations/20261216183000_time_entry_connector_provenance.sql")),
+            ("20261217020000_inbox_conversation_status.sql", include_str!("../postgres/migrations/20261217020000_inbox_conversation_status.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

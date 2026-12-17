@@ -249,6 +249,34 @@
         }
         break;
       }
+      case "click": {
+        var control = shortcut.target ? document.querySelector(shortcut.target) : null;
+        if (control && !event.repeat) {
+          control.click();
+        }
+        break;
+      }
+      case "focus": {
+        var field = shortcut.target ? document.querySelector(shortcut.target) : null;
+        if (field) {
+          field.focus();
+        }
+        break;
+      }
+      case "focus_next":
+      case "focus_previous": {
+        var items = shortcut.target
+          ? Array.prototype.slice.call(document.querySelectorAll(shortcut.target))
+          : [];
+        if (items.length === 0) {
+          break;
+        }
+        var at = items.indexOf(document.activeElement);
+        var step = shortcut.action === "focus_next" ? 1 : -1;
+        var to = at < 0 ? 0 : Math.min(Math.max(at + step, 0), items.length - 1);
+        items[to].focus();
+        break;
+      }
       case "choose": {
         var option = choices(questionForm())[Number(event.key) - 1];
         if (option) {

@@ -93,6 +93,21 @@ pub enum WorkAction {
     Unassign,
     Tags,
     Review,
+    Done,
+    Reopen,
+    Snooze,
+    Unread,
+}
+
+/// A snooze preset, as hours from now. Presets keep the choice free of a
+/// timezone guess: "Tomorrow" is a day from the click.
+fn snooze_hours(preset: Option<&str>) -> Option<i64> {
+    match preset? {
+        "later" => Some(3),
+        "tomorrow" => Some(24),
+        "week" => Some(24 * 7),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,6 +118,7 @@ pub struct WorkForm {
     enabled: Option<bool>,
     review_revision: Option<i64>,
     needs_review: Option<bool>,
+    snooze: Option<String>,
 }
 
 pub async fn update_work(
@@ -150,9 +166,32 @@ pub async fn update_work(
             needs_review: form.needs_review.unwrap_or(true),
             revision: form.review_revision.unwrap_or(-1),
         },
+        WorkAction::Done => WorkChange::Done { done: true },
+        WorkAction::Reopen => WorkChange::Done { done: false },
+        WorkAction::Unread => WorkChange::MarkUnread,
+        WorkAction::Snooze => {
+            let Some(hours) = snooze_hours(form.snooze.as_deref()) else {
+                return redirect_error(&back, "Choose when the conversation should return.");
+            };
+            WorkChange::Snooze {
+                until: Some(chrono::Utc::now() + chrono::Duration::hours(hours)),
+            }
+        }
     };
+    // Done and Snooze clear the conversation from the Inbox, so the next one is on the list. Opening the
+    // thread again would mark it read, so Mark unread returns to the list too.
+    let leaves_inbox = matches!(
+        change,
+        WorkChange::Done { done: true } | WorkChange::Snooze { .. } | WorkChange::MarkUnread
+    );
+    let after = if leaves_inbox {
+        "/app/inbox"
+    } else {
+        back.as_str()
+    }
+    .to_string();
     match inbox::work::update_work(actor, conversation, change).await {
-        Ok(()) => Redirect::to(&back).into_response(),
+        Ok(()) => Redirect::to(&after).into_response(),
         Err(InboxError::NotFound | InboxError::Denied) => {
             if inbox::require_mailbox_access(actor, conversation)
                 .await
@@ -232,7 +271,7 @@ mod tests {
             channel: inbox::channel::EMAIL,
             provider_account: "group@example.test",
             provider_message_id: "workflow-receipt@example.test",
-            provider_thread_ref: None,
+            provider_thread_ref: Some("synthetic-thread"),
             provider_post_id: None,
             interaction_type: None,
             parent_provider_message_id: None,
@@ -341,7 +380,148 @@ mod tests {
             enabled: None,
             review_revision: None,
             needs_review: None,
+            snooze: None,
         }
+    }
+
+    async fn work(
+        db: &ApplicationStore,
+        actor: &SessionData,
+        conversation: Uuid,
+        form: WorkForm,
+    ) -> Response {
+        update_work(
+            State(db.clone()),
+            Some(Extension(actor.clone())),
+            Path(conversation),
+            Form(form),
+        )
+        .await
+    }
+
+    async fn listed(db: &ApplicationStore, actor: Uuid, queue: Option<&str>) -> Vec<Uuid> {
+        let filters = inbox::IntakeFilters {
+            work_queue: queue,
+            ..Default::default()
+        };
+        inbox::intake_page(db, actor, filters, 0, 50)
+            .await
+            .unwrap()
+            .rows
+            .iter()
+            .map(|row| row.id)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn done_and_snooze_leave_the_inbox_until_a_reply_or_the_time() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "status-test").await;
+            let admin = signed_in(admin, Role::Admin);
+            let actor = teammate(&db, firm).await;
+            let person = actor.person_id.unwrap();
+            let mailbox = create_group(firm, &admin).await;
+            let conversation = group_message(&db, firm, mailbox).await;
+
+            // Outside the roster, neither status changes, and the row is not found.
+            let refused = work(&db, &actor, conversation, work_form(WorkAction::Done)).await;
+            assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+            change_roster(&db, &admin, mailbox, person, false).await;
+            assert_eq!(listed(&db, person, None).await, [conversation]);
+
+            let done = work(&db, &actor, conversation, work_form(WorkAction::Done)).await;
+            assert_eq!(done.headers()[LOCATION], "/app/inbox");
+            assert!(listed(&db, person, None).await.is_empty());
+            assert!(listed(&db, person, Some("mine")).await.is_empty());
+            assert_eq!(listed(&db, person, Some("done")).await, [conversation]);
+
+            let reopened = work(&db, &actor, conversation, work_form(WorkAction::Reopen)).await;
+            assert_eq!(reopened.headers()[LOCATION], format!("/app/inbox/{conversation}"));
+            assert_eq!(listed(&db, person, None).await, [conversation]);
+
+            // Mark unread returns to the list, where the row reads unread again.
+            sqlx::query("UPDATE inbox_conversation SET unread = false WHERE id = $1")
+                .bind(conversation)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let unread = work(&db, &actor, conversation, work_form(WorkAction::Unread)).await;
+            assert_eq!(unread.headers()[LOCATION], "/app/inbox");
+            let page = inbox::intake_page(
+                &db,
+                person,
+                inbox::IntakeFilters { unread_only: true, ..Default::default() },
+                0,
+                50,
+            )
+            .await
+            .unwrap();
+            assert_eq!(page.rows.iter().map(|row| row.id).collect::<Vec<_>>(), [conversation]);
+
+            let unknown = WorkForm {
+                snooze: Some("someday".into()),
+                ..work_form(WorkAction::Snooze)
+            };
+            let unknown = work(&db, &actor, conversation, unknown).await;
+            assert!(unknown.headers()[LOCATION].to_str().unwrap().starts_with(&format!(
+                "/app/inbox/{conversation}"
+            )));
+            let snooze = WorkForm {
+                snooze: Some("tomorrow".into()),
+                ..work_form(WorkAction::Snooze)
+            };
+            assert_eq!(
+                work(&db, &actor, conversation, snooze).await.headers()[LOCATION],
+                "/app/inbox"
+            );
+            assert!(listed(&db, person, None).await.is_empty());
+            assert_eq!(listed(&db, person, Some("snoozed")).await, [conversation]);
+            let detail = inbox::intake_detail(&db, person, conversation).await.unwrap();
+            assert!(detail.conversation.work.snoozed_at(chrono::Utc::now()));
+
+            // The snooze time passing returns it to the Inbox on its own.
+            sqlx::query("UPDATE inbox_conversation SET snoozed_until = now() - interval '1 minute' WHERE id = $1")
+                .bind(conversation)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(listed(&db, person, None).await, [conversation]);
+            assert!(listed(&db, person, Some("snoozed")).await.is_empty());
+
+            // A new inbound Message reopens a Done conversation.
+            work(&db, &actor, conversation, work_form(WorkAction::Done)).await;
+            let reply = inbox::IngestInbound {
+                firm_id: firm,
+                project_id: None,
+                brand_key: None,
+                channel: inbox::channel::EMAIL,
+                provider_account: "group@example.test",
+                provider_message_id: "workflow-reply@example.test",
+                provider_thread_ref: Some("synthetic-thread"),
+                provider_post_id: None,
+                interaction_type: None,
+                parent_provider_message_id: Some("workflow-receipt@example.test"),
+                visibility: None,
+                external_address: "sender@example.test",
+                external_name: None,
+                subject: Some("Re: Payment confirmation"),
+                body: "Synthetic follow-up",
+                source_page: None,
+                source_channel: None,
+                matter_consent: false,
+                promotional_opt_in: false,
+                email_conversation_id: None,
+                attachments: Vec::new(),
+                occurred_at: "2026-09-30T12:00:00Z",
+                raw_storage_key: None,
+            };
+            let replied = inbox::ingest_mailbox(&db, &reply, mailbox, None, &[]).await.unwrap();
+            assert_eq!(replied.conversation_id, conversation);
+            assert_eq!(listed(&db, person, None).await, [conversation]);
+            assert!(listed(&db, person, Some("done")).await.is_empty());
+        })
+        .await;
     }
 
     async fn claim(db: &ApplicationStore, actor: &SessionData, conversation: Uuid) -> Response {

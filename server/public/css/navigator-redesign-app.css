@@ -660,3 +660,13 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
   .client-shell .sidebar { position: static; height: auto; transform: none; width: auto; }
 }
 }
+/* Inbox views rail and the thread's action bar. */
+#shell .inbox-views { display: flex; flex-wrap: wrap; gap: 2px; margin: 8px 0; }
+.inbox-views__count { margin-left: 6px; font-size: 11.5px; font-weight: 600; color: var(--ink-3); }
+.inbox-views a.on .inbox-views__count { color: var(--ink); }
+.inbox-actionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.inbox-actionbar form { margin: 0; }
+.inbox-actionbar__menu { position: relative; }
+.inbox-actionbar__menu > summary { list-style: none; cursor: pointer; }
+.inbox-actionbar__menu > summary::-webkit-details-marker { display: none; }
+.inbox-actionbar__panel { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; display: grid; gap: 6px; padding: 8px; min-width: 10rem; }
