@@ -8499,7 +8499,9 @@ fn canonical_document(base: &str) -> Value {
               "all": { "type": "boolean", "default": false,
                        "description": "Act on every Project visible to the caller." },
               "dry_run": { "type": "boolean", "default": false,
-                           "description": "Report what would be archived or unarchived without changing any channel." }
+                           "description": "Report what would be archived or unarchived without changing any channel." },
+              "archive_only": { "type": "boolean", "default": false,
+                                "description": "Only archive a closed or archived Project's recorded channel. An active Project link refuses the operation." }
             }
           },
           "SlackIntegrationRequest": {

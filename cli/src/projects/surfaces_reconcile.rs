@@ -26,6 +26,64 @@ use crate::projects::surfaces::{self, ReconcileDoorError, VisibleProject};
 use crate::remote;
 use model::project_surfaces::{ProjectSurfaces, SurfaceStatus};
 
+#[derive(serde::Deserialize)]
+struct SlackArchiveReport {
+    results: Vec<SlackArchiveResult>,
+}
+
+#[derive(serde::Deserialize)]
+struct SlackArchiveResult {
+    outcome: String,
+}
+
+pub async fn archive_slack(host: Option<&str>, project: &str, dry_run: bool) -> ExitCode {
+    let result = async {
+        let (base, token) = remote::resolve(host)?;
+        let response = remote::authenticated_client_builder(&base)?
+            .build()?
+            .post(format!("{base}/app/api/integrations/slack/lifecycle"))
+            .bearer_auth(token)
+            .json(
+                &serde_json::json!({"project_code":project,"archive_only":true,"dry_run":dry_run}),
+            )
+            .send()
+            .await?;
+        let status = response.status();
+        let body = response.text().await?;
+        anyhow::ensure!(
+            status.is_success(),
+            "{}",
+            remote::server_error(status, &body)
+        );
+        let report: SlackArchiveReport = serde_json::from_str(&body)?;
+        let [entry] = report.results.as_slice() else {
+            anyhow::bail!("the site did not return exactly one Project Slack archive outcome");
+        };
+        match entry.outcome.as_str() {
+            "archived" => println!("Archived the recorded private Slack channel."),
+            "unchanged" => println!("The recorded private Slack channel is already archived."),
+            "would_archive" => println!("Would archive the recorded private Slack channel."),
+            "active_project_protected" => anyhow::bail!("an active Project still uses the channel"),
+            "coordinates_changed" => {
+                anyhow::bail!("Project coordinates changed; retry after review")
+            }
+            "no_channel" | "recorded_resource_missing" => {
+                anyhow::bail!("no recorded private Slack channel was found")
+            }
+            _ => anyhow::bail!("the site could not verify the recorded private Slack channel"),
+        }
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("navigator project surfaces archive: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// What one Project's reconcile pass produced.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ReconcileOutcome {

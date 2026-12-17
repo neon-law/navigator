@@ -301,6 +301,9 @@ pub async fn converge_recorded_channel<S: SlackService + ?Sized>(
     let Some(channel) = service.get_channel(channel_id).await? else {
         return Ok(ChannelLifecycle::Missing);
     };
+    if channel.id != channel_id || !channel.is_private {
+        return Err(SlackError::NotPrivate);
+    }
     if channel.is_archived != open {
         return Ok(ChannelLifecycle::Unchanged);
     }
@@ -1080,7 +1083,10 @@ impl SlackService for SlackClient {
             id: channel.id,
             name: channel.name,
             is_archived: channel.is_archived,
-            is_private: channel.is_private,
+            is_private: channel.is_private
+                && !channel.is_shared
+                && !channel.is_ext_shared
+                && !channel.is_pending_ext_shared,
         }))
     }
 
@@ -1599,6 +1605,25 @@ mod tests {
 
     /// Slack answers an archive of an archived channel with `already_archived`,
     /// the steady state of a re-run, so it reads as "nothing to do".
+    #[tokio::test]
+    async fn a_public_recorded_channel_is_never_archived() {
+        let slack = FakeSlack::default();
+        let channel = slack.create_private_channel("example").await.unwrap();
+        slack.set_public(&channel.id);
+        assert!(matches!(
+            converge_recorded_channel(&slack, &channel.id, false, false).await,
+            Err(SlackError::NotPrivate)
+        ));
+        assert!(
+            !slack
+                .get_channel(&channel.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_archived
+        );
+    }
+
     #[tokio::test]
     async fn archiving_posts_the_channel_and_reads_already_archived_as_no_change() {
         let server = MockServer::start().await;

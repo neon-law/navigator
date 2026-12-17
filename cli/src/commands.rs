@@ -2064,6 +2064,16 @@ pub enum FirmCmd {
 
 #[derive(Subcommand)]
 pub enum SurfacesCmd {
+    /// Archive a closed Project's recorded private Slack channel.
+    Archive {
+        project_code: String,
+        #[arg(long, required = true)]
+        slack: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Create or adopt each Project's source repository — seeded and
     /// governed when the forge is Forgejo — through
     /// `POST /app/api/project-surfaces/{id}`.
@@ -5216,6 +5226,19 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         }
         ProjectsCmd::Surfaces { action } => match action {
+            SurfacesCmd::Archive {
+                project_code,
+                slack: _,
+                dry_run,
+                host,
+            } => {
+                projects::surfaces_reconcile::archive_slack(
+                    host.host.as_deref(),
+                    &project_code,
+                    dry_run,
+                )
+                .await
+            }
             SurfacesCmd::Reconcile {
                 project,
                 json,
