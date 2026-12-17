@@ -287,23 +287,26 @@ dependencies = [
 
 [[package]]
 name = "dbos"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52002b63cc5090beac80d464aa659e1332b93e20ce6ae4756a9cd3c8e1d57488"
+checksum = "c891e0d66e810e8c4d1004604251c84a9f409bc0ca616991304ca725b5c8b953"
 dependencies = [
  "async-trait",
+ "bytes",
  "croner",
  "dbos-macros",
  "erased-serde",
  "jiff",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror",
  "time",
  "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -322,9 +325,9 @@ dependencies = [
 
 [[package]]
 name = "dbos-macros"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d9ebd34b565cf3b8beebf87000d74cb084a10e8c66ece414bb619c3c17d13da"
+checksum = "eaf428a0fe8e5990979f11513bac877c41c0d5530af26622784c4257a9d452d2"
 dependencies = [
  "proc-macro2",
  "quote",

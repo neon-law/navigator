@@ -1,6 +1,6 @@
 //! Explicit, receipt-owned `EmailSummary` recovery. No workflow rows are reset or deleted.
 
-use dbos::sysdb::types::{StepRecord, WorkflowFilter, WorkflowRecord, WorkflowStatus};
+use dbos::sysdb::types::{StepRecord, WorkflowFilter, WorkflowState, WorkflowStatus};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use store::email_receipts::summary_recovery as ownership;
@@ -83,18 +83,21 @@ fn verified_bound_target(input: &RecoveryInput) -> Result<(), RecoveryError> {
     Ok(())
 }
 
-fn target_can_handoff(status: WorkflowStatus) -> bool {
-    status.is_terminal() || status == WorkflowStatus::MaxRecoveryAttemptsExceeded
+fn target_can_handoff(status: &WorkflowState) -> bool {
+    status.is_terminal()
 }
 
 fn verify_previous(
-    previous: &WorkflowRecord,
+    previous: &WorkflowStatus,
     bound: &RecoveryInput,
     owner: uuid::Uuid,
     receipt: uuid::Uuid,
 ) -> Result<(), RecoveryError> {
     if previous.name.as_deref() != Some(WORKFLOW)
-        || !previous.status.is_terminal()
+        || !matches!(
+            previous.status,
+            WorkflowState::Success | WorkflowState::Error | WorkflowState::Cancelled
+        )
         || bound.command.operation_id != owner
         || bound.command.request.receipt_id != receipt
     {
@@ -114,12 +117,12 @@ fn verify_previous(
     Ok(())
 }
 
-fn decode_recovery_input(record: &WorkflowRecord) -> Result<RecoveryInput, RecoveryError> {
+fn decode_recovery_input(record: &WorkflowStatus) -> Result<RecoveryInput, RecoveryError> {
     decode_input(record)
 }
 
 fn decode_input<T: serde::de::DeserializeOwned>(
-    record: &WorkflowRecord,
+    record: &WorkflowStatus,
 ) -> Result<T, RecoveryError> {
     let raw = record.input.as_deref().ok_or(RecoveryError::Conflict)?;
     match record.serialization.as_deref() {
@@ -138,7 +141,7 @@ fn decode_input<T: serde::de::DeserializeOwned>(
 }
 
 fn validate_source(
-    record: &WorkflowRecord,
+    record: &WorkflowStatus,
     request: &workflows::EmailSummaryRequest,
     version: &str,
 ) -> Result<(), RecoveryError> {
@@ -167,12 +170,10 @@ fn validate_source(
     Ok(())
 }
 
-fn action(record: &WorkflowRecord, steps: &[StepRecord]) -> Result<Action, RecoveryError> {
+fn action(record: &WorkflowStatus, steps: &[StepRecord]) -> Result<Action, RecoveryError> {
     match record.status {
-        WorkflowStatus::Cancelled | WorkflowStatus::MaxRecoveryAttemptsExceeded => {
-            Ok(Action::Resume)
-        }
-        WorkflowStatus::Error => {
+        WorkflowState::Cancelled | WorkflowState::MaxRecoveryAttemptsExceeded => Ok(Action::Resume),
+        WorkflowState::Error => {
             let failed = steps
                 .iter()
                 .find(|step| step.error.is_some())
@@ -185,7 +186,7 @@ fn action(record: &WorkflowRecord, steps: &[StepRecord]) -> Result<Action, Recov
             }
             Ok(Action::Fork(failed.step_id))
         }
-        WorkflowStatus::Success => {
+        WorkflowState::Success => {
             let provider = steps
                 .iter()
                 .find(|step| step.step_name == "summarize-gemini")
@@ -220,7 +221,7 @@ fn action(record: &WorkflowRecord, steps: &[StepRecord]) -> Result<Action, Recov
     }
 }
 
-async fn recorded(id: &str) -> dbos::Result<WorkflowRecord, RecoveryError> {
+async fn recorded(id: &str) -> dbos::Result<WorkflowStatus, RecoveryError> {
     dbos::list_workflows(&WorkflowFilter {
         workflow_ids: vec![id],
         load_input: true,
@@ -265,7 +266,7 @@ async fn verify_previous_target(
     .pop();
     match previous_child {
         Some(child)
-            if target_can_handoff(child.status)
+            if target_can_handoff(&child.status)
                 && child.workflow_id == input.source_workflow_id =>
         {
             validate_source(&child, &input.command.request, version)?;
@@ -275,7 +276,7 @@ async fn verify_previous_target(
                 return Err(RecoveryError::Conflict.into());
             }
         }
-        None if previous.status != WorkflowStatus::Success
+        None if previous.status != WorkflowState::Success
             && !matches!(previous_input.action, Action::Resume)
             && previous_input.source_workflow_id == input.source_workflow_id => {}
         _ => return Err(RecoveryError::Admission.into()),
@@ -421,7 +422,7 @@ impl RecoveryIngress {
 async fn read_record(
     dbos: &dbos::DBOS,
     id: &str,
-) -> Result<Option<WorkflowRecord>, axum::http::StatusCode> {
+) -> Result<Option<WorkflowStatus>, axum::http::StatusCode> {
     dbos.list_workflows(&WorkflowFilter {
         workflow_ids: vec![id],
         limit: Some(1),
@@ -488,7 +489,7 @@ async fn prepare(
             let candidate = &previous_input.target_workflow_id;
             match read_record(&ingress.dbos, candidate).await? {
                 Some(child) => {
-                    if !target_can_handoff(child.status) {
+                    if !target_can_handoff(&child.status) {
                         return Err(StatusCode::CONFLICT);
                     }
                     let expected_source = &previous_input.source_workflow_id;
@@ -499,7 +500,7 @@ async fn prepare(
                     }
                     child.workflow_id
                 }
-                None if previous.status != WorkflowStatus::Success
+                None if previous.status != WorkflowState::Success
                     && !matches!(previous_input.action, Action::Resume) =>
                 {
                     previous_input.source_workflow_id
@@ -565,7 +566,7 @@ async fn start(
     if let Some(existing) = read_record(&ingress.dbos, &id).await? {
         if matches!(
             existing.status,
-            WorkflowStatus::Cancelled | WorkflowStatus::MaxRecoveryAttemptsExceeded
+            WorkflowState::Cancelled | WorkflowState::MaxRecoveryAttemptsExceeded
         ) {
             ingress
                 .dbos

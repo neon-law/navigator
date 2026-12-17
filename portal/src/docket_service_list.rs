@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::extract::{Extension, Path, State};
 use axum::Json;
-use dbos::sysdb::types::{WorkflowFilter, WorkflowStatus};
+use dbos::sysdb::types::{WorkflowFilter, WorkflowState};
 use dbos::WorkflowIdReusePolicy;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -335,7 +335,7 @@ pub(crate) async fn status(
         .map_err(|_| unavailable())?;
     let mut counts = Status::default();
     for row in rows {
-        if row.status == WorkflowStatus::Success {
+        if row.status == WorkflowState::Success {
             counts.written += 1;
         } else if row.status.is_active() {
             counts.pending += 1;
