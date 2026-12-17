@@ -238,10 +238,12 @@ pub struct SetupConfig {
     pub offsite_archives_bucket: Option<String>,
     /// The locked Git bundle archive, under the same rules as the offsite
     /// pair above: both set or both absent, in a project other than the
-    /// deployment's, written with create and read roles only. The runtime
+    /// deployment's. A create-only writer and a read-only verifier, each its
+    /// own Workload Identity provider named for the tier, hold it. The runtime
     /// reads it as `NAVIGATOR_FORGEJO_ARCHIVES_BUCKET`.
     pub forgejo_archives_project_id: Option<String>,
     pub forgejo_archives_bucket: Option<String>,
+    pub forgejo_archives_tier: Option<buckets::ArchiveTier>,
     /// Google service-account id used by the web and workflows Kubernetes
     /// service accounts through GKE Workload Identity. Deployments sharing a
     /// GCP project set this explicitly so their principals stay isolated.
@@ -290,6 +292,7 @@ impl Default for SetupConfig {
             offsite_archives_bucket: None,
             forgejo_archives_project_id: None,
             forgejo_archives_bucket: None,
+            forgejo_archives_tier: None,
             google_service_account_id: "navigator-web".to_string(),
             drive_service_account_id: "navigator-drive".to_string(),
             kubernetes_namespace: "navigator".to_string(),
@@ -500,6 +503,12 @@ fn resolve_locked_lane<'a>(
         (Some(_), None) => Err(SetupError::MissingConfiguration(bucket_flag)),
         (None, Some(_)) => Err(SetupError::MissingConfiguration(project_flag)),
     }?;
+    if resolved.is_some()
+        && lane == LockedLane::GitBundles
+        && config.forgejo_archives_tier.is_none()
+    {
+        return Err(SetupError::MissingConfiguration("--forgejo-archives-tier"));
+    }
     if let Some((_, bucket)) = &resolved {
         if BucketNames::resolve(project_id, config)
             .granted()
@@ -525,8 +534,19 @@ async fn provision_locked_archive(
     lane: LockedLane,
 ) -> SetupResult<()> {
     buckets::ensure_locked_archive(client, archive_project, bucket, &config.region, lane).await?;
-    if matches!(lane, LockedLane::GitBundles) {
-        return buckets::ensure_git_bundle_identities(client, project_id, bucket).await;
+    if lane == LockedLane::GitBundles {
+        let tier = config
+            .forgejo_archives_tier
+            .ok_or(SetupError::MissingConfiguration("--forgejo-archives-tier"))?;
+        return buckets::ensure_git_bundle_identities(
+            client,
+            project_id,
+            archive_project,
+            bucket,
+            config,
+            tier,
+        )
+        .await;
     }
     buckets::ensure_locked_archive_writer(
         client,
@@ -947,10 +967,16 @@ mod tests {
     #[tokio::test]
     async fn git_bundle_lane_is_provisioned_locked_with_distinct_archive_grants() {
         let lane = super::LockedLane::GitBundles;
-        let config = super::SetupConfig {
+        let untiered = super::SetupConfig {
             forgejo_archives_project_id: Some("example-archive".into()),
             forgejo_archives_bucket: Some("example-deployment-bundles".into()),
             ..super::SetupConfig::default()
+        };
+        let err = super::resolve_locked_lane("example-deploy", &untiered, lane).unwrap_err();
+        assert!(err.to_string().contains("--forgejo-archives-tier"), "{err}");
+        let config = super::SetupConfig {
+            forgejo_archives_tier: Some(super::buckets::ArchiveTier::Production),
+            ..untiered
         };
         assert_eq!(
             super::resolve_locked_lane("example-deploy", &config, lane).unwrap(),
@@ -985,20 +1011,39 @@ mod tests {
             plan.contains("/storage/v1/b/example-deployment-bundles/lockRetentionPolicy"),
             "{plan}"
         );
-        assert_bundle_grants(&plan, "example-deploy", "example-deployment-bundles");
+        assert_bundle_grants(
+            &plan,
+            "example-deploy",
+            "example-archive",
+            "example-deployment-bundles",
+            ("prod", "Production"),
+        );
         // The offsite lane was declined, so nothing names it.
         assert!(!plan.contains("archives-offsite"), "{plan}");
     }
 
     #[tokio::test]
     async fn standalone_forgejo_archive_plan_is_scoped_to_each_deployment() {
-        for deployment in ["example-staging", "example-production"] {
+        for (deployment, tier, names) in [
+            (
+                "example-staging",
+                super::buckets::ArchiveTier::Staging,
+                ("stage", "Staging"),
+            ),
+            (
+                "example-production",
+                super::buckets::ArchiveTier::Production,
+                ("prod", "Production"),
+            ),
+        ] {
             let client = offline_dry_run_client();
             let config = super::SetupConfig {
                 region: "us-west4".into(),
+                cluster_name: deployment.into(),
+                kubernetes_namespace: deployment.into(),
                 forgejo_archives_project_id: Some("example-recovery".into()),
                 forgejo_archives_bucket: Some(format!("{deployment}-bundles")),
-                google_service_account_id: format!("{deployment}-web"),
+                forgejo_archives_tier: Some(tier),
                 ..super::SetupConfig::default()
             };
             super::run_forgejo_archives(&client, deployment, &config)
@@ -1020,36 +1065,80 @@ mod tests {
                 .map(|call| call.url.as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
-            assert_bundle_grants(&plan, deployment, &format!("{deployment}-bundles"));
-        }
-    }
-
-    fn assert_bundle_grants(plan: &str, deployment: &str, bucket: &str) {
-        let grants: Vec<_> = plan
-            .lines()
-            .filter(|line| line.contains("add-iam-policy-binding"))
-            .collect();
-        assert_eq!(grants.len(), 3, "{plan}");
-        for (member, role) in [
-            ("navigator-bundle-uploader", "roles/storage.objectCreator"),
-            ("navigator-bundle-verifier", "roles/storage.objectViewer"),
-            (
-                "navigator-bundle-verifier",
-                "roles/storage.legacyBucketReader",
-            ),
-        ] {
-            assert!(grants.iter().any(|grant| grant.contains(&format!(
-                "gs://{bucket} --member serviceAccount:{member}@{deployment}.iam.gserviceaccount.com --role {role}"
-            ))), "{plan}");
-        }
-        for account in ["navigator-bundle-uploader", "navigator-bundle-verifier"] {
+            assert_bundle_grants(
+                &plan,
+                deployment,
+                "example-recovery",
+                &format!("{deployment}-bundles"),
+                names,
+            );
+            assert!(plan.contains(&format!(
+                "--issuer-uri https://container.googleapis.com/v1/projects/{deployment}/locations/us-west4/clusters/{deployment}"
+            )), "{plan}");
             assert!(
                 plan.contains(&format!(
-                    "iam service-accounts create {account} --project {deployment}"
+                    "assertion.sub == 'system:serviceaccount:{deployment}:navigator-web'"
                 )),
                 "{plan}"
             );
         }
+    }
+
+    /// The bundle lane's grants: the tier's custom writer and reader roles,
+    /// each bound to its own provider subject, and no service account.
+    fn assert_bundle_grants(
+        plan: &str,
+        deployment: &str,
+        archive: &str,
+        bucket: &str,
+        (pool, role): (&str, &str),
+    ) {
+        let pool_name = format!(
+            "projects/000000000000/locations/global/workloadIdentityPools/navigator-forgejo-{pool}-archive"
+        );
+        let grants: Vec<_> = plan
+            .lines()
+            .filter(|line| line.contains("add-iam-policy-binding"))
+            .collect();
+        assert_eq!(grants.len(), 2, "{plan}");
+        for (duty, suffix, permissions) in [
+            ("writer", "Writer", "storage.objects.create"),
+            (
+                "verifier",
+                "Reader",
+                "storage.buckets.get,storage.objects.get,storage.objects.list",
+            ),
+        ] {
+            assert!(grants.iter().any(|grant| grant.contains(&format!(
+                "gs://{bucket} --member principal://iam.googleapis.com/{pool_name}/subject/forgejo-{pool}-archive-{duty} \
+                 --role projects/{archive}/roles/navigatorForgejo{role}Archive{suffix}"
+            ))), "{plan}");
+            assert!(
+                plan.contains(&format!(
+                    "iam roles create navigatorForgejo{role}Archive{suffix} --project {archive}"
+                )) && plan.contains(&format!("--permissions {permissions} --stage GA")),
+                "{plan}"
+            );
+            // Each provider admits only tokens minted for its own audience.
+            let audience = format!("https://iam.googleapis.com/{pool_name}/providers/{duty}");
+            assert!(
+                plan.contains(&format!(
+                    "providers create-oidc {duty} --project {deployment} --location global \
+                 --workload-identity-pool navigator-forgejo-{pool}-archive"
+                )),
+                "{plan}"
+            );
+            assert!(
+                plan.contains(&format!("--allowed-audiences {audience}")),
+                "{plan}"
+            );
+            assert!(
+                plan.contains(&format!("'{audience}' in assertion.aud")),
+                "{plan}"
+            );
+        }
+        assert!(!plan.contains("service-accounts create"), "{plan}");
+        assert!(!plan.contains("roles/storage."), "{plan}");
     }
 
     #[tokio::test]

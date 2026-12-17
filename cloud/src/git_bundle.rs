@@ -93,12 +93,11 @@ fn bundle_bucket() -> Result<String> {
 pub async fn archive_clients() -> Result<(crate::GcsStorage, crate::GcsStorage)> {
     use crate::StorageService as _;
     let bucket = bundle_bucket()?;
-    let writer =
-        if let Some(path) = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVE_UPLOADER_CREDENTIALS") {
-            crate::GcsStorage::archive_from_credentials(bucket, Path::new(&path)).await?
-        } else {
-            crate::GcsStorage::archive_from_gke_metadata(bucket).await?
-        };
+    // Never the pod's own Workload Identity: that principal is not the
+    // create-only uploader the bucket grants.
+    let path = std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVE_UPLOADER_CREDENTIALS")
+        .context("configure the dedicated Git archive uploader credential")?;
+    let writer = crate::GcsStorage::archive_from_credentials(bucket, Path::new(&path)).await?;
     let reader = archive_storage().await?;
     verify_object_permissions(&writer.archive_object_permissions().await?, true)?;
     ensure!(

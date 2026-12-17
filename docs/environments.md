@@ -240,20 +240,33 @@ The two locked buckets live in the archive project, never the deployment's; each
 the `--*-bucket` flag. Bundles come from `hudson ops forgejo bundle archive` and the nightly repository backup. Bundles
 and Iceberg tables cannot share a bucket: the Iceberg writer replaces `metadata/version-hint.text` on every run, which a
 retention policy refuses, while a bundle must be undeletable by the identity that wrote it. A locked policy can be
-lengthened later and never shortened, so the bundle lane locks the shorter defensible window first. The deployment
-identity holds create, read, and the retention-policy probe (`storage.buckets.get`) on each locked bucket and nothing
-else; an object hold is not a substitute, because an object admin can release it. The runtime reads the bundle bucket as
-`NAVIGATOR_FORGEJO_ARCHIVES_BUCKET` and the Iceberg bucket as `NAVIGATOR_ARCHIVES_BUCKET` ([Iceberg
-archive](iceberg-archive.md)).
+lengthened later and never shortened, so the bundle lane locks the shorter defensible window first. An object hold is
+not a substitute for either lane's grants, because an object admin can release it. On the offsite bucket the deployment
+identity holds create, read, and the retention-policy probe (`storage.buckets.get`) and nothing else. The bundle bucket
+has no runtime-identity grant. Two Workload Identity providers in the tier's pool hold it, and each admits
+`navigator-web` only for its own audience:
+
+| Provider | Custom role (archive project) | `storage.` permissions |
+| --- | --- | --- |
+| `writer` | `navigatorForgejo<Tier>ArchiveWriter` | `objects.create` |
+| `verifier` | `navigatorForgejo<Tier>ArchiveReader` | `buckets.get`, `objects.get`, `objects.list` |
+
+Each role is granted to its provider's fixed subject, `forgejo-<tier>-archive-<provider>`.
+
+The pool is `navigator-forgejo-prod-archive` for `--tier production` and `navigator-forgejo-stage-archive` for
+`--tier staging`; `<Tier>` is `Production` or `Staging`. The writer cannot read, list, overwrite, or delete a bundle,
+and the verifier cannot write one. The runtime reads the bundle bucket as `NAVIGATOR_FORGEJO_ARCHIVES_BUCKET` and the
+Iceberg bucket as `NAVIGATOR_ARCHIVES_BUCKET` ([Iceberg archive](iceberg-archive.md)).
 
 For an existing deployment, provision only the Git bundle bucket. Run the same command for staging and production with
-each row's runtime project, service account, and deployment name. Both can use the same archive project. Each row's
-service account gets access to its own bucket.
+each row's runtime project, tier, and deployment name. Both can use the same archive project. The providers admit the
+`navigator-web` service account of the cluster and namespace that `--cluster-name` and `--kubernetes-namespace` name;
+both default to the deployment name. The command prints the two full provider names.
 
 ```sh
-hudson ops gcp forgejo-archives --deployment "$deployment" \
+hudson ops gcp forgejo-archives --deployment "$deployment" --tier "$tier" \
   --project-id "$runtime_project" --archive-project-id "$archive_project" \
-  --region "$archive_region" --google-service-account-id "$runtime_account" --dry-run
+  --region "$archive_region" --dry-run
 ```
 
 Apply by omitting `--dry-run` after verifying the target and retention. Google Cloud cannot shorten or remove the
@@ -263,7 +276,9 @@ renders the bundle bucket into the web runtime.
 ```sh
 hudson ops deployments set --project-id "$runtime_project" "$deployment" \
   "NAVIGATOR_FORGEJO_ARCHIVES_PROJECT_ID=$archive_project" \
-  "NAVIGATOR_FORGEJO_ARCHIVES_BUCKET=$deployment-bundles"
+  "NAVIGATOR_FORGEJO_ARCHIVES_BUCKET=$deployment-bundles" \
+  "NAVIGATOR_FORGEJO_ARCHIVE_WRITER_PROVIDER=$writer_provider" \
+  "NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_PROVIDER=$verifier_provider"
 ```
 
 ## See also
