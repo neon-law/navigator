@@ -28,6 +28,7 @@ use crate::remote::{DocumentClient, IntegrityAsset, RevisionSummary, RevisionsRe
 
 const REWRITE: &str = "rewrite the drifted pointer";
 pub(super) const WRITE_POINTER: &str = "write the missing pointer";
+const IGNORED_POINTER: &str = "this Pointer is Git-ignored, so a commit never records it; move the document with `navigator site document reslug` to a path Git tracks";
 const NO_LIVE_DOCUMENT: &str = "no live document for this pointer; run `navigator project sync` to upload it or remove the pointer";
 const MOVE_LEGACY_POINTERS: &str = "move the legacy pointers from documents/ to blobs/";
 
@@ -615,11 +616,38 @@ pub async fn check_with(
         )?;
     }
     report_unclaimed_pointers(dir, &session, &locals, &claimed, &unread, &mut errors).await;
+    report_git_ignored_pointers(dir, &fixes, &mut errors)?;
     Ok(Outcome {
         errors,
         fixes,
         warnings,
     })
+}
+
+/// A Pointer Git will not commit is an error even when its bytes match the
+/// live document. The filesystem walk still sees the file. A checkout whose
+/// `.git` entry is not a work tree skips the scan; `git ls-files` there is
+/// not a document finding.
+fn report_git_ignored_pointers(
+    dir: &Path,
+    fixes: &[CheckFix],
+    errors: &mut Vec<CheckFailure>,
+) -> Result<()> {
+    if !inside_git_work_tree(dir) {
+        return Ok(());
+    }
+    for path in super::push::ignored_pointer_paths(dir, fixes)? {
+        errors.push(CheckFailure {
+            location: path,
+            message: IGNORED_POINTER.to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn inside_git_work_tree(dir: &Path) -> bool {
+    super::lifecycle::git(dir, &["rev-parse", "--is-inside-work-tree"])
+        .is_ok_and(|output| output.status.success() && output.stdout.starts_with(b"true"))
 }
 
 /// The checked-in path and live slug can move independently. Match the
@@ -2502,6 +2530,51 @@ mod tests {
             !ignored.success(),
             "a Pointer below blobs/ must be stageable"
         );
+    }
+
+    #[tokio::test]
+    async fn a_pointer_under_a_gitignored_folder_is_an_error() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        let repository = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(repository.success());
+        let slug = "Emails/notice.root.local/2026.01.02_notice.eml";
+        let relative = format!("blobs/{slug}.yaml");
+        write_tree(dir.path(), &relative, &pointer_yaml(asset_id, SHA));
+        mount_integrity(
+            &server,
+            project_id,
+            serde_json::json!({ "assets": [asset(asset_id, Some(slug), true, Some(true))] }),
+        )
+        .await;
+        mount_revisions_named(
+            &server,
+            project_id,
+            slug,
+            asset_id,
+            SHA,
+            "2026.01.02_notice.eml",
+        )
+        .await;
+
+        let outcome = check(dir.path(), &client(&server, project_id), true, false)
+            .await
+            .unwrap();
+
+        assert!(
+            outcome
+                .errors
+                .iter()
+                .any(|error| { error.location == relative && error.message == IGNORED_POINTER }),
+            "{:?}",
+            outcome.errors
+        );
+        assert!(outcome.rejects(false));
     }
 
     #[tokio::test]

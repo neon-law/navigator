@@ -12,6 +12,7 @@ document's extension and its path below that Matter Folder. With `kind: pleading
 `documents/Docket Filings/motion.pdf`.
 
 `navigator project sync` uploads or downloads those bytes. Navigator writes `.yaml` and also reads `.yml`.
+`navigator project gate --check` reports a Pointer whose path Git ignores.
 
 A Pointer is reviewed in a pull request like any other source: changing its `visibility` to `client` is a client-release
 decision. Rule `Y003` validates every Pointer, and `Y014` refuses one left under `documents/`. The folder is named

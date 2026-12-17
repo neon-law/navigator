@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{ensure, Context, Result};
 use model::document_pointers::{DocumentPointer, MatterFolder};
 use model::documents::Evidence;
-use model::mail_attachments::eml_provenance_id;
+use model::mail_attachments::{eml_directory_segment, eml_provenance_id};
 use serde::{Deserialize, Serialize};
 
 use crate::remote::{DocumentClient, DocumentExecution};
@@ -168,9 +168,10 @@ impl SourceFile<'_> {
             .context("missing .eml filename")?;
         let dated = dated_filename(filename, parsed.dated_at);
         let slug_ref = eml_provenance_id(&parsed.message_ref);
+        let directory = eml_directory_segment(&parsed.message_ref);
         let stored_name = format!("{slug_ref}.eml");
         let target = self
-            .source_slug(client, &slug_ref, &dated, &stored_name, &digest)
+            .source_slug(client, &slug_ref, &directory, &dated, &stored_name, &digest)
             .await?;
         let mut pointer = client
             .upload_bytes_with_details(
@@ -223,13 +224,19 @@ impl SourceFile<'_> {
         &self,
         client: &DocumentClient,
         slug_ref: &str,
+        directory: &str,
         dated: &str,
         stored_name: &str,
         digest: &str,
     ) -> Result<String> {
         let legacy = format!("mail/{slug_ref}/");
-        let emails = format!("{}/{slug_ref}/", MatterFolder::Emails.as_str());
-        let in_message = |slug: &str| slug.starts_with(&emails) || slug.starts_with(&legacy);
+        let emails = format!("{}/{directory}/", MatterFolder::Emails.as_str());
+        // The filename is the provenance id. A folder that still uses that id
+        // resolves to the same document.
+        let prior = format!("{}/{slug_ref}/", MatterFolder::Emails.as_str());
+        let in_message = |slug: &str| {
+            slug.starts_with(&emails) || slug.starts_with(&prior) || slug.starts_with(&legacy)
+        };
         // Reuse the filed asset so a Communication created on an earlier
         // filing continues to resolve to the same original bytes.
         let documents = client.list_documents().await?;
@@ -336,7 +343,7 @@ mod tests {
         for filename in ["2025.10.09_saved.eml", "2025.10.09_renamed.eml"] {
             assert_eq!(
                 source
-                    .source_slug(&client, "ref", filename, "ref.eml", "digest")
+                    .source_slug(&client, "ref", "ref", filename, "ref.eml", "digest")
                     .await
                     .unwrap(),
                 dated
@@ -347,9 +354,113 @@ mod tests {
             ..source
         };
         assert!(client_visible
-            .source_slug(&client, "ref", "saved.eml", "ref.eml", "digest")
+            .source_slug(&client, "ref", "ref", "saved.eml", "ref.eml", "digest")
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_new_message_whose_host_git_would_hide_files_under_a_trackable_folder() {
+        let server = MockServer::start().await;
+        let project = uuid::Uuid::now_v7();
+        let list = format!("/app/api/projects/{project}/documents");
+        Mock::given(method("GET"))
+            .and(path(&list))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        let client = DocumentClient::for_check_tests(server.uri(), project);
+        let source = SourceFile {
+            path: Path::new("saved.eml"),
+            saved: true,
+            checkout: None,
+            visibility: "internal",
+            thread_id: None,
+        };
+        let message_ref = "server.root.local";
+        let slug_ref = model::mail_attachments::eml_provenance_id(message_ref);
+        let directory = model::mail_attachments::eml_directory_segment(message_ref);
+        let slug = source
+            .source_slug(
+                &client,
+                &slug_ref,
+                &directory,
+                "2026.01.02_notice.eml",
+                &format!("{slug_ref}.eml"),
+                "digest",
+            )
+            .await
+            .unwrap();
+        assert_eq!(slug, format!("Emails/{directory}/2026.01.02_notice.eml"));
+        assert!(!directory.to_ascii_lowercase().ends_with(".local"));
+    }
+
+    #[tokio::test]
+    async fn a_refile_keeps_the_folder_the_provenance_id_already_uses() {
+        let server = MockServer::start().await;
+        let project = uuid::Uuid::now_v7();
+        let asset = uuid::Uuid::now_v7();
+        let message_ref = "server.root.local";
+        let slug_ref = model::mail_attachments::eml_provenance_id(message_ref);
+        let held = format!("Emails/{slug_ref}/2026.01.02_notice.eml");
+        let list = format!("/app/api/projects/{project}/documents");
+        Mock::given(method("GET"))
+            .and(path(&list))
+            .respond_with(ResponseTemplate::new(200).set_body_json([json!({
+                "id": asset,
+                "byte_size": 5,
+                "sha256_hex": "digest",
+                "filename": format!("{slug_ref}.eml"),
+                "visibility": "internal",
+                "slug": held,
+                "inserted_at": "2026-01-02T00:00:00Z"
+            })]))
+            .mount(&server)
+            .await;
+        let client = DocumentClient::for_check_tests(server.uri(), project);
+        let source = SourceFile {
+            path: Path::new("saved.eml"),
+            saved: true,
+            checkout: None,
+            visibility: "internal",
+            thread_id: None,
+        };
+        let found = source
+            .source_slug(
+                &client,
+                &slug_ref,
+                &model::mail_attachments::eml_directory_segment(message_ref),
+                "2026.01.02_notice.eml",
+                &format!("{slug_ref}.eml"),
+                "digest",
+            )
+            .await
+            .unwrap();
+        assert_eq!(found, held);
+    }
+
+    #[test]
+    fn every_unanchored_scaffold_ignore_suffix_gets_a_trackable_folder() {
+        for line in crate::projects::repository::ROOT_GITIGNORE.lines() {
+            let Some(suffix) = line.strip_prefix("*.") else {
+                continue;
+            };
+            let segment = model::mail_attachments::eml_directory_segment(&format!("host.{suffix}"));
+            assert!(
+                !segment
+                    .to_ascii_lowercase()
+                    .ends_with(&format!(".{suffix}")),
+                "{line} -> {segment}"
+            );
+            let upper = model::mail_attachments::eml_directory_segment(&format!(
+                "host.{}",
+                suffix.to_ascii_uppercase()
+            ));
+            assert!(
+                !upper.to_ascii_lowercase().ends_with(&format!(".{suffix}")),
+                "{line} -> {upper}"
+            );
+        }
     }
 }
 
