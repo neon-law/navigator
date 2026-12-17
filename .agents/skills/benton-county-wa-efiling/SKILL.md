@@ -11,6 +11,7 @@ description: >
   I file this" for a Tri-Cities (Kennewick, Richland, Prosser) matter.
 metadata:
   kind: court-filing
+  court-key: benton_county_superior_court
   jurisdiction: WA
   county: Benton
   court: Benton County Superior Court
@@ -187,6 +188,44 @@ navigator project deadline create --project <code> --host <host> --title "<what 
 ```
 
 Hearings take `--calendar-role hearing --category hearing`.
+
+## Common motions
+
+Apply the local rules effective September 1, 2026, checked December 17, 2026. Open the [Superior Court site][court],
+then Local Rules and Required Forms. File eligible motions and proof through Benton's TrueFiling route (§4). Confirm
+clerk acceptance for each paper from its returned copy (§6).
+
+- **Civil motion.** Counsel files the motion separately from the Note for Docket, with a memorandum and any supporting
+  declarations or exhibits. Serve the opposing attorney or unrepresented party. Send required bench copies through
+  eMotion (§2). Read LCR 7 for the applicable schedule and meet-and-confer requirements.
+- **Continue a trial or change a Case Schedule.** For civil, domestic, paternity, and guardianship cases, counsel
+  confers with the parties and obtains the judicial assistant's Certificate of Pre-Approved Dates before filing. File
+  and serve the signed motion or stipulation, supporting declaration, and certificate under LCR 16. Use the appropriate
+  docket for a motion or present a stipulation ex parte. Verify any changed date from the court's order.
+
+## Notices
+
+- **Note for Docket.** Counsel signs a separate notice with the case caption, hearing date, nature of the motion,
+  and parties' counsel. File and serve it on opposing counsel or the unrepresented party. For domestic motions designate
+  the expected hearing length under LCR 7(B)(2) and use the county's docket schedule.
+- **Continuing a noted civil motion.** Follow LCR 7(G)(2). Give opposing parties adequate notice. File a new
+  Note for Docket for a continued motion unless continued in open court. Verify the new setting on the docket.
+
+## Service and proof of service
+
+Use the method permitted by CR 5 and the court's orders. Serve counsel for represented parties and verify actual
+delivery independently from filing. For eligible family-law papers after the summons and petition, the person who mailed
+or delivered the documents signs [FL All Family 112][fl112] (01/2022). Use the form for the applicable method for
+initial process. Keep the actual mailing date separate from the signature date. No reviewed DocuSign field map covers
+this revision here. Follow the [signed proof workflow][benton-proof], retain the signed proof and available mailing
+receipt, and verify a conformed proof after filing.
+
+Use the Gmail MCP connector for Gmail search, reads, attachments, labels, archive, and drafts. Leave composed mail
+unsent for the lawyer.
+
+[court]: <https://www.bentoncountywa.gov/departments/courts%5Fand%5Fjudicial%5Fservices/superior%5Fcourt/>
+[fl112]: <https://www.courts.wa.gov/forms/?fa=forms.static>
+[benton-proof]: <../efile-and-serve-sync/SKILL.md#file-a-signed-proof-of-service-by-mail>
 
 [efile]: <https://www.bentoncountywa.gov/government/elected%5Fofficials/clerk/e%5Ffiling.php>
 [odp]: <https://www.bentoncountywa.gov/government/elected%5Fofficials/clerk/odyssey%5Fportal.php>

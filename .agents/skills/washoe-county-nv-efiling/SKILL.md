@@ -9,6 +9,7 @@ description: >
   the lawyer asks "where do I file this" for a Reno matter. Clark County, Nevada is `clark-county-nv-efiling`.
 metadata:
   kind: court-filing
+  court-key: second_judicial_district_court
   jurisdiction: NV
   county: Washoe
   court: "Second Judicial District Court, Washoe County"
@@ -207,6 +208,44 @@ navigator project deadline create --project <code> --host <host> --title "<what 
 ```
 
 Hearings take `--calendar-role hearing --category hearing`.
+
+## Common motions
+
+Apply the [Washoe District Court Rules][wdcr] and the [Nevada Electronic Filing and Conversion Rules][nefcr].
+Authorities in this catalog checked December 17, 2026. File through eFlex (§4) and verify the accepted stamped copy for
+each paper (§6).
+
+- **Family motion in an existing case.** The Family Division lists the [M-5 General Motion packet][washoe-motions]
+  with a motion, proof of service, reply, and Request for Submission. Counsel signs the motion, includes points and
+  authorities and supporting affidavits as required by WDCR 12, and serves all required recipients. Use the specific
+  motion packet if the court supplies one. Check the signed order for the result.
+- **Substitute retained counsel.** Use the written consent of outgoing counsel, incoming counsel, and the client
+  under WDCR 23. File the signed consent and serve every party that appeared, through counsel where represented. If
+  replacement counsel has not been retained, follow the motion and order process in WDCR 23.
+
+## Notices
+
+- **Notice of Appearance.** The appearing lawyer signs the notice, selects code 2520 by its label, and follows §4
+  for first-filing access and service evidence. Confirm the docket and Service List reflect the new appearance.
+- **Request for Submission.** After briefing, use the form (03/2026) in the [Family Division packets][washoe-motions].
+  Counsel signs and serves it with proof and files it using code 3860.
+
+## Service and proof of service
+
+Check NEFCR 10 and the Service List (§5). Serve recipients outside eFlex by the authorized method. The person who
+actually served the documents signs the court's [Proof of Service][washoe-service-form] (11/2025) with the documents,
+recipient, method, and actual service date. No reviewed DocuSign field map covers the proof linked from M-5 here. Use
+the [signed proof workflow][washoe-proof] for mailing and keep the mailing date separate from the signature date. Retain
+the proof and any mailing receipt and verify the conformed copy after filing.
+
+Use the Gmail MCP connector for Gmail search, reads, attachments, labels, archive, and drafts. Leave composed mail
+unsent for the lawyer.
+
+[wdcr]: <https://www.leg.state.nv.us/courtrules/seconddcr.html>
+[nefcr]: <https://www.leg.state.nv.us/courtrules/NEFCR.html>
+[washoe-motions]: <https://www.washoecourts.com/Main/FormsAndPackets/motions>
+[washoe-service-form]: <https://www.washoecourts.com/Forms/FamilyCommon/Proof%20of%20Service.pdf>
+[washoe-proof]: <../efile-and-serve-sync/SKILL.md#file-a-signed-proof-of-service-by-mail>
 
 Source URLs too long to link:
 
