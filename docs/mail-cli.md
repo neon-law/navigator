@@ -99,6 +99,18 @@ Project belonging to the same Firm. `navigator site mail file` files inbound att
 Inbox message and filing its attachments, `navigator inbox process <message> --apply --outlook <message-id>` moves the
 Outlook copy to that mailbox's Archive folder. Repeating the command recognizes a copy already there.
 
+## Land a Gmail thread before archiving
+
+From the destination Project checkout, run `navigator mail file <gmail-thread-id> --land` to file all current non-draft
+messages. It stages private Pointers for the original messages and attachments, waits for one Project review, and
+verifies the exact Pointers on `main`. The command reports merge and check failures as blockers. A retry reuses the
+Communications and documents already filed.
+
+After landing, the command reads the thread again. It reports `safe_to_archive_gmail_thread` only when the current
+non-draft message IDs match the verified filing. A reply received during the review requires another filing pass. The
+command leaves message labels untouched. Agents use the Gmail MCP connector for mailbox operations, including archive
+after verification.
+
 ## Automatic matter filing
 
 Apply the matter's code as a Gmail label to its conversations, then run:
