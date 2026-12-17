@@ -530,7 +530,10 @@ pub(crate) async fn persist_on(
     }) {
         return Ok(existing.clone());
     }
+    // The court sets a hearing; a lawyer's own write records it even when it overlaps another appearance or passes the
+    // daily hearing cap. Automated writes keep the check.
     if !pending
+        && !reviewed
         && status == "open"
         && old.as_ref().is_none_or(|row| {
             row.calendar_review_pending
@@ -670,7 +673,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn court_hearings_follow_the_firm_daily_cap_and_buffer() {
+    async fn a_lawyer_records_court_hearings_past_the_buffer_and_daily_cap() {
         crate::test_support::with_required_postgres(async {
             let pg = crate::postgres::PostgresDb::application().await.unwrap();
             let (project_id, firm) = project(&pg).await;
@@ -704,26 +707,77 @@ mod tests {
                 row.title = Some(title.into());
                 row
             };
-            let publish = async |value: &Normalized| {
+            let publish = async |value: &Normalized, lawyer: bool| {
                 let mut tx = pg.pool().begin().await.unwrap();
                 let row = super::persist_on(
-                    &mut tx, Uuid::now_v7(), project_id, &stored(value, Some(owner)), true,
+                    &mut tx, Uuid::now_v7(), project_id, &stored(value, Some(owner)), lawyer,
                 ).await?;
                 tx.commit().await.unwrap();
                 Ok::<_, DeadlineError>(row)
             };
             let first = hearing("2026-12-03T10:00:00-05:00", "Synthetic first hearing");
-            publish(&first).await.unwrap();
+            publish(&first, true).await.unwrap();
+            // The court sets a hearing; a lawyer's own write records it over an overlap and past the daily cap.
             let overlap = hearing("2026-12-03T10:20:00-05:00", "Synthetic overlapping hearing");
-            let error = publish(&overlap).await.unwrap_err();
-            assert!(error.to_string().contains("overlaps Synthetic first hearing"));
-            let second = hearing("2026-12-03T11:15:00-05:00", "Synthetic second hearing");
-            publish(&second).await.unwrap();
+            publish(&overlap, true).await.unwrap();
             let third = hearing("2026-12-03T14:00:00-05:00", "Synthetic third hearing");
-            let error = publish(&third).await.unwrap_err().to_string();
-            assert!(error.contains("daily hearing cap of 2"));
-            assert!(error.contains("Synthetic first hearing") && error.contains("Synthetic second hearing"));
+            publish(&third, true).await.unwrap();
+            // An automated write of an appearance in the buffered slot is still refused.
+            let mut consult = hearing("2026-12-03T10:40:00-05:00", "Synthetic consult");
+            consult.category = Some("consult".into());
+            consult.hearing = None;
+            let error = publish(&consult, false).await.unwrap_err();
+            assert!(error.to_string().contains("overlaps Synthetic first hearing"), "{error}");
         }).await;
+    }
+
+    #[tokio::test]
+    async fn a_lawyer_cancels_and_reopens_a_trial_day() {
+        crate::test_support::with_required_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (project_id, _) = project(&pg).await;
+            let mut trial = normalized(
+                "2030-07-16T10:00:00-04:00",
+                Some("trial_day"),
+                None,
+                Some(Hearing {
+                    appearance: Some(Appearance::TrialDay {
+                        additional_starts: Vec::new(),
+                        day: Some(model::project_deadlines::TrialDay {
+                            series_id: Uuid::now_v7(),
+                            number: 1,
+                            total: 1,
+                        }),
+                        cancel: false,
+                    }),
+                    duration_minutes: std::num::NonZeroU32::new(360),
+                    location: Some("Synthetic courtroom".into()),
+                    ..Hearing::default()
+                }),
+            );
+            trial.authority_kind = "court_order".into();
+            trial.calendar_role = "hearing".into();
+            let row = persist(
+                &pg,
+                Uuid::now_v7(),
+                project_id,
+                &stored(&trial, None),
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+            let store = crate::application_store::ApplicationStore::uninitialized();
+            let cancelled = crate::project_deadlines::cancel(&store, project_id, row.id)
+                .await
+                .unwrap();
+            assert_eq!(cancelled.status, "cancelled");
+            let reopened = crate::project_deadlines::reopen(&store, project_id, row.id)
+                .await
+                .unwrap();
+            assert_eq!(reopened.status, "open");
+        })
+        .await;
     }
 
     #[tokio::test]

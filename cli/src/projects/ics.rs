@@ -474,7 +474,8 @@ mod tests {
         }
         assert!(text.contains("PRODID:"));
         let unfolded = text.replace("\r\n ", "");
-        assert!(unfolded.contains("\\nSource document: 0190a000-0000-7000-8000-0000000000aa\\nMatter page: https://navigator.example.test/app/projects/acme\\nCatch up (paste into Claude): \"Catch me up on acme:"), "{unfolded}");
+        assert!(unfolded.contains("\\nSource document: 0190a000-0000-7000-8000-0000000000aa\\nMatter page: https://navigator.example.test/app/projects/acme\\nDeadline: 0190a000"), "{unfolded}");
+        assert!(!unfolded.contains("paste into Claude"), "{unfolded}");
         assert!(unfolded.contains("\\nDeadline: 0190a000-0000-7000-8000-000000000001\\nSubmit by 2026-11-02T16:45:00-08:00\r\n"), "{unfolded}");
         assert!(unfolded.contains("Binds: Hard — "), "{unfolded}");
     }

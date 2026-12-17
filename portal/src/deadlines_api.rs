@@ -461,7 +461,8 @@ pub(crate) async fn update_deadline(
         (None, None)
     };
     let policy = policy(&state, id).await?;
-    let row = store::project_deadlines::update(
+    // A lawyer's own change takes effect at once, a court date included, as it does in the drawer.
+    let row = store::project_deadlines::update_by_lawyer(
         &state.application_store,
         id,
         deadline_id,

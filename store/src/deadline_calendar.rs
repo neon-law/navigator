@@ -630,6 +630,7 @@ fn navigator_line(line: &str) -> bool {
         "Source document: ",
         "Matter page: ",
         "Deadline: ",
+        // Written before 2026-12-17; still read as Navigator's own on events not yet re-rendered.
         "Catch up (paste into Claude):",
     ];
     if OWN.iter().any(|own| line.starts_with(own)) {
@@ -742,7 +743,7 @@ async fn apply_google_edit(
 /// Cancel each open deadline whose event a lawyer deleted in Google Calendar, with a note saying so (Waleed,
 /// 2026-12-08). An event Navigator removed itself was forgotten when it did, so only a deletion made in Google is
 /// found here. A deadline changed in Navigator after the deletion is newer and keeps its place: the pass writes a new
-/// event. A trial day changes only through a Deadline Proposal, so its event comes back. Returns whether any changed.
+/// event. Returns whether any changed.
 async fn apply_google_deletions(
     application_store: &ApplicationStore,
     target: &Mirror<'_>,
@@ -798,13 +799,7 @@ async fn apply_google_deletions(
         if let Some(at) =
             deleted_at.filter(|at| calendar_links::google_is_newer(Some(*at), navigator))
         {
-            if row.category.as_deref() == Some("trial_day") {
-                report.failures.push(format!(
-                    "deadline {}: its event was deleted in Google Calendar; a trial day changes only through a \
-                     Deadline Proposal, so the event is restored",
-                    row.id
-                ));
-            } else if let Err(error) =
+            if let Err(error) =
                 cancel_from_google(application_store, project, row, at, target.zone).await
             {
                 report.failures.push(format!(
@@ -812,9 +807,8 @@ async fn apply_google_deletions(
                     row.id
                 ));
                 continue;
-            } else {
-                applied = true;
             }
+            applied = true;
         }
         forget_link(target, &link.event_id, report).await;
     }
@@ -3327,7 +3321,7 @@ mod tests {
     /// Every event reads in one fixed order: what, why it binds, when, notes,
     /// source document, matter page, the catch-up prompt, and the id.
     #[test]
-    fn event_description_reads_in_one_fixed_order_with_a_catch_up_prompt() {
+    fn event_description_reads_in_one_fixed_order_about_the_deadline() {
         let mut row = stored(sample(Uuid::now_v7()));
         row.title = Some("Answering brief".into());
         row.description = Some("Briefing schedule attached.".into());
@@ -3360,9 +3354,9 @@ mod tests {
             lines[5],
             "Matter page: https://www.example.com/app/projects/ACME"
         );
-        assert!(lines[6].contains("Catch me up on ACME:"));
-        assert!(lines[6].contains("first step toward Answering brief"));
-        assert_eq!(lines[7], format!("Deadline: {}", row.id));
+        assert_eq!(lines[6], format!("Deadline: {}", row.id));
+        assert_eq!(lines.len(), 7, "{description}");
+        assert!(!description.contains("paste into Claude"));
         let without_base = event_description(&row, "ACME", None);
         assert!(!without_base.contains("Matter page:"));
         assert_eq!(event_description(&row, "ACME", Some("   ")), without_base);

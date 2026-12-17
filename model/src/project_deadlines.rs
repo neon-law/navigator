@@ -98,9 +98,8 @@ impl EventDetails<'_> {
 
     /// One fixed order, so any event reads the same way at a glance: what is
     /// due, why the date binds, when, the lawyer's notes, the source document,
-    /// the matter page, a catch-up prompt to paste into Claude, and the id.
-    /// The prompt names the Project code, never client facts, so the event
-    /// stays thin while the prompt reads the current matter when it is used.
+    /// the matter page, and the id. Every line says something about this
+    /// Deadline; a line with nothing to say is left out.
     #[must_use]
     pub fn description(&self) -> String {
         let mut lines = vec![format!("What: {}", self.what())];
@@ -137,18 +136,9 @@ impl EventDetails<'_> {
                 self.project_code
             ));
         }
-        lines.push(catch_up_prompt(self.project_code, self.what()));
         lines.push(format!("Deadline: {}", self.deadline_id));
         lines.join("\n")
     }
-}
-
-/// The line that brings a lawyer back up to speed: paste it into Claude.
-#[must_use]
-pub fn catch_up_prompt(project_code: &str, what: &str) -> String {
-    format!(
-        "Catch up (paste into Claude): \"Catch me up on {project_code}: what changed recently, what is still open, and the first step toward {what}.\""
-    )
 }
 
 /// Whether a new or rescheduled event requires reviewed court evidence.

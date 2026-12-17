@@ -238,7 +238,9 @@ pub struct StoredEvent {
     current: Option<GoogleEdit>,
     /// The event's description as Google holds it now.
     description: Option<String>,
-    /// Someone else's meeting material (a conference link, attachments, outside guests): never written over.
+    /// Meeting material (a conference link, attachments, outside guests) on an event Navigator never stamped, so it may
+    /// be someone else's meeting: never written over. A lawyer's own additions to a stamped event are kept by every
+    /// write instead.
     meeting_material: bool,
     /// Google reports the event deleted.
     cancelled: bool,
@@ -309,8 +311,8 @@ impl StoredEvent {
     }
 
     /// The event as Navigator may write it once the sync has settled which side's change stands: writable at its
-    /// current version, so a change made in Google meanwhile still refuses the write. Someone else's meeting material
-    /// stays unwritable.
+    /// current version, so a change made in Google meanwhile still refuses the write. Meeting material on an event
+    /// Navigator never stamped stays unwritable.
     #[must_use]
     pub fn claimed(&self) -> Self {
         let mut event = self.clone();
@@ -1050,7 +1052,6 @@ impl GoogleCalendar {
         if resource["summary"].as_str().is_none()
             || resource["start"].is_null()
             || resource["end"].is_null()
-            || contains_meeting_material(&resource)
         {
             return Err(CalendarError::UnverifiedEvent);
         }
@@ -2627,8 +2628,10 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
         .flatten()
         .filter_map(|(key, value)| value.as_str().map(|v| (key.clone(), v.to_string())))
         .collect();
+    let stamped = private_properties.contains_key(BASELINE);
+    let foreign_material = !stamped && contains_meeting_material(resource);
     let writable_etag = event_etag(resource)
-        .filter(|_| !contains_meeting_material(resource))
+        .filter(|_| !foreign_material)
         .filter(|_| {
             private_properties.get(BASELINE).map_or_else(
                 || unstamped_booking_hold(resource, &private_properties),
@@ -2640,8 +2643,7 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
         })
         .map(str::to_owned);
     let google_edit = if writable_etag.is_none()
-        && !contains_meeting_material(resource)
-        && private_properties.contains_key(BASELINE)
+        && stamped
         && private_properties.get(CONTENT_BASELINE) == Some(&content_fingerprint(resource))
     {
         google_edit_of(resource)
@@ -2666,7 +2668,7 @@ fn stored_event(resource: &serde_json::Value) -> Result<StoredEvent, CalendarErr
             .map(|at| at.to_utc()),
         current: google_edit_of(resource),
         description: resource["description"].as_str().map(str::to_owned),
-        meeting_material: contains_meeting_material(resource),
+        meeting_material: foreign_material,
         cancelled: resource["status"] == "cancelled",
         attendees: resource["attendees"]
             .as_array()
@@ -5127,7 +5129,8 @@ mod tests {
         }
         let mut untracked = resource.clone();
         untracked["attendees"][0]["email"] = "guest@example.test".into();
-        assert!(!super::stored_event(&untracked).unwrap().can_write());
+        // A guest the lawyer added to a stamped event stays writable; Navigator's write keeps attendees it did not invite.
+        assert!(super::stored_event(&untracked).unwrap().can_write());
         resource["attendees"] = serde_json::json!([]);
         resource["extendedProperties"]["private"]
             .as_object_mut()
@@ -5292,6 +5295,26 @@ mod tests {
                 status: 412
             })
         ));
+    }
+
+    #[test]
+    fn a_lawyers_call_link_on_a_mirrored_event_is_settled_not_refused() {
+        let mut resource = super::fake_event_resource("evt", &event());
+        resource["extendedProperties"]["private"][super::BASELINE] =
+            super::event_fingerprint(&resource).into();
+        resource["summary"] = "CODE: Moved by the lawyer".into();
+        resource["conferenceData"] = serde_json::json!({"conferenceId":"test-meet"});
+        let stored = super::stored_event(&resource).unwrap();
+        assert_eq!(stored.sync_state(), super::SyncState::ChangedInGoogle);
+        assert_eq!(
+            stored.in_google().map(|edit| edit.summary.as_str()),
+            Some("CODE: Moved by the lawyer")
+        );
+        assert!(stored.claimed().can_write());
+        // Without a stamp, the material may be someone else's meeting: it is never taken over.
+        let mut foreign = super::fake_event_resource("evt", &event());
+        foreign["conferenceData"] = serde_json::json!({"conferenceId":"test-meet"});
+        assert!(!super::stored_event(&foreign).unwrap().claimed().can_write());
     }
 
     #[test]
