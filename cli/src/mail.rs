@@ -181,6 +181,14 @@ pub enum MailAction {
         /// Gmail thread ID, Outlook message ID, or provider web link.
         thread: String,
     },
+    /// Print the Gmail API id a pasted Gmail link or id names, offline.
+    ///
+    /// Decodes the browser's `FMfcgz…` token without a session, so the id can
+    /// be passed to any Gmail client that takes API ids.
+    Id {
+        /// Gmail web link copied from the browser, or a Gmail id.
+        reference: String,
+    },
     /// List unsent drafts with recipient information.
     Drafts {
         /// Filter drafts by the matched Project.
@@ -2160,7 +2168,7 @@ pub async fn run(action: MailAction) -> ExitCode {
 }
 
 async fn run_selected(mut action: MailAction) -> Result<()> {
-    if let MailAction::Route { .. } = action {
+    if let MailAction::Route { .. } | MailAction::Id { .. } = action {
         return run_inner(action, &|| client().boxed()).await;
     }
     let host = match &action {
@@ -2741,6 +2749,12 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
         }
         MailAction::DispositionReport { dir } => {
             disposition_report_command(&dir, &disposition_report_stdin()?)
+        }
+        MailAction::Id { reference } => {
+            let (GmailThreadReference::Thread(id) | GmailThreadReference::Message(id)) =
+                gmail_thread_reference(&reference)?;
+            println!("{id}");
+            Ok(())
         }
     }
 }

@@ -269,6 +269,13 @@ headings; the draft carries it with a plain-text part derived from it, and the s
 attorney reviews the complete unsent draft and confirms one signature before personally sending. Do not insert another
 signature during that review.
 
+### Find a Gmail link's API id
+
+`navigator mail id '<gmail web URL or id>'` prints the Gmail API id the link names and contacts nothing: it decodes the
+browser's `FMfcgz…` token offline and drops the `?compose=` suffix of an open draft. Pass that id to a Gmail client that
+takes API ids, such as the Gmail connector's thread and message reads. A link Gmail encodes without an API id (drafts,
+some sent mail) is refused with a pointer to `navigator mail search`.
+
 ### Read a Gmail conversation
 
 `navigator mail read <thread>` accepts a Gmail API thread ID or a conversation URL copied from Gmail, including
