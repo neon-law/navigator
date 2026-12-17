@@ -8,24 +8,17 @@ ingress.
 
 | Item | Value |
 | --- | --- |
-| Crate | `dbos` 0.6.0 (MIT), the official native Rust SDK |
+| Crate | `dbos` 0.7.0 (MIT), the official native Rust SDK |
 | Database driver | SQLx 0.9 with ring rustls, the same build as the workspace |
 | PostgreSQL | the pinned `navigator/postgres` image ([PostgreSQL compatibility](postgres-compatibility.md)) |
-| Missing from 0.6.0 | a transactional step |
+| Missing from 0.7.0 | a transactional step |
 
 ## Upgrading the deployed DBOS schema
 
-The first deployment of DBOS 0.6 requires a coordinated cutover for each database. Quiesce workflow starts and let the
-0.5 runs finish before changing the release tag, which changes the DBOS application version. Stop every 0.5 executor and
-client sharing the system database before starting 0.6. The first 0.6 executor migrates the schema on launch. Start any
-0.6 clients after the migration. Resume workflow starts after the new executor is healthy. Use a forward fix after
-migration. Redeploying a release built with 0.5 cannot roll back the schema.
-
-If a 0.5 run must be recovered after migration, 0.6 needs the old application version and executor identity to recover
-it in place. See the [upstream upgrade instructions][dbos-upgrade] and the controlled handoff below before changing
-either value.
-
-[dbos-upgrade]: <https://github.com/dbos-inc/dbos-transact-rust/tree/v0.6.0#upgrading-from-05>
+The first 0.7 executor migrates the `dbos` schema on launch. The 0.7 migrations only add columns, indexes, a table, and
+replaced functions, and a 0.6 executor accepts a schema migrated ahead of it, so a rolling deployment needs no writer
+freeze. Navigator never suspends a workflow, so no row reaches the `SUSPENDED` state that 0.6 does not know. Use a
+forward fix after migration. Redeploying a release built with 0.6 cannot roll back the schema.
 
 ## Where DBOS state lives
 

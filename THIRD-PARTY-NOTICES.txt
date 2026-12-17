@@ -5547,7 +5547,7 @@ iceberg 0.11.0
 iceberg-property-macro 0.11.0
 imgref 1.12.3
 k8s-openapi 0.29.0
-kurbo 0.13.1
+kurbo 0.13.2
 lru-slab 0.1.3
 memfd 0.6.6
 multiversion_no_op 1.0.0
@@ -7442,7 +7442,7 @@ clap_lex 1.1.2
 serde_spanned 1.1.3
 toml 1.2.3+spec-1.1.0
 toml_datetime 1.1.3+spec-1.1.0
-toml_edit 0.25.21+spec-1.1.0
+toml_edit 0.25.22+spec-1.1.0
 toml_parser 1.1.7+spec-1.1.0
 toml_writer 1.2.0+spec-1.1.0
 
@@ -8687,7 +8687,7 @@ etcetera 0.11.0
 glifo 0.1.1
 glifo 0.5.0
 hypher 0.1.8
-inventory 0.3.26
+inventory 0.3.27
 itoa 1.0.19
 libc 0.2.191
 litrs 1.1.0
@@ -12922,7 +12922,7 @@ js-sys 0.3.107
 keyboard-types 0.7.0
 lazy_static 1.5.1
 libfuzzer-sys 0.4.13
-libgit2-sys 0.18.8+1.9.7
+libgit2-sys 0.18.9+1.9.8
 libz-sys 1.1.33
 linux-raw-sys 0.12.1
 lock_api 0.4.14
@@ -17640,7 +17640,7 @@ find-msvc-tools 0.1.18
 git2 0.21.0
 jobserver 0.1.36
 js-sys 0.3.107
-libgit2-sys 0.18.8+1.9.7
+libgit2-sys 0.18.9+1.9.8
 longest-increasing-subsequence 0.1.0
 openssl-probe 0.2.2
 pkg-config 0.3.34
@@ -20353,7 +20353,7 @@ DEALINGS IN THE SOFTWARE.
 ----------------------------------------------------------------------------------------
 fearless_simd 0.4.1
 fearless_simd 1.3.0
-kurbo 0.13.1
+kurbo 0.13.2
 peniko 0.6.1
 polycool 0.4.0
 
@@ -22919,7 +22919,7 @@ toml 1.2.3+spec-1.1.0
 toml_datetime 0.6.11
 toml_datetime 1.1.3+spec-1.1.0
 toml_edit 0.22.27
-toml_edit 0.25.21+spec-1.1.0
+toml_edit 0.25.22+spec-1.1.0
 toml_parser 1.1.7+spec-1.1.0
 toml_write 0.1.2
 toml_writer 1.2.0+spec-1.1.0
@@ -29130,7 +29130,7 @@ group 0.14.0
 hayagriva 0.10.1
 hermit-abi 0.5.3
 home 0.5.12
-inventory 0.3.26
+inventory 0.3.27
 is-terminal 0.4.17
 itoa 1.0.19
 lazy_static 1.5.1
@@ -32063,7 +32063,7 @@ content_disposition 0.4.0  —  MIT OR 0BSD
 convert_case 0.4.0  —  MIT
 crc-catalog 2.5.0  —  MIT OR Apache-2.0
 cucumber-codegen 0.23.0  —  MIT OR Apache-2.0
-dbos 0.6.0  —  MIT
+dbos 0.7.0  —  MIT
 difflib 0.4.0  —  MIT
 dioxus 0.7.10  —  MIT OR Apache-2.0
 dioxus-asset-resolver 0.7.12  —  MIT OR Apache-2.0

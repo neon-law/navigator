@@ -258,7 +258,7 @@ async fn reconcile(workflow: &AttachmentFilingWorkflow) {
         if handle
             .status()
             .await
-            .is_ok_and(|status| !status.is_active())
+            .is_ok_and(|status| !status.status.is_active())
             && store::inbox_triage::finish_attachment_filing(job, Err("unavailable"))
                 .await
                 .is_err()

@@ -1437,8 +1437,8 @@ async fn notation_approval_progress(
         >(&workflow_id)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let progress = match handle.status().await {
-        Ok(status) => match status.as_str() {
-            "PENDING" | "ENQUEUED" | "DELAYED" => ApprovalProgress::Pending,
+        Ok(status) => match status.status.as_str() {
+            "PENDING" | "ENQUEUED" | "DELAYED" | "SUSPENDED" => ApprovalProgress::Pending,
             "SUCCESS" => ApprovalProgress::Ready,
             _ => ApprovalProgress::Failed,
         },
@@ -1716,7 +1716,7 @@ async fn read_social_publisher_status(
     headers: HeaderMap,
     Path((post_id, scheduled_at)): Path<(uuid::Uuid, i64)>,
 ) -> Result<Json<workflows::social_publish::SocialPublishStatus>, StatusCode> {
-    use dbos::sysdb::types::WorkflowStatus;
+    use dbos::sysdb::types::WorkflowState;
     use workflows::social_publish::{SocialPublishStatus, SocialWorkflowState};
     if !authorized(&headers, &ingress.token) {
         return Err(StatusCode::UNAUTHORIZED);
@@ -1732,30 +1732,30 @@ async fn read_social_publisher_status(
         dbos::Error::WorkflowNotFound { .. } => StatusCode::NOT_FOUND,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     })?;
-    let (state, failure) = match status {
-        WorkflowStatus::Enqueued | WorkflowStatus::Delayed => (SocialWorkflowState::Queued, None),
-        WorkflowStatus::Pending => (SocialWorkflowState::Running, None),
-        WorkflowStatus::Success => (SocialWorkflowState::Succeeded, None),
-        WorkflowStatus::Cancelled => (SocialWorkflowState::Cancelled, None),
-        WorkflowStatus::MaxRecoveryAttemptsExceeded => (
-            SocialWorkflowState::Failed,
-            Some("The workflow exhausted its recovery attempts.".into()),
-        ),
-        WorkflowStatus::Error => {
-            // Only a typed application error may cross the worker boundary.
-            // The timeout bounds a concurrent recovery back into a running state.
-            let reason = match tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                handle.result(),
-            )
-            .await
-            {
-                Ok(Err(dbos::Error::Application(reason))) => reason.to_string(),
-                _ => "The publication workflow failed.".into(),
-            };
-            (SocialWorkflowState::Failed, Some(reason))
-        }
-    };
+    let (state, failure) =
+        match status.status {
+            WorkflowState::Enqueued | WorkflowState::Delayed => (SocialWorkflowState::Queued, None),
+            WorkflowState::Success => (SocialWorkflowState::Succeeded, None),
+            WorkflowState::Cancelled => (SocialWorkflowState::Cancelled, None),
+            WorkflowState::MaxRecoveryAttemptsExceeded => (
+                SocialWorkflowState::Failed,
+                Some("The workflow exhausted its recovery attempts.".into()),
+            ),
+            WorkflowState::Error => {
+                // Only a typed application error may cross the worker boundary.
+                // The timeout bounds a concurrent recovery back into a running state.
+                let reason =
+                    match tokio::time::timeout(std::time::Duration::from_secs(1), handle.result())
+                        .await
+                    {
+                        Ok(Err(dbos::Error::Application(reason))) => reason.to_string(),
+                        _ => "The publication workflow failed.".into(),
+                    };
+                (SocialWorkflowState::Failed, Some(reason))
+            }
+            // Pending, Suspended, and any state this DBOS build does not know are still running.
+            _ => (SocialWorkflowState::Running, None),
+        };
     Ok(Json(SocialPublishStatus {
         workflow_id,
         state,

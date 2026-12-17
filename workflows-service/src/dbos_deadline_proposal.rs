@@ -91,6 +91,7 @@ async fn dispatch(
         .status()
         .await
         .map_err(|_| PublicationError)?
+        .status
         .is_active();
     if !terminal
         && proposals::phase(pg, job)

@@ -727,7 +727,7 @@ async fn recorded_sender_error_recovers_its_named_stage_and_rejects_incompatible
             Err(dbos::Error::Application(EmailSummaryError::SenderGate(_)))
         ));
         let source = read_record(&case.dbos, &source_id).await.unwrap().unwrap();
-        assert_eq!(source.status, WorkflowStatus::Error);
+        assert_eq!(source.status, WorkflowState::Error);
         assert!(matches!(
             validate_source(&source, &case.request, "incompatible-version"),
             Err(RecoveryError::Version)
@@ -846,13 +846,13 @@ async fn explicit_cancelled_recovery_preserves_confirmed_delivery_and_provider_c
         let recorded:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dbos.operation_outputs WHERE workflow_uuid=$1 AND function_name='deliver-slack')").bind(&source_id).fetch_one(case.pg.pool()).await.unwrap();
         assert!(!recorded);
         gate.remove(&case).await;
-        let client=dbos::Client::connect(dbos::ClientConfig {app_name:Some(workflows::dbos_engine::APP_NAME.into()),schema:workflows::dbos_engine::SYSTEM_SCHEMA.into(),..dbos::ClientConfig::new(case.url.clone())}).await.unwrap();
+        let client=dbos::Client::connect(dbos::ClientConfig {app_name:Some(workflows::dbos_engine::APP_NAME.into()),connection:dbos::ClientConnection::Database(dbos::ClientDatabase{schema:workflows::dbos_engine::SYSTEM_SCHEMA.into(),..dbos::ClientDatabase::new(case.url.clone())}),..dbos::ClientConfig::new(case.url.clone())}).await.unwrap();
         let canceled=client.cancel(&source_id).await;
         client.close().await;
         canceled.unwrap();
         case.dbos.launch().await.unwrap();
         let source=read_record(&case.dbos,&source_id).await.unwrap().unwrap();
-        assert_eq!(source.status,WorkflowStatus::Cancelled);
+        assert_eq!(source.status,WorkflowState::Cancelled);
         let resumed_gate=CheckpointGate::install_on(&case,&source_id,"dbos.operation_outputs","INSERT","NEW.function_name='deliver-slack'").await;
         let mut command=case.command();command.after_failed_result=None;
         assert_eq!(case.submit(&command,true).await,StatusCode::ACCEPTED);
@@ -968,14 +968,15 @@ async fn a_new_audited_operation_repairs_a_terminal_failed_recovery_child() {
 #[test]
 fn parked_recovery_is_operator_resumable_but_active_work_is_not_handoff_ready() {
     assert!(target_can_handoff(
-        WorkflowStatus::MaxRecoveryAttemptsExceeded
+        &WorkflowState::MaxRecoveryAttemptsExceeded
     ));
     for status in [
-        WorkflowStatus::Pending,
-        WorkflowStatus::Enqueued,
-        WorkflowStatus::Delayed,
+        WorkflowState::Pending,
+        WorkflowState::Enqueued,
+        WorkflowState::Delayed,
+        WorkflowState::Suspended,
     ] {
-        assert!(!target_can_handoff(status));
+        assert!(!target_can_handoff(&status));
     }
 }
 

@@ -263,7 +263,7 @@ workflows-service = { path = "workflows-service", default-features = false }
 word = { path = "word" }
 # Native DBOS durable execution on PostgreSQL (docs/dbos-durability.md). Pinned
 # exactly: a minor release can change the system schema it migrates on launch.
-dbos = { version = "=0.6.0", default-features = false, features = ["engine", "runtime-tokio"] }
+dbos = { version = "=0.7.0", default-features = false, features = ["engine", "runtime-tokio"] }
 serde_yaml = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["serde", "clock", "std"] }
 # Historical IANA offsets for `geotime` — tzdata compiled into the crate, no
