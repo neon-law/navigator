@@ -904,7 +904,7 @@ fn postgres_overlays_archive_wal_and_take_daily_base_backups() {
         let scripts =
             &resource(&resources, "ConfigMap", "navigator-postgres-backup-scripts")["data"];
         let receive = scripts["receive-wal.sh"].as_str().expect("receive-wal.sh");
-        assert!(receive.contains("--slot=navigator_wal_archive"));
+        assert!(receive.contains("slot=navigator_wal_archive"));
         assert!(receive.contains("--synchronous"));
         let base_script = scripts["base-backup.sh"].as_str().expect("base-backup.sh");
         assert!(base_script.contains("--wal-method=stream"));

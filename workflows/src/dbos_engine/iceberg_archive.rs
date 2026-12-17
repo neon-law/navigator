@@ -1,4 +1,5 @@
-//! Submit paired Iceberg captures and deliver their verified receipts to ops.
+//! Submit paired Iceberg captures, deliver their verified receipts to ops, and
+//! tell ops when no scheduled generation has verified in 13 hours.
 use std::{sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
@@ -14,6 +15,9 @@ use crate::{notify::OPS_CHANNEL_ENV, SlackBot};
 pub const ENABLED_ENV: &str = "NAVIGATOR_DBOS_ICEBERG_ARCHIVE_ENABLED";
 const CAPTURE_WORKFLOW: &str = "IcebergArchiveCapture";
 const NOTICE_WORKFLOW: &str = "IcebergArchiveSlack";
+const FRESHNESS_WORKFLOW: &str = "IcebergArchiveFreshness";
+/// One missed 12-hour slot plus an hour for capture and verification.
+const MAX_AGE: chrono::TimeDelta = chrono::TimeDelta::hours(13);
 const TICK: Duration = Duration::from_mins(1);
 const SLOT_SECONDS: i64 = 12 * 60 * 60;
 const SLOT_OFFSET: i64 = (5 * 60 + 55) * 60;
@@ -83,6 +87,8 @@ pub enum ArchiveError {
     MissingVerification,
     #[error("Iceberg success notice was not confirmed by Slack")]
     Slack,
+    #[error("Iceberg staleness alert was not confirmed by Slack")]
+    StaleAlert,
 }
 
 type Capture = WorkflowRef<DateTime<Utc>, (), ArchiveError>;
@@ -120,8 +126,14 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<ScheduleStarter> 
         async move { deliver(&context, generation).await }
     })?;
 
+    let freshness_context = Arc::clone(&context);
+    let freshness = dbos.register_workflow(FRESHNESS_WORKFLOW, move |checked_at| {
+        let context = Arc::clone(&freshness_context);
+        async move { check_freshness(&context, checked_at).await }
+    })?;
+
     Ok(Box::new(move |stop| {
-        tokio::spawn(schedule(context, capture, notice, stop))
+        tokio::spawn(schedule(context, capture, notice, freshness, stop))
     }))
 }
 
@@ -190,6 +202,76 @@ async fn deliver(context: &Context, generation: Uuid) -> dbos::Result<(), Archiv
     Ok(())
 }
 
+/// The latest verified scheduled receipt records both sources' cutoffs from
+/// the sealed objects' metadata. Its absence for 13 hours covers a failed
+/// capture, a capture that never started, and a writer that skipped silently.
+fn staleness(
+    environment: &str,
+    cutoff: &Result<Option<DateTime<Utc>>, archive_receipts::ReceiptError>,
+    checked_at: DateTime<Utc>,
+) -> Option<String> {
+    match cutoff {
+        Ok(Some(cutoff)) if checked_at - *cutoff <= MAX_AGE => None,
+        Ok(_) => Some(format!(
+            "Iceberg archive is stale in {environment}: no scheduled generation has verified in 13 hours."
+        )),
+        Err(_) => Some(format!(
+            "Iceberg archive freshness in {environment} could not be read."
+        )),
+    }
+}
+
+async fn check_freshness(
+    context: &Context,
+    checked_at: DateTime<Utc>,
+) -> dbos::Result<(), ArchiveError> {
+    let problem = dbos::step("read-archive-freshness", || async {
+        let cutoff = archive_receipts::latest_scheduled_cutoff(
+            &context.postgres,
+            context.environment,
+            checked_at,
+        )
+        .await;
+        Ok(staleness(context.environment, &cutoff, checked_at))
+    })
+    .await?;
+    let Some(problem) = problem else {
+        return Ok(());
+    };
+    tracing::warn!("{problem}");
+    // One post per capture slot while the archive stays stale.
+    let since = slot(checked_at);
+    let key = format!(
+        "{FRESHNESS_WORKFLOW}:{}:{}",
+        context.environment,
+        since.timestamp()
+    );
+    dbos::step_with(
+        "alert-stale-archive",
+        StepOptions {
+            max_attempts: 3,
+            interval: Duration::from_secs(10),
+            ..StepOptions::default()
+        },
+        || async {
+            if super::post_once_keyed(
+                context.slack.as_ref(),
+                &context.channel,
+                &problem,
+                &key,
+                since,
+            )
+            .await
+            {
+                Ok(())
+            } else {
+                Err(dbos::Error::Application(ArchiveError::StaleAlert))
+            }
+        },
+    )
+    .await
+}
+
 fn message(receipt: &ArchiveReceipt, facts: &VerifiedFacts) -> String {
     let trigger = match receipt.phase {
         Phase::Pre => "pre-rollout",
@@ -213,11 +295,32 @@ async fn schedule(
     context: Arc<Context>,
     capture: Capture,
     notice: Notice,
+    freshness: Capture,
     stop: CancellationToken,
 ) {
     let mut started_slot = None;
+    let mut checked_hour = None;
     loop {
-        let current = slot(Utc::now());
+        let now = Utc::now();
+        let hour =
+            DateTime::from_timestamp(now.timestamp().div_euclid(3600) * 3600, 0).unwrap_or(now);
+        if checked_hour != Some(hour) {
+            let id = format!(
+                "{FRESHNESS_WORKFLOW}:{}:{}",
+                context.environment,
+                hour.timestamp()
+            );
+            let options = StartOptions {
+                workflow_id: Some(&id),
+                ..StartOptions::default()
+            };
+            if freshness.start_with(hour, options).await.is_ok() {
+                checked_hour = Some(hour);
+            } else {
+                tracing::error!(workflow_id = id, "Iceberg freshness check admission failed");
+            }
+        }
+        let current = slot(now);
         if started_slot != Some(current) {
             let id = format!(
                 "{CAPTURE_WORKFLOW}:{}:{}",
@@ -320,6 +423,28 @@ mod tests {
             assert_eq!(production.environment, "production");
         })
         .await;
+    }
+
+    #[test]
+    fn a_verified_generation_older_than_13_hours_is_stale() {
+        let checked = Utc.with_ymd_and_hms(2026, 12, 17, 19, 0, 0).unwrap();
+        let cutoff = |hours| Ok(Some(checked - chrono::TimeDelta::hours(hours)));
+        assert_eq!(staleness("staging", &cutoff(13), checked), None);
+        let stale = "Iceberg archive is stale in staging: no scheduled generation has verified in 13 hours.";
+        assert_eq!(
+            staleness("staging", &cutoff(14), checked).as_deref(),
+            Some(stale)
+        );
+        assert_eq!(
+            staleness("staging", &Ok(None), checked).as_deref(),
+            Some(stale)
+        );
+        assert!(staleness(
+            "staging",
+            &Err(archive_receipts::ReceiptError::InvalidRelease),
+            checked
+        )
+        .is_some_and(|text| text.contains("could not be read")));
     }
 
     #[test]

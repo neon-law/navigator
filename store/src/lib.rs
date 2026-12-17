@@ -258,6 +258,7 @@ pub mod workspace_search;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod verifications;
+pub mod wal_archive;
 
 pub use config::{
     sample_matters, sample_matters_from, DeploymentEnvironment, DeploymentEnvironmentError,

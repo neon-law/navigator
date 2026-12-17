@@ -3,9 +3,13 @@
 # it from the spool. The in-progress `.partial` segment is re-copied whenever
 # it changes, so the archive trails the server by at most one interval.
 # A failed copy exits the container; the spool keeps the segment for the retry.
+# After the receiver recovers an invalidated slot it leaves /wal/gap; the
+# uploader records it as gap/<epoch> beside wal/, and the backup health probe
+# alerts until a base backup completes after it.
 set -euo pipefail
 shopt -s nullglob
-destination="gs://${BACKUP_BUCKET}/${POD_NAMESPACE}/${POSTGRES_ARCHIVE}/wal"
+root="gs://${BACKUP_BUCKET}/${POD_NAMESPACE}/${POSTGRES_ARCHIVE}"
+destination="$root/wal"
 interval="${UPLOAD_INTERVAL_SECONDS:-60}"
 last_partial=""
 while true; do
@@ -21,5 +25,9 @@ while true; do
     fi
   done
   date -u +%s > /wal/last-upload
+  if [ -e /wal/gap ]; then
+    gcloud storage cp --no-clobber --quiet /wal/gap "$root/gap/$(date -u -r /wal/gap +%s)"
+    rm -f /wal/gap
+  fi
   sleep "$interval"
 done

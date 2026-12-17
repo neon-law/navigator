@@ -44,6 +44,17 @@ spec:
                 secretKeyRef:
                   name: navigator-postgres-dbos
                   key: password
+            # The PostgreSQL backup monitor runs where the backup workloads do.
+            - name: NAVIGATOR_POSTGRES_ARCHIVE
+              valueFrom:
+                configMapKeyRef:
+                  name: navigator-postgres-archive
+                  key: name
+                  optional: true
+            - name: NAVIGATOR_POSTGRES_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           volumeMounts:
             - name: postgres-dbos-ca
               mountPath: /etc/navigator/postgres-dbos

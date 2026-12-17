@@ -198,9 +198,11 @@ capture, checks for its correlation in Slack history before posting, and retries
 recapturing. The message names the verification scope. An exhausted delivery is recorded and logged with the generation
 ID so an operator can reconcile it in the configured channel.
 
-Run `hudson ops archives freshness` from a separate monitor with deployment database read access. It returns nonzero
-when there is no scheduled verified capture or either database cutoff is more than 13 hours old. Rollout captures do not
-satisfy this check. Route the monitor failure to ops and exercise a missed slot and subsequent recovery in staging.
+The `IcebergArchiveFreshness` DBOS workflow checks every hour, apart from the capture and the worker. It posts to the
+operations channel when no scheduled verified capture exists or either database cutoff is more than 13 hours old, and
+when it cannot read the receipts. It posts once per capture slot while the archive stays stale. A verified receipt
+records the sealed objects' metadata, so the check never reads archive data. Rollout captures do not satisfy it.
+`hudson ops archives freshness` runs the same check by hand and returns nonzero when the archive is stale.
 
 For the staging release, confirm the receipt worker's settings and coverage ConfigMaps, provision the reviewed source
 read/create and destination create-only grants, and use the staging Firm's configured operations channel. Use a fresh

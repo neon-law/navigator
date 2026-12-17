@@ -17,6 +17,7 @@ mod inbound_triage;
 mod manual_schedules;
 mod nightly_project_update;
 mod notation_reset;
+mod postgres_backup;
 mod profit_digest;
 mod project_calendar;
 mod project_recovery;

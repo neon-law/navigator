@@ -42,6 +42,7 @@ pub mod linear_backlog;
 pub mod member_contacts;
 pub mod notation_reset;
 pub mod plan_retainers;
+pub mod postgres_backup;
 pub mod profit_digest;
 pub mod project_calendar;
 pub mod project_recovery;

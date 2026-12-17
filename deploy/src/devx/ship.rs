@@ -7909,6 +7909,10 @@ mod tests {
             password["valueFrom"]["secretKeyRef"]["name"].as_str(),
             Some("navigator-postgres-dbos")
         );
+        // A row without PostgreSQL backups still boots; the monitor stays off.
+        let archive = &value("NAVIGATOR_POSTGRES_ARCHIVE")["valueFrom"]["configMapKeyRef"];
+        assert_eq!(archive["name"].as_str(), Some("navigator-postgres-archive"));
+        assert_eq!(archive["optional"].as_bool(), Some(true));
         assert!(
             env.iter()
                 .any(|entry| entry["name"].as_str() == Some("PORT")),

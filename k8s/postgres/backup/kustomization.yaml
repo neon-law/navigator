@@ -5,6 +5,7 @@ resources:
   - service-account.yaml
   - wal-archive.yaml
   - base-backup.yaml
+  - health.yaml
 configMapGenerator:
   - name: navigator-postgres-backup-scripts
     files:
@@ -12,6 +13,7 @@ configMapGenerator:
       - scripts/upload-wal.sh
       - scripts/base-backup.sh
       - scripts/upload-base-backup.sh
+      - scripts/check-backup-health.sh
     options:
       disableNameSuffixHash: true
   # Backups of each PostgreSQL major live under their own archive: a physical

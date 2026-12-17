@@ -178,9 +178,14 @@ names ending in `.partial`, because the uploader re-copies the in-progress segme
   replication slot `navigator_wal_archive` into a retained spool claim. Its uploader copies each finished segment to
   `wal/`, and the in-progress `.partial` segment whenever it changes, every 60 seconds. The server caps WAL held for a
   stalled slot at `max_slot_wal_keep_size=4GB`. Past that cap PostgreSQL invalidates the slot
-  (`pg_replication_slots.wal_status = 'lost'`). The receiver emits `postgres_wal_slot_invalidated` and stops. An
-  operator drops the slot, empties the spool's `.partial`, restarts the receiver, and takes a base backup. WAL from
-  before that backup has a gap.
+  (`pg_replication_slots.wal_status = 'lost'`; `READ_REPLICATION_SLOT` reports it as a never-used slot, so the receiver
+  reads `wal_status`). The receiver then recovers on its own: it logs `postgres_wal_slot_invalidated`, waits up to 15
+  minutes for the uploader to drain finished segments and the last `.partial`, removes the `.partial`, drops and
+  recreates the slot, logs `postgres_wal_gap` with the unarchived LSN range, and resumes streaming. The uploader then
+  records the gap as a `gap/<epoch>` object. Point-in-time recovery into the gap is impossible; recovery after it starts
+  from the next base backup, the daily one or one an operator starts with
+  `kubectl create job --from=cronjob/navigator-postgres-base-backup`. A spool the uploader cannot drain logs
+  `postgres_wal_slot_recovery_blocked`, and the receiver retries on restart.
 - **Base backups.** `navigator-postgres-base-backup` runs daily at 09:30 UTC. It takes a compressed tar backup with
   streamed WAL (`pg_basebackup --wal-method=stream`), uploads it to `base/<UTC stamp>/`, and writes `_COMPLETE` last.
   Every base object and its marker require a new object key. An existing object stops publication. The marker binds a
@@ -189,6 +194,16 @@ names ending in `.partial`, because the uploader re-copies the in-progress segme
 - **Scratch sizes.** The base backup's per-run 50 GiB claim holds the gzip-compressed backup, not the 100 GiB volume,
   and the 10 GiB WAL spool sits above the 4 GB slot cap. Grow the backup claim when a compressed backup nears 50 GiB;
   the restore drill's 100 GiB claim holds the download and the restored data, so grow it then too.
+- **Alerts.** `navigator-postgres-backup-health` runs every 10 minutes under the backup identity. It lists object
+  metadata only and fails, naming each problem in its termination message, when no `base/*/_COMPLETE` is younger than 26
+  hours, no `wal/` object is younger than 30 minutes, a `gap/` object is newer than the newest `_COMPLETE`, or the
+  bucket cannot be read. The web application's `PostgresBackupMonitor` DBOS workflow checks every 10 minutes and posts
+  those problems to `SLACK_OPS_CHANNEL_ID`. It also posts when slot `navigator_wal_archive` is missing, inactive, or not
+  `reserved`, when a base backup Job failed in 26 hours, when a weekly restore drill Job failed in 8 days, when the
+  `receive` container restarted in the last hour, when the probe has not run in 30 minutes, or when a source cannot be
+  read. An unchanged set of problems posts once per UTC day. The monitor runs where the row namespace holds
+  `navigator-postgres-archive` and the deployment has its Slack bot. Web never reads the backup bucket: the
+  `navigator-postgres-backup-monitor` Role lets it list pods and Jobs in the namespace.
 - **Retention** is the bucket's lifecycle rule. Keep at least two base backups and all WAL newer than the oldest. Setup
   deletes objects at 30 days, which keeps every daily base backup younger than that and the WAL after the oldest.
 
