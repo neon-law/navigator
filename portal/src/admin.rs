@@ -791,6 +791,10 @@ fn register_firm_admin_routes(r: Router<AdminState>, prefix: &str) -> Router<Adm
             post(firm_member_remove_admin),
         )
         .route(
+            &format!("{prefix}/firms/{{id}}/members/role"),
+            post(firm_member_update_role),
+        )
+        .route(
             &format!("{prefix}/firms/{{id}}/members/remove"),
             post(firm_member_remove),
         )
@@ -3591,6 +3595,52 @@ pub(crate) async fn firm_member_remove_admin(
             let mut query = String::new();
             push_query(&mut query, "member_error", &error.user_message());
             back_to_firm_show(id, &query)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FirmMemberRoleInput {
+    person_id: Uuid,
+    membership: String,
+}
+
+/// Change an existing person's Firm membership from the Firm's People table.
+pub(crate) async fn firm_member_update_role(
+    State(state): State<AdminState>,
+    Path(id): Path<Uuid>,
+    session: Option<Extension<SessionData>>,
+    Form(input): Form<FirmMemberRoleInput>,
+) -> Response {
+    let Some(Extension(session)) = session else {
+        return not_found_response();
+    };
+    if session.scope.is_some() {
+        return not_found_response();
+    }
+    let Some(membership) = store::firms::FirmMembership::parse(&input.membership) else {
+        return (StatusCode::BAD_REQUEST, "Choose Clerk, Lawyer, or Admin.").into_response();
+    };
+    match store::firms::update_membership(
+        &state.application_store,
+        session.role,
+        session.person_id,
+        input.person_id,
+        id,
+        membership,
+    )
+    .await
+    {
+        Ok(_) => Redirect::to(&format!("/app/admin/firms/{id}#firm-members")).into_response(),
+        Err(
+            store::firms::FirmError::NotAuthorized
+            | store::firms::FirmError::NoSuchFirm(_)
+            | store::firms::FirmError::NotAMember(_, _),
+        ) => not_found_response(),
+        Err(error) => {
+            let mut query = String::new();
+            push_query(&mut query, "member_error", &error.user_message());
+            Redirect::to(&format!("/app/admin/firms/{id}?{query}#firm-members")).into_response()
         }
     }
 }

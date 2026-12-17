@@ -9,6 +9,9 @@ Principal](firm-principal.md)), `added_by`, `intake_access`, and timestamps. Uni
 It does not replace `person.role`. Clients do not get a row here — they reach a matter through person–project
 participation. `owner` is not a membership value: the deployment-wide Owner identity stays on `person.role`.
 
+From **People** on the Firm page, an Admin can switch a member between Clerk and Lawyer. Only Owner can grant Admin
+membership or change an Owner's membership. The changes apply to the selected Firm membership.
+
 The command validates both referenced rows before writing. PostgreSQL foreign keys also enforce their existence.
 
 **`is_dri` is the Firm's Admin DRI marker — a different noun from a matter's DRI.** Every active Firm holds exactly one:

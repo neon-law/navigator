@@ -491,6 +491,7 @@ async fn change_membership(
     let row = sqlx::query("SELECT id,person_id,firm_id,membership,is_dri,inserted_at,updated_at FROM person_firm_role WHERE person_id=$1 AND firm_id=$2 FOR UPDATE")
         .bind(person_id).bind(firm_id).fetch_optional(&mut *tx).await?
         .ok_or(firms::FirmError::NotAMember(person_id, firm_id))?;
+    authorize_firm_management_on(&mut *tx, actor_role, actor_person_id, firm_id).await?;
     let current = membership_row(&row).map_err(firms::FirmError::Postgres)?;
     let membership = match (requested, current.membership) {
         (MembershipChange::Set(membership), _) => membership,
@@ -511,6 +512,18 @@ async fn change_membership(
         && membership != firms::FirmMembership::Admin
     {
         require_admin_dri_to_remove_admin(&mut tx, actor_person_id, person_id, firm_id).await?;
+    }
+    if !actor_role.is_owner() {
+        if membership == Admin && current.membership != Admin {
+            return Err(firms::FirmError::NotAuthorized);
+        }
+        let role: String = sqlx::query_scalar("SELECT role FROM person WHERE id=$1 FOR SHARE")
+            .bind(person_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if role == "owner" {
+            return Err(firms::FirmError::NotAuthorized);
+        }
     }
     let updated = sqlx::query("UPDATE person_firm_role SET membership=$3,updated_at=now() WHERE person_id=$1 AND firm_id=$2 RETURNING id,person_id,firm_id,membership,is_dri,inserted_at,updated_at")
         .bind(person_id).bind(firm_id).bind(membership.as_str())
