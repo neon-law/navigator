@@ -1371,7 +1371,9 @@ async fn review(
         return Ok(row);
     }
     let draft = if land && draft && mode.prepares() {
-        forge.verify_protection(&source.default_branch).await?;
+        read_with_backoff(|| forge.verify_protection(&source.default_branch))
+            .await
+            .context("recheck protection before marking the saved review ready")?;
         forge.mark_ready(&review).await?;
         row["draft"] = json!(false);
         false
@@ -1857,6 +1859,85 @@ mod tests {
         assert!(remote_ref(&dir, origin, "refs/heads/release/2.0.0")
             .await?
             .is_none());
+        server.verify().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_saved_draft_stays_draft_if_the_required_check_disappears_on_resume() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("checkout");
+        let origin = temp.path().join("origin.git");
+        let mirror = temp.path().join("mirror.git");
+        let head = signed_topic(temp.path(), &dir, &origin, &mirror)?;
+        let primary = origin.to_str().unwrap();
+        let targets = Targets {
+            primary: primary.into(),
+            reference: primary.into(),
+            destinations: vec![primary.into()],
+        };
+        let server = MockServer::start().await;
+        let rules = "/repos/example/sample/rules/branches/main";
+        let retained = json!([
+            {"type":"required_signatures"},
+            {"type":"pull_request","parameters":{"allowed_merge_methods":["squash"]}}
+        ]);
+        let mut initial = retained.clone();
+        initial.as_array_mut().unwrap().push(json!({
+            "type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci / ci"}]}
+        }));
+        Mock::given(method("GET"))
+            .and(path(rules))
+            .respond_with(ResponseTemplate::new(200).set_body_json(initial))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(rules))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        get_json(&server, rules, retained).await;
+        get_json(
+            &server,
+            "/repos/example/sample/pulls/1",
+            json!({
+                "number":1,"html_url":"https://forge.example.test/pull/1","draft":true,
+                "head":{"sha":head,"ref":"release/2.0.0"},"base":{"sha":"base","ref":"main"}
+            }),
+        )
+        .await;
+
+        let forge = GitHubForge::new(&server.uri(), "example", "sample", "test")?;
+        let mut progress = Progress::default();
+        progress.receipt.head = Some(head.clone());
+        progress.receipt.review = Some(ReviewRef {
+            number: 1,
+            url: "https://forge.example.test/pull/1".into(),
+            head_sha: head,
+        });
+        let error = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source("example/sample", false, true, true),
+            Mode::Bump { draft: false },
+            &mut progress,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("does not require ci"));
+        assert_eq!(progress.receipt.review.unwrap().number, 1);
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method == reqwest::Method::GET));
         server.verify().await;
         Ok(())
     }
