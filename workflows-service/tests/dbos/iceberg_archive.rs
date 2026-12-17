@@ -172,7 +172,12 @@ async fn a_verified_generation_is_dispatched_once_across_scheduler_restarts() {
     stop.cancel();
     tasks.await.unwrap();
     executor.shutdown().await;
-    let messages = bot.posted_messages();
+    // The freshness check also posts here: an empty archive is stale.
+    let messages: Vec<_> = bot
+        .posted_messages()
+        .into_iter()
+        .filter(|(_, text)| text.starts_with("Iceberg archive verified"))
+        .collect();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].0, channel);
     assert!(messages[0]
