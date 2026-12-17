@@ -477,6 +477,7 @@ struct TenancySeed {
     lawyer: Uuid,
     client: Uuid,
     second_admin: Uuid,
+    other_owner: Uuid,
 }
 
 /// Seed one entity plus people, and return their ids. Roles are written
@@ -530,6 +531,8 @@ async fn seed_entity_and_people(pg: &crate::postgres::PostgresDb) -> TenancySeed
     let lawyer = Uuid::new_v4();
     let client = Uuid::new_v4();
     let second_admin = Uuid::new_v4();
+    let other_owner = Uuid::new_v4();
+    insert(other_owner, "Wrapper Owner".into(), "owner".into()).await;
     insert(dri, "Wrapper Dri".into(), "owner".into()).await;
     insert(plain_admin, "Wrapper Admin".into(), "admin".into()).await;
     insert(lawyer, "Wrapper Lawyer".into(), "lawyer".into()).await;
@@ -543,6 +546,7 @@ async fn seed_entity_and_people(pg: &crate::postgres::PostgresDb) -> TenancySeed
         lawyer,
         client,
         second_admin,
+        other_owner,
     }
 }
 
@@ -929,6 +933,76 @@ async fn firm_membership_wrappers_authorize_and_guard_tenancy() {
                 tenancy::demote_admin(Role::Admin, Some(seed.dri), seed.plain_admin, firm.id).await,
                 Err(FirmError::NotAuthorized)
             ));
+
+            let store = crate::application_store::ApplicationStore::uninitialized();
+            let capability = crate::firm_capability::FirmCapability::RemoveAdmin;
+            let owner = Some(seed.other_owner);
+            assert!(tenancy::membership(seed.other_owner, firm.id)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(capability
+                .resolve(&store, Role::Owner, owner, firm.id)
+                .await
+                .unwrap()
+                .is_allowed());
+            assert!(crate::firm_capability::allowed_firm_ids(
+                &store,
+                Role::Owner,
+                owner,
+                capability
+            )
+            .await
+            .unwrap()
+            .contains(&firm.id));
+            assert!(!capability
+                .resolve(&store, Role::Admin, Some(seed.second_admin), firm.id)
+                .await
+                .unwrap()
+                .is_allowed());
+            assert!(matches!(
+                tenancy::demote_admin(Role::Owner, owner, seed.dri, firm.id).await,
+                Err(FirmError::WouldLeaveFirmWithoutAdminDri(_))
+            ));
+            assert!(matches!(
+                tenancy::remove_membership(Role::Owner, owner, seed.dri, firm.id).await,
+                Err(FirmError::WouldLeaveFirmWithoutAdminDri(_))
+            ));
+            for _ in 0..2 {
+                let membership = tenancy::demote_admin_or_confirm(
+                    Role::Owner,
+                    owner,
+                    seed.second_admin,
+                    firm.id,
+                )
+                .await
+                .unwrap();
+                assert_eq!(membership.membership, FirmMembership::Lawyer);
+                assert!(!membership.is_dri);
+            }
+            tenancy::update_membership(
+                Role::Owner,
+                owner,
+                seed.second_admin,
+                firm.id,
+                FirmMembership::Admin,
+            )
+            .await
+            .unwrap();
+            tenancy::remove_membership(Role::Owner, owner, seed.second_admin, firm.id)
+                .await
+                .unwrap();
+            assert!(tenancy::membership(seed.second_admin, firm.id)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(
+                tenancy::membership(seed.dri, firm.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_dri
+            );
 
             // Firm edits run through the wrapper with authorization; deletes refuse
             // a non-manager and then remove a firm with no projects.

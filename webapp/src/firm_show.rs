@@ -921,7 +921,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                 {crate::owner_home::brand_table(&fields.brand_keys)}
             }
             section { id: "firm-admin-dri",
-                h2 { "Firm administrator" }
+                h2 { "Designated Firm administrator" }
                 match (&fields.admin_dri, &fields.admin_dri_problem) {
                     (Some((name, email)), None) => rsx! {
                         p { "{name} ({email})" }
@@ -1102,7 +1102,7 @@ pub fn firm_show_body(view: &FirmShowView) -> Element {
                                     th { "Name" }
                                     th { "Email" }
                                     th { "Membership" }
-                                    th { "Firm administrator" }
+                                    th { "Designated administrator" }
                                     th { "Added" }
                                     th { "Last sign-in" }
                                     th { "Intake" }

@@ -3566,7 +3566,7 @@ pub(crate) struct FirmMemberInput {
 
 /// `POST /app/admin/firms/{id}/members/remove-admin` — demote a Firm's admin
 /// to lawyer through `store::firms::demote_admin`, which authorizes
-/// the Firm’s Admin DRI and preserves the current designation.
+/// Owner and the Firm’s Admin DRI and preserves the current designation.
 pub(crate) async fn firm_member_remove_admin(
     Path(id): Path<Uuid>,
     session: Option<Extension<SessionData>>,
@@ -3597,7 +3597,7 @@ pub(crate) async fn firm_member_remove_admin(
 
 /// `POST /app/admin/firms/{id}/members/remove` — remove a person's Firm
 /// membership through `store::firms::remove_membership`, which authorizes
-/// `ManageMembership`, requires the Firm's Admin DRI to remove an Admin, and
+/// `ManageMembership`, permits Owner or the Firm's Admin DRI to remove an Admin, and
 /// refuses to remove the Admin DRI itself.
 pub(crate) async fn firm_member_remove(
     State(state): State<AdminState>,

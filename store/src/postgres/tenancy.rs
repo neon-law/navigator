@@ -480,12 +480,12 @@ async fn change_membership(
     let pg = db().await?;
     authorize_firm_management(pg.pool(), actor_role, actor_person_id, firm_id).await?;
     let mut tx = pg.pool().begin().await?;
-    let status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM firm WHERE id=$1 FOR UPDATE")
+    let locked_firm: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM firm WHERE id=$1 FOR UPDATE")
             .bind(firm_id)
             .fetch_optional(&mut *tx)
             .await?;
-    if status.is_none() {
+    if locked_firm.is_none() {
         return Err(firms::FirmError::NoSuchFirm(firm_id));
     }
     let row = sqlx::query("SELECT id,person_id,firm_id,membership,is_dri,inserted_at,updated_at FROM person_firm_role WHERE person_id=$1 AND firm_id=$2 FOR UPDATE")
@@ -496,21 +496,18 @@ async fn change_membership(
         (MembershipChange::Set(membership), _) => membership,
         (MembershipChange::Demote | MembershipChange::DemoteOrConfirm, Admin) => Lawyer,
         (MembershipChange::DemoteOrConfirm, Lawyer) => {
-            require_admin_dri_to_remove_admin(&mut tx, actor_person_id, person_id, firm_id).await?;
+            require_admin_removal(&mut tx, actor_role, actor_person_id, person_id, firm_id).await?;
             return Ok(current);
         }
         _ => return Err(firms::FirmError::NotAuthorized),
     };
-    if current.is_dri
-        && status.as_deref() == Some("active")
-        && membership != firms::FirmMembership::Admin
-    {
+    if current.is_dri && membership != Admin {
         return Err(firms::FirmError::WouldLeaveFirmWithoutAdminDri(firm_id));
     }
     if current.membership == firms::FirmMembership::Admin
         && membership != firms::FirmMembership::Admin
     {
-        require_admin_dri_to_remove_admin(&mut tx, actor_person_id, person_id, firm_id).await?;
+        require_admin_removal(&mut tx, actor_role, actor_person_id, person_id, firm_id).await?;
     }
     let updated = sqlx::query("UPDATE person_firm_role SET membership=$3,updated_at=now() WHERE person_id=$1 AND firm_id=$2 RETURNING id,person_id,firm_id,membership,is_dri,inserted_at,updated_at")
         .bind(person_id).bind(firm_id).bind(membership.as_str())
@@ -577,12 +574,12 @@ pub async fn remove_membership(
     let pg = db().await?;
     authorize_firm_management(pg.pool(), actor_role, actor_person_id, firm_id).await?;
     let mut tx = pg.pool().begin().await?;
-    let status: Option<String> =
-        sqlx::query_scalar("SELECT status FROM firm WHERE id=$1 FOR UPDATE")
+    let locked_firm: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM firm WHERE id=$1 FOR UPDATE")
             .bind(firm_id)
             .fetch_optional(&mut *tx)
             .await?;
-    if status.is_none() {
+    if locked_firm.is_none() {
         return Err(firms::FirmError::NoSuchFirm(firm_id));
     }
     let row = sqlx::query(
@@ -594,11 +591,11 @@ pub async fn remove_membership(
     .await?
     .ok_or(firms::FirmError::NotAMember(person_id, firm_id))?;
     let is_dri: bool = row.try_get("is_dri")?;
-    if is_dri && status.as_deref() == Some("active") {
+    if is_dri {
         return Err(firms::FirmError::WouldLeaveFirmWithoutAdminDri(firm_id));
     }
     if row.try_get::<String, _>("membership")? == "admin" {
-        require_admin_dri_to_remove_admin(&mut tx, actor_person_id, person_id, firm_id).await?;
+        require_admin_removal(&mut tx, actor_role, actor_person_id, person_id, firm_id).await?;
     }
     sqlx::query("DELETE FROM person_firm_role WHERE person_id=$1 AND firm_id=$2")
         .bind(person_id)
@@ -610,14 +607,21 @@ pub async fn remove_membership(
 }
 
 // The caller holds the Firm row lock, which serializes this check with DRI transfers.
-async fn require_admin_dri_to_remove_admin(
+async fn require_admin_removal(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor_role: crate::persons::Role,
     actor_person_id: Option<Uuid>,
     target_person_id: Uuid,
     firm_id: Uuid,
 ) -> Result<(), firms::FirmError> {
-    if actor_person_id == Some(target_person_id) {
+    let Some(actor_person_id) = actor_person_id else {
         return Err(firms::FirmError::NotAuthorized);
+    };
+    if actor_person_id == target_person_id {
+        return Err(firms::FirmError::NotAuthorized);
+    }
+    if actor_role.is_owner() {
+        return Ok(());
     }
     let is_dri: bool = sqlx::query_scalar(
         "SELECT EXISTS (
