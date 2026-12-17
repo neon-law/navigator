@@ -78,6 +78,10 @@ being a correct Person, not by minting edges.
 
 Keep email correspondence, including Gmail, draft-only. The lawyer reviews and sends it.
 
+A Gmail link pasted from the browser (`https://mail.google.com/…/#inbox/FMfcgz…`) goes to `navigator mail read`,
+`parse`, or `save` as it is. The Gmail connector takes only API ids: run `navigator mail id '<link>'` first and pass it
+the id that prints.
+
 - Prepare a DocuSign signature request with `navigator notation envelope prepare <notation-id>`.
 - Use the sender view to review the signing fields with the lawyer.
 - Send only after the lawyer explicitly approves the document, recipients, and signing fields. Run
