@@ -31,7 +31,7 @@ Run from the approved workspace root. A staging-only pilot uses the single-Proje
    duplicate whose canonical checkout is included. Use `--draft` when requested. Get the lawyer’s approval before using
    a release candidate in production.
 4. **Resume with the same arguments** until the required Forgejo reviews merge and the `cd` run on each merge commit
-   succeeds. Record blockers in the private release handoff. Keep matter contents and document pointers intact
-   during the bump and bring any required record repairs to the lawyer.
+   succeeds. Record blockers in the private release handoff. Keep matter contents and document pointers intact during
+   the bump and bring any required record repairs to the lawyer.
 
 Use the Gmail MCP connector for all Gmail mailbox access. Every composed email remains an unsent draft for the lawyer.
