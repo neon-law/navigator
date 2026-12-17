@@ -126,6 +126,7 @@ fn every_profile_carries_the_three_sections() {
 fn report_uncataloged_court_filing_skills() {
     let skills = profiles(&repo_root());
     for (skill, key) in [
+        ("benton-county-wa-efiling", "benton_county_superior_court"),
         ("clark-county-wa-efiling", "clark_county_superior_court"),
         (
             "clark-county-wa-district-filing",
@@ -133,6 +134,8 @@ fn report_uncataloged_court_filing_skills() {
         ),
         ("clark-county-nv-efiling", "eighth_judicial_district_court"),
         ("las-vegas-justice-court-filing", "las_vegas_justice_court"),
+        ("los-angeles-superior-efiling", "los_angeles_superior_court"),
+        ("washoe-county-nv-efiling", "second_judicial_district_court"),
     ] {
         let catalog = skills.iter().find(|row| row.name == skill);
         assert_eq!(catalog.and_then(|row| row.court_key.as_deref()), Some(key));

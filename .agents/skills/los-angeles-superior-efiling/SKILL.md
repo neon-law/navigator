@@ -10,6 +10,7 @@ description: >
   deadline depends on that court's docket, or the lawyer asks "where do I file this" for a Los Angeles matter.
 metadata:
   kind: court-filing
+  court-key: los_angeles_superior_court
   jurisdiction: CA
   county: Los Angeles
   court: "Superior Court of California, County of Los Angeles, unlimited civil"
@@ -185,6 +186,45 @@ navigator project deadline create --project <code> --host <host> --title "<what 
 ```
 
 Hearings take `--calendar-role hearing --category hearing`.
+
+## Common motions
+
+Use the approved civil EFSP (§4) and verify each paper's accepted conformed copy (§6). Check the assigned department for
+reservation and courtesy-copy requirements. Authorities in this catalog checked December 17, 2026.
+
+- **Continue a civil trial.** Under [rule 3.1332][crc31332], counsel files a noticed motion or ex parte application
+  supported by declarations showing good cause, even when the parties stipulate. Serve the appearing parties through
+  their counsel where represented and retain proof. Verify the continued date from the court's order.
+- **Change civil counsel.** For a consent substitution, use the California filing skill's
+  [MC-050 workflow][ca-substitution]. For withdrawal by order, moving counsel prepares MC-051, MC-052, and MC-053 under
+  [rule 3.1362][crc31362]. Serve the client and all parties that have appeared. Check the rule's address and service
+  requirements before filing. A conformed motion shows acceptance. Verify withdrawal from the signed order.
+
+## Notices
+
+- **Civil remote appearance.** Under [rule 3.672][crc3672], use the court's approved notice process or
+  [RA-010][ra010] (01/2022) when that form applies. Counsel notifies each person entitled to notice and files the
+  declaration of notice or a separate proof. For a trial or evidentiary hearing, check the opposition process before
+  relying on the remote setting.
+
+## Service and proof of service
+
+For electronic delivery under [rule 2.251][r2251], compare the EFSP's service confirmation with each required recipient.
+The person who performed service can sign [POS-050][pos050] (02/2017), naming the documents, date, and addresses served.
+For mailing a substitution of attorney under MC-050, follow its page-two proof workflow. No reviewed DocuSign field map
+covers POS-050 here. Use the [signed proof workflow][lasc-proof] for mailing. Keep the actual mailing date and signing
+date separate, retain the mailing receipt if available, and verify the accepted proof.
+
+Use the Gmail MCP connector for Gmail search, reads, attachments, labels, archive, and drafts. Leave composed mail
+unsent for the lawyer.
+
+[ca-substitution]: <../california-court-filing/SKILL.md#substitute-counsel-with-mc-050>
+[crc31332]: <https://courts.ca.gov/cms/rules/index/three/rule3_1332>
+[crc31362]: <https://courts.ca.gov/cms/rules/index/three/rule3_1362>
+[crc3672]: <https://courts.ca.gov/cms/rules/index/three/rule3_672>
+[ra010]: <https://selfhelp.courts.ca.gov/jcc-form/RA-010>
+[pos050]: <https://selfhelp.courts.ca.gov/jcc-form/POS-050>
+[lasc-proof]: <../efile-and-serve-sync/SKILL.md#file-a-signed-proof-of-service-by-mail>
 
 [efiling]: <https://www.lacourt.org/division/efiling/efiling2.aspx>
 [faq]: <https://lascpubstorage.blob.core.windows.net/cpw/LIBOPSCivil-33-CivilEfilingFAQ.pdf>
