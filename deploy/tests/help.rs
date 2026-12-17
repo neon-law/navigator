@@ -107,6 +107,7 @@ fn mail_help_exposes_only_draft_only_actions() {
             "drafts",
             "file",
             "headers",
+            "id",
             "import-inbox",
             "inbox-preview",
             "ingest",
