@@ -682,11 +682,10 @@ mod tests {
     }
 
     // Repo-provisioning failure and its rollback are now owned by the shared
-    // `open_matter` command (which selects the forge from the environment, not
-    // an injected one), so the in-process forge-injection test that used to
-    // live here moved with the logic: the CLI's subprocess test
+    // `open_matter` command, which resolves the forge from the environment;
+    // the CLI's subprocess test
     // `create_project_rolls_back_when_repo_provisioning_fails` exercises the
-    // rollback with an isolated `NAVIGATOR_FORGE_BACKEND`.
+    // rollback.
 
     #[tokio::test]
     async fn missing_attestation_is_refused() {

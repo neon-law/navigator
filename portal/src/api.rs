@@ -5904,15 +5904,40 @@ async fn rename_project_code(
 /// `/app/projects/{project_code}` edit form calls too. A patch naming a Drive
 /// folder is first checked with the deployment's Drive provider, and the
 /// response's `navigator-drive-folder-check` header says whether the folder
-/// was `verified` or the check `skipped` for want of a provider.
+/// was `verified` or the check `skipped` for want of a provider. A
+/// `description` or `repository_url` change needs firm-side participation on
+/// the matter, as the edit page does; a nonparticipant gets 404. A non-empty
+/// `repository_url` passes [`model::projects::recorded_repository_url_refusal`]
+/// against the deployment's `NAVIGATOR_FORGEJO_ROOT_URL` and the matter's code.
 async fn update_project(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
     Path(id): Path<Uuid>,
     JsonOrForm(input): JsonOrForm<store::projects::UpdateProjectCommand>,
 ) -> Result<Response, ApiError> {
-    if input.description.is_some() && !participates_as_firm(&state, &lawyer, id).await {
+    if (input.description.is_some() || input.repository_url.is_some())
+        && !participates_as_firm(&state, &lawyer, id).await
+    {
         return Err(ApiError::NotFound);
+    }
+    if let Some(url) = input
+        .repository_url
+        .as_deref()
+        .filter(|url| !url.trim().is_empty())
+    {
+        let project = store::projects::find_by_id(&state.application_store, id)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .ok_or(ApiError::NotFound)?;
+        if let Some(refusal) = model::projects::recorded_repository_url_refusal(
+            url,
+            &project.code,
+            crate::forgejo_push_pipeline::forgejo_root_url_from_env().as_deref(),
+        ) {
+            return Err(ApiError::Project(
+                store::projects::ProjectCommandError::Invalid(refusal),
+            ));
+        }
     }
     if let Some(firm_id) = input.firm_id {
         require_firm_administration(&state.application_store, &lawyer.0, firm_id).await?;

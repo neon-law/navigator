@@ -118,7 +118,6 @@ pub async fn app_state(application_store: store::application_store::ApplicationS
         portal_only: crate::PortalOnly::default(),
         sessions: SessionStore::new(TEST_SESSION_KEY),
         github_oidc: crate::github_oidc::GitHubOidc::rejecting(),
-        github_org: None,
         e2e: None,
         oauth: None,
         oauth_microsoft: None,

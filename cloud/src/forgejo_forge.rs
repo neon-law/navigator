@@ -30,7 +30,6 @@ use crate::forgejo_organization::ForgejoCredential;
 use crate::forge::{
     message_binds_tree, ForgeError, ForgeRepository, ForgeService, SOURCE_TREE_TRAILER,
 };
-pub use model::forge::{ForgeBackend, NAVIGATOR_FORGE_BACKEND_ENV};
 
 /// The Forgejo instance's root URL, for example `https://forge.example.test`.
 pub const NAVIGATOR_FORGEJO_ROOT_URL_ENV: &str = "NAVIGATOR_FORGEJO_ROOT_URL";
@@ -1139,7 +1138,7 @@ impl RepositoryGovernance for ForgejoForge {
 
 #[cfg(test)]
 mod tests {
-    use super::{ForgeBackend, ForgejoForge, NAVIGATOR_FORGE_BACKEND_ENV};
+    use super::ForgejoForge;
     use crate::forge::{ForgeError, ForgeService};
     use serde_json::json;
     use wiremock::matchers::{body_json, body_partial_json, header, method, path};
@@ -1540,22 +1539,6 @@ mod tests {
                 < index_of("POST", &format!("{api}/branch_protections")),
             "the scaffold is written to main before the protection that would refuse a direct write to it"
         );
-    }
-
-    #[test]
-    fn the_backend_defaults_to_github_and_rejects_unknown_names() {
-        assert_eq!(
-            ForgeBackend::from_lookup(|_| None).unwrap(),
-            ForgeBackend::GitHub
-        );
-        assert_eq!(
-            ForgeBackend::from_lookup(|_| Some("forgejo".into())).unwrap(),
-            ForgeBackend::Forgejo
-        );
-        assert!(matches!(
-            ForgeBackend::from_lookup(|_| Some("gitlab".into())),
-            Err(ForgeError::InvalidConfig(NAVIGATOR_FORGE_BACKEND_ENV))
-        ));
     }
 
     #[test]

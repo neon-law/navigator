@@ -61,7 +61,6 @@ pub const HEADLESS_ROOTS: &[&str] = &[
     ".claude",
     ".forgejo",
     ".gitattributes",
-    ".github",
     ".gitignore",
     "AGENTS.md",
     "README.md",

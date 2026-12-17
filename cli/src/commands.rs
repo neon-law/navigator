@@ -352,13 +352,11 @@ enum ReleaseCmd {
 
 #[derive(Subcommand)]
 enum GithubCmd {
-    /// Reconcile repository policy and Project workflows.
+    /// Reconcile GitHub policy for Navigator's own repositories.
     Setup {
         repository: Option<String>,
         #[arg(long)]
         dry_run: bool,
-        #[arg(long, default_value = published_cli_version())]
-        action_version: String,
         #[arg(long, default_value = projects::repository::DEFAULT_WORKFLOW_HOME)]
         workflow_home: String,
     },
@@ -459,13 +457,10 @@ fn run_github(action: GithubCmd) -> ExitCode {
         GithubCmd::Setup {
             repository,
             dry_run,
-            action_version,
             workflow_home,
         } => {
-            let result =
-                crate::github_setup::RepositoryTarget::resolve(repository).and_then(|target| {
-                    crate::github_setup::run(&target, dry_run, &action_version, &workflow_home)
-                });
+            let result = crate::github_setup::RepositoryTarget::resolve(repository)
+                .and_then(|target| crate::github_setup::run(&target, dry_run, &workflow_home));
             match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
@@ -1550,6 +1545,14 @@ pub enum ProjectsCmd {
         /// clears it.
         #[arg(long, value_name = "STATE")]
         jurisdiction: Option<String>,
+        /// The Project's exact repository clone URL, such as
+        /// `https://<forgejo-root>/<organization>/<project-code>`: https, with
+        /// no credentials, query, fragment, trailing slash, or `.git` suffix.
+        /// Written to the live Project only, then read back; navigator.yaml is
+        /// unchanged. Set on its own. The deployment refuses a URL that is not
+        /// this Project's repository on its configured Forgejo.
+        #[arg(long, value_name = "URL")]
+        repository_url: Option<String>,
         /// Firm name to assign to the live Project (requires --brand).
         #[arg(long, requires = "brand")]
         firm: Option<String>,
@@ -1913,8 +1916,8 @@ pub enum ProjectsCmd {
         /// Hold the run to what CI can prove. No repository content is written,
         /// so a file the gate would have fixed is a finding rather than a silent rewrite of a
         /// checkout about to be discarded. On a push to
-        /// `main` (or a pull request merge ref) the live-status door opens,
-        /// exchanging GitHub Actions OIDC at `POST /auth/ci/document-token` to
+        /// `main` (or a pull request head ref) the live-status door opens,
+        /// exchanging Forgejo Actions OIDC at `POST /auth/ci/forgejo/document-token` to
         /// check `navigator.yaml` against the row the deployment holds. With
         /// `--check`, a pointer or gitignore the gate would write fails the
         /// job instead. The host is the one `navigator.yaml` declares — there
@@ -5095,6 +5098,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             description,
             timezone,
             jurisdiction,
+            repository_url,
             drive_folder,
             dry_run,
             firm,
@@ -5119,6 +5123,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     description: description.as_deref(),
                     timezone: timezone.as_deref(),
                     jurisdiction: jurisdiction.as_deref(),
+                    repository_url: repository_url.as_deref(),
                 },
                 firm: firm.as_deref(),
                 brand: brand.as_deref(),

@@ -56,7 +56,7 @@ the runner the matching connection in its `config.yml`. It offers one label, `se
 job runs inside the unprivileged runner container: no Docker socket, no privileged mode, no Kubernetes API token. It is
 not an isolation boundary between jobs, so it is a KIND and CI proof only. Deployment overlays keep Actions off until
 Project workflows have isolated, ephemeral execution
-([`forgejo-deployment.md`](forgejo-deployment.md#repository-policy-and-actions-migration)).
+([`forgejo-deployment.md`](forgejo-deployment.md#repository-policy)).
 
 ## Admission
 

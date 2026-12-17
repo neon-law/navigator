@@ -270,9 +270,6 @@ pub(super) fn environment(
     values.remove("SENDGRID_API_KEY");
     values.insert("NAVIGATOR_EMAIL_BACKEND".into(), "capturing".into());
     values.insert("NAVIGATOR_SIMULATED_MATTERS".into(), "true".into());
-    values
-        .entry("NAVIGATOR_FORGE_BACKEND".into())
-        .or_insert_with(|| "forgejo".into());
     values.insert(
         "NAVIGATOR_FORGEJO_ROOT_URL".into(),
         format!("http://localhost:{}", cfg.forgejo_port),

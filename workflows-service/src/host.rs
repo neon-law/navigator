@@ -303,12 +303,6 @@ async fn run_host(
         std::env::var("SLACK_STAGING_MESSAGES_CHANNEL_ID").unwrap_or_default();
     // How `NotationReset` names this deployment in its daily post.
 
-    // The GitHub forge for the daily Project sync; `None` when the deployment
-    // configures no GitHub provider (KIND), a partial configuration is fatal.
-    let forge: Option<Arc<dyn cloud::forge::ForgeService>> =
-        store::project_surfaces::forge_from_env()
-            .context("configure GitHub forge")?
-            .map(|forge| Arc::new(forge) as Arc<dyn cloud::forge::ForgeService>);
     tracing::info!(
         backend = if slack_bot_enabled {
             "Slack"
@@ -336,15 +330,18 @@ async fn run_host(
         kms.clone(),
     ));
     let dbos_social_assets_storage = assets_storage.clone();
-    let repository_forge = RepositoryForge::ByProject {
-        default: cloud::ForgeBackend::from_lookup(|key| std::env::var(key).ok())
-            .context("select the default Project forge")?,
-        github: forge,
-        forgejo: Arc::new(EnvFirmForges::new(kms.clone())),
-        forgejo_origin: std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
-            .ok()
-            .and_then(|root| url::Url::parse(root.trim()).ok())
-            .map(|root| root.origin()),
+    // The daily Project sync works through the Firm's Forgejo; a deployment
+    // with no Forgejo (KIND) syncs no repositories.
+    let forgejo_origin = std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+        .ok()
+        .and_then(|root| url::Url::parse(root.trim()).ok())
+        .map(|root| root.origin());
+    let repository_forge = match forgejo_origin {
+        Some(origin) => RepositoryForge::ByProject {
+            forgejo: Arc::new(EnvFirmForges::new(kms.clone())),
+            forgejo_origin: Some(origin),
+        },
+        None => RepositoryForge::None,
     };
     let sandbox_credit_reset_stores = if sandbox_credit_reset_enabled {
         Some((

@@ -356,13 +356,12 @@ fn write_tree(base: &str, directory: &Path, code: &str, client_email: Option<&st
         .context(
             "the saved Navigator login has no lawyer identity; run `navigator site login` again",
         )?;
-    crate::projects::repository::emit_scaffold_for(
+    crate::projects::repository::emit_scaffold(
         directory,
         code,
         &manifest_host,
         &lawyer_email,
         client_email.context("a scaffold needs the client contact email")?,
-        crate::projects::repository::forge_backend_from_env()?,
     )
     .context("Project opened but repository scaffold failed; rerun with --resume")
 }

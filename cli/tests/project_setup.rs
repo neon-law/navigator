@@ -109,6 +109,7 @@ fn project_set_exposes_the_live_fill_flags() {
         .stdout(predicates::str::contains("--private-notion-page"))
         .stdout(predicates::str::contains("--calendar"))
         .stdout(predicates::str::contains("--booking-url"))
+        .stdout(predicates::str::contains("--repository-url <URL>"))
         .stdout(predicates::str::contains("--drive-folder <URL_OR_ID>"));
 }
 

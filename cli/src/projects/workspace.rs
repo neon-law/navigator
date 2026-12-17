@@ -3,12 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use super::forge::Forge;
-use super::{manifest, mirror_repair, repository, set, surfaces, watch};
+use super::{manifest, surfaces, watch};
 
 const MAIN: &str = "refs/heads/main";
 
@@ -126,82 +126,26 @@ pub(super) async fn finish_at(
     validate_transport(origin)?;
     let temp = tempfile::tempdir()?;
     let root = temp.path();
-    let github = super::lifecycle::github_origin(root, origin).await;
-    let mut verified_manifest;
-    let mut forgejo_run = None;
-    if let Some((owner, name)) = github {
-        let target =
-            crate::github_setup::RepositoryTarget::resolve(Some(format!("{owner}/{name}")))?;
-        crate::github_setup::verify_private_project(&target).await?;
-        let main = match main_ref(root, origin).await? {
-            Some(main) => main,
-            None => bootstrap_github(root, base, token, id, code, origin).await?,
-        };
-        verified_manifest = verify_project_main(root, origin, &main, base, code).await?;
-        progress.verified.push("source");
-        let current = get(base, token, id).await?;
-        ensure!(
-            current.repository_remotes.origin.as_deref() == Some(origin)
-                && current.firm_id == project.firm_id
-                && current.brand == project.brand
-                && matches!(current.status.as_str(), "pitch" | "open"),
-            "Project repository authority, ownership, or lifecycle changed; retry setup"
-        );
-        verified_manifest
-            .check_live_ownership(current.firm_id, Some(&current.brand))
-            .map_err(anyhow::Error::msg)?;
-        crate::github_setup::protect_project(&target)
-            .await
-            .context("GitHub branch protection and required check are incomplete; an authorized repository administrator can rerun setup")?;
-        progress.verified.push("branch_protection");
-        let current = get(base, token, id).await?.repository_remotes;
-        ensure!(
-            current.origin.as_deref() == Some(origin),
-            "Project repository authority changed; retry setup"
-        );
-        let mirror = match (current.forgejo_status.as_str(), current.forgejo) {
-            ("verified", Some(mirror)) => mirror,
-            ("missing", _) => {
-                mirror_repair::request(base, token, id, &owner, &name)
-                    .await?
-                    .url
-            }
-            (status, _) => {
-                let detail = mirror_repair::issue_detail(&current.forgejo_issue)
-                    .unwrap_or_else(|| "Verify provider access before retrying setup.".to_owned());
-                bail!("Forgejo mirror is {status}. {detail}")
-            }
-        };
-        let checked = get(base, token, id).await?.repository_remotes;
-        ensure!(
-            checked.origin.as_deref() == Some(origin)
-                && checked.forgejo.as_deref() == Some(&mirror),
-            "Project repository coordinates changed; retry setup"
-        );
-        validate_transport(&mirror)?;
-        let mirrored = sync_mirror(root, origin, &mirror).await?;
-        if mirrored != main {
-            verified_manifest = verify_project_main(root, origin, &mirrored, base, code).await?;
-        }
-        progress.verified.push("forgejo_mirror");
-    } else {
-        // The server's existing Forgejo reconcile owns initialization and
-        // governance. It also refuses repositories outside the Firm namespace.
-        let main = main_ref(root, origin).await?.context(
-            "authoritative repository has no main; finish source provisioning and retry setup",
-        )?;
-        verified_manifest = verify_project_main(root, origin, &main, base, code).await?;
-        progress.verified.push("source");
-        let forge = super::forge_forgejo::ForgejoForge::from_remote(origin).context(
-            "Forgejo primary and its review policy are unverified; confirm the configured Forgejo host and authorized credential"
-        )?;
-        forge
-            .verify_workspace()
-            .await
-            .context("Forgejo primary review protection or Actions is incomplete")?;
-        progress.verified.push("branch_protection");
-        forgejo_run = Some((forge, main));
-    }
+    ensure!(
+        super::lifecycle::github_origin(root, origin).await.is_none(),
+        "the Project records a GitHub repository; Project repositories live on the Firm's Forgejo. \
+         Record its Forgejo repository with `navigator project set --repository-url <url>` and retry setup"
+    );
+    // The server's existing Forgejo reconcile owns initialization and
+    // governance. It also refuses repositories outside the Firm namespace.
+    let main = main_ref(root, origin).await?.context(
+        "authoritative repository has no main; finish source provisioning and retry setup",
+    )?;
+    let verified_manifest = verify_project_main(root, origin, &main, base, code).await?;
+    progress.verified.push("source");
+    let forge = super::forge_forgejo::ForgejoForge::from_remote(origin).context(
+        "Forgejo primary and its review policy are unverified; confirm the configured Forgejo host and authorized credential"
+    )?;
+    forge
+        .verify_workspace()
+        .await
+        .context("Forgejo primary review protection or Actions is incomplete")?;
+    progress.verified.push("branch_protection");
     let workspace = super::workspace_root::selected(workspace)?;
     watch::sync_project(Some(base), code, Some(&workspace))
         .await
@@ -214,16 +158,14 @@ pub(super) async fn finish_at(
     super::gate::check_manifest_handles(&verified_manifest, &handles).context(
         "checkout is available; reconcile the manifest with project set --from-live and land the change through normal review before retrying setup"
     )?;
-    if let Some((forge, main)) = forgejo_run {
-        let run = forge
-            .deployment(&main)
-            .await
-            .context("check the Forgejo Actions run for current main")?;
-        ensure!(
-            run.is_some_and(|run| run.conclusion.as_deref() == Some("success")),
-            "checkout and review protection are ready; the Forgejo Actions run for current main is pending or unsuccessful"
-        );
-    }
+    let run = forge
+        .deployment(&main)
+        .await
+        .context("check the Forgejo Actions run for current main")?;
+    ensure!(
+        run.is_some_and(|run| run.conclusion.as_deref() == Some("success")),
+        "checkout and review protection are ready; the Forgejo Actions run for current main is pending or unsuccessful"
+    );
     Ok(true)
 }
 
@@ -399,112 +341,6 @@ async fn main_ref(dir: &Path, remote: &str) -> Result<Option<String>> {
     Ok(Some(sha.to_owned()))
 }
 
-async fn check_empty(dir: &Path, origin: &str) -> Result<()> {
-    ensure!(
-        git(dir, &["ls-remote", "--refs", "--", origin])
-            .await?
-            .trim()
-            .is_empty(),
-        "source repository already has refs but no main; review its history before retrying"
-    );
-    Ok(())
-}
-
-async fn bootstrap_github(
-    dir: &Path,
-    base: &str,
-    token: &str,
-    id: Uuid,
-    code: &str,
-    origin: &str,
-) -> Result<String> {
-    check_empty(dir, origin).await?;
-    let handles = surfaces::get_handles(base, token, id).await?;
-    ensure!(
-        handles.code == code && handles.repository_url.as_deref() == Some(origin),
-        "Project repository authority changed; retry setup"
-    );
-    let lawyer = handles
-        .lawyer_dri
-        .first()
-        .context("Project needs a lawyer DRI")?;
-    let client = handles
-        .client_dri
-        .first()
-        .context("Project needs a client DRI")?;
-    let host = url::Url::parse(base)?;
-    let authority = host.authority();
-    ensure!(!authority.is_empty(), "deployment URL has no host");
-    let manifest_host = if host.scheme() == "http" {
-        base
-    } else {
-        authority
-    };
-    repository::emit_scaffold_for(
-        dir,
-        code,
-        manifest_host,
-        lawyer,
-        client,
-        model::forge::ForgeBackend::GitHub,
-    )?;
-    set::set_at(
-        dir,
-        set::SetRequest {
-            host_override: Some(base),
-            project_override: Some(code),
-            from_live: true,
-            apply_legal_plan: false,
-            supplied: [None; 4],
-            live_fields: set::LiveFields::default(),
-            firm: None,
-            brand: None,
-            dry_run: false,
-        },
-    )
-    .await
-    .context("fill the initial scaffold from the live Project")?;
-    let gate = repository::validate_gate(dir, Some(code), false);
-    ensure!(
-        gate.errors == 0,
-        "canonical Project scaffold failed its gate"
-    );
-    git(dir, &["add", "--all"]).await?;
-    git(
-        dir,
-        &["commit", "-S", "-m", "Initialize canonical Project source"],
-    )
-    .await
-    .context("sign the initial Project commit")?;
-    let sha = git(dir, &["rev-parse", "HEAD"]).await?;
-    let sha = sha.trim();
-    check_empty(dir, origin).await?;
-    let current = get(base, token, id).await?;
-    ensure!(
-        current.repository_remotes.origin.as_deref() == Some(origin)
-            && matches!(current.status.as_str(), "pitch" | "open"),
-        "Project repository authority or lifecycle changed; retry setup"
-    );
-    // An empty expected ref prevents any overwrite, even if another setup
-    // initializes main between the read and the push.
-    git(
-        dir,
-        &[
-            "push",
-            "--force-with-lease=refs/heads/main:",
-            "--no-follow-tags",
-            "--",
-            origin,
-            &format!("{sha}:{MAIN}"),
-        ],
-    )
-    .await
-    .context("push the signed initial Project main")?;
-    main_ref(dir, origin)
-        .await?
-        .context("initial main was not visible after push")
-}
-
 async fn verify_project_main(
     dir: &Path,
     origin: &str,
@@ -591,33 +427,6 @@ pub(super) async fn sync_mirror(dir: &Path, origin: &str, mirror: &str) -> Resul
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_new_github_workspace_includes_its_required_review_files() -> Result<()> {
-        let fixture = tempfile::tempdir()?;
-        let root = fixture.path();
-        repository::emit_scaffold_for(
-            root,
-            "sample-workspace",
-            "example.test",
-            "lawyer@example.com",
-            "client@example.com",
-            model::forge::ForgeBackend::GitHub,
-        )?;
-        for path in [
-            ".github/CODEOWNERS",
-            ".github/workflows/ci.yml",
-            ".github/workflows/cd.yml",
-            ".github/workflows/automerge.yml",
-        ] {
-            assert!(root.join(path).is_file(), "new workspace needs {path}");
-        }
-        assert_eq!(
-            repository::validate_gate(root, Some("sample-workspace"), false).errors,
-            0
-        );
-        Ok(())
-    }
-
     #[tokio::test]
     async fn an_empty_mirror_catches_up_on_retry_without_rewriting_main() -> Result<()> {
         let fixture = tempfile::tempdir()?;
@@ -647,7 +456,6 @@ mod tests {
         )
         .await?;
         git(root, &["push", "--", source, "main"]).await?;
-        assert!(check_empty(root, source).await.is_err());
         assert!(main_ref(root, mirror).await?.is_none());
         sync_mirror(root, source, mirror).await?;
         let main = main_ref(root, source).await?;
@@ -1232,19 +1040,6 @@ mod tests {
             error.to_string().contains("authoritative main is missing"),
             "{error:#}"
         );
-
-        let (ready, origin, _) = source(None).await?;
-        let error = bootstrap_github(
-            ready.path(),
-            "http://127.0.0.1:9",
-            "t",
-            Uuid::now_v7(),
-            "sample-matter",
-            &origin,
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("already has refs"), "{error:#}");
 
         let verify = tempfile::tempdir()?;
         let error = verify_project_main(

@@ -28,7 +28,7 @@ use std::env;
 use std::fmt;
 use std::process::Command;
 
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use reqwest::header;
 use serde::{Deserialize, Serialize};
@@ -190,16 +190,14 @@ const DEFAULT_CODEOWNERS: &str = "* @shicholas\n";
 /// `devx::deployments::the_ship_handoff_takes_the_deploy_repository_from_configuration`):
 /// this repository does not name which checkout, on which host, under which
 /// organization, holds any deployment's tree. Optional, because a run that
-/// never targets a deploy repository — Navigator's own CI, a Project
-/// repository's own gate — has nothing to name here.
+/// never targets a deploy repository — Navigator's own CI — has nothing to
+/// name here.
 const DEPLOY_REPOSITORY_ENV: &str = "NAVIGATOR_GITHUB_DEPLOY_REPO";
 
 /// Whether `slug` is the deploy repository named by [`DEPLOY_REPOSITORY_ENV`].
 ///
-/// A deploy repository carries `ci.yml`/`ship.yml`, not the Project shape
-/// [`workflow_template_scope`] verifies with `navigator.yaml` — so it must be
-/// excluded before that verification runs, or every reconcile aimed at it
-/// would fail loudly demanding a manifest it correctly does not have.
+/// The deploy repository is one [`refuse_ungoverned_repository`] admits; it
+/// has no policy of its own to recognize it by, so it is matched by slug.
 fn is_deploy_repository(slug: &str) -> bool {
     is_deploy_repository_within(slug, |key| env::var(key).ok())
 }
@@ -788,15 +786,6 @@ enum Action {
     UpdateDeployEnvironment {
         name: String,
     },
-    /// A confirmed Project repository's generated workflow, manifest pin,
-    /// or canonical Agent Skill no longer matches the selected release.
-    ///
-    /// Unlike every other variant, [`apply`] never applies this one directly —
-    /// see [`open_workflow_update_pull_request`] for why the write is a
-    /// reviewed pull request rather than a direct commit to `main`.
-    UpdateWorkflow {
-        path: String,
-    },
     /// The workflow home's Actions access is narrower than `organization`, so
     /// the private Project repositories that call its reusable workflows are
     /// refused. See [`plan_actions_access`].
@@ -818,7 +807,6 @@ impl Action {
             Self::UpdateDeployEnvironment { name } => {
                 format!("update deploy environment {name}")
             }
-            Self::UpdateWorkflow { path } => format!("open a pull request updating {path}"),
             Self::SetActionsAccess { home } => {
                 format!("set Actions access on {home} to {ACTIONS_ACCESS_ORGANIZATION}")
             }
@@ -1410,165 +1398,6 @@ impl GitHubClient {
         Ok(Some(body))
     }
 
-    /// A file's decoded text and blob `sha`, or `None` if absent — the pair
-    /// [`Self::put_file`] needs to update rather than blindly overwrite it.
-    ///
-    /// Unlike [`Self::get_optional_text`], which asks for
-    /// `application/vnd.github.raw+json` and gets raw bytes back, this reads
-    /// the Contents API's default JSON envelope so the blob `sha` travels
-    /// alongside the content in the one request — a second round trip just to
-    /// learn the `sha` a write is about to need would be the same file read
-    /// twice for two different reasons.
-    async fn get_optional_file(&self, path: &str) -> Result<Option<(String, String)>> {
-        #[derive(Deserialize)]
-        struct ContentsFile {
-            sha: String,
-            content: String,
-        }
-        let url = self.url(path);
-        let response = self
-            .http
-            .get(&url)
-            .header(header::ACCEPT, "application/vnd.github+json")
-            .send()
-            .await?;
-        let status = response.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        let body = response.text().await.unwrap_or_default();
-        if !status.is_success() {
-            bail!("GitHub GET {url} returned {}: {body}", status.as_u16());
-        }
-        let file: ContentsFile = serde_json::from_str(&body)
-            .with_context(|| format!("decode GitHub response from {url}"))?;
-        // GitHub line-wraps the base64 payload at 60 characters; the standard
-        // decoder rejects the embedded newlines unless they are stripped first.
-        let decoded = BASE64_STANDARD
-            .decode(file.content.replace(['\n', '\r'], ""))
-            .with_context(|| format!("decode base64 content from {url}"))?;
-        let text = String::from_utf8(decoded)
-            .with_context(|| format!("decode file content from {url} as UTF-8"))?;
-        Ok(Some((text, file.sha)))
-    }
-
-    /// The default branch's current tip, to seed a new branch from.
-    async fn default_branch_head_sha(&self, branch: &str) -> Result<String> {
-        #[derive(Deserialize)]
-        struct GitRef {
-            object: GitRefObject,
-        }
-        #[derive(Deserialize)]
-        struct GitRefObject {
-            sha: String,
-        }
-        Ok(self
-            .get_json::<GitRef>(&self.repo_path(&format!("/git/ref/heads/{branch}")))
-            .await?
-            .object
-            .sha)
-    }
-
-    /// Ensure `refs/heads/{branch}` exists at `from_sha` when it is new. An
-    /// existing branch is left in place for per-file retry reconciliation.
-    async fn create_branch(&self, branch: &str, from_sha: &str) -> Result<()> {
-        let url = self.url(&self.repo_path("/git/refs"));
-        let response = self
-            .http
-            .post(&url)
-            .json(&serde_json::json!({
-                "ref": format!("refs/heads/{branch}"),
-                "sha": from_sha,
-            }))
-            .send()
-            .await?;
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
-            && body.contains("Reference already exists")
-        {
-            return Ok(());
-        }
-        if !status.is_success() {
-            bail!("GitHub POST {url} returned {}: {body}", status.as_u16());
-        }
-        Ok(())
-    }
-
-    /// Create or update one file on `branch` through the Contents API — one
-    /// commit, authored by this run's token. `sha` is the blob being
-    /// replaced, from [`Self::get_optional_file`]; omit it to create a file
-    /// that does not exist yet on `branch`.
-    async fn put_file(
-        &self,
-        path: &str,
-        branch: &str,
-        message: &str,
-        content: &str,
-        sha: Option<&str>,
-    ) -> Result<()> {
-        let mut body = serde_json::json!({
-            "message": message,
-            "content": BASE64_STANDARD.encode(content),
-            "branch": branch,
-        });
-        if let Some(sha) = sha {
-            body["sha"] = serde_json::Value::String(sha.to_string());
-        }
-        self.put_json(&self.repo_path(&format!("/contents/{path}")), &body)
-            .await
-    }
-
-    /// Open a pull request from `head` into `base`, returning its URL.
-    ///
-    /// A pull request already open for the same `head` is not an error — a
-    /// prior run of this same reconciliation opened it and it has not merged
-    /// yet — so that specific "unprocessable" response reads as success
-    /// rather than propagating.
-    async fn open_pull_request(
-        &self,
-        title: &str,
-        head: &str,
-        base: &str,
-        body: &str,
-    ) -> Result<String> {
-        #[derive(Deserialize)]
-        struct OpenedPullRequest {
-            html_url: String,
-        }
-        let url = self.url(&self.repo_path("/pulls"));
-        let response = self
-            .http
-            .post(&url)
-            .json(&serde_json::json!({
-                "title": title,
-                "head": head,
-                "base": base,
-                "body": body,
-            }))
-            .send()
-            .await?;
-        let status = response.status();
-        let response_body = response.text().await.unwrap_or_default();
-        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY
-            && response_body.contains("already exists")
-        {
-            return Ok(format!(
-                "(pull request already open for {head} -> {base} on {})",
-                self.repository
-            ));
-        }
-        if !status.is_success() {
-            bail!(
-                "GitHub POST {url} returned {}: {response_body}",
-                status.as_u16()
-            );
-        }
-        let opened: OpenedPullRequest = serde_json::from_str(&response_body)
-            .with_context(|| format!("decode GitHub response from {url}"))?;
-        Ok(opened.html_url)
-    }
-
     async fn put_json(&self, path: &str, body: &impl Serialize) -> Result<()> {
         self.send_json(reqwest::Method::PUT, path, body).await
     }
@@ -1610,545 +1439,65 @@ async fn parse_json<T: for<'de> Deserialize<'de>>(
     serde_json::from_str(&body).with_context(|| format!("decode GitHub response from {url}"))
 }
 
-/// Whether a live generated-workflow file (`None` when absent entirely)
-/// differs from the exact bytes [`project_repository::workflow`] or
-/// [`project_repository::cd_workflow`] would generate.
+/// Refuse a repository this command does not govern, before anything is read
+/// or written.
 ///
-/// A named function rather than an inline comparison so the "no action when
-/// content already matches, an action when the pin differs" contract this
-/// feature promises is something a test can assert directly, with no network
-/// involved.
-fn workflow_drifted(live: Option<&str>, desired: &str) -> bool {
-    live != Some(desired)
-}
-
-/// Change the Project's top-level CLI release pin while preserving every
-/// other manifest byte. The validated release tag contains no YAML syntax, so
-/// replacing its one scalar line does not require serializing the whole map.
-fn update_manifest_version(contents: &str, version: &str) -> Result<String> {
-    let manifest = crate::projects::manifest::parse(contents)
-        .map_err(|error| anyhow!("cannot update navigator.yaml: {error}"))?;
-    if manifest.version.as_deref() == Some(version) {
-        return Ok(contents.to_string());
-    }
-    if !crate::release::is_release_version(version) {
-        bail!("cannot update navigator.yaml to a non-release version {version:?}");
-    }
-
-    let mut updated = String::with_capacity(contents.len() + version.len());
-    let mut replaced = false;
-    for line in contents.split_inclusive('\n') {
-        let body = line.strip_suffix('\n').unwrap_or(line);
-        let (content, ending) = body
-            .strip_suffix('\r')
-            .map_or((body, ""), |body| (body, "\r"));
-        let is_version = !content.starts_with(' ')
-            && !content.starts_with('\t')
-            && content
-                .split_once(':')
-                .is_some_and(|(key, _)| key.trim() == "version");
-        if is_version {
-            if replaced {
-                bail!("cannot update navigator.yaml with duplicate top-level version keys");
-            }
-            updated.push_str("version: ");
-            updated.push_str(version);
-            updated.push_str(ending);
-            if line.ends_with('\n') {
-                updated.push('\n');
-            }
-            replaced = true;
-        } else {
-            updated.push_str(line);
-        }
-    }
-    if replaced {
-        return Ok(updated);
-    }
-    if manifest.version.is_some() {
-        bail!("cannot locate navigator.yaml's top-level version line safely");
-    }
-    Ok(format!("version: {version}\n{contents}"))
-}
-
-/// What, if anything, this run's `ci.yml`/`cd.yml` content
-/// reconciliation applies to.
+/// Navigator's own repository, the Homebrew tap, the deploy repository, and
+/// the workflow home are governed here. Navigator and the tap are recognized by
+/// `policy` — already `policy_for`'s answer for the slug, and each policy is
+/// unique to its one repository — and the deploy repository by
+/// [`DEPLOY_REPOSITORY_ENV`].
 ///
-/// Distinct from [`RepositoryPolicy`], which governs the API-visible policy
-/// (rulesets, settings, labels) every repository in scope always carries.
-/// This is narrower on purpose: it decides whether the repository has a
-/// generated workflow template to be reconciled *against* at all.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum WorkflowTemplateScope {
-    /// Navigator's own repository, the Homebrew tap, or the deploy
-    /// repository — none of them carry `ci.yml`/`cd.yml` in the shape
-    /// [`project_repository::workflow`] generates, so this feature leaves
-    /// them alone exactly as it did before this feature existed.
-    Excluded,
-    /// A confirmed Project repository: `navigator.yaml` was read at its root.
-    /// `ci.yml` and `cd.yml` are reconciled together, the same way
-    /// `scaffold` emits both generated callers.
-    /// portal-specific step — by whether a portal actually exists.
-    Project { project: String, host: String },
-}
-
-/// Classify `client`'s repository for [`WorkflowTemplateScope`], fetching
-/// `navigator.yaml` over the API rather than assuming a name or a directory
-/// layout.
-///
-/// The fleet's repository *names* do not reliably name their Project code —
-/// one live example is a local checkout named `vaib` for the GitHub repository
-/// `vaib-studio` — so classification asks the one place a Project repository
-/// is required to declare itself
-/// ([`project_repository::PROJECT_MANIFEST`]) rather than guessing from the
-/// slug. A slug in an admitted organization that is none of Navigator, the
-/// tap, or the deploy repository and carries no manifest is not silently
-/// skipped and not silently treated as a Project repository either — both
-/// directions are wrong, so this fails loudly and names the repository.
-///
-/// Navigator and the tap are recognized by `policy` — already `policy_for`'s
-/// answer for the slug — rather than by matching [`NAVIGATOR_SLUG`]/
-/// [`TAP_SLUG`] a second time here; [`NAVIGATOR_POLICY`] and [`TAP_POLICY`]
-/// are each unique to their one repository, so the two checks agree, and this
-/// one is also what lets a test drive both branches through the same
-/// synthetic fixture `reconcile`'s own tests already use. The deploy
-/// repository has no policy of its own to key off yet, so it alone is still
-/// matched by slug, against [`DEPLOY_REPOSITORY_ENV`].
+/// Every other repository is refused by name. A Project repository declares
+/// itself with [`project_repository::PROJECT_MANIFEST`] at its root, read over
+/// the API rather than guessed from a slug that does not reliably name its
+/// Project, and lives on the Firm's Forgejo instead.
 ///
 /// # Errors
 ///
-/// When the repository is not Navigator, the tap, or the deploy repository,
-/// and carries no `navigator.yaml` at its root.
-async fn workflow_template_scope(
+/// When the repository is none of the governed ones, saying which refusal
+/// applies.
+async fn refuse_ungoverned_repository(
     client: &GitHubClient,
     policy: RepositoryPolicy,
-) -> Result<WorkflowTemplateScope> {
+    workflow_home: &str,
+) -> Result<()> {
     if policy == NAVIGATOR_POLICY
         || policy == TAP_POLICY
         || is_deploy_repository(&client.repository)
+        || client.repository.eq_ignore_ascii_case(workflow_home)
     {
-        return Ok(WorkflowTemplateScope::Excluded);
+        return Ok(());
     }
-    let manifest = client
-        .get_optional_text(&client.repo_path(&format!(
-            "/contents/{}",
-            project_repository::PROJECT_MANIFEST
-        )))
-        .await?;
-    let Some(manifest) = manifest else {
-        let slug = &client.repository;
+    let slug = &client.repository;
+    let manifest = project_repository::PROJECT_MANIFEST;
+    if client
+        .get_optional_text(&client.repo_path(&format!("/contents/{manifest}")))
+        .await?
+        .is_some()
+    {
         bail!(
-            "{slug} carries no `{}` at its root, so `navigator github setup` cannot confirm it is a \
-             Project repository and will not guess. Add the manifest if {slug} is one, or add it \
-             to {DEPLOY_REPOSITORY_ENV} if it is a deploy repository this feature should leave alone.",
-            project_repository::PROJECT_MANIFEST
+            "{slug} carries `{manifest}`, so it is a Project repository. Project repositories \
+             live on the Firm's Forgejo; govern one with `hudson ops forgejo setup <owner/repo>`"
         );
-    };
-    let parsed = crate::projects::manifest::parse(&manifest).map_err(|error| {
-        anyhow!(
-            "{} has an unreadable navigator.yaml: {error}",
-            client.repository
-        )
-    })?;
-    let project = parsed
-        .project
-        .filter(|project| !project.is_empty())
-        .ok_or_else(|| {
-            anyhow!(
-                "{} has no Project name in navigator.yaml",
-                client.repository
-            )
-        })?;
-    let host = parsed
-        .host
-        .filter(|host| !host.is_empty())
-        .ok_or_else(|| anyhow!("{} has no host in navigator.yaml", client.repository))?;
-    Ok(WorkflowTemplateScope::Project { project, host })
-}
-
-/// `main` everywhere in this workspace, per `docs/gitops.md`; the generated
-/// workflows themselves push and gate against this same literal.
-const DEFAULT_BASE_BRANCH: &str = "main";
-
-/// The branch this reconciliation's generated-workflow updates land on,
-/// named for the pin so repeated runs before the pull request merges commit
-/// onto — and open a pull request for — the same branch instead of stacking a
-/// new one per run.
-fn workflow_update_branch(action_version: &str) -> String {
-    format!("ops-github-setup/workflow-templates-{action_version}")
-}
-
-struct ProjectFileUpdate {
-    path: String,
-    content: String,
-}
-
-/// Commit every drifted generated Project file onto one branch and open one
-/// pull request for them, rather than writing `main` directly.
-///
-/// Every other [`Action`] in this module reconciles GitHub-API-visible state
-/// (a ruleset, a label, repository settings) that has no review history of
-/// its own; a diff there simply *is* the desired state. `ci.yml`, `cd.yml`,
-/// and `navigator.yaml` are different — they are tracked files on a repository
-/// whose own ruleset requires a pull request and passing `ci` to change `main`.
-/// Writing them directly would
-/// either be rejected by the very ruleset this command maintains, or — on a
-/// repository where that ruleset briefly is not yet applied — bypass it
-/// outright. Neither is acceptable for a binding artifact this Firm's own
-/// governance protects, so this opens an ordinary pull request
-/// a human bumping the pin by hand would.
-///
-/// Retries reconcile each desired file against the existing branch, repairing
-/// a partial prior attempt before ensuring one pull request is open for it.
-async fn open_workflow_update_pull_request(
-    client: &GitHubClient,
-    action_version: &str,
-    updates: &[ProjectFileUpdate],
-) -> Result<()> {
-    let branch = workflow_update_branch(action_version);
-    let base_sha = client.default_branch_head_sha(DEFAULT_BASE_BRANCH).await?;
-    client.create_branch(&branch, &base_sha).await?;
-    for update in updates {
-        let live = client
-            .get_optional_file(
-                &client.repo_path(&format!("/contents/{}?ref={branch}", update.path)),
-            )
-            .await?;
-        if live
-            .as_ref()
-            .is_some_and(|(content, _)| content == &update.content)
-        {
-            continue;
-        }
-        client
-            .put_file(
-                &update.path,
-                &branch,
-                &format!("chore: pin {} to {action_version}", update.path),
-                &update.content,
-                live.as_ref().map(|(_, sha)| sha.as_str()),
-            )
-            .await?;
     }
-    let url = client
-        .open_pull_request(
-            &format!("chore: pin Project release to {action_version}"),
-            &branch,
-            DEFAULT_BASE_BRANCH,
-            &format!(
-                "Reconciles this repository's generated workflow(s) against Navigator's \
-                 `ci.yml`/`cd.yml` templates, `navigator.yaml` version, and canonical Agent Skills \
-                 available from a matching release CLI, pinned to `{action_version}` — the exact \
-                 change `navigator github setup` computed. This is a normal pull request: \
-                 required checks and resolved review threads gate the squash merge.\n\n\
-                 Updated: {}",
-                updates
-                    .iter()
-                    .map(|update| update.path.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        )
-        .await?;
-    eprintln!("==> {url}");
-    Ok(())
+    bail!(
+        "{slug} is not Navigator, the Homebrew tap, the workflow home, or the deploy repository \
+         named by {DEPLOY_REPOSITORY_ENV}, so `navigator github setup` does not govern it"
+    );
 }
 
-/// Reconcile GitHub settings for the explicitly named repository, pinning any
-/// reconciled generated workflow to `action_version`.
-///
-/// `action_version` is resolved the same way
-/// [`project_repository::scaffold`] defaults it — this binary's own confirmed
-/// release, or an explicit override — and is validated only when a
-/// [`WorkflowTemplateScope::Project`] actually needs it; a run aimed at
-/// Navigator, the tap, or the deploy repository carries nothing to pin, and
-/// must not be made to supply one anyway.
-pub fn run(
-    target: &RepositoryTarget,
-    dry_run: bool,
-    action_version: &str,
-    workflow_home: &str,
-) -> Result<()> {
+/// Reconcile GitHub settings for the explicitly named repository.
+pub fn run(target: &RepositoryTarget, dry_run: bool, workflow_home: &str) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("build tokio runtime")?
-        .block_on(run_async(target, dry_run, action_version, workflow_home))
-}
-
-pub(crate) async fn run_async(
-    target: &RepositoryTarget,
-    dry_run: bool,
-    action_version: &str,
-    workflow_home: &str,
-) -> Result<()> {
-    tracing_subscriber::fmt::try_init().ok();
-    let client = GitHubClient::from_env(target)?;
-    reconcile(
-        target.policy(),
-        &client,
-        dry_run,
-        action_version,
-        workflow_home,
-    )
-    .await
-}
-
-/// Confirm privacy before bootstrapping the Project's signed initial source.
-pub(crate) async fn verify_private_project(target: &RepositoryTarget) -> Result<()> {
-    let client = GitHubClient::with_token(target, &crate::projects::lifecycle::github_token()?)?;
-    let repository: Repository = client.get_json(&client.repo_path("")).await?;
-    ensure!(
-        repository.private == Some(true),
-        "Project repository must be private before source can be written"
-    );
-    Ok(())
-}
-
-/// Apply the Project's normal GitHub policy without proposing workflow updates.
-pub(crate) async fn protect_project(target: &RepositoryTarget) -> Result<()> {
-    let client = GitHubClient::with_token(target, &crate::projects::lifecycle::github_token()?)?;
-    let policy = target.policy();
-    reconcile_inner(
-        policy,
-        &client,
-        false,
-        None,
-        project_repository::DEFAULT_WORKFLOW_HOME,
-    )
-    .await
-}
-
-/// Install a separate, non-bypassable review rule. The ordinary integrity
-/// reconciler and its App-owned auto-merge lane continue to govern checks.
-pub(crate) async fn require_review_team(
-    target: &RepositoryTarget,
-    team: &str,
-    dry_run: bool,
-) -> Result<()> {
-    let client = GitHubClient::with_token(target, &crate::projects::lifecycle::github_token()?)?;
-    let repository: Repository = client.get_json(&client.repo_path("")).await?;
-    ensure!(
-        repository.private == Some(true),
-        "Project repository must be private"
-    );
-    ensure!(
-        client.team_can_write(team).await?,
-        "the review team needs write access to this repository"
-    );
-    let (org, _) = target
-        .slug
-        .split_once('/')
-        .context("missing repository organization")?;
-    let team_id = client.team_id(org, team).await?;
-    install_review_rule(&client, team_id, dry_run).await
-}
-
-async fn install_review_rule(client: &GitHubClient, team_id: u64, dry_run: bool) -> Result<()> {
-    let path = client.repo_path("/rulesets");
-    let wanted = serde_json::json!({
-        "name": "project-supervision", "target": "branch", "enforcement": "active",
-        "bypass_actors": [],
-        "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
-        "rules": [{"type": "pull_request", "parameters": {
-            "required_approving_review_count": 1,
-            "required_reviewers": [{"reviewer": {"type": "Team", "id": team_id},
-                "minimum_approvals": 1, "file_patterns": ["**"]}],
-            "dismiss_stale_reviews_on_push": true, "require_last_push_approval": true,
-            "require_code_owner_review": false, "required_review_thread_resolution": true,
-            "allowed_merge_methods": ["squash"]
-        }}]
-    });
-    let mut page = 1;
-    let existing = loop {
-        let batch: Vec<RulesetSummary> = client
-            .get_json(&format!(
-                "{path}?includes_parents=false&per_page=100&page={page}"
-            ))
-            .await?;
-        if let Some(rule) = batch.iter().find(|rule| rule.name == "project-supervision") {
-            break Some(rule.id);
-        }
-        if batch.len() < 100 {
-            break None;
-        }
-        page += 1;
-    };
-    let id = if let Some(id) = existing {
-        id
-    } else {
-        if dry_run {
-            println!("Would require review from the selected team on main.");
-            return Ok(());
-        }
-        let url = client.url(&path);
-        let created: RulesetSummary =
-            parse_json(client.http.post(&url).json(&wanted).send().await?, &url).await?;
-        created.id
-    };
-    let live: serde_json::Value = client.get_json(&format!("{path}/{id}")).await?;
-    ensure!(
-        review_rule_matches(&wanted, &live),
-        "inspect the project-supervision ruleset: the selected team's approval is not verified"
-    );
-    println!("Verified the required review team on main.");
-    Ok(())
-}
-
-fn review_rule_matches(wanted: &serde_json::Value, live: &serde_json::Value) -> bool {
-    // GitHub returns additional default parameters and read-only fields.
-    match wanted {
-        serde_json::Value::Object(fields) => fields.iter().all(|(key, value)| {
-            live.get(key)
-                .is_some_and(|field| review_rule_matches(value, field))
-        }),
-        serde_json::Value::Array(items) => live.as_array().is_some_and(|fields| {
-            items.len() == fields.len()
-                && items
-                    .iter()
-                    .zip(fields)
-                    .all(|(a, b)| review_rule_matches(a, b))
-        }),
-        _ => wanted == live,
-    }
-}
-
-/// The read-only half of the workflow-content reconciliation: classify the
-/// repository, and — only for a confirmed [`WorkflowTemplateScope::Project`]
-/// — diff its live `ci.yml` and `cd.yml` against the desired templates and its
-/// `navigator.yaml` version against the selected release. A matching release
-/// CLI also plans its compiled-in canonical Agent Skills in the same update.
-///
-/// Split out of [`reconcile`] itself so that function stays one readable
-/// sequence of "read, plan, report, write" rather than growing a second plan
-/// inline; the validation and diffing here happen before a single [`Action`]
-/// is added, on the same "read before any write" discipline as the
-/// ruleset/label planning above it.
-#[cfg(test)]
-async fn plan_workflow_updates(
-    client: &GitHubClient,
-    policy: RepositoryPolicy,
-    action_version: &str,
-    workflow_home: &str,
-) -> Result<Vec<ProjectFileUpdate>> {
-    let scope = workflow_template_scope(client, policy).await?;
-    plan_workflow_updates_in(client, &scope, action_version, workflow_home).await
-}
-
-/// [`plan_workflow_updates`] for a scope the caller has already classified, so
-/// `reconcile` reads `navigator.yaml` once for both the workflow plan and the
-/// Actions-access check.
-async fn plan_workflow_updates_in(
-    client: &GitHubClient,
-    scope: &WorkflowTemplateScope,
-    action_version: &str,
-    workflow_home: &str,
-) -> Result<Vec<ProjectFileUpdate>> {
-    // Only a confirmed Project repository reaches the generated callers below.
-    // `project`/`host` are not threaded into them, which read both from that
-    // same manifest at gate time (LAW-46).
-    let WorkflowTemplateScope::Project { .. } = scope else {
-        return Ok(Vec::new());
-    };
-    let action_version = action_version.trim();
-    if !crate::release::is_release_version(action_version) {
-        let reason = if action_version.is_empty() {
-            "no --action-version was given, and this build cannot confirm its own version is \
-             one this repository has actually published (only a downloaded release binary, or \
-             one built with NAVIGATOR_RELEASE_TAG set, can)"
-        } else {
-            "the given --action-version is not a release tag"
-        };
-        bail!(
-            "{} is a confirmed Project repository, but its generated workflow(s) cannot be \
-             reconciled: {reason}; pass --action-version {}",
-            client.repository,
-            project_repository::RELEASE_TAG_SHAPE,
-        );
-    }
-
-    let mut updates = Vec::new();
-    let gate_live = client
-        .get_optional_text(
-            &client.repo_path(&format!("/contents/{}", project_repository::WORKFLOW)),
-        )
-        .await?;
-    if workflow_drifted(
-        gate_live.as_deref(),
-        &project_repository::workflow_for(workflow_home, action_version),
-    ) {
-        updates.push(ProjectFileUpdate {
-            path: project_repository::WORKFLOW.to_string(),
-            content: project_repository::workflow_for(workflow_home, action_version),
-        });
-    }
-    let publish_live = client
-        .get_optional_text(
-            &client.repo_path(&format!("/contents/{}", project_repository::CD_WORKFLOW)),
-        )
-        .await?;
-    if workflow_drifted(
-        publish_live.as_deref(),
-        &project_repository::cd_workflow_for(workflow_home, action_version),
-    ) {
-        updates.push(ProjectFileUpdate {
-            path: project_repository::CD_WORKFLOW.to_string(),
-            content: project_repository::cd_workflow_for(workflow_home, action_version),
-        });
-    }
-    let manifest_path = project_repository::PROJECT_MANIFEST;
-    let manifest_live = client
-        .get_optional_text(&client.repo_path(&format!("/contents/{manifest_path}")))
-        .await?
-        .ok_or_else(|| {
-            anyhow!(
-                "{} lost its navigator.yaml during reconciliation",
-                client.repository
-            )
-        })?;
-    let manifest_desired = update_manifest_version(&manifest_live, action_version)?;
-    if manifest_live != manifest_desired {
-        updates.push(ProjectFileUpdate {
-            path: manifest_path.to_string(),
-            content: manifest_desired,
-        });
-    }
-    // Skill bytes are baked into this CLI, unlike the workflow's tag string.
-    // A different --action-version must not receive this build's skill bytes.
-    if action_version == crate::commands::CLI_BUILD_VERSION {
-        for (name, canonical) in project_repository::SYNCED_SKILLS {
-            let path = format!(".agents/skills/{name}/SKILL.md");
-            let live = client
-                .get_optional_text(&client.repo_path(&format!("/contents/{path}")))
-                .await?;
-            if live.as_deref() != Some(*canonical) {
-                updates.push(ProjectFileUpdate {
-                    path,
-                    content: (*canonical).to_string(),
-                });
-            }
-        }
-    } else {
-        eprintln!(
-            "canonical Agent Skills were not reconciled: run the {action_version} release CLI \
-             to copy the skills matching that Project gate"
-        );
-    }
-    Ok(updates)
-}
-
-/// [`workflow_template_scope`], except that the workflow home is classified by
-/// being the home: it carries the reusable workflows rather than a Project
-/// manifest, so asking it for `navigator.yaml` would only fail.
-async fn classify_scope(
-    client: &GitHubClient,
-    policy: RepositoryPolicy,
-    workflow_home: &str,
-) -> Result<WorkflowTemplateScope> {
-    if client.repository.eq_ignore_ascii_case(workflow_home) {
-        return Ok(WorkflowTemplateScope::Excluded);
-    }
-    workflow_template_scope(client, policy).await
+        .block_on(async {
+            tracing_subscriber::fmt::try_init().ok();
+            let client = GitHubClient::from_env(target)?;
+            reconcile(target.policy(), &client, dry_run, workflow_home).await
+        })
 }
 
 async fn set_actions_access(client: &GitHubClient, home: &str) -> Result<()> {
@@ -2207,43 +1556,21 @@ impl GitHubClient {
 
 /// The Actions-access half of the plan.
 ///
-/// * **The workflow home itself** is set to `organization` when it reads
-///   `none` or `user`. A broader level (`enterprise`) is left alone: this never
-///   narrows access. Needs a token with admin on the home, which
-///   `GITHUB_TOKEN` inside Actions is not, so it is an operator step.
-/// * **A Project repository** only *reads* the home, and refuses when it is
-///   `none`, naming the exact fix. Writing another repository's setting from a
-///   Project reconcile would be a write nobody asked for, so the fix is stated
-///   rather than applied. `user` is left to the home's own reconcile.
-/// * Anything else (Navigator itself, the tap, a deploy repository that is not
-///   the home) plans nothing and reads nothing.
-async fn plan_actions_access(
-    client: &GitHubClient,
-    scope: &WorkflowTemplateScope,
-    workflow_home: &str,
-) -> Result<Option<Action>> {
-    if client.repository.eq_ignore_ascii_case(workflow_home) {
-        return Ok(match client.actions_access(workflow_home).await? {
-            Some(level) if level == "none" || level == "user" => Some(Action::SetActionsAccess {
-                home: workflow_home.to_string(),
-            }),
-            _ => None,
-        });
-    }
-    let WorkflowTemplateScope::Project { .. } = scope else {
+/// The workflow home is set to `organization` when it reads `none` or `user`.
+/// A broader level (`enterprise`) is left alone: this never narrows access.
+/// Needs a token with admin on the home, which `GITHUB_TOKEN` inside Actions is
+/// not, so it is an operator step. Any other repository plans nothing and
+/// reads nothing.
+async fn plan_actions_access(client: &GitHubClient, workflow_home: &str) -> Result<Option<Action>> {
+    if !client.repository.eq_ignore_ascii_case(workflow_home) {
         return Ok(None);
-    };
-    if client.actions_access(workflow_home).await?.as_deref() == Some("none") {
-        bail!(
-            "{workflow_home}'s Actions access is `none`, so {} cannot call its reusable \
-             workflows. Fix it with an admin token, then re-run: `gh api -X PUT \
-             repos/{workflow_home}/actions/permissions/access -f \
-             access_level={ACTIONS_ACCESS_ORGANIZATION}` (or `navigator github setup \
-             {workflow_home}`)",
-            client.repository
-        );
     }
-    Ok(None)
+    Ok(match client.actions_access(workflow_home).await? {
+        Some(level) if level == "none" || level == "user" => Some(Action::SetActionsAccess {
+            home: workflow_home.to_string(),
+        }),
+        _ => None,
+    })
 }
 
 /// Read every desired ruleset's live counterpart, positionally matched to
@@ -2345,42 +1672,16 @@ async fn resolve_required_check_context(
     }
 }
 
+#[allow(clippy::too_many_lines)] // Plan, apply and read back the same repository policy.
 async fn reconcile(
     policy: RepositoryPolicy,
     client: &GitHubClient,
     dry_run: bool,
-    action_version: &str,
     workflow_home: &str,
 ) -> Result<()> {
-    reconcile_inner(policy, client, dry_run, Some(action_version), workflow_home).await
-}
-
-#[allow(clippy::too_many_lines)] // Plan, apply and read back the same repository policy.
-async fn reconcile_inner(
-    policy: RepositoryPolicy,
-    client: &GitHubClient,
-    dry_run: bool,
-    action_version: Option<&str>,
-    workflow_home: &str,
-) -> Result<()> {
-    let update_workflows = action_version.is_some();
     eprintln!("==> reconciling {}", client.repository);
-    let url = client.url(&client.repo_path(""));
-    let response = client.http.get(&url).send().await?;
-    // App and fine-grained credentials may not advertise OAuth scopes.
-    let lacks_workflow_scope = response
-        .headers()
-        .get("x-oauth-scopes")
-        .and_then(|value| value.to_str().ok())
-        .filter(|scopes| !scopes.trim().is_empty())
-        .is_some_and(|scopes| !scopes.split(',').any(|scope| scope.trim() == "workflow"));
-    let repository: Repository = parse_json(response, &url).await?;
-    if !update_workflows {
-        ensure!(
-            repository.private == Some(true),
-            "Project repository must be private before protection is reconciled"
-        );
-    }
+    refuse_ungoverned_repository(client, policy, workflow_home).await?;
+    let repository: Repository = client.get_json(&client.repo_path("")).await?;
     report_visibility_finding(dry_run, policy, &repository);
     let settings_policy = settings_posture(policy, &repository, client).await?;
 
@@ -2401,10 +1702,6 @@ async fn reconcile_inner(
         {
             contents
         } else {
-            ensure!(
-                update_workflows,
-                "restore .github/CODEOWNERS through a reviewed Project change before retrying setup"
-            );
             create_codeowners = true;
             DEFAULT_CODEOWNERS.to_string()
         };
@@ -2441,56 +1738,20 @@ async fn reconcile_inner(
         &live_rulesets,
         &labels,
     );
-    if policy.branch_protections
-        && ruleset_ids.contains_key(REVIEW_RULESET_NAME)
-        && update_workflows
-    {
+    if policy.branch_protections && ruleset_ids.contains_key(REVIEW_RULESET_NAME) {
         actions.push(Action::DeleteRuleset {
             name: REVIEW_RULESET_NAME.to_string(),
         });
     }
-    if !update_workflows
-        && actions
-            .iter()
-            .any(|action| matches!(action, Action::UpdateRuleset { .. }))
-    {
-        bail!("existing Project ruleset differs from the canonical policy; an authorized repository administrator must inspect it before changing protections");
-    }
     actions.extend(deploy_environments::plan(policy, client).await?);
+    // Read before any write, like everything above.
+    actions.extend(plan_actions_access(client, workflow_home).await?);
 
-    // Read only, exactly like every other half of this reconcile: build the
-    // desired content and compare it against the live file before a single
-    // `Action` is added, so a repository this feature does not (yet) cover
-    // ends the reconcile here rather than midway through the ruleset/label
-    // writes above.
-    let scope = classify_scope(client, policy, workflow_home).await?;
-    let workflow_paths = if let Some(action_version) = action_version {
-        plan_workflow_updates_in(client, &scope, action_version, workflow_home).await?
-    } else {
-        ensure!(
-            matches!(scope, WorkflowTemplateScope::Project { .. }),
-            "repository is not a recognized canonical Project"
-        );
-        Vec::new()
-    };
-    actions.extend(workflow_paths.iter().map(|update| Action::UpdateWorkflow {
-        path: update.path.clone(),
-    }));
-    // Read before any write, like everything above: a Project repository whose
-    // workflow home refuses it stops the run here, before a ruleset is touched.
-    actions.extend(plan_actions_access(client, &scope, workflow_home).await?);
-
-    report_reconciliation(&actions, &workflow_paths, dry_run, lacks_workflow_scope)?;
+    report_reconciliation(&actions, dry_run);
     if dry_run || actions.is_empty() {
         return Ok(());
     }
-    if let Some(action_version) = action_version.filter(|_| !workflow_paths.is_empty()) {
-        open_workflow_update_pull_request(client, action_version.trim(), &workflow_paths).await?;
-    }
     for action in actions {
-        if matches!(action, Action::UpdateWorkflow { .. }) {
-            continue;
-        }
         // Rulesets read only the gate half, which the narrowing leaves alone;
         // the settings write must match the comparison above.
         apply(
@@ -2504,58 +1765,14 @@ async fn reconcile_inner(
         )
         .await?;
     }
-    if !update_workflows {
-        let repository: Repository = client.get_json(&client.repo_path("")).await?;
-        ensure!(
-            RepositorySettings::from_live(&repository, &client.repository, settings_policy)?
-                == desired_repository_settings(settings_policy),
-            "GitHub repository did not retain the Project merge settings"
-        );
-        let (_, live) = read_live_rulesets(
-            client,
-            policy,
-            actions_app_id,
-            &path_reviewers,
-            &required_check_context,
-        )
-        .await?;
-        ensure!(
-            desired_rulesets(
-                policy,
-                actions_app_id,
-                &path_reviewers,
-                &required_check_context
-            )
-            .iter()
-            .zip(live)
-            .all(|(wanted, actual)| actual.is_some_and(|actual| ruleset_matches(wanted, &actual))),
-            "GitHub repository did not retain Project branch protection"
-        );
-    }
     eprintln!("==> GitHub settings reconciled");
     Ok(())
 }
 
-fn report_reconciliation(
-    actions: &[Action],
-    workflow_paths: &[ProjectFileUpdate],
-    dry_run: bool,
-    lacks_workflow_scope: bool,
-) -> Result<()> {
+fn report_reconciliation(actions: &[Action], dry_run: bool) {
     if actions.is_empty() {
         eprintln!("==> GitHub settings already match the desired state");
-        return Ok(());
-    }
-    if !dry_run
-        && lacks_workflow_scope
-        && workflow_paths
-            .iter()
-            .any(|update| update.path.starts_with(".github/workflows/"))
-    {
-        bail!(
-            "the GitHub token lacks the `workflow` scope required to update workflow files. \
-             Rerun with a token that can write workflows"
-        );
+        return;
     }
     for action in actions {
         eprintln!(
@@ -2564,7 +1781,6 @@ fn report_reconciliation(
             action.description()
         );
     }
-    Ok(())
 }
 
 #[allow(clippy::too_many_lines)] // One arm per `Action`, matched exhaustively.
@@ -2669,19 +1885,6 @@ async fn apply(
         }
         Action::UpdateDeployEnvironment { name } => deploy_environments::apply(client, &name).await,
         Action::SetActionsAccess { home } => set_actions_access(client, &home).await,
-        // `reconcile` filters every `UpdateWorkflow` out of the plan handed to
-        // this per-action loop and applies them all together through
-        // `open_workflow_update_pull_request` instead — one pull request
-        // covering all drifted Project files, never a direct write to `main`. Reaching this
-        // arm means that filter was removed without also moving the write it
-        // was protecting, so it fails closed rather than committing straight
-        // to `main` on a gated repository's default branch.
-        Action::UpdateWorkflow { path } => {
-            bail!(
-                "{path} must be applied through open_workflow_update_pull_request, not apply()'s \
-                 direct-write loop"
-            )
-        }
     }
 }
 
@@ -4392,7 +3595,6 @@ mod tests {
             | Action::CreateLabel { .. }
             | Action::UpdateLabel { .. }
             | Action::UpdateDeployEnvironment { .. }
-            | Action::UpdateWorkflow { .. }
             | Action::SetActionsAccess { .. } => false,
         };
         for action in [
@@ -4403,7 +3605,6 @@ mod tests {
             Action::CreateLabel { name: "x".into() },
             Action::UpdateLabel { name: "x".into() },
             Action::UpdateDeployEnvironment { name: "x".into() },
-            Action::UpdateWorkflow { path: "x".into() },
             Action::SetActionsAccess { home: "x/y".into() },
         ] {
             assert!(!writes_visibility(&action), "{action:?}");
@@ -4735,7 +3936,6 @@ mod tests {
             NAVIGATOR_POLICY,
             &client,
             false,
-            "",
             project_repository::DEFAULT_WORKFLOW_HOME,
         )
         .await
@@ -4802,131 +4002,10 @@ mod tests {
             NAVIGATOR_POLICY,
             &client,
             false,
-            "",
             project_repository::DEFAULT_WORKFLOW_HOME,
         )
         .await
         .unwrap();
-    }
-
-    async fn mount_partial_update_retry(
-        server: &MockServer,
-        branch: &str,
-        ci: &str,
-        cd: &str,
-        manifest: &str,
-    ) {
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/git/ref/heads/main"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "object": {"sha": "base-sha"}
-            })))
-            .mount(server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/repos/acme/navigator/git/refs"))
-            .respond_with(ResponseTemplate::new(422).set_body_string("Reference already exists"))
-            .mount(server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::WORKFLOW
-            )))
-            .and(query_param("ref", branch))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "sha": "ci-sha",
-                "content": BASE64_STANDARD.encode(ci),
-            })))
-            .mount(server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::CD_WORKFLOW
-            )))
-            .and(query_param("ref", branch))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "sha": "cd-sha",
-                "content": BASE64_STANDARD.encode("stale cd"),
-            })))
-            .mount(server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::PROJECT_MANIFEST
-            )))
-            .and(query_param("ref", branch))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(server)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::CD_WORKFLOW
-            )))
-            .and(body_json(serde_json::json!({
-                "message": format!("chore: pin {} to {FIXTURE_ACTION_VERSION}", project_repository::CD_WORKFLOW),
-                "content": BASE64_STANDARD.encode(cd),
-                "branch": branch,
-                "sha": "cd-sha",
-            })))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(server)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::PROJECT_MANIFEST
-            )))
-            .and(body_json(serde_json::json!({
-                "message": format!("chore: pin {} to {FIXTURE_ACTION_VERSION}", project_repository::PROJECT_MANIFEST),
-                "content": BASE64_STANDARD.encode(manifest),
-                "branch": branch,
-            })))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/repos/acme/navigator/pulls"))
-            .respond_with(
-                ResponseTemplate::new(422).set_body_string("A pull request already exists"),
-            )
-            .expect(1)
-            .mount(server)
-            .await;
-    }
-
-    #[tokio::test]
-    async fn update_retry_repairs_partial_branch_and_reuses_open_pr() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        let branch = workflow_update_branch(FIXTURE_ACTION_VERSION);
-        let ci = "desired ci workflow";
-        let cd = "desired cd workflow";
-        let manifest = "version: 26.8.23\nproject:\n  name: acme\n";
-        let updates = vec![
-            ProjectFileUpdate {
-                path: project_repository::WORKFLOW.to_string(),
-                content: ci.to_string(),
-            },
-            ProjectFileUpdate {
-                path: project_repository::CD_WORKFLOW.to_string(),
-                content: cd.to_string(),
-            },
-            ProjectFileUpdate {
-                path: project_repository::PROJECT_MANIFEST.to_string(),
-                content: manifest.to_string(),
-            },
-        ];
-        mount_partial_update_retry(&server, &branch, ci, cd, manifest).await;
-
-        open_workflow_update_pull_request(&client, FIXTURE_ACTION_VERSION, &updates)
-            .await
-            .unwrap();
     }
 
     /// The read reaches the write: a published repository whose push protection
@@ -4976,7 +4055,6 @@ mod tests {
             NAVIGATOR_POLICY,
             &client,
             false,
-            "",
             project_repository::DEFAULT_WORKFLOW_HOME,
         )
         .await
@@ -5039,7 +4117,6 @@ mod tests {
             NAVIGATOR_POLICY,
             &client,
             false,
-            "",
             project_repository::DEFAULT_WORKFLOW_HOME,
         )
         .await
@@ -5073,7 +4150,6 @@ mod tests {
             NAVIGATOR_POLICY,
             &client,
             false,
-            "",
             project_repository::DEFAULT_WORKFLOW_HOME,
         )
         .await
@@ -5102,7 +4178,6 @@ mod tests {
             NAVIGATOR_POLICY,
             &client,
             false,
-            "",
             project_repository::DEFAULT_WORKFLOW_HOME,
         )
         .await
@@ -5118,7 +4193,6 @@ mod tests {
             NAVIGATOR_POLICY,
             &client,
             true,
-            "",
             project_repository::DEFAULT_WORKFLOW_HOME,
         )
         .await
@@ -5170,7 +4244,6 @@ mod tests {
             TAP_POLICY,
             &client,
             false,
-            "",
             project_repository::DEFAULT_WORKFLOW_HOME,
         )
         .await
@@ -5190,53 +4263,6 @@ mod tests {
                     || request.url.path().contains("workflows/")),
             "a tap reconcile must not read a CODEOWNERS or a CI workflow it has no reason to have"
         );
-    }
-
-    #[tokio::test]
-    async fn supervision_installs_a_team_rule_and_refuses_a_bypass_on_readback() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        let rules = "/repos/acme/navigator/rulesets";
-        Mock::given(method("GET"))
-            .and(path(rules))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
-            .mount(&server)
-            .await;
-        install_review_rule(&client, 8, true).await.unwrap();
-        Mock::given(method("POST"))
-            .and(path(rules))
-            .respond_with(
-                ResponseTemplate::new(201)
-                    .set_body_json(serde_json::json!({"name":"project-supervision","id":18})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!("{rules}/18")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
-            .mount(&server)
-            .await;
-        assert!(install_review_rule(&client, 8, false).await.is_err());
-        let requests = server.received_requests().await.unwrap();
-        let request = requests
-            .iter()
-            .find(|req| req.method.as_str() == "POST")
-            .unwrap();
-        let wanted: serde_json::Value = request.body_json().unwrap();
-        let mut live = wanted.clone();
-        let params = &live["rules"][0]["parameters"];
-        assert_eq!(params["required_reviewers"][0]["reviewer"]["id"], 8);
-        assert_eq!(params["required_reviewers"][0]["minimum_approvals"], 1);
-        assert_eq!(
-            params["required_reviewers"][0]["file_patterns"],
-            serde_json::json!(["**"])
-        );
-        assert_eq!(params["dismiss_stale_reviews_on_push"], true);
-        live["rules"][0]["parameters"]["extra_default"] = false.into();
-        assert!(review_rule_matches(&wanted, &live));
-        live["bypass_actors"] = serde_json::json!([{"actor_type":"RepositoryRole"}]);
-        assert!(!review_rule_matches(&wanted, &live));
     }
 
     fn test_client(server: &MockServer) -> GitHubClient {
@@ -5425,48 +4451,6 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
-    async fn workspace_setup_refuses_to_write_missing_codeowners_to_protected_main() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        let mut project = live_repository_json("enabled");
-        project["private"] = serde_json::json!(true);
-        mount_reads_with_repository(
-            &server,
-            &live_ruleset(),
-            Vec::new(),
-            REQUIRED_CHECK_WORKFLOW,
-            project,
-        )
-        .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/.github/CODEOWNERS"))
-            .respond_with(ResponseTemplate::new(404))
-            .with_priority(1)
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let error = reconcile_inner(
-            CLIENT_POLICY,
-            &client,
-            false,
-            None,
-            project_repository::DEFAULT_WORKFLOW_HOME,
-        )
-        .await
-        .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("through a reviewed Project change"));
-        assert!(server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .all(|request| request.method.as_str() == "GET"));
-    }
-
     /// LAW-10: `scaffold` writes `.github/workflows/ci.yml` as a thin caller
     /// of the reusable `project-gate.yml` workflow, whose one job is named
     /// `ci` but whose `uses:` means it posts no check run of its own — GitHub
@@ -5481,12 +4465,10 @@ mod tests {
             .and(path(
                 "/repos/acme/navigator/contents/.github/workflows/ci.yml",
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_string(
-                project_repository::workflow_for(
-                    project_repository::DEFAULT_WORKFLOW_HOME,
-                    FIXTURE_ACTION_VERSION,
-                ),
-            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                "jobs:\n  ci:\n    uses: {}26.8.23\n",
+                project_repository::gate_workflow_prefix(project_repository::DEFAULT_WORKFLOW_HOME)
+            )))
             .mount(&server)
             .await;
         assert_eq!(
@@ -5835,12 +4817,6 @@ mod tests {
         assert!(assert_no_required_check_dropped(&desired, &desired.clone()).is_ok());
     }
 
-    // ---------------------------------------------------------------------
-    // ENG-378: generated `ci.yml`/`cd.yml` content reconciliation.
-    // ---------------------------------------------------------------------
-
-    const FIXTURE_ACTION_VERSION: &str = "26.8.23";
-
     #[test]
     fn is_deploy_repository_matches_the_configured_slug_case_insensitively() {
         let lookup = |key: &str| {
@@ -5864,746 +4840,70 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn workflow_drifted_is_exact_content_equality() {
-        assert!(!workflow_drifted(Some("same"), "same"));
-        assert!(workflow_drifted(Some("same "), "same"));
-        assert!(workflow_drifted(None, "same"));
-    }
-
-    #[test]
-    fn manifest_pin_update_changes_only_the_top_level_version() {
-        let manifest = "version: 26.7.1\nproject:\n  name: acme\n  host: staging.neonlaw.com\nallowed_hosts:\n  example.com: approved\n";
-        let updated = update_manifest_version(manifest, "26.8.23").unwrap();
-        assert_eq!(
-            updated,
-            "version: 26.8.23\nproject:\n  name: acme\n  host: staging.neonlaw.com\nallowed_hosts:\n  example.com: approved\n"
-        );
-    }
-
-    #[test]
-    fn manifest_pin_update_adds_a_missing_top_level_version() {
-        let manifest = "project:\n  name: acme\n  host: staging.neonlaw.com\n";
-        assert_eq!(
-            update_manifest_version(manifest, "26.8.23").unwrap(),
-            "version: 26.8.23\nproject:\n  name: acme\n  host: staging.neonlaw.com\n"
-        );
-    }
-
+    /// Navigator's own repository is recognized by [`NAVIGATOR_POLICY`]
+    /// without ever asking the host anything — no mock is mounted, so a
+    /// stray request would fail this test by having nowhere to land.
     #[tokio::test]
-    async fn matching_release_plan_includes_canonical_skills_and_preserves_custom_paths() {
+    async fn navigator_and_the_tap_are_governed_with_no_network_calls() {
         let server = MockServer::start().await;
         let client = test_client(&server);
-        let version = crate::commands::CLI_BUILD_VERSION;
-        let manifest = "version: 26.7.1\nproject:\n  name: acme\n  host: staging.neonlaw.com\n";
-        for (file, contents) in [
-            (
-                project_repository::WORKFLOW,
-                project_repository::workflow_for(
-                    project_repository::DEFAULT_WORKFLOW_HOME,
-                    version,
-                ),
-            ),
-            (
-                project_repository::CD_WORKFLOW,
-                project_repository::cd_workflow_for(
-                    project_repository::DEFAULT_WORKFLOW_HOME,
-                    version,
-                ),
-            ),
-            (project_repository::PROJECT_MANIFEST, manifest.to_string()),
-        ] {
-            Mock::given(method("GET"))
-                .and(path(format!("/repos/acme/navigator/contents/{file}")))
-                .respond_with(ResponseTemplate::new(200).set_body_string(contents))
-                .mount(&server)
-                .await;
+        for policy in [NAVIGATOR_POLICY, TAP_POLICY] {
+            refuse_ungoverned_repository(&client, policy, "neon-law/navigator")
+                .await
+                .unwrap();
         }
-        let scope = WorkflowTemplateScope::Project {
-            project: "acme".to_string(),
-            host: "staging.neonlaw.com".to_string(),
-        };
-        let updates = plan_workflow_updates_in(
-            &client,
-            &scope,
-            version,
-            project_repository::DEFAULT_WORKFLOW_HOME,
-        )
-        .await
-        .unwrap();
-        assert_eq!(updates.len(), project_repository::SYNCED_SKILLS.len() + 1);
-        let pinned_manifest = updates
-            .iter()
-            .find(|update| update.path == project_repository::PROJECT_MANIFEST)
-            .unwrap();
-        assert_eq!(
-            pinned_manifest.content,
-            update_manifest_version(manifest, version).unwrap()
-        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    /// A repository carrying `navigator.yaml` is a Project repository, and
+    /// those live on the Firm's Forgejo: the refusal names the Forgejo verb.
+    #[tokio::test]
+    async fn a_project_repository_is_refused_with_the_forgejo_command() {
+        let server = MockServer::start().await;
+        let client = test_client(&server);
         Mock::given(method("GET"))
             .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(&pinned_manifest.content))
-            .with_priority(1)
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("version: 26.8.23\nproject:\n  name: acme\n"),
+            )
             .mount(&server)
             .await;
-        for (name, canonical) in project_repository::SYNCED_SKILLS {
-            let file = format!(".agents/skills/{name}/SKILL.md");
-            let update = updates.iter().find(|update| update.path == file).unwrap();
-            assert_eq!(update.content, *canonical);
-            Mock::given(method("GET"))
-                .and(path(format!("/repos/acme/navigator/contents/{file}")))
-                .respond_with(ResponseTemplate::new(200).set_body_string(*canonical))
-                .mount(&server)
-                .await;
-        }
-        let converged = plan_workflow_updates_in(
-            &client,
-            &scope,
-            version,
-            project_repository::DEFAULT_WORKFLOW_HOME,
-        )
-        .await
-        .unwrap();
+        let message = refuse_ungoverned_repository(&client, CLIENT_POLICY, "neon-law/navigator")
+            .await
+            .expect_err("a Project repository is not governed on GitHub")
+            .to_string();
+        assert!(message.contains("acme/navigator"), "{message}");
+        assert!(message.contains("is a Project repository"), "{message}");
         assert!(
-            converged.is_empty(),
-            "matching skills must not create another update"
+            message.contains("hudson ops forgejo setup <owner/repo>"),
+            "{message}"
         );
         assert!(server
             .received_requests()
             .await
             .unwrap()
             .iter()
-            .all(|request| {
-                request.method == wiremock::http::Method::GET
-                    && !request.url.path().contains("/custom/")
-            }));
+            .all(|request| request.method == wiremock::http::Method::GET));
     }
 
+    /// A repository that is neither governed here nor a Project repository is
+    /// refused by name rather than silently reconciled.
     #[tokio::test]
-    async fn plan_includes_workflows_and_manifest_pin_in_one_update() {
+    async fn an_unknown_repository_is_refused_by_name() {
         let server = MockServer::start().await;
         let client = test_client(&server);
-        let manifest = "version: 26.7.1\nproject:\n  name: acme\n  host: staging.neonlaw.com\n";
         Mock::given(method("GET"))
             .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(manifest))
+            .respond_with(ResponseTemplate::new(404))
             .mount(&server)
             .await;
-        for route in [
-            "/repos/acme/navigator/contents/portal/package.json",
-            "/repos/acme/navigator/contents/vite.config.ts",
-        ] {
-            Mock::given(method("GET"))
-                .and(path(route))
-                .respond_with(ResponseTemplate::new(404))
-                .mount(&server)
-                .await;
-        }
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::WORKFLOW
-            )))
-            .and(header("accept", "application/vnd.github.raw+json"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("stale ci"))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::CD_WORKFLOW
-            )))
-            .and(header("accept", "application/vnd.github.raw+json"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("stale cd"))
-            .mount(&server)
-            .await;
-
-        let updates = plan_workflow_updates(
-            &client,
-            COMMON_POLICY,
-            FIXTURE_ACTION_VERSION,
-            project_repository::DEFAULT_WORKFLOW_HOME,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(
-            updates
-                .iter()
-                .map(|update| update.path.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                project_repository::WORKFLOW,
-                project_repository::CD_WORKFLOW,
-                project_repository::PROJECT_MANIFEST,
-            ]
-        );
-        assert_eq!(
-            updates[2].content,
-            update_manifest_version(manifest, FIXTURE_ACTION_VERSION).unwrap()
-        );
-    }
-
-    /// Navigator's own repository is recognized by [`NAVIGATOR_POLICY`]
-    /// without ever asking the host anything — no mock is mounted, so a
-    /// stray request would fail this test by having nowhere to land.
-    #[tokio::test]
-    async fn workflow_template_scope_excludes_navigator_with_no_network_calls() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        let scope = workflow_template_scope(&client, NAVIGATOR_POLICY)
+        let message = refuse_ungoverned_repository(&client, COMMON_POLICY, "neon-law/navigator")
             .await
-            .unwrap();
-        assert_eq!(scope, WorkflowTemplateScope::Excluded);
-        assert!(server.received_requests().await.unwrap().is_empty());
-    }
-
-    /// The tap is excluded the same way, by [`TAP_POLICY`] rather than by
-    /// re-matching its slug.
-    #[tokio::test]
-    async fn workflow_template_scope_excludes_the_tap_with_no_network_calls() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        let scope = workflow_template_scope(&client, TAP_POLICY).await.unwrap();
-        assert_eq!(scope, WorkflowTemplateScope::Excluded);
-        assert!(server.received_requests().await.unwrap().is_empty());
-    }
-
-    /// A repository confirmed by `navigator.yaml`, with no `portal/`.
-    #[tokio::test]
-    async fn workflow_template_scope_confirms_a_project_repository_with_no_portal() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string(
-                    "version: 26.8.23\nhost: staging.neonlaw.com\nproject: acme\n",
-                ),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/portal/package.json"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/vite.config.ts"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        assert!(matches!(
-            workflow_template_scope(&client, COMMON_POLICY)
-                .await
-                .unwrap(),
-            WorkflowTemplateScope::Project { .. }
-        ));
-    }
-
-    /// A repository with a portal has the same workflow scope as one without:
-    /// both generated callers are reconciled together.
-    #[tokio::test]
-    async fn workflow_template_scope_confirms_a_project_repository_with_a_portal() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string(
-                    "version: 26.8.23\nhost: staging.neonlaw.com\nproject: acme\n",
-                ),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/portal/package.json"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("{}"))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/vite.config.ts"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        assert!(matches!(
-            workflow_template_scope(&client, CLIENT_POLICY)
-                .await
-                .unwrap(),
-            WorkflowTemplateScope::Project { .. }
-        ));
-    }
-
-    /// A repository this command governs (`COMMON_POLICY`/`CLIENT_POLICY`) but
-    /// that is neither Navigator, the tap, nor the deploy repository, and
-    /// carries no manifest, is refused by name rather than silently skipped
-    /// or silently treated as a Project repository.
-    #[tokio::test]
-    async fn workflow_template_scope_refuses_an_unverified_repository() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        let error = workflow_template_scope(&client, COMMON_POLICY)
-            .await
-            .expect_err("a repository with no manifest must not be guessed at");
-        let message = error.to_string();
+            .expect_err("an unknown repository must not be guessed at")
+            .to_string();
         assert!(message.contains("acme/navigator"), "{message}");
-        assert!(message.contains("navigator.yaml"), "{message}");
-    }
-
-    /// A drift-free repository plans no `UpdateWorkflow` action at all — the
-    /// diff-detection half of ENG-378: a matching `ci.yml` leaves `reconcile`
-    /// with nothing left to open a pull request for.
-    #[tokio::test]
-    async fn reconcile_plans_no_workflow_action_when_content_already_matches() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        let matching = project_repository::workflow_for(
-            project_repository::DEFAULT_WORKFLOW_HOME,
-            FIXTURE_ACTION_VERSION,
-        );
-        // `matching` is a thin caller of the reusable workflow, so the live
-        // ruleset already administered against it requires the compound
-        // "ci / ci" context, not the bare "ci" — see
-        // `required_check_context_in`.
-        mount_reads_with_ci(
-            &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, "ci / ci", &[], &[]),
-            Vec::new(),
-            &matching,
-        )
-        .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string(
-                    "version: 26.8.23\nhost: staging.neonlaw.com\nproject: acme\n",
-                ),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/portal/package.json"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/vite.config.ts"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(
-                "/repos/acme/navigator/contents/.github/workflows/cd.yml",
-            ))
-            .and(header("accept", "application/vnd.github.raw+json"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(
-                project_repository::cd_workflow_for(
-                    project_repository::DEFAULT_WORKFLOW_HOME,
-                    FIXTURE_ACTION_VERSION,
-                ),
-            ))
-            .mount(&server)
-            .await;
-
-        reconcile(
-            COMMON_POLICY,
-            &client,
-            false,
-            FIXTURE_ACTION_VERSION,
-            project_repository::DEFAULT_WORKFLOW_HOME,
-        )
-        .await
-        .unwrap();
-
-        let requests = server.received_requests().await.unwrap();
-        assert!(
-            requests
-                .iter()
-                .all(|request| request.method == wiremock::http::Method::GET),
-            "a fully matching repository must write nothing"
-        );
-    }
-
-    /// The other half: a `ci.yml` pinned to a stale version is drift, and
-    /// `reconcile` opens a branch, commits the regenerated file, and opens a
-    /// pull request for it rather than writing `main` directly.
-    #[tokio::test]
-    #[allow(clippy::too_many_lines)]
-    async fn reconcile_opens_a_pull_request_when_ci_yml_is_pinned_to_a_stale_version() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("x-oauth-scopes", "repo, workflow")
-                    .set_body_json(live_repository_json("enabled")),
-            )
-            .mount(&server)
-            .await;
-        let live_ci_yml =
-            project_repository::workflow_for(project_repository::DEFAULT_WORKFLOW_HOME, "26.7.1");
-        // Also a thin reusable-workflow caller (at a stale pin), so the live
-        // ruleset requires "ci / ci" — see the matching comment above.
-        mount_reads_with_ci(
-            &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, "ci / ci", &[], &[]),
-            Vec::new(),
-            &live_ci_yml,
-        )
-        .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string(
-                    "version: 26.8.23\nhost: staging.neonlaw.com\nproject: acme\n",
-                ),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/portal/package.json"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/vite.config.ts"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(
-                "/repos/acme/navigator/contents/.github/workflows/cd.yml",
-            ))
-            .and(header("accept", "application/vnd.github.raw+json"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(
-                project_repository::cd_workflow_for(
-                    project_repository::DEFAULT_WORKFLOW_HOME,
-                    FIXTURE_ACTION_VERSION,
-                ),
-            ))
-            .mount(&server)
-            .await;
-        let branch = workflow_update_branch(FIXTURE_ACTION_VERSION);
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/git/ref/heads/main"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "object": {"sha": "base-sha"}
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/repos/acme/navigator/git/refs"))
-            .and(body_json(serde_json::json!({
-                "ref": format!("refs/heads/{branch}"),
-                "sha": "base-sha",
-            })))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::WORKFLOW
-            )))
-            .and(header("accept", "application/vnd.github+json"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "sha": "live-blob-sha",
-                "content": BASE64_STANDARD.encode(&live_ci_yml),
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::WORKFLOW
-            )))
-            .and(body_json(serde_json::json!({
-                "message": format!("chore: pin {} to {FIXTURE_ACTION_VERSION}", project_repository::WORKFLOW),
-                "content": BASE64_STANDARD.encode(project_repository::workflow_for(project_repository::DEFAULT_WORKFLOW_HOME, FIXTURE_ACTION_VERSION)),
-                "branch": branch,
-                "sha": "live-blob-sha",
-            })))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/repos/acme/navigator/pulls"))
-            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
-                "html_url": format!(
-                    "https://{}/acme/navigator/pull/1",
-                    cloud::workspace::DEFAULT_GIT_HOST
-                )
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        reconcile(
-            COMMON_POLICY,
-            &client,
-            false,
-            FIXTURE_ACTION_VERSION,
-            project_repository::DEFAULT_WORKFLOW_HOME,
-        )
-        .await
-        .unwrap();
-    }
-
-    /// ENG-931's cross-organization Project fixture, at the reconciler level:
-    /// `acme/navigator` — an organization other than `neon-law-source-code`,
-    /// the same fixture slug every test in this module already uses — drifts
-    /// against an alternate, always-public `--workflow-home`
-    /// (`neon-law-source-code/navigator-actions`) rather than this
-    /// repository. `reconcile` must plan and open a pull request pinning
-    /// `ci.yml` to that alternate home's `uses:` prefix, and the ruleset it
-    /// requires must still resolve to the compound `"ci / ci"` context —
-    /// proving `required_check_context_in` recognizes a reusable-gate caller
-    /// by the *given* `workflow_home`, not only by the hardcoded default one.
-    #[tokio::test]
-    #[allow(clippy::too_many_lines)]
-    async fn reconcile_opens_a_pull_request_targeting_an_alternate_workflow_home() {
-        const ALTERNATE_HOME: &str = "neon-law-source-code/navigator-actions";
-
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        let live_ci_yml = project_repository::workflow_for(ALTERNATE_HOME, "26.7.1");
-        mount_reads_with_ci(
-            &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, "ci / ci", &[], &[]),
-            Vec::new(),
-            &live_ci_yml,
-        )
-        .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string(
-                    "version: 26.8.23\nhost: staging.neonlaw.com\nproject: acme\n",
-                ),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/portal/package.json"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/vite.config.ts"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(
-                "/repos/acme/navigator/contents/.github/workflows/cd.yml",
-            ))
-            .and(header("accept", "application/vnd.github.raw+json"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(
-                project_repository::cd_workflow_for(ALTERNATE_HOME, FIXTURE_ACTION_VERSION),
-            ))
-            .mount(&server)
-            .await;
-        let branch = workflow_update_branch(FIXTURE_ACTION_VERSION);
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/git/ref/heads/main"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "object": {"sha": "base-sha"}
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/repos/acme/navigator/git/refs"))
-            .and(body_json(serde_json::json!({
-                "ref": format!("refs/heads/{branch}"),
-                "sha": "base-sha",
-            })))
-            .respond_with(ResponseTemplate::new(201))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::WORKFLOW
-            )))
-            .and(header("accept", "application/vnd.github+json"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "sha": "live-blob-sha",
-                "content": BASE64_STANDARD.encode(&live_ci_yml),
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path(format!(
-                "/repos/acme/navigator/contents/{}",
-                project_repository::WORKFLOW
-            )))
-            .and(body_json(serde_json::json!({
-                "message": format!("chore: pin {} to {FIXTURE_ACTION_VERSION}", project_repository::WORKFLOW),
-                "content": BASE64_STANDARD.encode(project_repository::workflow_for(
-                    ALTERNATE_HOME,
-                    FIXTURE_ACTION_VERSION,
-                )),
-                "branch": branch,
-                "sha": "live-blob-sha",
-            })))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/repos/acme/navigator/pulls"))
-            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
-                "html_url": format!(
-                    "https://{}/acme/navigator/pull/1",
-                    cloud::workspace::DEFAULT_GIT_HOST
-                )
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        reconcile(
-            COMMON_POLICY,
-            &client,
-            false,
-            FIXTURE_ACTION_VERSION,
-            ALTERNATE_HOME,
-        )
-        .await
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_token_without_workflow_scope_can_preview_but_cannot_write() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("x-oauth-scopes", "repo, read:org")
-                    .set_body_json(live_repository_json("disabled")),
-            )
-            .mount(&server)
-            .await;
-        mount_reads(
-            &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]),
-            Vec::new(),
-        )
-        .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string(
-                    "version: 26.8.23\nhost: staging.neonlaw.com\nproject: acme\n",
-                ),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/portal/package.json"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/vite.config.ts"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-
-        reconcile(
-            COMMON_POLICY,
-            &client,
-            true,
-            FIXTURE_ACTION_VERSION,
-            project_repository::DEFAULT_WORKFLOW_HOME,
-        )
-        .await
-        .unwrap();
-
-        let error = reconcile(
-            COMMON_POLICY,
-            &client,
-            false,
-            FIXTURE_ACTION_VERSION,
-            project_repository::DEFAULT_WORKFLOW_HOME,
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            error.to_string().contains("lacks the `workflow` scope"),
-            "{error}"
-        );
-
-        let requests = server.received_requests().await.unwrap();
-        assert!(
-            requests
-                .iter()
-                .all(|request| request.method == wiremock::http::Method::GET
-                    && !request.url.path().contains("/git/ref")),
-            "preflight must refuse before preparing a branch or writing settings"
-        );
-    }
-
-    /// A confirmed Project repository with no `--action-version` this build
-    /// can vouch for stops the reconcile rather than emitting a gate pinned
-    /// to `main`, `latest`, or empty.
-    #[tokio::test]
-    async fn reconcile_refuses_an_unresolvable_action_version_on_a_project_repository() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        mount_reads(
-            &server,
-            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]),
-            Vec::new(),
-        )
-        .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/navigator.yaml"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string("host: staging.neonlaw.com\nproject: acme\n"),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/portal/package.json"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/repos/acme/navigator/contents/vite.config.ts"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-
-        let error = reconcile(
-            COMMON_POLICY,
-            &client,
-            false,
-            "main",
-            project_repository::DEFAULT_WORKFLOW_HOME,
-        )
-        .await
-        .expect_err("`main` must never be accepted as an action_version");
-        assert!(error.to_string().contains("release tag"), "{error}");
-    }
-
-    fn project_scope() -> WorkflowTemplateScope {
-        WorkflowTemplateScope::Project {
-            project: "acme".to_string(),
-            host: "staging.neonlaw.com".to_string(),
-        }
+        assert!(message.contains("does not govern it"), "{message}");
     }
 
     async fn mount_access(server: &MockServer, home: &str, level: &str) {
@@ -6623,10 +4923,9 @@ mod tests {
             let server = MockServer::start().await;
             let client = test_client(&server);
             mount_access(&server, "acme/navigator", level).await;
-            let action =
-                plan_actions_access(&client, &WorkflowTemplateScope::Excluded, "acme/navigator")
-                    .await
-                    .unwrap();
+            let action = plan_actions_access(&client, "acme/navigator")
+                .await
+                .unwrap();
             assert_eq!(
                 action,
                 Some(Action::SetActionsAccess {
@@ -6648,7 +4947,7 @@ mod tests {
             let client = test_client(&server);
             mount_access(&server, "acme/navigator", level).await;
             assert_eq!(
-                plan_actions_access(&client, &WorkflowTemplateScope::Excluded, "acme/navigator")
+                plan_actions_access(&client, "acme/navigator")
                     .await
                     .unwrap(),
                 None,
@@ -6659,7 +4958,7 @@ mod tests {
         let server = MockServer::start().await;
         let client = test_client(&server);
         assert_eq!(
-            plan_actions_access(&client, &WorkflowTemplateScope::Excluded, "acme/navigator")
+            plan_actions_access(&client, "acme/navigator")
                 .await
                 .unwrap(),
             None
@@ -6668,27 +4967,25 @@ mod tests {
 
     /// `neon-law/navigator` is public, and GitHub answers its Actions-access
     /// read with a 422 rather than a 404. The setting does not apply, so the
-    /// home's own reconcile and a Project's both plan nothing and continue.
+    /// home's own reconcile plans nothing and continues.
     #[tokio::test]
     async fn a_public_home_answering_422_plans_nothing() {
-        for scope in [WorkflowTemplateScope::Excluded, project_scope()] {
-            let server = MockServer::start().await;
-            let client = test_client(&server);
-            Mock::given(method("GET"))
-                .and(path("/repos/acme/navigator/actions/permissions/access"))
-                .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
-                    "message": ACCESS_POLICY_NOT_APPLICABLE,
-                    "status": "422"
-                })))
-                .mount(&server)
-                .await;
-            assert_eq!(
-                plan_actions_access(&client, &scope, "acme/navigator")
-                    .await
-                    .unwrap(),
-                None
-            );
-        }
+        let server = MockServer::start().await;
+        let client = test_client(&server);
+        Mock::given(method("GET"))
+            .and(path("/repos/acme/navigator/actions/permissions/access"))
+            .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
+                "message": ACCESS_POLICY_NOT_APPLICABLE,
+                "status": "422"
+            })))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            plan_actions_access(&client, "acme/navigator")
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     /// Any other 422 is not the public-repository answer and still stops the
@@ -6705,69 +5002,21 @@ mod tests {
             )
             .mount(&server)
             .await;
-        let error =
-            plan_actions_access(&client, &WorkflowTemplateScope::Excluded, "acme/navigator")
-                .await
-                .expect_err("an unrelated 422 must not pass as not-applicable")
-                .to_string();
+        let error = plan_actions_access(&client, "acme/navigator")
+            .await
+            .expect_err("an unrelated 422 must not pass as not-applicable")
+            .to_string();
         assert!(error.contains("Validation Failed"), "{error}");
     }
 
     #[tokio::test]
-    async fn a_project_repository_is_refused_with_the_exact_fix_when_the_home_is_none() {
-        let server = MockServer::start().await;
-        let client = test_client(&server);
-        mount_access(&server, "neon-law/navigator", "none").await;
-        let error = plan_actions_access(&client, &project_scope(), "neon-law/navigator")
-            .await
-            .expect_err("a home that admits nobody must stop the reconcile")
-            .to_string();
-        assert!(error.contains("acme/navigator cannot call"), "{error}");
-        assert!(
-            error.contains(
-                "gh api -X PUT repos/neon-law/navigator/actions/permissions/access -f \
-                 access_level=organization"
-            ),
-            "{error}"
-        );
-        // The Project reconcile reads the home; it never writes another
-        // repository's setting.
-        assert!(server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .all(|request| request.method == wiremock::http::Method::GET));
-    }
-
-    #[tokio::test]
-    async fn a_project_repository_passes_when_the_home_admits_its_organization() {
-        for level in ["organization", "user", "enterprise"] {
-            let server = MockServer::start().await;
-            let client = test_client(&server);
-            mount_access(&server, "neon-law/navigator", level).await;
-            assert_eq!(
-                plan_actions_access(&client, &project_scope(), "neon-law/navigator")
-                    .await
-                    .unwrap(),
-                None,
-                "{level}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn a_repository_that_is_neither_home_nor_project_asks_nothing() {
+    async fn a_repository_that_is_not_the_home_asks_nothing() {
         let server = MockServer::start().await;
         let client = test_client(&server);
         assert_eq!(
-            plan_actions_access(
-                &client,
-                &WorkflowTemplateScope::Excluded,
-                "neon-law/navigator"
-            )
-            .await
-            .unwrap(),
+            plan_actions_access(&client, "neon-law/navigator")
+                .await
+                .unwrap(),
             None
         );
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -6778,11 +5027,11 @@ mod tests {
         let server = MockServer::start().await;
         let client = test_client(&server);
         Mock::given(method("GET"))
-            .and(path("/repos/neon-law/navigator/actions/permissions/access"))
+            .and(path("/repos/acme/navigator/actions/permissions/access"))
             .respond_with(ResponseTemplate::new(403))
             .mount(&server)
             .await;
-        plan_actions_access(&client, &project_scope(), "neon-law/navigator")
+        plan_actions_access(&client, "acme/navigator")
             .await
             .expect_err("a 403 is an error, not a missing endpoint");
     }
@@ -6821,7 +5070,7 @@ mod tests {
         let client = test_client(&server);
         mount_reads(&server, &live_ruleset(), Vec::new()).await;
         mount_access(&server, "acme/navigator", "none").await;
-        reconcile(NAVIGATOR_POLICY, &client, true, "", "acme/navigator")
+        reconcile(NAVIGATOR_POLICY, &client, true, "acme/navigator")
             .await
             .unwrap();
         let requests = server.received_requests().await.unwrap();

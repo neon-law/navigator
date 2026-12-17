@@ -87,8 +87,7 @@ Description, repository, Deadline, and calendar content stays inside the steps t
 outcomes. The bot needs `groups:write` or `groups:write.topic` to set the channel description.
 
 `repository` — create or adopt the private repository and record its URL. Read `navigator.yaml` `version:` against the
-running Navigator release. The recorded URL selects the forge, with the deployment default used before a URL is
-recorded. On GitHub a stale pin is only reported. On Forgejo the tag uses the Project's own Firm client. Once the
+running Navigator release. The update reaches the Project's Forgejo repository through its own Firm client. Once the
 repository has a head commit, it reconciles the [Repository Governance](repository-governance.md) every night. For a
 stale pin, it opens one pull request per release on `navigator/update-<release>`, rewriting only `version:`, with squash
 auto-merge waiting for the gate. A re-run reuses the open pull request, and a closed one is not reopened. Nothing is

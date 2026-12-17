@@ -101,16 +101,16 @@ same command in its always-run gate.
 
 ## Exit codes for `--ci` commands
 
-`navigator site import --ci` and `navigator project gate --check --ci` each exchange their job's Actions OIDC token for
-a short-lived, Project-scoped Navigator session. The CLI asks the runner for a fresh token when a mint response is lost
-or the service returns a retryable error. Navigator refuses a spent token.
+`navigator site import --ci` and `navigator project gate --check --ci` each exchange their job's Forgejo Actions OIDC
+token for a short-lived, Project-scoped Navigator session. The CLI asks the runner for a fresh token when a mint
+response is lost or the service returns a retryable error. Navigator refuses a spent token.
 
 - **`2`** — the ordinary gate failure: the mint succeeded and the command's own check found a problem (a reconciliation
   error, a document whose stored object is missing or corrupt, and so on).
 - **`3`** — the mint itself was refused before any gate ran (unauthorized, forbidden, or the deployment is
-  unavailable). The refusal also prints a GitHub `::error::` workflow-command annotation naming the door
-  (`/auth/ci/seed-token` or `/auth/ci/document-token`) and the server's own message, so the Actions log shows why the
-  run was refused rather than a generic HTTP status.
+  unavailable). The refusal also prints an `::error::` workflow-command annotation naming the door
+  (`/auth/ci/forgejo/seed-token` or `/auth/ci/forgejo/document-token`) and the server's own message, so the Actions log
+  shows why the run was refused rather than a generic HTTP status.
 
 ## Exit codes for `navigator site import`
 

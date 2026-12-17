@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 use store::{application_store::ApplicationStore, persons::Role, postgres::PostgresDb};
 use tower::ServiceExt;
 use uuid::Uuid;
-use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
 
 const LOCAL: &str = "scope-local";
 const FOREIGN: &str = "scope-foreign";
@@ -31,28 +30,10 @@ async fn admin_project_access_follows_current_firm_membership() {
         return;
     }
 
-    let forge = MockServer::start().await;
-    Mock::given(matchers::method("GET"))
-        .and(matchers::path("/repos/synthetic-firm/scope-local"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "name": LOCAL,
-            "html_url": "https://forge.example.test/synthetic-firm/scope-local",
-            "private": true,
-        })))
-        .expect(1)
-        .mount(&forge)
-        .await;
-
-    store::test_support::with_postgres(run_mounted_regression(CHILD, &forge)).await;
-    let calls = forge.received_requests().await.unwrap();
-    assert_eq!(
-        calls.len(),
-        1,
-        "only the admitted same-Firm retry calls the forge"
-    );
+    store::test_support::with_postgres(run_mounted_regression(CHILD)).await;
 }
 
-async fn run_mounted_regression(child_marker: &str, forge: &MockServer) {
+async fn run_mounted_regression(child_marker: &str) {
     let admin = PostgresDb::application().await.unwrap();
     let login = format!("navigator_app_test_{}", Uuid::now_v7().simple());
     let database: String = sqlx::query_scalar("SELECT current_database()")
@@ -89,15 +70,8 @@ async fn run_mounted_regression(child_marker: &str, forge: &MockServer) {
         .env("NAVIGATOR_POSTGRES_PASSWORD", "synthetic")
         .env("NAVIGATOR_POSTGRES_SSLMODE", "disable")
         .env_remove("NAVIGATOR_POSTGRES_ROOT_CERT")
-        .env("NAVIGATOR_FORGE_BACKEND", "github")
         .env("NAVIGATOR_GCP_PROJECT_ID", "synthetic-test")
-        .env("NAVIGATOR_GIT_HOST", "forge.example.test")
-        .env("NAVIGATOR_GITHUB_ORG", "synthetic-firm")
-        .env("NAVIGATOR_GITHUB_TOKEN", "synthetic")
-        .env("NAVIGATOR_GITHUB_API_BASE", forge.uri())
-        .env_remove("NAVIGATOR_GITHUB_APP_ID")
-        .env_remove("NAVIGATOR_GITHUB_INSTALLATION_ID")
-        .env_remove("NAVIGATOR_GITHUB_APP_PRIVATE_KEY")
+        .env_remove("NAVIGATOR_FORGEJO_ROOT_URL")
         .env_remove("NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID")
         .status()
         .await;

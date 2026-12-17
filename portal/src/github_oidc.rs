@@ -1,10 +1,11 @@
 //! Verify GitHub Actions OIDC ID tokens.
 //!
-//! A Project repository's CI job presents the JWT GitHub minted for that run.
-//! This module checks issuer, audience, and signature, then returns the
-//! repository claims the seed-token mint uses to bind the session to one
-//! Project. JWKS documents are cached and refreshed; a token's `jti` is
-//! spent on first successful verify so the mint door cannot replay it.
+//! Navigator's own staging E2E workflow presents the JWT GitHub minted for
+//! that run to `POST /auth/ci/e2e-token`. This module checks issuer, audience,
+//! and signature, then returns the repository and ref claims that door binds
+//! to its one configured repository. JWKS documents are cached and refreshed;
+//! a token's `jti` is spent on first successful verify so the door cannot
+//! replay it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

@@ -37,6 +37,9 @@ pub struct LiveFields<'a> {
     /// binding (`project.onboarding_jurisdiction`) reads the live value at
     /// render time; the repository has no use for it.
     pub jurisdiction: Option<&'a str>,
+    /// `--repository-url`: the Project's exact clone URL, written to the live
+    /// row only and read back. `navigator.yaml` does not record it.
+    pub repository_url: Option<&'a str>,
 }
 
 impl<'a> LiveFields<'a> {
@@ -93,6 +96,9 @@ async fn set(request: SetRequest<'_>) -> Result<Vec<String>> {
 }
 
 pub(super) async fn set_at(dir: &Path, request: SetRequest<'_>) -> Result<Vec<String>> {
+    if let Some(url) = request.live_fields.repository_url {
+        return set_repository_url(dir, &request, url).await;
+    }
     if !request.from_live
         && !request.apply_legal_plan
         && request.firm.is_none()
@@ -116,6 +122,76 @@ pub(super) async fn set_at(dir: &Path, request: SetRequest<'_>) -> Result<Vec<St
     }
     // Scaffold and sync also await this path. Keep the manifest and its update state off their stacks.
     Box::pin(set_coordinates(dir, request)).await
+}
+
+/// `--repository-url` alone: write the live Project row's `repository_url`,
+/// then read the row back and fail unless it records exactly that URL. No
+/// checkout is needed when `--host` and the Project code are supplied.
+async fn set_repository_url(
+    dir: &Path,
+    request: &SetRequest<'_>,
+    url: &str,
+) -> Result<Vec<String>> {
+    anyhow::ensure!(
+        !request.from_live
+            && !request.apply_legal_plan
+            && request.firm.is_none()
+            && request.brand.is_none()
+            && request.supplied == [None; 4]
+            && request.live_fields
+                == LiveFields {
+                    repository_url: Some(url),
+                    ..LiveFields::default()
+                },
+        "--repository-url is set on its own, without other Project settings"
+    );
+    let local = manifest::read(dir).unwrap_or_default();
+    let (host, project) = manifest_target(&local, request.host_override, request.project_override)?;
+    if let Some(refusal) = model::projects::recorded_repository_url_refusal(url, project, None) {
+        anyhow::bail!("--repository-url: {refusal}");
+    }
+    if !request.dry_run {
+        let (base, token) = remote::resolve(Some(host))?;
+        let id = surfaces::resolve_project_id(&base, &token, project).await?;
+        let client = remote::authenticated_client_builder(&base)?.build()?;
+        let route = format!("{base}/app/api/projects/{id}");
+        let response = client
+            .patch(&route)
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "repository_url": url }))
+            .send()
+            .await
+            .context("PATCH /app/api/projects/{id}")?;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        anyhow::ensure!(
+            status.is_success(),
+            "update live Project repository_url failed: {}",
+            remote::server_error(status, &body)
+        );
+        let response = client
+            .get(&route)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .context("GET /app/api/projects/{id}")?;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        anyhow::ensure!(
+            status.is_success(),
+            "read back live Project failed: {}",
+            remote::server_error(status, &body)
+        );
+        let live: serde_json::Value =
+            serde_json::from_str(&body).context("parse GET /app/api/projects/{id}")?;
+        let recorded = live["repository_url"].as_str();
+        anyhow::ensure!(
+            recorded == Some(url),
+            "the live Project records repository_url {} after the update, not the requested URL",
+            recorded.unwrap_or("(none)")
+        );
+    }
+    Ok(vec!["live Project repository_url".into()])
 }
 
 /// A reassignment needs both DRIs in the manifest; a throwaway checkout lacks
@@ -1572,6 +1648,135 @@ mod tests {
             );
         }
         assert!(!dir.path().join(super::manifest::FILE).exists());
+    }
+
+    #[tokio::test]
+    async fn repository_url_patches_the_live_row_and_reads_it_back() {
+        const URL: &str = "https://forge.example.test/sample-firm/acme";
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": CODE}])).await;
+        let host = server.uri();
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/projects/{id}")))
+            .and(body_json(json!({ "repository_url": URL })))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            json!({"id": id, "code": CODE, "repository_url": URL}),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let fields = SetRequest {
+            project_override: Some(CODE),
+            live_fields: LiveFields {
+                repository_url: Some(URL),
+                ..LiveFields::default()
+            },
+            ..request(&host)
+        };
+        assert_eq!(
+            outcome(dir.path(), fields).await.unwrap(),
+            "live Project repository_url"
+        );
+        assert!(!dir.path().join(super::manifest::FILE).exists());
+    }
+
+    #[tokio::test]
+    async fn repository_url_fails_when_the_read_back_differs() {
+        const URL: &str = "https://forge.example.test/sample-firm/acme";
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": CODE}])).await;
+        let host = server.uri();
+        answer(
+            &server,
+            "PATCH",
+            &format!("/app/api/projects/{id}"),
+            200,
+            json!({}),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            json!({"id": id, "code": CODE, "repository_url": "https://forge.example.test/other/acme"}),
+        )
+        .await;
+        let error = outcome(
+            tempfile::tempdir().unwrap().path(),
+            SetRequest {
+                project_override: Some(CODE),
+                live_fields: LiveFields {
+                    repository_url: Some(URL),
+                    ..LiveFields::default()
+                },
+                ..request(&host)
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.contains("https://forge.example.test/other/acme"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn repository_url_refuses_a_bad_shape_or_a_combined_request_before_any_request() {
+        let (server, _login) = site(json!([])).await;
+        let host = server.uri();
+        let dir = tempfile::tempdir().unwrap();
+        for url in [
+            "https://forge.example.test/sample-firm/acme.git",
+            "https://forge.example.test/sample-firm/acme/",
+            "https://user@forge.example.test/sample-firm/acme",
+            "https://forge.example.test/sample-firm/acme?ref=main",
+            "http://forge.example.test/sample-firm/acme",
+            "",
+        ] {
+            let error = outcome(
+                dir.path(),
+                SetRequest {
+                    project_override: Some(CODE),
+                    live_fields: LiveFields {
+                        repository_url: Some(url),
+                        ..LiveFields::default()
+                    },
+                    ..request(&host)
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains("--repository-url"), "{url}: {error}");
+        }
+        let combined = outcome(
+            dir.path(),
+            SetRequest {
+                project_override: Some(CODE),
+                live_fields: LiveFields {
+                    repository_url: Some("https://forge.example.test/sample-firm/acme"),
+                    description: Some("Synthetic scope."),
+                    ..LiveFields::default()
+                },
+                ..request(&host)
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(combined.contains("on its own"), "{combined}");
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| !request.url.path().starts_with("/app/api/projects")));
     }
 
     #[tokio::test]

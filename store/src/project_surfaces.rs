@@ -46,17 +46,6 @@ const NAVIGATOR_PUBLIC_HOST_ENV: &str = "NAVIGATOR_PUBLIC_HOST";
 /// workspace's version when the deployment does not name one.
 const NAVIGATOR_RELEASE_TAG_ENV: &str = "NAVIGATOR_RELEASE_TAG";
 
-const FORGE_CONFIGURATION_KEYS: [&str; 8] = [
-    cloud::workspace::NAVIGATOR_GITHUB_ORG,
-    cloud::workspace::NAVIGATOR_GIT_HOST,
-    cloud::forge::NAVIGATOR_GITHUB_TOKEN_ENV,
-    cloud::forge::GITHUB_TOKEN_ENV,
-    cloud::forge::GITHUB_API_BASE_ENV,
-    cloud::forge::NAVIGATOR_GITHUB_APP_ID_ENV,
-    cloud::forge::NAVIGATOR_GITHUB_INSTALLATION_ID_ENV,
-    cloud::forge::NAVIGATOR_GITHUB_APP_PRIVATE_KEY_ENV,
-];
-
 /// A provider is disabled only when every key that opts it in is absent.
 /// A present but blank value is configuration too, so the provider constructor
 /// can report the exact missing coordinate instead of quietly skipping it.
@@ -464,8 +453,9 @@ where
 /// An entirely absent provider configuration disables that integration.
 /// Once any opt-in key is present, initialization errors are returned so a
 /// partial or invalid deployment configuration cannot masquerade as skipped.
-/// With `NAVIGATOR_FORGE_BACKEND=forgejo`, the repository is created in the
-/// Project's Firm namespace with that Firm's own encrypted token.
+/// When the deployment names its Forgejo (`NAVIGATOR_FORGEJO_ROOT_URL`), the
+/// repository is created in the Project's Firm namespace with that Firm's
+/// own credential; without it the repository surface is skipped.
 pub async fn reconcile_from_env(
     application_store: &ApplicationStore,
     project_id: Uuid,
@@ -489,23 +479,22 @@ pub async fn reconcile_from_env(
         }
     }
     let lookup = |key: &str| std::env::var(key).ok();
-    match cloud::ForgeBackend::from_lookup(lookup)? {
-        cloud::ForgeBackend::GitHub => {
-            let forge = forge_from_env()?;
+    let root = lookup(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+        .filter(|root| !root.trim().is_empty());
+    match root {
+        None => {
             reconcile(
                 application_store,
                 project_id,
                 drive.as_ref(),
-                forge.as_ref(),
+                None::<&cloud::ForgejoForge>,
             )
             .await
         }
-        cloud::ForgeBackend::Forgejo => {
+        Some(root) => {
             let kms = cloud::runtime_kms_from_env().await;
             let forge =
                 forgejo_for_project(application_store, project_id, kms.as_ref(), lookup).await?;
-            let root =
-                lookup(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV).unwrap_or_default();
             let seed = match scaffold_inputs(application_store, project_id).await {
                 Ok(seed) => seed,
                 Err(error) => {
@@ -850,16 +839,6 @@ async fn forgejo_namespace(firm: Uuid, slug: String) -> Result<String, SurfaceEr
     Ok(recorded.map_or(slug, |record| record.organization))
 }
 
-/// The deployment's GitHub forge, or `None` when every forge opt-in key is
-/// absent. A partly configured forge is an error, never a silent skip.
-pub fn forge_from_env() -> Result<Option<cloud::forge::GitHubForge>, ForgeError> {
-    if provider_configured(&FORGE_CONFIGURATION_KEYS, |key| std::env::var(key).ok()) {
-        cloud::forge::GitHubForge::from_env().map(Some)
-    } else {
-        Ok(None)
-    }
-}
-
 /// Best-effort wrapper for matter-open doors: a Drive or forge fault is
 /// logged rather than rolling the open back. Retry is [`reconcile`].
 pub async fn reconcile_after_open(application_store: &ApplicationStore, project_id: Uuid) {
@@ -876,7 +855,7 @@ pub async fn reconcile_after_open(application_store: &ApplicationStore, project_
 ///
 /// Drive sharing is how Workspace users drop files in. It is not an
 /// authorization decision inside Navigator, and it is not a forge grant —
-/// GitHub membership APIs are not called from this module.
+/// forge membership APIs are not called from this module.
 async fn grant_drive_ingest_membership<D>(
     application_store: &ApplicationStore,
     project_id: Uuid,
@@ -977,16 +956,6 @@ mod tests {
     #[test]
     fn partial_provider_configuration_is_not_treated_as_disabled() {
         let drive_keys = super::DRIVE_CONFIGURATION_KEYS;
-        let forge_keys = [
-            "NAVIGATOR_GITHUB_ORG",
-            "NAVIGATOR_GIT_HOST",
-            "NAVIGATOR_GITHUB_TOKEN",
-            "GITHUB_TOKEN",
-            "NAVIGATOR_GITHUB_API_BASE",
-            "NAVIGATOR_GITHUB_APP_ID",
-            "NAVIGATOR_GITHUB_INSTALLATION_ID",
-            "NAVIGATOR_GITHUB_APP_PRIVATE_KEY",
-        ];
 
         assert!(!super::provider_configured(&drive_keys, |_| None));
         assert!(super::provider_configured(&drive_keys, |key| {
@@ -996,13 +965,6 @@ mod tests {
         assert!(!super::provider_configured(&drive_keys, |key| {
             (key == "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER")
                 .then(|| "calendar@example.com".to_string())
-        }));
-        assert!(!super::provider_configured(&forge_keys, |_| None));
-        assert!(super::provider_configured(&forge_keys, |key| {
-            (key == "NAVIGATOR_GITHUB_ORG").then(|| "   ".to_string())
-        }));
-        assert!(super::provider_configured(&forge_keys, |key| {
-            (key == "NAVIGATOR_GITHUB_APP_ID").then(|| "12345".to_string())
         }));
     }
 

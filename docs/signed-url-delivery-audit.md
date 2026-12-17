@@ -385,7 +385,7 @@ not shaped as an audit record.
 So the record of who was handed a credential for which privileged document, and when, does not exist. For litigation
 material that is a diligence gap rather than an observability nicety: an incident review cannot reconstruct the reads,
 and a client cannot be told who opened what. The CI mint already shows the shape to copy: a `target: "audit"` event
-naming the Project code, the person, and the event ([`portal/src/ci_auth.rs:158`](../portal/src/ci_auth.rs)).
+naming the Project code, the person, and the event ([`portal/src/ci_auth.rs`](../portal/src/ci_auth.rs)).
 
 **Recommendation.** Emit one `audit`-target event on every successful issuance and on every streamed fallback, carrying
 the Project code, the asset id, the person id, the lens, and the TTL, and never the filename or slug. The same event
@@ -398,20 +398,22 @@ output.
 
 **Severity: Informational. The control is in place.**
 
-A Project repository's CI compares its committed pointers with the live records. The documents job runs `navigator
-project gate --check --ci`. The `document-verify` action ([`action.yml`](../.github/actions/document-verify/action.yml))
-runs that same command. The host is the one `navigator.yaml` declares. The command exchanges the runner's GitHub OIDC
-token at `POST /auth/ci/document-token` ([`portal/src/ci_auth.rs`](../portal/src/ci_auth.rs)). `--ci` writes nothing.
+A Project repository's CI compares its committed pointers with the live records. The Forgejo gate workflow runs
+`navigator project gate --check --ci` against the host `navigator.yaml` declares. The command exchanges the runner's
+Forgejo Actions OIDC token at `POST /auth/ci/forgejo/document-token`
+([`portal/src/ci_auth.rs`](../portal/src/ci_auth.rs)). `--ci` writes nothing.
 
-The mint checks the receiving host's HTTPS origin as audience. A live Brand host must belong to this deployment's
-environment and match the repository-bound Project's Brand. The mint accepts a `push` or `workflow_dispatch` on
-`refs/heads/main` and a `pull_request` merge ref, spends the token's `jti` once, and binds the repository to exactly one
-live Project whose `repository_url` names it. When no Project's `repository_url` names the GitHub repository, a run
-whose owner is the deployment's `NAVIGATOR_GITHUB_ORG` binds instead to the one live Project whose code is the
-repository's name and whose `repository_url` is a repository of that name on the trusted Forgejo installation (the host
-of `NAVIGATOR_FORGEJO_ACTIONS_OIDC_ISSUER`). The owner pin is what keeps a same-named repository under any other GitHub
-owner out; with either setting unset, only the exact URL binds. Every refusal reads the same `not bound to a live
-project`. The session is attributed to that Project's lawyer DRI and expires in ten minutes
+The mint checks the receiving host's HTTPS origin as audience. The deployment's
+`NAVIGATOR_FORGEJO_ACTIONS_OIDC_AUDIENCE` must equal that origin, or name the canonical origin while the request arrives
+on one of the deployment's admitted Brand hosts. A live Brand host must belong to this deployment's environment and
+match the bound Project's Brand. The token must be signed by the trusted issuer,
+`NAVIGATOR_FORGEJO_ACTIONS_OIDC_ISSUER`, for the deployment's trusted gate workflow
+(`NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW`) or CD workflow (`NAVIGATOR_FORGEJO_ACTIONS_OIDC_CD_WORKFLOW`). The mint
+accepts a `push` or `workflow_dispatch` on `refs/heads/main` and a `pull_request` into `main` on its
+`refs/pull/{n}/head` ref. It spends each token once, by digest, until the token's signed expiry, and binds the run to
+exactly one live Project whose code is the repository's name and whose `repository_url` is that repository on the
+issuing Forgejo installation. Every binding refusal reads the same `not bound to a live project`. The session is
+attributed to that Project's lawyer DRI and expires in ten minutes or at the token's expiry, whichever comes first
 ([`portal/src/session.rs`](../portal/src/session.rs)).
 
 The document session carries an explicit [`DocumentScope`](../portal/src/session.rs):
@@ -428,8 +430,9 @@ The document session carries an explicit [`DocumentScope`](../portal/src/session
   handler runs. The same check applies when the credential is presented as a bearer token or as the session cookie.
 - A CI session without an explicit scope is invalid, so an old unscoped document credential fails closed.
 
-A pull-request merge ref mints the same read-only document session. The session still cannot write. A ref that is
-neither `refs/heads/main` on `push` or `workflow_dispatch` nor `refs/pull/{n}/merge` on `pull_request` is refused.
+A pull request mints the same read-only document session. The session still cannot write. A run that is not a trusted
+workflow on `refs/heads/main` for `push` or `workflow_dispatch`, or on `refs/pull/{n}/head` for a `pull_request` into
+`main`, is refused.
 
 ## What this audit did not do
 

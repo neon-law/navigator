@@ -35,7 +35,7 @@ pub const DEFAULT_SESSION_TTL_SECS: i64 = 8 * 60 * 60;
 pub const CLI_SESSION_TTL_SECS: i64 = 8 * 60 * 60;
 
 /// CI seed-token lifetime — 10 minutes. A seed reconcile needs far less
-/// than a laptop login, and a replayed GitHub OIDC JWT must not yield a
+/// than a laptop login, and a replayed Forgejo OIDC JWT must not yield a
 /// long-lived Navigator session.
 pub const CI_SESSION_TTL_SECS: i64 = 10 * 60;
 
@@ -53,7 +53,7 @@ pub enum SessionSource {
 }
 
 /// Restricts a CI session to one endpoint, a closed set of seed models, and
-/// one Project's records. Minted by `POST /auth/ci/seed-token`.
+/// one Project's records. Minted by `POST /auth/ci/forgejo/seed-token`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeedScope {

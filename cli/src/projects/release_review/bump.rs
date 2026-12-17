@@ -1,8 +1,7 @@
 //! Prepare signed release topics and resume the protected review lane.
 
 use super::{
-    fetch, git, git_text, pin_at, review_checkout, skip_reason, verify_staging_review, Ledger,
-    Mode, Targets,
+    fetch, git, git_text, pin_at, review_checkout, skip_reason, verify_staging_review, Ledger, Mode,
 };
 use crate::{
     credentials,
@@ -12,7 +11,6 @@ use crate::{
     },
 };
 use anyhow::{bail, ensure, Context, Result};
-use model::forge::ForgeBackend;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1138,7 +1136,7 @@ fn gate_workflow_row(
     }
     let gate = format!("{revision}:{}", repository::FORGEJO_GATE_WORKFLOW);
     git_text(dir, &["cat-file", "-e", &gate]).with_context(|| {
-        "the Forgejo gate workflow is absent from authoritative main; run `navigator project repository sync-skills` with NAVIGATOR_FORGE_BACKEND=forgejo".to_string()
+        "the Forgejo gate workflow is absent from authoritative main; run `navigator project repository sync-skills`".to_string()
     })?;
     Ok(json!({"path": repository::FORGEJO_GATE_WORKFLOW}))
 }
@@ -1310,7 +1308,6 @@ pub(super) fn prepared_ref(tag: &str) -> String {
 
 pub(super) async fn prepare(
     dir: &Path,
-    targets: &Targets,
     base: &str,
     tag: &str,
     scratch: Option<&Path>,
@@ -1356,12 +1353,7 @@ pub(super) async fn prepare(
             .any(|entry| entry.is_ok_and(|entry| entry.file_type().is_symlink())),
         "release preparation requires regular repository files"
     );
-    let forge = if super::github_origin(dir, &targets.primary).await.is_some() {
-        ForgeBackend::GitHub
-    } else {
-        ForgeBackend::Forgejo
-    };
-    update_tree(root, tag, forge)?;
+    update_tree(root, tag)?;
     copy_signing_configuration(dir, root)?;
     git_text(root, &["add", "-A"])?;
     git_text(
@@ -1426,7 +1418,7 @@ pub(super) async fn verify_prepared(dir: &Path, head: &str) -> Result<()> {
     Ok(())
 }
 
-fn update_tree(root: &Path, tag: &str, forge: ForgeBackend) -> Result<()> {
+fn update_tree(root: &Path, tag: &str) -> Result<()> {
     let canonical = root.canonicalize()?;
     let root = canonical.as_path();
     let manifest_path = root.join(manifest::FILE);
@@ -1444,31 +1436,11 @@ fn update_tree(root: &Path, tag: &str, forge: ForgeBackend) -> Result<()> {
         .copied()
         .filter(|name| repository::root_licence_file(name))
         .collect();
-    let workflow_home = repository::DEFAULT_WORKFLOW_HOME;
-    let workflow = regex::Regex::new(&format!(
-        r"(?m)^([ 	]*uses:[ 	]+(?:{}|{}))[^\s#]+",
-        regex::escape(&repository::gate_workflow_prefix(workflow_home)),
-        regex::escape(&repository::publish_workflow_prefix(workflow_home)),
-    ))?;
     let link = regex::Regex::new(r"\[([^\[\]\n]+)\]\(([^()\s]+)\)")?;
     for path in paths {
         let file = root.join(path);
         let extension = file.extension();
-        if path.starts_with(".github/workflows/")
-            && extension.is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml")
-            })
-        {
-            let content = fs::read_to_string(&file)?;
-            let updated = workflow.replace_all(&content, |cap: &regex::Captures<'_>| {
-                format!("{}{tag}", &cap[1])
-            });
-            if updated != content {
-                fs::write(file, updated.as_bytes())?;
-            }
-        } else if !licences.is_empty()
-            && extension.is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        {
+        if !licences.is_empty() && extension.is_some_and(|ext| ext.eq_ignore_ascii_case("md")) {
             let content = fs::read_to_string(&file)?;
             let updated = link.replace_all(&content, |cap: &regex::Captures<'_>| {
                 let target = cap[2].split(['#', '?']).next().unwrap_or_default();
@@ -1493,7 +1465,7 @@ fn update_tree(root: &Path, tag: &str, forge: ForgeBackend) -> Result<()> {
     for licence in licences {
         fs::remove_file(root.join(licence))?;
     }
-    repository::repair_skills_for(root, forge)?;
+    repository::repair_skills(root)?;
     Ok(())
 }
 
@@ -1671,13 +1643,13 @@ mod tests {
     }
 
     #[test]
-    fn preparing_a_github_only_staging_tree_adds_forgejo_workflows_and_moves_the_pins() -> Result<()>
-    {
+    fn preparing_a_tree_writes_forgejo_workflows_and_removes_the_github_callers() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let dir = checkout(temp.path(), "canary", "staging.example.test")?;
         git_text(&dir, &["init", "-q"])?;
         fs::create_dir_all(dir.join(".github/workflows"))?;
-        let workflows = repository::cd_workflow_for(repository::DEFAULT_WORKFLOW_HOME, "26.11.25");
+        let workflows =
+            "jobs:\n  publish:\n    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.11.25\n";
         fs::write(dir.join(".github/workflows/cd.yml"), workflows)?;
         fs::write(dir.join("LICENSE"), "fixture\n")?;
         fs::write(
@@ -1686,13 +1658,10 @@ mod tests {
         )?;
         fs::write(dir.join("notes.md"), "Synthetic record.\n")?;
         git_text(&dir, &["add", "-A"])?;
-        update_tree(&dir, "26.12.3", ForgeBackend::Forgejo)?;
+        update_tree(&dir, "26.12.3")?;
         assert!(fs::read_to_string(dir.join(manifest::FILE))?
             .starts_with("version: 26.12.3 # release pin\n"));
-        assert_eq!(
-            fs::read_to_string(dir.join(".github/workflows/cd.yml"))?,
-            repository::cd_workflow_for(repository::DEFAULT_WORKFLOW_HOME, "26.12.3"),
-        );
+        assert!(!dir.join(".github").exists());
         assert!(dir.join(repository::FORGEJO_GATE_WORKFLOW).exists());
         assert!(dir.join(repository::FORGEJO_CD_WORKFLOW).exists());
         assert_eq!(
@@ -2000,16 +1969,9 @@ mod tests {
         let root = temp.path().canonicalize()?;
         let dir = signing_checkout(&root)?;
         let base = git_text(&dir, &["rev-parse", "HEAD"])?;
-        let targets = Targets {
-            primary: "https://forge.example.test/firm/canary".into(),
-            reference: "https://forge.example.test/firm/canary".into(),
-            destinations: vec![],
-        };
         // The release gate runs the Navigator binary, which a test harness is
         // not, so the signed proposal is never recorded as prepared.
-        let error = prepare(&dir, &targets, &base, "26.12.3", None)
-            .await
-            .unwrap_err();
+        let error = prepare(&dir, &base, "26.12.3", None).await.unwrap_err();
         assert!(format!("{error:#}").contains("release gate"), "{error:#}");
         let saved = git(
             &dir,
@@ -2019,14 +1981,9 @@ mod tests {
 
         // A proposal saved before an interruption is reused when it pins the tag.
         git_text(&dir, &["update-ref", &prepared_ref("26.11.25"), &base])?;
-        assert_eq!(
-            prepare(&dir, &targets, &base, "26.11.25", None).await?,
-            base
-        );
+        assert_eq!(prepare(&dir, &base, "26.11.25", None).await?, base);
         git_text(&dir, &["update-ref", &prepared_ref("26.12.4"), &base])?;
-        let error = prepare(&dir, &targets, &base, "26.12.4", None)
-            .await
-            .unwrap_err();
+        let error = prepare(&dir, &base, "26.12.4", None).await.unwrap_err();
         assert!(
             error.to_string().contains("pins another release"),
             "{error:#}"

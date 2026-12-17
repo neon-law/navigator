@@ -36,42 +36,15 @@ fn write_project_shell(dir: &Path, code: &str) {
         &format!("host: staging.neonlaw.com\nproject: {code}\n"),
     );
     write(dir, "README.md", &format!("# {code}\n\nProject source.\n"));
-    write(dir, ".github/CODEOWNERS", "# CODEOWNERS\n\n* @shicholas\n");
     write_agent_contract(dir, code);
     write(
         dir,
         ".claude/settings.json",
         include_str!("../src/projects/claude_settings.json"),
     );
-    write(
-        dir,
-        ".github/workflows/ci.yml",
-        r"name: ci
-on: [pull_request]
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.8.23
-",
-    );
-    write(
-        dir,
-        ".github/workflows/cd.yml",
-        r"name: cd
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-permissions:
-  contents: read
-  id-token: write
-jobs:
-  gate:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.8.23
-  publish:
-    needs: gate
-    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.8.23
-",
-    );
+    for (relative, contents) in project_scaffold::forgejo_workflow_files() {
+        write(dir, &relative, &contents);
+    }
 }
 
 fn navigator() -> Command {

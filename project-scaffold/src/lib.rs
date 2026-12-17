@@ -4,7 +4,7 @@
 //! carries, so the two writers of that tree can never fork:
 //!
 //! * the CLI's `navigator project scaffold`, which writes the tree to disk
-//!   (`cli/src/projects/repository.rs`'s `emit_scaffold_for`), and
+//!   (`cli/src/projects/repository.rs`'s `emit_scaffold`), and
 //! * the server-side repository seeding, which commits the same file set as
 //!   a Project repository's first commit through
 //!   `ForgeService::initialize_source` (`cloud/src/forge.rs`).
@@ -61,10 +61,8 @@ pub const FORGEJO_RELEASE_PACKAGE: &str = "navigator";
 /// only this workflow on `refs/heads/main` can mint the seed-write session.
 pub const FORGEJO_CD_WORKFLOW: &str = ".forgejo/workflows/cd.yml";
 
-/// The gate workflow a Forgejo-backed Project repository carries. Forgejo
-/// Actions reads `.forgejo/workflows/` and ignores `.github/workflows/` when
-/// it exists, so this file and [`FORGEJO_CD_WORKFLOW`] are the whole Forgejo
-/// pipeline. The deployment's `NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW`
+/// The gate workflow every Project repository carries. This file and
+/// [`FORGEJO_CD_WORKFLOW`] are the repository's whole pipeline. The deployment's `NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW`
 /// names this exact path: the Forgejo document-token door trusts no other.
 pub const FORGEJO_GATE_WORKFLOW: &str = ".forgejo/workflows/gate.yml";
 
@@ -255,7 +253,7 @@ fn forgejo_install_step() -> String {
           fi
           tar -xzf "${{asset}}" navigator
           chmod 0755 navigator
-          echo "${{bin}}" >> "${{GITHUB_PATH}}"
+          echo "${{bin}}" >> "${{FORGEJO_PATH}}"
 "#
     )
 }
@@ -362,12 +360,11 @@ jobs:
     )
 }
 
-/// Everything the server commits as a Forgejo-backed Project repository's
-/// first commit: [`canonical_files`], the synced Agent Skills, and the
-/// byte-exact [`FORGEJO_GATE_WORKFLOW`] and [`FORGEJO_CD_WORKFLOW`]. The CLI's scaffold emits these same
-/// bytes plus GitHub-specific files (`AGENTS.md`, `.claude/settings.json`,
-/// the thin `ci.yml`/`cd.yml` callers, `CODEOWNERS`); a test
-/// in the CLI crate asserts the seed set is byte-identical to that output.
+/// Everything the server commits as a Project repository's first commit:
+/// [`canonical_files`], the synced Agent Skills, and the byte-exact
+/// [`FORGEJO_GATE_WORKFLOW`] and [`FORGEJO_CD_WORKFLOW`]. The CLI's scaffold
+/// emits these same bytes plus `AGENTS.md` and `.claude/settings.json`; a
+/// test in the CLI crate asserts the seed set is byte-identical to that output.
 #[must_use]
 pub fn forgejo_seed_files(source: &ScaffoldSource) -> Vec<(String, String)> {
     canonical_files(source)

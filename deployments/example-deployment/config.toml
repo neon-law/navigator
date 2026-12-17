@@ -91,7 +91,6 @@ NAVIGATOR_SMS_NUMBER = "+15550100000"
 
 # --- Forge -----------------------------------------------------------------
 # The automation home runs the engineering webhook receiver.
-NAVIGATOR_FORGE_BACKEND = "github"
 NAVIGATOR_GITHUB_ORG = "neon-law-source-code"
 NAVIGATOR_GIT_HOST = "git.example.invalid"
 NAVIGATOR_GITHUB_CANONICAL_REPOSITORY = "neon-law-source-code/navigator"

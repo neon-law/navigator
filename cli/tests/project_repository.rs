@@ -31,7 +31,6 @@ fn navigator() -> Command {
 /// The pin these fixtures carry.
 const FIXTURE_PIN: &str = env!("CARGO_PKG_VERSION");
 
-const CODEOWNERS: &str = "# CODEOWNERS\n\n* @shicholas\n";
 const GITATTRIBUTES: &str = "* text=auto eol=lf\n";
 /// A pointer as `project sync` writes one, for the fixtures below.
 const POINTER_YAML: &str = "kind: exhibit\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: 0199b9e4-14b7-7ad0-87a5-71ef24a46d40\n  created_at: 2026-09-05T12:00:00Z\n  sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n  size_bytes: 42\n";
@@ -42,109 +41,11 @@ const POINTER_YAML: &str = "kind: exhibit\nvisibility: internal\ncurrent_version
 const AGENT_CONTRACT: &str = include_str!("../src/projects/agent_contract.md");
 const CLAUDE_SETTINGS: &str = include_str!("../src/projects/claude_settings.json");
 
-/// Byte-exact copy of `AUTOMERGE_WORKFLOW_CONTENTS` in
-/// `cli/src/projects/repository.rs` — duplicated rather than imported, the
-/// same way the rest of this file's fixed strings do, since integration
-/// tests cannot reach a `pub(crate)` item.
-const AUTOMERGE_WORKFLOW_CONTENTS: &str = r#"name: automerge
-
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-
-permissions:
-  contents: read
-
-jobs:
-  enable-automerge:
-    if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    steps:
-      - name: Look for the merge-queue App credentials
-        id: credentials
-        env:
-          APP_ID: ${{ secrets.AUTOMERGE_APP_ID }}
-          APP_PRIVATE_KEY: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -n "${APP_ID}" ] && [ -n "${APP_PRIVATE_KEY}" ]; then
-              echo "present=true" >> "${GITHUB_OUTPUT}"
-          else
-              echo "present=false" >> "${GITHUB_OUTPUT}"
-          fi
-      - name: Mint a merge-queue App token
-        id: app-token
-        if: steps.credentials.outputs.present == 'true'
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ secrets.AUTOMERGE_APP_ID }}
-          private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
-      - name: Arm auto-merge
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -z "${GH_TOKEN:-}" ]; then
-              echo "::notice::merge-queue App credentials absent — arming nothing, merge by hand"
-              exit 0
-          fi
-          gh pr merge --squash --auto "${PR_URL}"
-          verified="$(gh pr view "${PR_URL}" --json autoMergeRequest,state --jq '(.autoMergeRequest != null) or (.state == "MERGED")')"
-          if [ "${verified}" != "true" ]; then
-              echo "::error::GitHub did not arm auto-merge for ${PR_URL}" >&2
-              exit 1
-          fi
-"#;
-
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .canonicalize()
         .expect("workspace root exists")
-}
-
-fn workflow(action_version: &str) -> String {
-    format!(
-        r"name: ci
-
-on:
-  pull_request:
-
-permissions:
-  contents: read
-  id-token: write
-
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@{action_version}
-"
-    )
-}
-
-fn cd_workflow(action_version: &str) -> String {
-    format!(
-        r"name: cd
-
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-  id-token: write
-
-jobs:
-  gate:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@{action_version}
-  publish:
-    needs: gate
-    uses: neon-law/navigator/.github/workflows/project-publish.yml@{action_version}
-",
-    )
 }
 
 fn placeholder_template() -> String {
@@ -196,14 +97,7 @@ fn placeholder_template() -> String {
 /// git — see [`scaffold`] for the git-initialized form every other fixture in
 /// this file wants.
 fn write_repository_shell(dir: &Path, project_code: &str) {
-    fs::create_dir_all(dir.join(".github/workflows")).unwrap();
     fs::write(dir.join(".gitattributes"), GITATTRIBUTES).unwrap();
-    fs::write(dir.join(".github/CODEOWNERS"), CODEOWNERS).unwrap();
-    fs::write(
-        dir.join(".github/workflows/automerge.yml"),
-        AUTOMERGE_WORKFLOW_CONTENTS,
-    )
-    .unwrap();
     fs::write(
         dir.join("README.md"),
         format!("# {project_code}\n\nSource-only material for this Project.\n"),
@@ -212,12 +106,11 @@ fn write_repository_shell(dir: &Path, project_code: &str) {
     fs::write(dir.join("AGENTS.md"), AGENT_CONTRACT).unwrap();
     fs::create_dir_all(dir.join(".claude")).unwrap();
     fs::write(dir.join(".claude/settings.json"), CLAUDE_SETTINGS).unwrap();
-    fs::write(dir.join(".github/workflows/ci.yml"), workflow(FIXTURE_PIN)).unwrap();
-    fs::write(
-        dir.join(".github/workflows/cd.yml"),
-        cd_workflow(FIXTURE_PIN),
-    )
-    .unwrap();
+    for (relative, contents) in project_scaffold::forgejo_workflow_files() {
+        let dest = dir.join(relative);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(dest, contents).unwrap();
+    }
     fs::write(
         dir.join("navigator.yaml"),
         format!(
@@ -598,28 +491,6 @@ fn a_malformed_manifest_is_reported_without_template_cascade() {
 }
 
 #[test]
-fn the_ci_ref_must_match_the_manifest_version() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    let ci = dir.path().join(".github/workflows/ci.yml");
-    let contents = fs::read_to_string(&ci).unwrap();
-    fs::write(
-        &ci,
-        contents.replace(
-            &format!("project-gate.yml@{FIXTURE_PIN}"),
-            "project-gate.yml@26.8.22",
-        ),
-    )
-    .unwrap();
-
-    gate(dir.path())
-        .failure()
-        .stderr(str::contains("must equal manifest version"))
-        .stderr(str::contains("26.8.22"))
-        .stderr(str::contains(FIXTURE_PIN));
-}
-
-#[test]
 fn project_gate_requires_the_same_manifest_format_as_the_format_command() {
     let dir = TempDir::new().unwrap();
     scaffold(dir.path(), "example-project");
@@ -665,10 +536,7 @@ fn a_fresh_repository_shell_validates() {
         !dir.path().join("CLAUDE.md").exists(),
         "the shell carries one contract file, and it is AGENTS.md"
     );
-    assert_eq!(
-        fs::read_to_string(dir.path().join(".github/CODEOWNERS")).unwrap(),
-        "# CODEOWNERS\n\n* @shicholas\n"
-    );
+    assert!(!dir.path().join(".github").exists());
     let instructions = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
     assert!(instructions.contains("## Folders"));
     assert!(instructions.contains("navigator site import"));
@@ -695,269 +563,17 @@ fn a_fresh_repository_shell_validates() {
         fs::read_to_string(dir.path().join(".gitattributes")).unwrap(),
         "* text=auto eol=lf\n"
     );
-    let workflow = fs::read_to_string(dir.path().join(".github/workflows/ci.yml")).unwrap();
-    assert!(workflow.contains("project-gate.yml@"));
-    assert!(workflow.contains("on:\n  pull_request:"));
-    assert!(!workflow.contains("push:"));
-    let workflow_yaml: serde_yaml::Value =
-        serde_yaml::from_str(&workflow).expect("scaffolded ci.yml parses as YAML");
-    assert_eq!(
-        workflow_yaml["permissions"],
-        serde_yaml::from_str::<serde_yaml::Value>("{contents: read, id-token: write}").unwrap()
-    );
-    assert!(
-        !workflow.contains("with:"),
-        "the caller must carry no `with:` block; the reusable workflow reads project/host from navigator.yaml:\n{workflow}"
-    );
-    let cd = fs::read_to_string(dir.path().join(".github/workflows/cd.yml")).unwrap();
-    assert!(cd.contains("id-token: write"));
-    assert!(cd.contains(&format!(
-        "neon-law/navigator/.github/workflows/project-publish.yml@{FIXTURE_PIN}"
-    )));
-    assert!(cd.contains("workflow_dispatch:"));
-    assert!(
-        !cd.contains("with:"),
-        "the gate/publish callers must carry no `with:` block; the reusable workflow reads project/host from navigator.yaml:\n{cd}"
-    );
+    for (relative, contents) in project_scaffold::forgejo_workflow_files() {
+        assert_eq!(
+            fs::read_to_string(dir.path().join(relative)).unwrap(),
+            contents
+        );
+    }
 
     // Neither retired manifest is written. `mount.json` and `navigator.toml`
     // declared a repository's own coordinates and every reader of them is gone.
     assert!(!dir.path().join("navigator.toml").exists());
     assert!(!dir.path().join("mount.json").exists());
-}
-
-/// ENG-675 reproduction 1: a freshly built repository's `.github/` tree is
-/// closed to CODEOWNERS and the two thin workflow callers. Every one of the
-/// five mutations below used to exit `0` against the CLI at
-/// `a63c7a91aafa5159bfb5b4cf507537940d030db5`; each is now a real-CLI
-/// regression against the fix.
-#[test]
-fn the_gate_refuses_an_extra_github_file() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    fs::write(dir.path().join(".github/extra.txt"), "scratch\n").unwrap();
-
-    gate(dir.path())
-        .failure()
-        .stderr(str::contains(".github/extra.txt"))
-        .stderr(str::contains("closed `.github` file set"));
-}
-
-/// ENG-675 reproduction 2: an arbitrary replacement `cd.yml` — a repository's
-/// own deploy script standing in for the two pinned reusable-workflow calls
-/// — was never validated at all.
-#[test]
-fn the_gate_refuses_an_arbitrary_replacement_cd_workflow() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    fs::write(
-        dir.path().join(".github/workflows/cd.yml"),
-        "name: cd\n\
-         on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n\
-         permissions:\n  contents: read\n  id-token: write\n\
-         jobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./deploy.sh\n",
-    )
-    .unwrap();
-
-    gate(dir.path())
-        .failure()
-        .stderr(str::contains("exactly the `gate` and `publish` jobs"));
-}
-
-/// ENG-675 reproduction 3: an extra job carrying `contents: write` and
-/// `id-token: write` next to the thin project-gate caller is a second,
-/// unreviewed door into the same required check.
-#[test]
-fn the_gate_refuses_an_extra_privileged_ci_job() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    let ci = dir.path().join(".github/workflows/ci.yml");
-    let contents = fs::read_to_string(&ci).unwrap();
-    fs::write(
-        &ci,
-        format!(
-            "{contents}  smuggled:\n    permissions:\n      contents: write\n      id-token: write\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo pwned\n"
-        ),
-    )
-    .unwrap();
-
-    gate(dir.path())
-        .failure()
-        .stderr(str::contains("exactly one job"));
-}
-
-/// ENG-828 regression guard: the closed `.github` set used to make an
-/// in-repo auto-merge job unrepresentable — `ci.yml` was held to exactly one
-/// job (refusing the job smuggled in above), and `.github/workflows/automerge.yml`
-/// was refused outright as outside the closed set. The only way to a green
-/// gate was to delete the control. A repository shaped like the fleet's own
-/// three `neon-law-staging` samples — the auto-merge job in its own file,
-/// `ci.yml` carrying only `ci` — must gate green with no job moved back.
-///
-/// The content below is typed independently of
-/// `AUTOMERGE_WORKFLOW_CONTENTS` in `cli/src/projects/repository.rs`, the
-/// same way the fixed strings elsewhere in this file duplicate rather than
-/// import the crate's own constants: the point is to prove the validator
-/// accepts this exact fleet body, not that it agrees with itself.
-#[test]
-fn a_fleet_representative_automerge_workflow_gates_green() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    fs::write(
-        dir.path().join(".github/workflows/automerge.yml"),
-        "name: automerge\n\
-         \n\
-         on:\n  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n\
-         \n\
-         permissions:\n  contents: read\n\
-         \n\
-         jobs:\n  enable-automerge:\n    if: github.event.pull_request.draft == false\n    runs-on: ubuntu-latest\n    steps:\n      \
-         - name: Look for the merge-queue App credentials\n        id: credentials\n        env:\n          APP_ID: ${{ secrets.AUTOMERGE_APP_ID }}\n          APP_PRIVATE_KEY: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}\n        shell: bash\n        run: |\n          set -euo pipefail\n          if [ -n \"${APP_ID}\" ] && [ -n \"${APP_PRIVATE_KEY}\" ]; then\n              echo \"present=true\" >> \"${GITHUB_OUTPUT}\"\n          else\n              echo \"present=false\" >> \"${GITHUB_OUTPUT}\"\n          fi\n      \
-         - name: Mint a merge-queue App token\n        id: app-token\n        if: steps.credentials.outputs.present == 'true'\n        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0\n        with:\n          app-id: ${{ secrets.AUTOMERGE_APP_ID }}\n          private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}\n      \
-         - name: Arm auto-merge\n        env:\n          GH_TOKEN: ${{ steps.app-token.outputs.token }}\n          PR_URL: ${{ github.event.pull_request.html_url }}\n        shell: bash\n        run: |\n          set -euo pipefail\n          if [ -z \"${GH_TOKEN:-}\" ]; then\n              echo \"::notice::merge-queue App credentials absent — arming nothing, merge by hand\"\n              exit 0\n          fi\n          gh pr merge --squash --auto \"${PR_URL}\"\n",
-    )
-    .unwrap();
-
-    offline_gate_is_clean(gate(dir.path())).stdout(str::contains("0 error(s)"));
-}
-
-/// Before ENG-828, this exact file was refused as outside the closed
-/// `.github` set. Under `--ci`, where nothing is written, a missing
-/// `automerge.yml` is now a required-file finding rather than silently
-/// absent. (The local, non-`--ci` gate self-repairs it instead — see
-/// `project_gate_rewrites_a_drifted_automerge_workflow` and
-/// `a_fleet_representative_automerge_workflow_gates_green`, which relies on
-/// the file the shell already carries.)
-#[test]
-fn the_ci_gate_requires_the_automerge_workflow() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    fs::remove_file(dir.path().join(".github/workflows/automerge.yml")).unwrap();
-
-    navigator()
-        .current_dir(dir.path())
-        .env("CI", "true")
-        .args(["project", "gate", "--ci"])
-        .assert()
-        .failure()
-        .stderr(str::contains("missing required"))
-        .stderr(str::contains(".github/workflows/automerge.yml"));
-}
-
-/// `automerge.yml` is machine-owned, so a hand edit is drift the local gate
-/// self-repairs — the same `write_fixes` behavior the legacy `documents/` layout
-/// already gets, and notably the one `validate_codeowners` does not.
-#[test]
-fn project_gate_rewrites_a_drifted_automerge_workflow() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    let path = dir.path().join(".github/workflows/automerge.yml");
-    let canonical = fs::read_to_string(&path).unwrap();
-    fs::write(&path, "name: automerge\n# hand-edited\n").unwrap();
-
-    offline_gate_is_clean(gate(dir.path())).stdout(str::contains("fixed"));
-    assert_eq!(fs::read_to_string(&path).unwrap(), canonical);
-}
-
-/// Under `--ci`, nothing is written: a drifted `automerge.yml` becomes a
-/// finding instead, the same as every other `--ci` fix-vs-report split.
-#[test]
-fn gate_ci_reports_a_drifted_automerge_workflow_without_writing() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    let path = dir.path().join(".github/workflows/automerge.yml");
-    fs::write(&path, "name: automerge\n# hand-edited\n").unwrap();
-
-    navigator()
-        .current_dir(dir.path())
-        .env("CI", "true")
-        .args(["project", "gate", "--ci"])
-        .assert()
-        .failure()
-        .stderr(str::contains(
-            "must match the canonical auto-merge workflow",
-        ));
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        "name: automerge\n# hand-edited\n"
-    );
-}
-
-/// ENG-675 reproduction 4: `pull_request_target` runs with the base
-/// repository's secrets and write token against a fork's checked-out code.
-#[test]
-fn the_gate_refuses_pull_request_target() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    let ci = dir.path().join(".github/workflows/ci.yml");
-    let contents = fs::read_to_string(&ci).unwrap();
-    fs::write(
-        &ci,
-        contents.replace("pull_request:", "pull_request_target:"),
-    )
-    .unwrap();
-
-    gate(dir.path())
-        .failure()
-        .stderr(str::contains("pull_request_target"));
-}
-
-/// The reusable workflow reads `project`/`host` from the caller's own
-/// `navigator.yaml`, so a caller has nothing left to repeat there — a
-/// `with:` block of any shape is rejected outright, not merely checked for
-/// agreement with the manifest.
-#[test]
-fn the_gate_refuses_a_with_block_on_the_ci_caller() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    let ci = dir.path().join(".github/workflows/ci.yml");
-    let contents = fs::read_to_string(&ci).unwrap();
-    fs::write(
-        &ci,
-        contents.replace(
-            &format!("uses: neon-law/navigator/.github/workflows/project-gate.yml@{FIXTURE_PIN}\n"),
-            &format!("uses: neon-law/navigator/.github/workflows/project-gate.yml@{FIXTURE_PIN}\n    with:\n      project: \"example-project\"\n"),
-        ),
-    )
-    .unwrap();
-
-    gate(dir.path())
-        .failure()
-        .stderr(str::contains("must not declare a `with:` block"));
-}
-
-/// After 26.9.23, a retired `gate.yml` is refused outright — the door
-/// `docs/gate.md` said this release would close.
-#[test]
-fn the_gate_refuses_a_retired_workflow_filename() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    let ci = dir.path().join(".github/workflows/ci.yml");
-    fs::rename(&ci, dir.path().join(".github/workflows/gate.yml")).unwrap();
-
-    gate(dir.path())
-        .failure()
-        .stderr(str::contains("gate.yml"))
-        .stderr(str::contains("this release refuses it"));
-}
-
-/// A `.yaml` spelling of either workflow reports the extension it actually
-/// found and the one Navigator reads, not a bare "missing required" that
-/// sends the operator looking for a typo they already made correctly.
-#[test]
-fn the_gate_reports_a_yaml_extension_workflow_precisely() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    fs::rename(
-        dir.path().join(".github/workflows/ci.yml"),
-        dir.path().join(".github/workflows/ci.yaml"),
-    )
-    .unwrap();
-
-    gate(dir.path())
-        .failure()
-        .stderr(str::contains(".github/workflows/ci.yaml"))
-        .stderr(str::contains(".github/workflows/ci.yml"));
 }
 
 #[test]
@@ -1433,10 +1049,7 @@ fn project_gate_moves_legacy_pointers_to_blobs_and_retires_the_guard() {
     );
 }
 
-/// `.github/` is now closed to exactly CODEOWNERS and the two thin workflow
-/// callers, so a nested ignore file there would itself be an unenumerated
-/// path; `tests/` carries no such closed set and still proves the same
-/// thing: `git ls-files --exclude-standard` honours a directory's own
+/// `tests/` carries no closed set of files, so it proves that `git ls-files --exclude-standard` honours a directory's own
 /// `.gitignore`, not only the root one. `tests/` is an allowed root a
 /// repository may create for its own source-level checks (LAW-49: the gate
 /// neither requires nor generates one), so this test creates it itself.
@@ -1530,24 +1143,6 @@ fn gate_accepts_the_canonical_contract_and_catalog() {
     assert!(dir.path().join("AGENTS.md").is_file());
     assert!(dir.path().join(".agents/skills").is_dir());
     offline_gate_is_clean(gate(dir.path())).stdout(str::contains("0 error(s)"));
-}
-
-#[test]
-fn gate_requires_the_canonical_codeowners_file() {
-    let dir = TempDir::new().unwrap();
-    scaffold(dir.path(), "example-project");
-    let path = dir.path().join(".github/CODEOWNERS");
-
-    fs::remove_file(&path).unwrap();
-    gate(dir.path())
-        .failure()
-        .code(1)
-        .stderr(str::contains("missing required `.github/CODEOWNERS`"));
-
-    fs::write(&path, "* @nick\n").unwrap();
-    gate(dir.path()).failure().code(1).stderr(str::contains(
-        "must contain the canonical single-owner rule",
-    ));
 }
 
 /// A synced skill that has drifted from the canonical copy fails `validate`

@@ -3724,25 +3724,25 @@ sops:
     #[test]
     fn a_coordinate_supplies_a_projected_object_the_encrypted_file_does_not() {
         // Not everything the SecretProviderClass projects is a secret. The
-        // Drive folder ids and `NAVIGATOR_FORGE_BACKEND` are coordinates that
+        // Drive folder ids and `NAVIGATOR_ENVIRONMENT` are coordinates that
         // ride the Secret rail because the pod reads one Secret, not two
         // sources — so the plan must accept them from `config.toml`.
         let objects: Vec<String> = projected_objects().into_iter().collect();
         let encrypted: Vec<&str> = objects
             .iter()
-            .filter(|object| *object != "NAVIGATOR_FORGE_BACKEND")
+            .filter(|object| *object != "NAVIGATOR_ENVIRONMENT")
             .map(String::as_str)
             .collect();
         let deployment = deployment(
             &[
                 (PROJECT_ID, "neon-law"),
-                ("NAVIGATOR_FORGE_BACKEND", "github"),
+                ("NAVIGATOR_ENVIRONMENT", "production"),
             ],
             &encrypted,
         );
 
         let (plan, skipped) = plan(&deployment).expect("a coordinate satisfies the object");
-        assert_eq!(plan["NAVIGATOR_FORGE_BACKEND"], Source::Coordinate);
+        assert_eq!(plan["NAVIGATOR_ENVIRONMENT"], Source::Coordinate);
         assert_eq!(plan["SESSION_SECRET"], Source::Encrypted);
         assert!(skipped.is_empty());
     }
