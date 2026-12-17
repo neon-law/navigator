@@ -21,6 +21,11 @@
 //! 4. The `navigator-release` Workload Identity pool, its `github` OIDC
 //!    provider pinned to one repository, one environment, and `main`, and
 //!    `iam.workloadIdentityUser` for that environment's principal set.
+//! 5. In-cluster RBAC ([`RUNNER_RBAC_GRANT`], [`ensure_runner_rbac_grant`])
+//!    to apply the Forgejo runner controller's Roles and bindings. Kubernetes refuses to let a subject
+//!    grant a permission it does not hold, and `container.developer` carries
+//!    no RBAC writes, so the grant also holds every rule the runner
+//!    controller's own `Role` and `ClusterRole` hand out.
 //!
 //! The row, repository, and environment are explicit flags. Nothing here infers
 //! them, because a wrong guess grants a deployment to the wrong workflow.
@@ -94,6 +99,10 @@ const CONFIG_SECRET_ROLE: &str = "roles/secretmanager.secretAccessor";
 /// workloads. `ops ship` refuses an ordered release without it.
 pub const POSTGRES_BACKUP_TARGET_CONFIGMAP: &str = "navigator-postgres-backup-target";
 const FIELD_MANAGER: &str = "navigator-gcp-setup";
+/// The RBAC objects `navigator-release-ship` holds in the cluster, named for
+/// the runner-controller manifests they let it apply.
+pub const RUNNER_RBAC_GRANT: &str = "navigator-release-forgejo-runner-rbac";
+const RUNNER_NAMESPACE: &str = "navigator-forgejo-runners";
 
 /// The three explicit inputs that bind one row's ship to one GitHub workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,6 +265,22 @@ pub async fn ensure(
     )
     .await?;
     Ok(())
+}
+
+/// Server-side apply [`RUNNER_RBAC_GRANT`] for the ship identity.
+pub async fn ensure_runner_rbac_grant(
+    client: &GcpClient,
+    project_id: &str,
+    config: &SetupConfig,
+) -> SetupResult<()> {
+    apply_to_cluster(
+        client,
+        project_id,
+        config,
+        &runner_rbac_grant_manifest(&service_account_email(project_id)),
+        "apply the release ship's runner RBAC grant",
+    )
+    .await
 }
 
 /// Add `member` to `role` on the project's policy, read at version 3 so a
@@ -450,13 +475,31 @@ fn provider_matches(live: &Value, wanted: &Value) -> bool {
 }
 
 /// Server-side apply the backup-target `ConfigMap` (and its Namespace, which
-/// may not exist before the first ship) into the row's namespace, against the
-/// context `get-credentials` writes for this cluster.
+/// may not exist before the first ship) into the row's namespace.
 pub async fn ensure_postgres_backup_target(
     client: &GcpClient,
     project_id: &str,
     config: &SetupConfig,
     backups_bucket: &str,
+) -> SetupResult<()> {
+    apply_to_cluster(
+        client,
+        project_id,
+        config,
+        &postgres_backup_target_manifest(&config.kubernetes_namespace, backups_bucket),
+        "apply PostgreSQL backup target ConfigMap",
+    )
+    .await
+}
+
+/// Server-side apply `manifest` against the context `get-credentials` writes
+/// for this cluster.
+async fn apply_to_cluster(
+    client: &GcpClient,
+    project_id: &str,
+    config: &SetupConfig,
+    manifest: &str,
+    operation: &'static str,
 ) -> SetupResult<()> {
     classify(
         client
@@ -477,7 +520,6 @@ pub async fn ensure_postgres_backup_target(
         "fetch cluster credentials",
     )?;
     let context = format!("gke_{project_id}_{}_{}", config.region, config.cluster_name);
-    let manifest = postgres_backup_target_manifest(&config.kubernetes_namespace, backups_bucket);
     classify(
         client
             .shell_out_with_stdin(
@@ -492,10 +534,80 @@ pub async fn ensure_postgres_backup_target(
                     "--filename",
                     "-",
                 ],
-                Some(&manifest),
+                Some(manifest),
             )
             .await?,
-        "apply PostgreSQL backup target ConfigMap",
+        operation,
+    )
+}
+
+/// The grant [`RUNNER_RBAC_GRANT`] names, bound to the ship identity `email`.
+fn runner_rbac_grant_manifest(email: &str) -> String {
+    format!(
+        "apiVersion: v1
+kind: Namespace
+metadata:
+  name: {RUNNER_NAMESPACE}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {RUNNER_RBAC_GRANT}
+rules:
+  - apiGroups: [\"rbac.authorization.k8s.io\"]
+    resources: [\"clusterroles\", \"clusterrolebindings\"]
+    verbs: [\"get\", \"create\", \"patch\"]
+  - apiGroups: [\"\"]
+    resources: [\"namespaces\"]
+    resourceNames: [\"{RUNNER_NAMESPACE}\"]
+    verbs: [\"get\"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {RUNNER_RBAC_GRANT}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {RUNNER_RBAC_GRANT}
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {email}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {RUNNER_RBAC_GRANT}
+  namespace: {RUNNER_NAMESPACE}
+rules:
+  - apiGroups: [\"rbac.authorization.k8s.io\"]
+    resources: [\"roles\", \"rolebindings\"]
+    verbs: [\"get\", \"create\", \"patch\"]
+  - apiGroups: [\"batch\"]
+    resources: [\"jobs\"]
+    verbs: [\"create\", \"get\", \"list\", \"patch\", \"delete\"]
+  - apiGroups: [\"\"]
+    resources: [\"secrets\", \"serviceaccounts\"]
+    verbs: [\"create\"]
+  - apiGroups: [\"networking.k8s.io\"]
+    resources: [\"networkpolicies\"]
+    verbs: [\"create\", \"list\"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {RUNNER_RBAC_GRANT}
+  namespace: {RUNNER_NAMESPACE}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {RUNNER_RBAC_GRANT}
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {email}
+"
     )
 }
 
@@ -555,6 +667,7 @@ fn expect_ok(response: super::client::HttpResponse, operation: &'static str) -> 
 mod tests {
     use std::sync::Arc;
 
+    use serde::Deserialize;
     use serde_json::json;
     use wiremock::matchers::{body_partial_json, method, path, path_regex, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1120,8 +1233,9 @@ mod tests {
         let stage = &calls[start..calls.len() - 2];
         // 2 roles (a production row adds the CDN invalidator) + 5 x project
         // get/set + hub reader get/set + bucket get/put + secret create +
-        // secret get/set + pool + provider + impersonation get/set = 23.
-        assert_eq!(stage.len(), 23, "{stage:?}");
+        // secret get/set + pool + provider + impersonation get/set +
+        // get-credentials + runner RBAC apply = 25.
+        assert_eq!(stage.len(), 25, "{stage:?}");
         let plan = stage
             .iter()
             .map(|c| {
@@ -1148,6 +1262,9 @@ mod tests {
             "workloadIdentityPoolId=navigator-release",
             "assertion.environment == 'staging-deploy'",
             "workloadIdentityPools/navigator-release/attribute.environment/staging-deploy",
+            "kubectl --context gke_example-staging_example-region_",
+            "name: navigator-release-forgejo-runner-rbac",
+            "name: navigator-release-ship@example-staging.iam.gserviceaccount.com",
         ]) {
             assert!(plan.contains(needle), "ship stage omits {needle}:\n{plan}");
         }
@@ -1156,5 +1273,113 @@ mod tests {
             !plan.contains("navigator-web@"),
             "the protected web service account is never written:\n{plan}"
         );
+    }
+
+    const RUNNER: &str = include_str!(
+        "../../../../examples/deploy/k8s/gke/forgejo/runner-controller/runner-controller.yaml"
+    );
+    fn docs(yaml: &str) -> Vec<serde_yaml::Value> {
+        serde_yaml::Deserializer::from_str(yaml)
+            .map(|doc| serde_yaml::Value::deserialize(doc).unwrap())
+            .collect()
+    }
+    fn strings(value: &serde_yaml::Value) -> Vec<String> {
+        value
+            .as_sequence()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    // (scope, apiGroup, resource, resourceName or "*", verb)
+    fn permissions(doc: &serde_yaml::Value) -> Vec<[String; 5]> {
+        let scope = doc["metadata"]["namespace"]
+            .as_str()
+            .unwrap_or("cluster")
+            .to_string();
+        let mut out = Vec::new();
+        for rule in doc["rules"].as_sequence().into_iter().flatten() {
+            let names = match strings(&rule["resourceNames"]) {
+                names if names.is_empty() => vec!["*".to_string()],
+                names => names,
+            };
+            for group in strings(&rule["apiGroups"]) {
+                for resource in strings(&rule["resources"]) {
+                    for name in &names {
+                        for verb in strings(&rule["verbs"]) {
+                            out.push([
+                                scope.clone(),
+                                group.clone(),
+                                resource.clone(),
+                                name.clone(),
+                                verb,
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+    fn role_permissions(yaml: &str, name: Option<&str>) -> Vec<[String; 5]> {
+        docs(yaml)
+            .iter()
+            .filter(|doc| matches!(doc["kind"].as_str(), Some("Role" | "ClusterRole")))
+            .filter(|doc| name.is_none_or(|name| doc["metadata"]["name"].as_str() == Some(name)))
+            .flat_map(permissions)
+            .collect()
+    }
+
+    /// Kubernetes refuses to let the ship write a Role granting more than it
+    /// holds, so every rule the runner controller hands out must be inside the
+    /// ship's grant, along with the RBAC writes that apply it.
+    #[test]
+    fn the_runner_rbac_grant_covers_every_rule_the_runner_controller_grants() {
+        let grant = runner_rbac_grant_manifest("ship@example.test");
+        let held = role_permissions(&grant, Some(RUNNER_RBAC_GRANT));
+        let holds = |wanted: &[String; 5]| {
+            held.iter().any(|have| {
+                have[..3] == wanted[..3]
+                    && (have[3] == "*" || have[3] == wanted[3])
+                    && have[4] == wanted[4]
+            })
+        };
+        let runner = role_permissions(RUNNER, None);
+        assert!(!runner.is_empty(), "the runner manifest grants nothing");
+        for wanted in &runner {
+            assert!(holds(wanted), "the ship grant lacks {wanted:?}");
+        }
+        for doc in docs(RUNNER) {
+            let resource = match doc["kind"].as_str() {
+                Some("Role") => "roles",
+                Some("RoleBinding") => "rolebindings",
+                Some("ClusterRole") => "clusterroles",
+                Some("ClusterRoleBinding") => "clusterrolebindings",
+                _ => continue,
+            };
+            let scope = doc["metadata"]["namespace"].as_str().unwrap_or("cluster");
+            for verb in ["create", "patch"] {
+                let wanted =
+                    [scope, "rbac.authorization.k8s.io", resource, "*", verb].map(str::to_string);
+                assert!(
+                    holds(&wanted),
+                    "the ship grant cannot {verb} {resource} in {scope}"
+                );
+            }
+        }
+        for doc in docs(&grant) {
+            if matches!(
+                doc["kind"].as_str(),
+                Some("ClusterRoleBinding" | "RoleBinding")
+            ) {
+                assert_eq!(
+                    doc["subjects"][0]["name"].as_str(),
+                    Some("ship@example.test")
+                );
+            }
+        }
     }
 }

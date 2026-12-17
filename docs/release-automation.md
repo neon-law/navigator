@@ -258,7 +258,10 @@ retains the ten newest versions per image.
    `storage.objectViewer` on the assets bucket; and `secretmanager.secretAccessor` on
    `navigator-deployment-config-<row>` alone, creating that secret's shell when absent and adding no version. It creates
    the `navigator-release` pool and its `github` OIDC provider, and binds `iam.workloadIdentityUser` for the
-   environment's principal set. It grants no KMS access and no `setIamPolicy`. The provider admits only:
+   environment's principal set. In the cluster it applies `navigator-release-forgejo-runner-rbac`, a ClusterRole and a
+   Role in `navigator-forgejo-runners` with their bindings, so the ship can apply the Forgejo runner controller's RBAC.
+   Kubernetes refuses a Role that grants more than its writer holds, so this grant also holds every rule the runner
+   controller hands out. It grants no KMS access and no `setIamPolicy`. The provider admits only:
 
    ```text
    assertion.repository == '<owner>/<repository>' && assertion.environment == '<github-environment>'

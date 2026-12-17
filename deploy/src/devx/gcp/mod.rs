@@ -46,9 +46,10 @@
 //! 10. Log retention — the logs bucket's lifecycle and Cloud Logging's
 //!     `_Default` bucket, both at [`logging::LOG_RETENTION_DAYS`].
 //! 11. [`release_ship::ensure`] — the release-ship identity's roles, its
-//!     configuration-secret grant, and its GitHub Workload Identity provider,
-//!     when `--ship-deployment`, `--ship-repository`, and `--ship-environment`
-//!     name them. Skipped, with a stage line, otherwise.
+//!     configuration-secret grant, its GitHub Workload Identity provider, and
+//!     its in-cluster Forgejo runner RBAC grant, when `--ship-deployment`,
+//!     `--ship-repository`, and `--ship-environment` name them. Skipped, with
+//!     a stage line, otherwise.
 //! 12. [`release_ship::ensure_postgres_backup_target`] — the
 //!     `navigator-postgres-backup-target` `ConfigMap` in the row namespace.
 //!
@@ -785,6 +786,7 @@ async fn ensure_release_ship(
                 ),
             );
             release_ship::ensure(client, project_id, config, ship, &names.assets).await?;
+            release_ship::ensure_runner_rbac_grant(client, project_id, config).await?;
         }
         None => progress(
             project_id,
