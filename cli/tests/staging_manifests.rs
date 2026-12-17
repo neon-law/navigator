@@ -951,6 +951,12 @@ fn postgres_restore_drill_recovers_from_backups_without_touching_the_live_server
             pod_env(drill, "fetch", "RESTORE_BASE_BACKUP")["value"].as_str(),
             Some("latest")
         );
+        assert_eq!(
+            drill["spec"]["template"]["spec"]["serviceAccountName"].as_str(),
+            Some("navigator-postgres-restore-reader"),
+            "the drill reads backups with its own read-only identity"
+        );
+
         let fetch = pod_containers(drill)
             .into_iter()
             .find(|container| container["name"].as_str() == Some("fetch"))
@@ -973,6 +979,8 @@ fn postgres_restore_drill_recovers_from_backups_without_touching_the_live_server
             "listen_addresses=''",
             "recovery_seconds=",
             "--dbname=forgejo",
+            "postgres_restore_drill_passed:",
+            "postgres_restore_drill_failed:",
         ] {
             assert!(restore.contains(needle), "restore.sh must keep `{needle}`");
         }
@@ -1019,6 +1027,44 @@ fn postgres_restore_drill_recovers_from_backups_without_touching_the_live_server
                 "verify.sql must report DBOS durable state: `{needle}`"
             );
         }
+    }
+}
+
+/// Each environment's PostgreSQL overlay runs the on-demand drill weekly.
+#[test]
+fn postgres_overlays_run_the_restore_drill_job_weekly() {
+    for (environment, namespace) in POSTGRES_OVERLAYS {
+        let Some(on_demand) = render(&format!(
+            "examples/deploy/k8s/gke/postgres/restore-drill/{environment}"
+        )) else {
+            return;
+        };
+        let drill = resource(&on_demand, "Job", "navigator-postgres-restore-drill");
+        let Some(server) = render(&format!("examples/deploy/k8s/gke/postgres/{environment}"))
+        else {
+            return;
+        };
+        let weekly = resource(
+            &server,
+            "CronJob",
+            "navigator-postgres-restore-drill-weekly",
+        );
+        assert_eq!(weekly["metadata"]["namespace"].as_str(), Some(namespace));
+        assert_eq!(weekly["spec"]["schedule"].as_str(), Some("0 13 * * 0"));
+        assert_eq!(weekly["spec"]["concurrencyPolicy"].as_str(), Some("Forbid"));
+        assert_eq!(
+            job_spec(weekly),
+            &drill["spec"],
+            "the weekly drill is the drill Job"
+        );
+        assert!(
+            !server
+                .iter()
+                .any(|resource| resource["kind"].as_str() == Some("Job")
+                    && resource["metadata"]["name"].as_str()
+                        == Some("navigator-postgres-restore-drill")),
+            "the release applies the schedule, never an immediate drill"
+        );
     }
 }
 

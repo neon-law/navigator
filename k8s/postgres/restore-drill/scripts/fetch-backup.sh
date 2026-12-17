@@ -2,6 +2,8 @@
 # Download one completed base backup (the newest unless RESTORE_BASE_BACKUP
 # names a UTC stamp) and the archived WAL into the drill's scratch claim.
 set -euo pipefail
+# The stable operations signal for a drill that fails while fetching.
+trap 'status=$?; [ "$status" = 0 ] || echo "postgres_restore_drill_failed: fetch exited $status" >&2' EXIT
 root="gs://${BACKUP_BUCKET}/${POD_NAMESPACE}/${POSTGRES_ARCHIVE}"
 base="${RESTORE_BASE_BACKUP:-latest}"
 if [ "$base" = latest ]; then

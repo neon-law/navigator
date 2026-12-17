@@ -4,6 +4,9 @@
 # verification report. The restored server listens only on a private socket:
 # it never joins the live service.
 set -eu
+# Stable operations signals: postgres_restore_drill_failed on any failure,
+# postgres_restore_drill_passed only after verification and a clean stop.
+trap 'status=$?; [ "$status" -eq 0 ] || echo "postgres_restore_drill_failed: restore exited $status" >&2' EXIT
 started="$(date -u +%s)"
 pgdata=/restore/pgdata
 rm -rf "$pgdata"
@@ -73,7 +76,7 @@ if [ "$(psql --host=/tmp --username=postgres --dbname=postgres --no-psqlrc -Atc 
     --set=ON_ERROR_STOP=1 --set=native_origin_contract="$contract" \
     --file=/etc/navigator/postgres/drill/verify.sql
 fi
-echo "restore drill: base_backup=$(cat /restore/base-stamp)" \
+pg_ctl --pgdata="$pgdata" --mode=fast stop
+echo "postgres_restore_drill_passed: base_backup=$(cat /restore/base-stamp)" \
   "target=${RECOVERY_TARGET_TIME:-end-of-archive}" \
   "recovery_seconds=$((finished - started))"
-pg_ctl --pgdata="$pgdata" --mode=fast stop

@@ -5,6 +5,7 @@ resources:
   - ../../../../../../k8s/postgres
   - ../../../../../../k8s/postgres/access
   - ../../../../../../k8s/postgres/backup
+  - ../../../../../../k8s/postgres/restore-drill-weekly
   - storage.yaml
 patches:
   - target:

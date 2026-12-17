@@ -388,6 +388,9 @@ jobs:
 
       - name: Exercise base backup integrity verification
         run: bash scripts/tests/check-postgres-restore-fetch.sh
+
+      - name: Exercise the restore drill's WAL gap check
+        run: bash scripts/tests/check-postgres-restore-wal-gap.sh
       - name: check the deployment tree
         if: github.event_name == 'pull_request'
         run: >-

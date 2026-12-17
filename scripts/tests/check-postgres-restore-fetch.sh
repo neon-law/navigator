@@ -36,6 +36,7 @@ if bash "$scratch/fetch.sh" > "$scratch/error" 2>&1; then
   exit 1
 fi
 grep -q 'computed checksum did NOT match' "$scratch/error"
+grep -q 'postgres_restore_drill_failed: fetch' "$scratch/error"
 test ! -e "$scratch/restore/base-stamp"
 
 rm -rf "$scratch/restore"

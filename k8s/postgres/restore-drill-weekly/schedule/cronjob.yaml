@@ -1,0 +1,19 @@
+# Weekly restore drill. Its job spec is the on-demand drill Job's, copied by
+# this directory's replacement, so the two cannot drift: newest completed base
+# backup, archived WAL to the end of the archive, and the WAL gap check.
+# Sunday 13:00 UTC follows the daily 09:30 base backup.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: navigator-postgres-restore-drill-weekly
+  labels:
+    app: navigator-postgres-restore-drill
+spec:
+  schedule: "0 13 * * 0"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec: {}
