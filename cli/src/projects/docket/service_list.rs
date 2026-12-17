@@ -1,4 +1,4 @@
-//! Queue one durable background contact per numbered Docket Entry.
+//! Queue each service-list observation for its numbered Docket Entry.
 
 use std::{collections::BTreeMap, process::ExitCode};
 
@@ -23,7 +23,7 @@ pub(super) struct Lists(BTreeMap<(String, String), NoticeContacts>);
 #[derive(Debug)]
 struct NoticeContacts {
     case_number: String,
-    contacts: BTreeMap<String, Contact>,
+    contacts: BTreeMap<(String, Option<String>), Contact>,
 }
 
 #[derive(Default, Deserialize)]
@@ -60,7 +60,7 @@ impl Lists {
                 if let Some(email) = recipient.primary_email() {
                     observed
                         .contacts
-                        .entry(email.to_owned())
+                        .entry((email.to_owned(), recipient.party.clone()))
                         .or_insert_with(|| Contact {
                             name: recipient.name.clone(),
                             email: email.to_owned(),
@@ -81,7 +81,7 @@ impl Lists {
             .values()
             .map(|group| group.contacts.len())
             .sum::<usize>();
-        println!("service list: {count} person(s), {count} relationship log row(s)");
+        println!("service list: {count} contact observation(s)");
         for ((_, number), group) in &self.0 {
             for contact in group.contacts.values() {
                 let detail = contact.represented_party.as_deref().map_or_else(
@@ -160,5 +160,36 @@ pub async fn status(host: Option<&str>, project: Option<&str>) -> ExitCode {
             eprintln!("navigator project docket service-list-status: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lists;
+
+    #[test]
+    fn one_recipient_can_represent_two_parties_on_the_same_docket_entry() {
+        let mut notice = model::nef::parse_eml(include_bytes!(
+            "../../../../model/tests/fixtures/nef/bankruptcy-transfer.eml"
+        ))
+        .unwrap();
+        let original = notice
+            .service_list
+            .iter()
+            .find(|recipient| recipient.party.is_some())
+            .unwrap()
+            .clone();
+        let alternate = model::nef::ServiceListEntry {
+            party: Some("Synthetic second party".to_owned()),
+            ..original.clone()
+        };
+        notice.service_list = vec![original.clone(), alternate.clone(), original];
+        let lists = Lists::from_notices([("SAMPLE-42", &notice)].into_iter());
+        let list = &lists.0[&("SAMPLE-42".to_owned(), notice.doc_no.unwrap())];
+        assert_eq!(list.contacts.len(), 2);
+        assert!(list
+            .contacts
+            .values()
+            .any(|contact| { contact.represented_party == alternate.party }));
     }
 }

@@ -102,8 +102,14 @@ fn prefix(project: Uuid) -> String {
     format!("docket-service/{project}/")
 }
 
-fn key(job: &Job) -> String {
-    let digest = hex::encode(Sha256::digest(job.contact.email.as_bytes()));
+fn key(job: &Job, identity: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(identity.as_bytes());
+    if let Some(party) = &job.contact.represented_party {
+        digest.update([0]);
+        digest.update(party.as_bytes());
+    }
+    let digest = hex::encode(digest.finalize());
     format!("{}{}/{digest}", prefix(job.project), job.entry)
 }
 
@@ -158,10 +164,17 @@ async fn persist(db: &ApplicationStore, job: &Job) -> dbos::Result<(), Failure> 
         .as_deref()
         .ok_or(dbos::Error::Application(Failure))?;
     let contact = &job.contact;
-    let person =
-        persons::find_or_create(db, &persons::NewPerson::new(&contact.name, &contact.email))
-            .await
-            .map_err(job_failure)?;
+    let person = match persons::find_by_any_email(db, &contact.email)
+        .await
+        .map_err(job_failure)?
+    {
+        Some(person) => person,
+        None => {
+            persons::find_or_create(db, &persons::NewPerson::new(&contact.name, &contact.email))
+                .await
+                .map_err(job_failure)?
+        }
+    };
     let (action, detail) = if let Some(party) = contact.represented_party.as_deref() {
         (
             "appears_for",
@@ -187,7 +200,7 @@ async fn persist(db: &ApplicationStore, job: &Job) -> dbos::Result<(), Failure> 
         detail,
         project_id: Some(job.project),
     };
-    let digest = Sha256::digest(key(job).as_bytes());
+    let digest = Sha256::digest(key(job, &person.id.to_string()).as_bytes());
     let mut id = [0_u8; 16];
     id.copy_from_slice(&digest[..16]);
     id[6] = (id[6] & 0x0f) | 0x80;
@@ -269,7 +282,7 @@ pub(crate) async fn enqueue(
             case_number: case_number.to_owned(),
             contact,
         };
-        let key = key(&job);
+        let key = key(&job, &job.contact.email);
         let outcome = engine
             .workflow
             .start_with(
@@ -456,6 +469,18 @@ mod tests {
                 "name": "Synthetic second recipient",
                 "email": "second-recipient@example.test",
                 "represented_party": " Synthetic party "
+            }, {
+                "name": "Synthetic recipient",
+                "email": "docket-recipient@example.test",
+                "represented_party": " Synthetic first party "
+            }, {
+                "name": "Synthetic recipient",
+                "email": "docket-recipient@example.test",
+                "represented_party": "Synthetic second party"
+            }, {
+                "name": "Synthetic recipient",
+                "email": "primary-recipient@example.test",
+                "represented_party": "Synthetic second party"
             }]
         });
         let mut bad_contact = body.clone();
@@ -470,18 +495,18 @@ mod tests {
         }
         let (code, queued) = request(&app, &session, Method::POST, &enqueue, body.clone()).await;
         assert_eq!(code, StatusCode::OK);
-        assert_eq!(queued, json!({"enqueued": 2, "already_queued": 0}));
+        assert_eq!(queued, json!({"enqueued": 5, "already_queued": 0}));
         body["contacts"][0]["email"] = json!("docket-recipient@example.test");
         let (code, replayed) = request(&app, &session, Method::POST, &enqueue, body).await;
         assert_eq!(code, StatusCode::OK);
-        assert_eq!(replayed, json!({"enqueued": 0, "already_queued": 2}));
+        assert_eq!(replayed, json!({"enqueued": 0, "already_queued": 5}));
 
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let (code, status) = request(&app, &session, Method::GET, &list, Value::Null).await;
                 assert_eq!(code, StatusCode::OK);
                 assert_eq!(status["failed"], 0);
-                if status["written"] == 2 {
+                if status["written"] == 5 {
                     assert_eq!(status["pending"], 0);
                     break;
                 }
@@ -494,7 +519,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replayed_docket_service_contact_records_one_observation_without_participation() {
+    async fn replayed_docket_service_contacts_keep_each_observation_on_the_existing_person() {
         with_native_application_fixture(|db, pg| async move {
             let project = seed_project_on_firm(&db, None, "Synthetic docket service").await;
             let case = store::cases::ensure_case(
@@ -538,6 +563,15 @@ mod tests {
                     represented_party: None,
                 },
             };
+            let person = persons::find_or_create(
+                &db,
+                &persons::NewPerson::new("Synthetic recipient", "primary-recipient@example.test"),
+            )
+            .await
+            .unwrap();
+            persons::add_alias(&db, person.id, &job.contact.email)
+                .await
+                .unwrap();
             exercise_queue(&db, &pg, &job).await;
             let mismatched = Job {
                 case_number: "OTHER-42".into(),
@@ -554,15 +588,26 @@ mod tests {
                 .is_none());
             persist(&db, &job).await.unwrap();
             persist(&db, &job).await.unwrap();
-            let person = persons::find_by_email_ci(&db, &job.contact.email)
+            assert!(persons::find_by_email_ci(&db, &job.contact.email)
                 .await
                 .unwrap()
-                .unwrap();
+                .is_none());
             let entries = relationship_logs::for_subject(&db, "person", person.id)
                 .await
                 .unwrap();
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].project_id, Some(project.id));
+            assert_eq!(entries.len(), 3);
+            assert!(entries
+                .iter()
+                .all(|entry| entry.project_id == Some(project.id)));
+            assert!(entries
+                .iter()
+                .any(|entry| entry.action == "on_service_list"));
+            for party in ["Synthetic first party", "Synthetic second party"] {
+                assert!(entries.iter().any(|entry| {
+                    entry.action == "appears_for"
+                        && entry.detail.contains(&format!("appears for {party} in"))
+                }));
+            }
             let second = persons::find_by_email_ci(&db, "second-recipient@example.test")
                 .await
                 .unwrap()
