@@ -28,10 +28,10 @@ bands:
     lead: Two open workshops.
     body:
       - - text: Using Navigator
-          href: /workshops/use-the-navigator
+          href: /workshops/using-navigator
         - text: " works one litigation matter end to end, from the retainer Template to its Matter Pages."
       - - text: Operating Navigator
-          href: /workshops/deploy-the-navigator
+          href: /workshops/operating-navigator
         - text: " stands up and runs your own Navigator instance on Google Cloud."
   - kind: statement
     heading: Self-hosting

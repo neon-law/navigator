@@ -204,12 +204,12 @@ mod tests {
                         MaterialStep {
                             number: 1,
                             title: "Install".to_string(),
-                            href: "/workshops/use-the-navigator/step/1".to_string(),
+                            href: "/workshops/using-navigator/step/1".to_string(),
                         },
                         MaterialStep {
                             number: 2,
                             title: "Build the template".to_string(),
-                            href: "/workshops/use-the-navigator/step/2".to_string(),
+                            href: "/workshops/using-navigator/step/2".to_string(),
                         },
                     ],
                 },
@@ -220,13 +220,13 @@ mod tests {
                     steps: vec![MaterialStep {
                         number: 3,
                         title: "Notarize".to_string(),
-                        href: "/workshops/use-the-navigator/step/3".to_string(),
+                        href: "/workshops/using-navigator/step/3".to_string(),
                     }],
                 },
             ],
-            start_href: Some("/workshops/use-the-navigator/step/1".to_string()),
-            slides_href: "/workshops/use-the-navigator/slides".to_string(),
-            md_href: "/workshops/use-the-navigator.md".to_string(),
+            start_href: Some("/workshops/using-navigator/step/1".to_string()),
+            slides_href: "/workshops/using-navigator/slides".to_string(),
+            md_href: "/workshops/using-navigator.md".to_string(),
         }
     }
 
@@ -247,7 +247,7 @@ mod tests {
         for (n, title) in [(1, "Install"), (2, "Build the template"), (3, "Notarize")] {
             assert!(out.contains(title), "step {n} title: {out}");
             assert!(
-                out.contains(&format!(r#"href="/workshops/use-the-navigator/step/{n}""#)),
+                out.contains(&format!(r#"href="/workshops/using-navigator/step/{n}""#)),
                 "step {n} links to its own URL: {out}"
             );
         }
@@ -274,7 +274,7 @@ mod tests {
         let out = html();
         assert!(out.contains("Start →"), "start button: {out}");
         assert!(
-            out.contains(r#"href="/workshops/use-the-navigator/slides""#),
+            out.contains(r#"href="/workshops/using-navigator/slides""#),
             "light-table link: {out}"
         );
         assert!(out.contains("View as Markdown"), "visible md link: {out}");

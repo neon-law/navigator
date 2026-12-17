@@ -1817,7 +1817,7 @@ mod tests {
     /// dry-run does not actually use — or omits one it does — this test
     /// fails and the workshop is stale. The *renderable* half of the
     /// contract (route, brand, stepped-content shape) lives in
-    /// `features/tests/features/deploy_the_navigator_walkthrough.feature`;
+    /// `features/tests/features/operating_navigator_walkthrough.feature`;
     /// this is the half that can only run where `super::run` is reachable.
     #[tokio::test]
     async fn deploy_workshop_prose_matches_the_dry_run_pipeline() {

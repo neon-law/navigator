@@ -4,9 +4,9 @@ Neon Law Navigator is an agentic lawyering system where workflows are triggered 
 judgment for counsel so they can act faster on completing legal projects. Our collective goal to solve as many projects
 as possible furthers our goal of doing what we can to improve access to justice.
 
-If you are new, review our workshops for [lawyers](https://www.neonlaw.com/workshops/use-the-navigator), [operators or
-firm owners](https://www.neonlaw.com/workshops/deploy-the-navigator), or
-[engineers](https://www.neonlaw.com/workshops/contribute-to-the-navigator). Each matter is a Git repository of
+If you are new, review our workshops for [lawyers](https://www.neonlaw.com/workshops/using-navigator), [operators or
+firm owners](https://www.neonlaw.com/workshops/operating-navigator), or
+[engineers](https://www.neonlaw.com/workshops/contributing-to-navigator). Each matter is a Git repository of
 declarations that Navigator renders and gates, so an agent edits YAML and Markdown, not application code.
 
 ## Supported platforms

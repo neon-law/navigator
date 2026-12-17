@@ -27,13 +27,13 @@ Feature: Workshop "Operating Neon Law Navigator"
     Given the "Operating Neon Law Navigator" workshop is loaded from the content directory
 
   Scenario: Remember — the workshop is registered on the firm surface
-    When a reader visits "/workshops/deploy-the-navigator"
+    When a reader visits "/workshops/operating-navigator"
     Then the response status is 200
-    And the page title is "Neon Law | Workshops | Deploy The Navigator"
+    And the page title is "Neon Law | Workshops | Operating Navigator"
     And the page shows no "not accepting clients" banner
 
   Scenario: Remember — the class is public, so no login door stands in front of it
-    When a reader visits "/workshops/deploy-the-navigator"
+    When a reader visits "/workshops/operating-navigator"
     Then the response status is 200
     And the response carries no login redirect
 
@@ -47,7 +47,7 @@ Feature: Workshop "Operating Neon Law Navigator"
     And the rendered workshop shows the "--dry-run" flag
 
   Scenario: Verify — the markdown twin serves raw markdown
-    When a reader visits "/workshops/deploy-the-navigator.md"
+    When a reader visits "/workshops/operating-navigator.md"
     Then the response status is 200
     And the response content-type is "text/markdown; charset=utf-8"
     And the markdown twin contains "## Agenda"

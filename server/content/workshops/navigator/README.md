@@ -4,7 +4,7 @@ title: Using Neon Law Navigator
 description: Work one litigation matter end to end, from the retainer template to its Matter Pages.
 ---
 
-# Using the Navigator Workshop
+# Using Neon Law Navigator
 
 This workshop uses one local matter from start to finish: **Cruller v. Prine**. The matter code is `sample-litigation`,
 its source repository is the [litigation sample project](https://github.com/neon-law/sample-litigation), and its local

@@ -129,22 +129,22 @@ const PARAMETERISED: &[(&str, &[&str])] = &[
     ),
     ("/notations/{slug}", &["/notations/onboarding-letter"]),
     ("/start/{service_id}", &["/start/llc-file"]),
-    ("/workshops/{slug}", &["/workshops/use-the-navigator"]),
+    ("/workshops/{slug}", &["/workshops/using-navigator"]),
     (
         "/workshops/{slug}/slides",
-        &["/workshops/use-the-navigator/slides"],
+        &["/workshops/using-navigator/slides"],
     ),
     (
         "/workshops/{slug}/step/{step}",
-        &["/workshops/use-the-navigator/step/1"],
+        &["/workshops/using-navigator/step/1"],
     ),
     (
         "/workshops/{slug}/display/{step}",
-        &["/workshops/use-the-navigator/display/1"],
+        &["/workshops/using-navigator/display/1"],
     ),
     (
         "/workshops/{slug}/certificate/sent",
-        &["/workshops/use-the-navigator/certificate/sent"],
+        &["/workshops/using-navigator/certificate/sent"],
     ),
     ("/presentations/{slug}", &["/presentations/rust-in-peace"]),
     (
@@ -844,7 +844,7 @@ fn a_post_only_declared_path_is_skipped_rather_than_audited() {
     for (path, expected) in [
         ("/leads", "the POST-only lead-capture write handler"),
         (
-            "/workshops/use-the-navigator/certificate",
+            "/workshops/using-navigator/certificate",
             "the POST-only certificate request handler",
         ),
     ] {

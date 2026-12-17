@@ -194,9 +194,9 @@ mod tests {
             workshop_title: "Runbook".into(),
             title: "Build the template".into(),
             body_html: "<h3>Build the template</h3><p>do it</p>".into(),
-            prev_href: Some("/workshops/use-the-navigator/display/1".into()),
-            next_href: Some("/workshops/use-the-navigator/display/3".into()),
-            step_href: "/workshops/use-the-navigator/step/2".into(),
+            prev_href: Some("/workshops/using-navigator/display/1".into()),
+            next_href: Some("/workshops/using-navigator/display/3".into()),
+            step_href: "/workshops/using-navigator/step/2".into(),
         }
     }
 
@@ -214,15 +214,15 @@ mod tests {
         let out = html();
         assert!(out.contains("<h3>Build the template</h3>"), "slide: {out}");
         assert!(
-            out.contains(r#"href="/workshops/use-the-navigator/display/1""#),
+            out.contains(r#"href="/workshops/using-navigator/display/1""#),
             "previous: {out}"
         );
         assert!(
-            out.contains(r#"href="/workshops/use-the-navigator/display/3""#),
+            out.contains(r#"href="/workshops/using-navigator/display/3""#),
             "next: {out}"
         );
         assert!(
-            out.contains(r#"href="/workshops/use-the-navigator/step/2""#),
+            out.contains(r#"href="/workshops/using-navigator/step/2""#),
             "exit to the presenter step: {out}"
         );
         for hook in ["prev", "next", "exit"] {

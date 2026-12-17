@@ -506,10 +506,10 @@ mod tests {
             title: "Workshops".to_string(),
             lede: "Hands-on classes.".to_string(),
             materials: vec![
-                material("Using Neon Law Navigator", "/workshops/use-the-navigator"),
+                material("Using Neon Law Navigator", "/workshops/using-navigator"),
                 material(
                     "Operating Neon Law Navigator",
-                    "/workshops/deploy-the-navigator",
+                    "/workshops/operating-navigator",
                 ),
             ],
             contact_email: "support@example.org".to_string(),
@@ -539,11 +539,11 @@ mod tests {
     fn each_material_links_to_its_own_page() {
         let out = html();
         assert!(
-            out.contains(r#"href="/workshops/use-the-navigator""#),
+            out.contains(r#"href="/workshops/using-navigator""#),
             "first material href: {out}"
         );
         assert!(
-            out.contains(r#"href="/workshops/deploy-the-navigator""#),
+            out.contains(r#"href="/workshops/operating-navigator""#),
             "second material href: {out}"
         );
     }

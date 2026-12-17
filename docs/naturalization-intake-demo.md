@@ -86,7 +86,7 @@ Copy the printed notation UUID. Use only synthetic or reserved-domain email addr
 
 Open the authenticated project intake page at `http://localhost:3001/app/projects/<project-code>/intake/<notation-id>`.
 The site presents the questionnaire's typed and pick-list questions, records each answer, and advances the notation to
-`lawyer_review` when complete. See the [Using the Navigator workshop](/workshops/use-the-navigator), which requires a
+`lawyer_review` when complete. See the [Using Neon Law Navigator workshop](/workshops/using-navigator), which requires a
 signed-in firm-side account.
 
 ## 7. Review as lawyer: approve and download

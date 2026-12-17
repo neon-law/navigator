@@ -233,7 +233,7 @@ mod tests {
     fn table() -> LightTableContent {
         LightTableContent {
             workshop_title: "Using Neon Law Navigator".to_string(),
-            material_href: "/workshops/use-the-navigator".to_string(),
+            material_href: "/workshops/using-navigator".to_string(),
             chapters: vec![SlideChapter {
                 number: 1,
                 title: "Intro".to_string(),
@@ -242,17 +242,17 @@ mod tests {
                         number: 1,
                         title: "Install".to_string(),
                         body_html: "<h3>Install</h3>".to_string(),
-                        href: "/workshops/use-the-navigator/step/1".to_string(),
+                        href: "/workshops/using-navigator/step/1".to_string(),
                     },
                     SlideThumb {
                         number: 2,
                         title: "Notarize".to_string(),
                         body_html: "<h3>Notarize</h3>".to_string(),
-                        href: "/workshops/use-the-navigator/step/2".to_string(),
+                        href: "/workshops/using-navigator/step/2".to_string(),
                     },
                 ],
             }],
-            certificate_action: "/workshops/use-the-navigator/certificate".to_string(),
+            certificate_action: "/workshops/using-navigator/certificate".to_string(),
             csrf_token: "tok-123".to_string(),
         }
     }
@@ -273,7 +273,7 @@ mod tests {
         assert!(out.contains("2. Notarize"), "second caption: {out}");
         for n in [1, 2] {
             assert!(
-                out.contains(&format!(r#"href="/workshops/use-the-navigator/step/{n}""#)),
+                out.contains(&format!(r#"href="/workshops/using-navigator/step/{n}""#)),
                 "slide {n} href: {out}"
             );
         }
@@ -309,7 +309,7 @@ mod tests {
             "hidden CSRF field: {out}"
         );
         assert!(
-            out.contains(r#"action="/workshops/use-the-navigator/certificate""#)
+            out.contains(r#"action="/workshops/using-navigator/certificate""#)
                 && out.contains(r#"method="post""#),
             "the form posts to the certificate endpoint: {out}"
         );

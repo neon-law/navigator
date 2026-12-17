@@ -315,7 +315,7 @@ mod tests {
     fn content() -> StepContent {
         StepContent {
             workshop_title: "Runbook".into(),
-            material_href: "/workshops/use-the-navigator".into(),
+            material_href: "/workshops/using-navigator".into(),
             title: "Build the template".into(),
             body_html: "<h3>Build the template</h3><p>do it</p>".into(),
             notes_html: "<p>Walk the room through why.</p>".into(),
@@ -325,10 +325,10 @@ mod tests {
             chapter_title: "Intro".into(),
             chapter_total: 2,
             percent: 66,
-            prev_href: Some("/workshops/use-the-navigator/step/1".into()),
-            next_href: Some("/workshops/use-the-navigator/step/3".into()),
-            slides_href: "/workshops/use-the-navigator/slides".into(),
-            display_href: "/workshops/use-the-navigator/display/2".into(),
+            prev_href: Some("/workshops/using-navigator/step/1".into()),
+            next_href: Some("/workshops/using-navigator/step/3".into()),
+            slides_href: "/workshops/using-navigator/slides".into(),
+            display_href: "/workshops/using-navigator/display/2".into(),
             chapters: vec![
                 StepMenuChapter {
                     number: 1,
@@ -337,13 +337,13 @@ mod tests {
                         StepMenuEntry {
                             number: 1,
                             title: "Install".into(),
-                            href: "/workshops/use-the-navigator/step/1".into(),
+                            href: "/workshops/using-navigator/step/1".into(),
                             current: false,
                         },
                         StepMenuEntry {
                             number: 2,
                             title: "Build the template".into(),
-                            href: "/workshops/use-the-navigator/step/2".into(),
+                            href: "/workshops/using-navigator/step/2".into(),
                             current: true,
                         },
                     ],
@@ -354,7 +354,7 @@ mod tests {
                     entries: vec![StepMenuEntry {
                         number: 3,
                         title: "Notarize".into(),
-                        href: "/workshops/use-the-navigator/step/3".into(),
+                        href: "/workshops/using-navigator/step/3".into(),
                         current: false,
                     }],
                 },
@@ -476,11 +476,11 @@ mod tests {
         assert!(html.contains(">Presenter notes<"), "notes label: {html}");
         assert!(html.contains("Walk the room through why."), "notes: {html}");
         assert!(
-            html.contains("href=\"/workshops/use-the-navigator/slides\""),
+            html.contains("href=\"/workshops/using-navigator/slides\""),
             "light table: {html}"
         );
         assert!(
-            html.contains("href=\"/workshops/use-the-navigator/display/2\""),
+            html.contains("href=\"/workshops/using-navigator/display/2\""),
             "display face for this slide: {html}"
         );
         // The rail carries the deck as `h1` and the chapter as `h2`, so the
