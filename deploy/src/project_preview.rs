@@ -763,6 +763,7 @@ async fn page(
         host.map_or(&[][..], |data| data.deadlines.as_slice()),
         chrono::Utc::now(),
         lens,
+        None,
     );
     cx.documents = document_rows(&snapshot.documents, lens);
     let local_draft =

@@ -96,6 +96,9 @@ struct Entry {
     /// The time of day, `HH:MM`, for an item that has one; all-day items have none.
     #[serde(default)]
     time: Option<String>,
+    /// `time` as the lists show it, always with its zone: `10 AM PT (1 PM ET)`.
+    #[serde(default)]
+    when: Option<String>,
     /// Who the item belongs to: a deadline's owner or a task's assignee.
     #[serde(default)]
     owner: Option<String>,
@@ -638,14 +641,14 @@ async fn matter_zones(
     Ok(zones)
 }
 
-/// A deadline's day, whether its cutoff has passed, and its `HH:MM`: a dated deadline's own day and cutoff, a timed one's
-/// on its matter calendar's clock.
+/// A deadline's day, whether its cutoff has passed, its `HH:MM` and that time with its zone: a dated deadline's own day
+/// and cutoff, a timed one's on its matter calendar's clock.
 #[cfg(feature = "server")]
 fn deadline_day_and_time(
     d: &store::project_deadlines::Deadline,
     zone: Option<&store::projects::CalendarZone>,
     now: chrono::DateTime<chrono::Utc>,
-) -> Result<(NaiveDate, bool, Option<String>), ServerFnError> {
+) -> Result<(NaiveDate, bool, Option<String>, Option<String>), ServerFnError> {
     let local = match (&d.due_on, zone) {
         (None, Some(zone)) => on_clock(&d.due_at, zone),
         _ => None,
@@ -662,7 +665,26 @@ fn deadline_day_and_time(
         Some(day) => day.cutoff.map(|t| t.format("%H:%M").to_string()),
         None => local.map(|(_, time)| time),
     };
-    Ok((date, past_cutoff, time))
+    Ok((date, past_cutoff, time, deadline_when(d, zone)))
+}
+
+/// A deadline's time as the lists show it, with its zone and the Firm's (`10 AM PT (1 PM ET)`); `None` all day.
+#[cfg(feature = "server")]
+fn deadline_when(
+    d: &store::project_deadlines::Deadline,
+    zone: Option<&store::projects::CalendarZone>,
+) -> Option<String> {
+    use chrono::TimeZone;
+    let local = match &d.due_on {
+        Some(day) => day
+            .timezone
+            .from_local_datetime(&day.date.and_time(day.cutoff?))
+            .earliest()?,
+        None => chrono::DateTime::parse_from_rfc3339(&d.due_at)
+            .ok()?
+            .with_timezone(zone?),
+    };
+    Some(crate::project_deadlines::moment_label(local))
 }
 
 /// How a deadline sits on the calendar: movable while open, all day unless it is an appearance, and an appearance's
@@ -778,7 +800,7 @@ fn recorded_deadline_entry(
     actor: Option<Uuid>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Entry, ServerFnError> {
-    let (date, past_cutoff, time) = deadline_day_and_time(&d, zone, now)?;
+    let (date, past_cutoff, time, when) = deadline_day_and_time(&d, zone, now)?;
     let owner = d.owner_person_id.and_then(|id| owners.get(&id).cloned());
     let title = deadline_title(
         d.title.as_deref(),
@@ -824,6 +846,7 @@ fn recorded_deadline_entry(
         state: d.status,
         done_href: None,
         time,
+        when,
         owner,
     })
 }
@@ -920,6 +943,7 @@ fn task_and_court_entries(
                 p.code, t.id
             )),
             time: None,
+            when: None,
         });
     }
     for a in appearances {
@@ -941,6 +965,7 @@ fn task_and_court_entries(
             state: "scheduled".into(),
             done_href: None,
             time: None,
+            when: None,
             owner: None,
         });
     }
@@ -1196,6 +1221,7 @@ fn calendar_entry(
         state: "scheduled".into(),
         done_href: None,
         time,
+        when: None,
         owner: None,
     })
 }
@@ -1573,6 +1599,7 @@ pub(super) mod tests {
             state: "open".into(),
             done_href: None,
             time: None,
+            when: None,
             owner: None,
             tone: String::new(),
         };
@@ -1765,6 +1792,32 @@ pub(super) mod tests {
             ))
         );
         assert_eq!(on_clock("not a time", &pacific), None);
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn an_agenda_time_names_its_zone_and_new_yorks() {
+        let pacific: store::projects::CalendarZone = "America/Los_Angeles".parse().unwrap();
+        let at = |utc: &str| {
+            chrono::DateTime::parse_from_rfc3339(utc)
+                .unwrap()
+                .with_timezone(&pacific)
+        };
+        assert_eq!(
+            crate::project_deadlines::moment_label(at("2026-12-22T18:00:00Z")),
+            "10 AM PT (1 PM ET)"
+        );
+        assert_eq!(
+            crate::project_deadlines::moment_label(
+                at("2026-12-22T18:00:00Z").with_timezone(&store::projects::FIRM_CLOCK)
+            ),
+            "1 PM ET"
+        );
+        // The drawer keeps its own wording and adds the zone after it.
+        assert_eq!(
+            crate::project_deadlines::zone_suffix(at("2026-12-22T18:00:00Z")),
+            "PT (1 PM ET)"
+        );
     }
 
     #[test]

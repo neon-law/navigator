@@ -1169,8 +1169,16 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         entity_name.as_deref().unwrap_or_default(),
     );
 
-    let deadline_groups =
-        crate::project_deadlines::deadline_groups(&stored_deadlines, chrono::Utc::now(), false);
+    let deadline_groups = crate::project_deadlines::deadline_groups(
+        &stored_deadlines,
+        chrono::Utc::now(),
+        false,
+        Some(
+            store::projects::calendar_timezone(&application_store, &project)
+                .await
+                .map_err(server_error)?,
+        ),
+    );
     let scheduled_events = if active_tab == MatterTab::Calendar {
         match dioxus_fullstack_core::FullstackContext::extract::<
             axum::Extension<std::sync::Arc<crate::project_calendar::ScheduledEventsReader>>,

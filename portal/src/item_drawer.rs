@@ -146,12 +146,18 @@ fn deadline_when(
     row: &store::project_deadlines::Deadline,
     zone: chrono_tz::Tz,
 ) -> (Option<NaiveDate>, bool, Option<NaiveTime>, String) {
+    use chrono::TimeZone;
     if let Some(day) = &row.due_on {
         let when = match day.cutoff {
             Some(time) => format!(
-                "{} · {}",
+                "{} · {}{}",
                 day.date.format("%A, %B %-d, %Y"),
-                time.format("%-I:%M %p")
+                time.format("%-I:%M %p"),
+                day.timezone
+                    .from_local_datetime(&day.date.and_time(time))
+                    .earliest()
+                    .map(|local| format!(" {}", webapp::project_deadlines::zone_suffix(local)))
+                    .unwrap_or_default()
             ),
             None => format!("{} · All day", day.date.format("%A, %B %-d, %Y")),
         };
@@ -179,6 +185,8 @@ fn deadline_when(
                 when.push_str(" – ");
                 when.push_str(&end.format("%-I:%M %p").to_string());
             }
+            when.push(' ');
+            when.push_str(&webapp::project_deadlines::zone_suffix(local));
             (Some(local.date_naive()), false, Some(local.time()), when)
         }
         Err(_) => (None, true, None, row.due_at.clone()),
