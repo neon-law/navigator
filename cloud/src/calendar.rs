@@ -5129,7 +5129,8 @@ mod tests {
         }
         let mut untracked = resource.clone();
         untracked["attendees"][0]["email"] = "guest@example.test".into();
-        assert!(!super::stored_event(&untracked).unwrap().can_write());
+        // A guest the lawyer added to a stamped event stays writable; Navigator's write keeps attendees it did not invite.
+        assert!(super::stored_event(&untracked).unwrap().can_write());
         resource["attendees"] = serde_json::json!([]);
         resource["extendedProperties"]["private"]
             .as_object_mut()
