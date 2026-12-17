@@ -46,6 +46,7 @@ async fn a_rendered_onboarding_letter_files_as_one_dated_pdf() {
         let payload = workflows::DocumentPayload::Typst {
             storage_key: store::notations::document_pdf_storage_key(notation),
             typst_source: "Synthetic engagement letter for review".into(),
+            letterhead_logo_base64: None,
         };
         for _ in 0..2 {
             workflows::dispatch_generate_pdf(&storage, Some(&db), notation, &payload)

@@ -850,8 +850,9 @@ async fn runtime_letterhead(
 fn compiled_letterhead(key: views::brand::BrandKey) -> Result<ProjectLetterhead, String> {
     let compiled = letterhead::for_brand(key).map_err(|error| error.to_string())?;
     let mark = match compiled.mark {
+        pdf::LetterheadMark::Png(_) => "logo",
+        pdf::LetterheadMark::Wordmark => "wordmark",
         pdf::LetterheadMark::Compiled | pdf::LetterheadMark::GuiebShook => "compiled",
-        _ => "wordmark",
     };
     Ok(ProjectLetterhead {
         provenance: format!(

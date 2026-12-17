@@ -75,11 +75,9 @@ pub struct RuntimeLetterhead {
 /// deployment knows no such Brand, so the caller falls back to the compiled
 /// registry and says so.
 ///
-/// The mark follows the row: `wordmark` prints the admin's wordmark, and
-/// `logo` draws the Brand's uploaded mark, fetched from the deployment's
-/// public assets route at `api_base`. A logo the fetch cannot produce
-/// degrades to the wordmark with a warning — never a refusal, and never
-/// the compiled mark, which belongs to the default Brand alone.
+/// The shared letterhead resolver honors the Brand's mark choice and uses
+/// the deployment's public assets route at `api_base` for an uploaded logo.
+/// A failed upload read falls back to the wordmark with a warning.
 ///
 /// # Errors
 /// [`LetterheadError::Store`] when the row fetch fails — transport, status,
@@ -261,15 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_default_brand_draws_the_compiled_mark() {
+    fn compiled_letterheads_use_their_own_brand_marks() {
         for key in BrandKey::ALL.iter().copied() {
             let letterhead = for_brand(key).expect("every compiled Brand has a letterhead");
-            let expected_mark = match key {
-                BrandKey::Neon => pdf::LetterheadMark::Compiled,
-                BrandKey::GuiebShook => pdf::LetterheadMark::GuiebShook,
-                _ => pdf::LetterheadMark::Wordmark,
+            let has_expected_mark = match key {
+                BrandKey::Neon => letterhead.mark == pdf::LetterheadMark::Compiled,
+                BrandKey::GuiebShook => letterhead.mark == pdf::LetterheadMark::GuiebShook,
+                BrandKey::Daybridge => {
+                    matches!(letterhead.mark, pdf::LetterheadMark::Png(bytes) if !bytes.is_empty())
+                }
+                _ => letterhead.mark == pdf::LetterheadMark::Wordmark,
             };
-            assert_eq!(letterhead.mark, expected_mark, "{}", key.as_str());
+            assert!(has_expected_mark, "{}", key.as_str());
             if key == BrandKey::GuiebShook {
                 assert_eq!(letterhead.email, "info@guiebshook.com");
             } else {

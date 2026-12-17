@@ -374,6 +374,7 @@ END: {}
         let payload = serde_json::to_string(&DocumentPayload::Typst {
             storage_key: key.clone(),
             typst_source: "Retainer body.".into(),
+            letterhead_logo_base64: None,
         })
         .unwrap();
 

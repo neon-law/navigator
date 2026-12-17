@@ -2265,16 +2265,17 @@ async fn approval_document_payload(
     let court_paper = kind == Some("pleading")
         || (matches!(kind, Some("declaration" | "affidavit"))
             && declared_output.as_deref() == Some("pleading"));
-    let source = if court_paper {
+    let (source, letterhead_logo_base64) = if court_paper {
         let markdown =
             rules::frontmatter::split(&body).map_or(body.as_str(), |(_, markdown)| markdown);
-        crate::pleading::source(
+        let source = crate::pleading::source(
             deps.application_store,
             notation.project_id,
             &body,
             substitute_template_body(markdown, &keys, &labels),
         )
-        .await?
+        .await?;
+        (source, None)
     } else {
         let format = template_output(template.kind.as_deref());
         let letterhead = project_letterhead(
@@ -2297,7 +2298,15 @@ async fn approval_document_payload(
         let letterhead = letterhead
             .map(|framed| framed.letterhead)
             .unwrap_or_default();
-        typst_body_with_letterhead(&body, &keys, &labels, &format, &letterhead)
+        let source = typst_body_with_letterhead(&body, &keys, &labels, &format, &letterhead);
+        let logo = match letterhead.mark {
+            pdf::LetterheadMark::Png(bytes) => {
+                use base64::Engine as _;
+                Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+            }
+            _ => None,
+        };
+        (source, logo)
     };
     let entity_signers = notation
         .entity_role_signers()
@@ -2312,11 +2321,20 @@ async fn approval_document_payload(
         let needs_addendum =
             !fields.is_empty() && forms::reauthor::first_page_signing_lines(form_code).is_empty();
         let addendum = needs_addendum.then_some(typst_source);
-        acroform_payload(deps, notation_id, form_code, &keys, addendum).await
+        acroform_payload(
+            deps,
+            notation_id,
+            form_code,
+            &keys,
+            addendum,
+            letterhead_logo_base64.filter(|_| needs_addendum),
+        )
+        .await
     } else {
         serde_json::to_string(&workflows::DocumentPayload::Typst {
             storage_key: document_pdf_storage_key(notation_id),
             typst_source,
+            letterhead_logo_base64,
         })
         .map_err(WorkflowDriveError::Payload)
     }
@@ -2335,6 +2353,7 @@ async fn acroform_payload(
     form_code: &str,
     ctx: &BTreeMap<String, String>,
     addendum_typst: Option<String>,
+    letterhead_logo_base64: Option<String>,
 ) -> Result<String, WorkflowDriveError> {
     let form_err = |reason: String| WorkflowDriveError::Form {
         form_code: form_code.to_string(),
@@ -2379,6 +2398,7 @@ async fn acroform_payload(
         blank_form_key,
         fields,
         addendum_typst,
+        letterhead_logo_base64,
     })
     .map_err(WorkflowDriveError::Payload)
 }

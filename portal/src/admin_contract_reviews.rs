@@ -798,6 +798,7 @@ async fn deliver_memo(
     let payload = serde_json::to_string(&DocumentPayload::Typst {
         storage_key: memo_storage_key(notation_id),
         typst_source,
+        letterhead_logo_base64: None,
     })?;
     let s = StateMachineRuntime::signal(
         runtime,
