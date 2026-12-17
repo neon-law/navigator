@@ -1637,7 +1637,7 @@ fn uncatalogued_form_renders_and_passes_the_offline_project_gate() {
     );
     offline_gate()
         .failure()
-        .stdout(str::contains("example__local.pdf:1 C004"));
+        .stderr(str::contains("raw document bytes must not be committed"));
     run_git(
         root,
         &[
@@ -1650,15 +1650,44 @@ fn uncatalogued_form_renders_and_passes_the_offline_project_gate() {
 
     let ordinary = shelf.join("unreferenced.pdf");
     fs::write(&ordinary, &blank).unwrap();
-    offline_gate()
+    offline_gate().success();
+    navigator()
+        .current_dir(root)
+        .arg("validate")
+        .assert()
         .failure()
         .stdout(str::contains("unreferenced.pdf:1 C004"));
     fs::remove_file(ordinary).unwrap();
 
     fs::write(&blank_path, b"edited").unwrap();
-    offline_gate().failure().stdout(str::contains(
-        "blank form bytes do not match the pinned sha256",
-    ));
+    offline_gate().success();
+    navigator()
+        .current_dir(root)
+        .arg("validate")
+        .assert()
+        .failure()
+        .stdout(str::contains(
+            "blank form bytes do not match the pinned sha256",
+        ));
+}
+
+#[test]
+fn offline_project_gate_ignores_local_document_bytes() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    scaffold(root, "example-project");
+    let documents = root.join("documents");
+    let drafts = documents.join("Motions (Work Product)/sample-motion/Drafts");
+    fs::create_dir_all(&drafts).unwrap();
+    fs::write(documents.join("working copy (draft).pdf"), b"local copy").unwrap();
+    fs::write(drafts.join("working motion.docx"), b"local draft").unwrap();
+
+    navigator()
+        .current_dir(root)
+        .env("CI", "true")
+        .args(["project", "gate", "--ci", "--offline"])
+        .assert()
+        .success();
 }
 
 #[test]
