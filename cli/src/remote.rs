@@ -5704,6 +5704,38 @@ pub async fn create_notation_draft(
     ))
 }
 
+/// Open the selected bytes as a counsel-only review run, with no publication.
+pub async fn review_local_notation_draft(
+    file: &Path,
+    project: Option<&str>,
+    host: Option<&str>,
+) -> ExitCode {
+    run(async {
+        let manifest = crate::projects::matter::find_manifest(file)
+            .and_then(|path| crate::projects::manifest::read(path.parent()?));
+        let project = project
+            .or_else(|| manifest.as_ref().and_then(|manifest| manifest.project.as_deref()))
+            .filter(|project| model::projects::is_valid_code(project))
+            .context("pass a valid --project or use a Project checkout")?;
+        let host = host.or_else(|| manifest.as_ref().and_then(|manifest| manifest.host.as_deref()));
+        let code = file.file_stem().and_then(std::ffi::OsStr::to_str).context("Draft file must have a UTF-8 name")?;
+        let source = std::fs::read_to_string(file).context("read local Draft")?;
+        let (base, token) = resolve(host)?;
+        let request = authenticated_client_builder(&base)?.build()?
+            .post(format!("{base}/app/projects/{project}/notations/draft"))
+            .json(&serde_json::json!({
+                "slug": code.replace('_', "-"), "code": code, "source": source, "counsel_only": true,
+            }));
+        let (status, body) = send_as(request, &token, "POST counsel Draft review").await?;
+        if !status.is_success() {
+            return Err(anyhow!(draft_push_refusal(status, &body)));
+        }
+        let preview: NotationDraftCreated = serde_json::from_str(&body).context("parse counsel Draft review")?;
+        println!("{base}{}", preview.path);
+        Ok(())
+    }).await
+}
+
 /// The message for a refused draft push. A 422 is the server's verdict on
 /// the template and lists every blocking violation one per line, so the
 /// whole body is the answer; any other status keeps to its first line.

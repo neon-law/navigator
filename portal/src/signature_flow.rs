@@ -209,6 +209,12 @@ async fn check_signature_readiness(
     mode: SendMode,
 ) -> Result<(), WorkflowDriveError> {
     let state = current_state.map_or(notation.state.as_str(), StateName::as_str);
+    if notation.is_counsel_preview() {
+        return Err(WorkflowDriveError::SignatureStepRequired {
+            state: "counsel preview".into(),
+            next_step: "Publish the Draft and open a new Notation before requesting signature.",
+        });
+    }
     if mode == SendMode::Prepare && state == StateName::BEGIN {
         return Err(WorkflowDriveError::SignatureStepRequired {
             state: state.to_owned(),

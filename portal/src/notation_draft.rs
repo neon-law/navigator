@@ -55,6 +55,9 @@ pub struct NewNotationDraftBody {
     #[serde(default)]
     pub code: Option<String>,
     pub source: String,
+    /// Open a private review run without registering the Draft for dispatch.
+    #[serde(default)]
+    pub counsel_only: bool,
 }
 
 /// Server response to a notation-draft POST: the draft's id and where to
@@ -106,6 +109,9 @@ pub async fn create_notation_draft_post(
         }
         Some(code) => code.to_string(),
     };
+    if body.counsel_only {
+        return create_counsel_preview(&state, project_id, &code, source, session.as_deref()).await;
+    }
     let template = match persist_pushed_template(&state, project_id, &code, source).await {
         Ok(template) => template,
         Err(response) => return response,
@@ -148,6 +154,68 @@ pub async fn create_notation_draft_post(
             (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
         }
     }
+}
+
+async fn create_counsel_preview(
+    state: &AdminState,
+    project_id: uuid::Uuid,
+    code: &str,
+    source: &str,
+    session: Option<&SessionData>,
+) -> Response {
+    let Some(person_id) = session
+        .filter(|session| session.role.is_lawyer_tier() && session.scope.is_none())
+        .and_then(|session| session.person_id)
+    else {
+        return (StatusCode::NOT_FOUND, "matter not found").into_response();
+    };
+    let template = match store::template_source::persist_counsel_preview(
+        &state.application_store,
+        &state.storage,
+        project_id,
+        code,
+        source.to_owned(),
+    )
+    .await
+    {
+        Ok(template) => template,
+        Err(error) => return template_refusal(project_id, code, error),
+    };
+    let opened = workflows::start_notation_pinned(
+        &state.application_store,
+        state.questionnaire_runtime.as_ref(),
+        Some(&state.storage),
+        workflows::StartPinnedNotation {
+            template: &template,
+            person_id,
+            project_id,
+            entity_id: None,
+        },
+    )
+    .await;
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => return preview_run_refusal(project_id, &error),
+    };
+    let notation_id = opened.notation_id;
+    let path = if matches!(opened.next, workflows::NextStep::QuestionnaireComplete) {
+        if let Err(error) =
+            crate::retainer_walk::park_counsel_preview(&state.application_store, notation_id).await
+        {
+            tracing::error!(%error, %notation_id, "counsel preview review state refused");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response();
+        }
+        format!("/app/lawyer/notations/{notation_id}/review")
+    } else {
+        format!("/app/lawyer/notations/{notation_id}/step")
+    };
+    Json(NotationDraftCreated {
+        id: notation_id,
+        path: path.clone(),
+        notation_id: Some(notation_id),
+        run_path: Some(path),
+    })
+    .into_response()
 }
 
 /// The Project a pushed draft targets, only when the acting session may see
@@ -199,15 +267,25 @@ async fn persist_pushed_template(
     .await
     {
         Ok(persisted) => Ok(persisted.template),
-        Err(store::template_source::TemplateSourceError::Invalid { code, violations }) => {
+        Err(error) => Err(template_refusal(project_id, code, error)),
+    }
+}
+
+fn template_refusal(
+    project_id: uuid::Uuid,
+    code: &str,
+    error: store::template_source::TemplateSourceError,
+) -> Response {
+    match error {
+        store::template_source::TemplateSourceError::Invalid { code, violations } => {
             tracing::warn!(%code, count = violations.len(), "notation draft push: template refused");
-            Err((
+            (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 refusal_body(&code, &violations),
             )
-                .into_response())
+                .into_response()
         }
-        Err(store::template_source::TemplateSourceError::Composition(reason)) => Err((
+        store::template_source::TemplateSourceError::Composition(reason) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             format!(
                 "template `{code}` did not compose its Clauses: {reason}. The server resolves \
@@ -215,10 +293,10 @@ async fn persist_pushed_template(
                  lint cannot see."
             ),
         )
-            .into_response()),
-        Err(e) => {
-            tracing::error!(error = %e, %project_id, "notation draft push: template persist failed");
-            Err((StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response())
+            .into_response(),
+        error => {
+            tracing::error!(%error, %project_id, "notation draft push: template persist failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
         }
     }
 }
@@ -292,14 +370,19 @@ async fn open_preview_run(
     .await
     {
         Ok(outcome) => Ok(outcome),
-        Err(error) if error.lawyer_fault().is_some() => {
-            Err((StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response())
-        }
-        Err(e) => {
-            tracing::error!(error = %e, %project_id, "notation draft push: run failed to start");
-            Err((StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response())
-        }
+        Err(error) => Err(preview_run_refusal(project_id, &error)),
     }
+}
+
+fn preview_run_refusal(
+    project_id: uuid::Uuid,
+    error: &workflows::NotationSessionError,
+) -> Response {
+    if error.lawyer_fault().is_some() {
+        return (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response();
+    }
+    tracing::error!(%error, %project_id, "notation draft push: run failed to start");
+    (StatusCode::INTERNAL_SERVER_ERROR, "internal").into_response()
 }
 
 /// Provenance recorded on a template version persisted by a preview push:

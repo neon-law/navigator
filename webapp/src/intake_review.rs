@@ -162,6 +162,8 @@ pub struct SignaturePlacementReview {
 /// The review screen, resolved by the portal pre-layer.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Default)]
 pub struct IntakeReviewData {
+    #[serde(default)]
+    pub counsel_preview_digest: Option<String>,
     pub notation_id: String,
     pub workflow_state: String,
     #[serde(default)]
@@ -370,8 +372,10 @@ fn review_body(view: &IntakeReviewView) -> Element {
     let csrf = view.csrf_token.clone();
     let signature = data.signature_request_id.clone().unwrap_or("—".to_string());
     let approve_label = data.approve_send_label.clone();
-    let offers_reask = !data.reask_questions.is_empty();
-    let can_approve = phase == Phase::AwaitingReview && data.approval_notice.is_none();
+    let review_only = data.counsel_preview_digest.is_some();
+    let offers_reask = !review_only && !data.reask_questions.is_empty();
+    let can_approve =
+        !review_only && phase == Phase::AwaitingReview && data.approval_notice.is_none();
 
     rsx! {
         document::Title { "{view.firm_name} | Lawyer | Notations | Review" }
@@ -383,6 +387,10 @@ fn review_body(view: &IntakeReviewView) -> Element {
             h1 { "{heading}" }
             { crate::notation_run::matter_header(data.header.as_ref(), data.reviewer.as_ref()) }
             p { a { href: "/app/lawyer/notations/{notation_id}/run", "Follow this Notation's run" } }
+            if let Some(digest) = &data.counsel_preview_digest {
+                p { role: "status", "Counsel preview. Publish the Draft and open a new Notation to approve or send it." }
+                p { "Draft SHA-256 " code { "{digest}" } }
+            }
             if can_approve {
                 p { class: "nav-muted",
                     "Intake is complete and the matter parks here for an attorney — no "
@@ -438,7 +446,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
                     {request_changes_panel(&actions.request_changes, &csrf, &data.reask_questions)}
                 }
             }
-            if phase == Phase::ReadyToSend && data.document_ready {
+            if !review_only && phase == Phase::ReadyToSend && data.document_ready {
                 form { id: "signature-send", method: "post", action: "{actions.send}", "aria-label": "Send for signature",
                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
                     button { class: "nav-btn nav-btn--primary", r#type: "submit",
@@ -738,6 +746,7 @@ mod tests {
                     code: "person__client".to_string(),
                     label: "Client name".to_string(),
                 }],
+                counsel_preview_digest: None,
                 approve_send_label: "Approve and render PDF".to_string(),
                 document_title: None,
                 confirm_delivery: false,

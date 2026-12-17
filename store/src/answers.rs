@@ -302,6 +302,8 @@ async fn current_answers(
            SELECT n.id, n.person_id, n.questionnaire_snapshot, n.inserted_at, t.title
            FROM notation n JOIN template t ON t.id = n.template_id
            WHERE n.project_id = $1 AND ($2::uuid IS NULL OR n.id = $2)
+             AND (($2::uuid IS NOT NULL AND $3::uuid IS NULL)
+                  OR NOT starts_with(COALESCE(n.template_source_commit_sha, ''), $4))
          ), current_answers AS (
            SELECT DISTINCT ON (a.notation_id, a.state_name, CASE WHEN a.state_name IS NULL THEN a.question_id END) a.*
            FROM answer a JOIN scoped_notations n ON n.id = a.notation_id
@@ -334,6 +336,7 @@ async fn current_answers(
     .bind(project_id)
     .bind(notation_id)
     .bind(respondent)
+    .bind(crate::templates::COUNSEL_PREVIEW_PREFIX)
     .fetch_all(pg.pool())
     .await
     .map_err(matter::MatterAuthorityError::from)?;

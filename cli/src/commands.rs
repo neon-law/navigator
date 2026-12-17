@@ -503,6 +503,16 @@ async fn run_forgejo(action: ForgejoCmd) -> ExitCode {
 /// The Notation envelope verbs a lawyer runs from a Project checkout.
 #[derive(Subcommand)]
 pub enum NotationCmd {
+    /// Open a private review of an unpublished Project Draft.
+    ReviewDraft {
+        /// Local Draft Markdown file.
+        file: PathBuf,
+        /// Override the Project code read from navigator.yaml.
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Read where participating Projects pin each version of a Clause.
     ClauseUsage {
         /// Clause code without its version suffix.
@@ -884,6 +894,15 @@ fn dispatch(cli: Cli) -> ExitCode {
 fn run_notation(action: NotationCmd) -> ExitCode {
     let runtime = || tokio::runtime::Runtime::new().expect("tokio runtime");
     match action {
+        NotationCmd::ReviewDraft {
+            file,
+            project,
+            host,
+        } => runtime().block_on(remote::review_local_notation_draft(
+            &file,
+            project.as_deref(),
+            host.host.as_deref(),
+        )),
         NotationCmd::ClauseUsage { code, host } => {
             runtime().block_on(crate::clause_usage::run(&code, host.host.as_deref()))
         }

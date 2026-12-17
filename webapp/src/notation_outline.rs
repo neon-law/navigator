@@ -238,7 +238,10 @@ async fn load() -> Result<NotationOutlineView, ServerFnError> {
             return Ok(failed());
         }
     };
-    if !notation_kind_visible_to_viewer(template.kind.as_deref(), viewer) {
+    if (notation.is_counsel_preview()
+        && !viewer.is_some_and(store::access::MatterViewer::is_firm_side))
+        || !notation_kind_visible_to_viewer(template.kind.as_deref(), viewer)
+    {
         return Ok(missing);
     }
 

@@ -136,6 +136,20 @@ pub struct ClientDriSnapshot {
 }
 
 impl Notation {
+    /// The exact working-tree Draft digest, present only on a counsel preview.
+    #[must_use]
+    pub fn counsel_preview_digest(&self) -> Option<&str> {
+        self.template_source_commit_sha
+            .as_deref()?
+            .strip_prefix(crate::templates::COUNSEL_PREVIEW_PREFIX)
+    }
+
+    /// The Preview may answer and review, but may not file or sign.
+    #[must_use]
+    pub fn is_counsel_preview(&self) -> bool {
+        self.counsel_preview_digest().is_some()
+    }
+
     /// Read the client DRI frozen when this Notation opened.
     pub fn client_dri(&self) -> Result<Option<ClientDriSnapshot>, serde_json::Error> {
         self.questionnaire_snapshot
@@ -458,9 +472,11 @@ pub async fn live_onboarding(
          THEN ARRAY['questionnaire_snapshot'] ELSE ARRAY[]::text[] END AS row \
          FROM notation n JOIN template t ON t.id = n.template_id \
          WHERE n.project_id = $1 AND t.kind = 'onboarding' AND n.superseded_at IS NULL \
+           AND NOT starts_with(COALESCE(n.template_source_commit_sha, ''), $2) \
          ORDER BY n.inserted_at DESC, n.id DESC LIMIT 1",
     )
     .bind(project_id)
+    .bind(crate::templates::COUNSEL_PREVIEW_PREFIX)
     .fetch_optional(pg.pool())
     .await?
     .as_ref()
@@ -487,7 +503,7 @@ pub async fn find_by_id(
         .transpose()
 }
 
-/// Every notation on a Project, newest first.
+/// Project Notations, excluding counsel previews.
 ///
 /// # Errors
 ///
@@ -498,9 +514,10 @@ pub async fn list_by_project(
 ) -> Result<Vec<Notation>, NotationError> {
     let pg = matter::authority_for(TABLE).await?;
     sqlx::query(
-        "SELECT to_jsonb(n) - CASE WHEN n.questionnaire_snapshot IS NULL THEN ARRAY['questionnaire_snapshot'] ELSE ARRAY[]::text[] END AS row FROM notation n WHERE project_id=$1 ORDER BY inserted_at,id",
+        "SELECT to_jsonb(n) - CASE WHEN n.questionnaire_snapshot IS NULL THEN ARRAY['questionnaire_snapshot'] ELSE ARRAY[]::text[] END AS row FROM notation n WHERE project_id=$1 AND NOT starts_with(COALESCE(template_source_commit_sha, ''), $2) ORDER BY inserted_at,id",
     )
     .bind(project_id)
+    .bind(crate::templates::COUNSEL_PREVIEW_PREFIX)
     .fetch_all(pg.pool())
     .await?
     .iter()
@@ -520,8 +537,8 @@ pub async fn list_by_projects(
     project_ids: &[Uuid],
 ) -> Result<Vec<Notation>, NotationError> {
     let pg = matter::authority_for(TABLE).await?;
-    sqlx::query("SELECT to_jsonb(n) - CASE WHEN n.questionnaire_snapshot IS NULL THEN ARRAY['questionnaire_snapshot'] ELSE ARRAY[]::text[] END AS row FROM notation n WHERE project_id=ANY($1) ORDER BY inserted_at DESC,id DESC")
-        .bind(project_ids).fetch_all(pg.pool()).await?.iter().map(postgres_notation).collect()
+    sqlx::query("SELECT to_jsonb(n) - CASE WHEN n.questionnaire_snapshot IS NULL THEN ARRAY['questionnaire_snapshot'] ELSE ARRAY[]::text[] END AS row FROM notation n WHERE project_id=ANY($1) AND NOT starts_with(COALESCE(template_source_commit_sha, ''), $2) ORDER BY inserted_at DESC,id DESC")
+        .bind(project_ids).bind(crate::templates::COUNSEL_PREVIEW_PREFIX).fetch_all(pg.pool()).await?.iter().map(postgres_notation).collect()
 }
 
 /// How far a state has progressed through its workflow — used only to pick
@@ -680,10 +697,12 @@ pub async fn has_unretired_run(
 ) -> Result<bool, NotationError> {
     let pg = matter::authority_for(TABLE).await?;
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM notation WHERE project_id=$1 AND state <> $2)",
+        "SELECT EXISTS(SELECT 1 FROM notation WHERE project_id=$1 AND state <> $2
+            AND NOT starts_with(COALESCE(template_source_commit_sha, ''), $3))",
     )
     .bind(project)
     .bind(RETIRED)
+    .bind(crate::templates::COUNSEL_PREVIEW_PREFIX)
     .fetch_one(pg.pool())
     .await?)
 }

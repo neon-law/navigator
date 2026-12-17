@@ -4969,7 +4969,9 @@ async fn get_notation_door(
     .await
     .map_err(|error| ApiError::Db(error.clone()))?
         == Some(store::access::ProjectLens::Lawyer);
-    if !lawyer_lens && !notation_client_visible(&state, &notation).await? {
+    if !lawyer_lens
+        && (notation.is_counsel_preview() || !notation_client_visible(&state, &notation).await?)
+    {
         return Err(ApiError::NotFound);
     }
     Ok((StatusCode::OK, Json(notation)).into_response())

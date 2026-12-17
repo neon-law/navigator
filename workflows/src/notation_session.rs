@@ -455,8 +455,14 @@ async fn start_resolved_notation(
     let mut definition =
         questionnaire_definition_for(application_store, storage, template_row).await?;
     if definition.uses_client_dri {
-        definition.client_dri =
-            Some(resolve_client_dri(application_store, project_id, person_id).await?);
+        definition.client_dri = Some(
+            resolve_client_dri(
+                application_store,
+                project_id,
+                (!template_row.is_counsel_preview()).then_some(person_id),
+            )
+            .await?,
+        );
     }
     definition.entity_role_signers = resolve_entity_role_signers(
         application_store,
@@ -502,7 +508,7 @@ async fn start_resolved_notation(
 async fn resolve_client_dri(
     application_store: &store::application_store::ApplicationStore,
     project_id: Uuid,
-    notation_person_id: Uuid,
+    notation_person_id: Option<Uuid>,
 ) -> Result<store::notations::ClientDriSnapshot, NotationSessionError> {
     let project = store::projects::find_by_id(application_store, project_id)
         .await
@@ -519,7 +525,7 @@ async fn resolve_client_dri(
                 "designate one client DRI or pin one of the Project's designated client DRIs",
             ),
         )?;
-    if person_id != notation_person_id {
+    if notation_person_id.is_some_and(|expected| person_id != expected) {
         return Err(NotationSessionError::ClientDri(
             "open this Draft for the Project's selected client DRI",
         ));
