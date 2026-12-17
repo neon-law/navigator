@@ -68,25 +68,12 @@ the canonical `.agents/` skill catalog. The match is on a whole directory name, 
 source.
 
 This is also the exact command every Project repository's generated CI gate runs against its own tree — see
-[`project-repositories.md`](project-repositories.md) for the thin `ci.yml`/`cd.yml` callers a Project repository carries
-and how `navigator github setup` reconciles them. On a Project repository, the same run closes `.github/` to exactly
-`.github/CODEOWNERS`, the two thin workflow callers `.github/workflows/ci.yml` and `.github/workflows/cd.yml`, and
-`.github/workflows/automerge.yml`: any other path there is a finding naming the exact path and the closed set it fell
-outside of. Each caller is checked structurally against its canonical generator — permitted trigger, permissions, jobs,
-`needs:` dependency between them, and the `project`/`host` inputs pinned release it calls — so a caller can differ from
-the generator in whitespace, quoting, or key order and still pass, but not in which event triggers it, what it can do
-with its token, or how many jobs answer for the required check. `automerge.yml` is checked byte-exact instead, the same
-way `.github/CODEOWNERS` is: it is machine-owned, so any difference from the canonical copy is drift rather than local
-intent, and `navigator project gate` (not `--ci`) writes the canonical copy over a missing or drifted one rather than
-only reporting it.
-
-`.github/workflows/gate.yml` and `.github/workflows/publish.yml`, the filenames `ci.yml` and `cd.yml` replaced, are
-still read under those names through Navigator CLI release **26.9.23**: the gate accepts either one with a warning
-naming the file to rename. Every release after 26.9.23 refuses the retired name outright — the constant naming this
-bound is `FINAL_RETIRED_WORKFLOW_RELEASE` in `cli/src/projects/repository.rs`. Separately from that bound, a retired
-file is always refused the moment its canonical replacement is also present — `ci.yml` and `gate.yml` (or `cd.yml` and
-`publish.yml`) side by side is a repository where GitHub still runs the retired workflow while the gate validates only
-the canonical one, so the finding names both paths and fails in every release, not only past the bound.
+[`project-repositories.md`](project-repositories.md) for the `.forgejo/workflows/gate.yml` and
+`.forgejo/workflows/cd.yml` a Project repository carries. `navigator project scaffold` writes both, and `navigator
+project repository sync-skills` restores them byte-exact. On a Project repository the gate refuses a tracked
+`.github/workflows/` directory, because a Project's workflows live in `.forgejo/workflows/`; the finding names the path
+and says to run `navigator project repository sync-skills`, which removes the scaffold-owned `.github/workflows/ci.yml`,
+`.github/workflows/cd.yml` and `.github/CODEOWNERS` from an older checkout.
 
 ## What it runs
 
@@ -153,13 +140,12 @@ one whose host cannot be reached, exits on what the checkout itself proves.
   when the job ends, so a silent rewrite there would pass a gate while leaving the unformatted file on `main` — the
   problem would never converge. Locally the fix simply lands and the run moves on.
 - **The live Project check is read-only.** Locally, the gate uses the bearer from `navigator site login`; in CI, it
-  exchanges GitHub Actions OIDC at `POST /auth/ci/document-token` on a push or dispatch to `refs/heads/main` or a pull
-  request merge ref. It checks the live Project row and the required DRI, GitHub, Slack, and Notion coordinates against
-  `navigator.yaml`. The host is the one the manifest declares. When the row has a `repository_url`, it must name the
-  same repository as the CI job URL or any remote in the checkout. A GitHub Actions run also agrees when that URL is the
-  Project code on another forge and the job repository is the same code; a different GitHub owner or repository name
-  still fails, and a local run does not take that path. If the session cannot be authorized or any read fails, the gate
-  fails as inconclusive; it never treats an unavailable live check as a pass.
+  exchanges the Forgejo Actions OIDC token at `POST /auth/ci/forgejo/document-token` (see [Forgejo beside
+  Navigator](forgejo-deployment.md#navigator-document-check-tokens)). It checks the live Project row and the required
+  DRI, repository, Slack, and Notion coordinates against `navigator.yaml`. The host is the one the manifest declares.
+  When the row has a `repository_url`, it must name the same repository as the CI job URL or any remote in the checkout.
+  If the session cannot be authorized or any read fails, the gate fails as inconclusive; it never treats an unavailable
+  live check as a pass.
 - **Each declared section's live data is counted (`Y023`).** For every section `pages:` declares, the gate asks the
   deployment with one `GET /app/api/projects/{id}/section-counts`, returning three nonnegative integers:
   `deadline_board` and `key_dates_strip` read open Deadlines, `download_list` reads Documents, and `docket_timeline`
@@ -169,10 +155,10 @@ one whose host cannot be reached, exits on what the checkout itself proves.
   inconclusive `Y023` warning. A CI document session reaches only its own Project counts; document filenames, deadline
   titles, docket content, and foreign Project counts remain outside its scope.
 - **A pull request's closing trailer is checked against its own body.** On a `pull_request` event the gate reads
-  `pull_request.body` from the runner's `GITHUB_EVENT_PATH`. A body that closes an issue (`Closes ENG-12`) while a
-  sentence outside code and quotes says a rollout, an apply, or a caller pin is still pending fails the run. The finding
-  names the issues and the sentence, and says to use `Refs` with the remaining step and its owner. No issue tracker is
-  queried, so the check needs no network and no secret.
+  `pull_request.body` from the runner's `GITHUB_EVENT_PATH`, which Forgejo's runner sets. A body that closes an issue
+  (`Closes ENG-12`) while a sentence outside code and quotes says a rollout, an apply, or a caller pin is still pending
+  fails the run. The finding names the issues and the sentence, and says to use `Refs` with the remaining step and its
+  owner. No issue tracker is queried, so the check needs no network and no secret.
 
 ## Errors versus warnings
 
@@ -499,18 +485,18 @@ literally and the columns disappear.
 `Y024` runs inside the Project-repository check over every file `git ls-files` tracks or would stage. A file is admitted
 when its name ends in `.md`, `.yml`, or `.yaml`, and is not a package-manager file that happens to be YAML
 (`pnpm-lock.yaml`, `pnpm-workspace.yaml`, `.yarnrc.yml`). The only other admitted paths are a fixed list of canonical
-files: the root `.gitignore`, `.gitattributes`, `.github/CODEOWNERS`, and `.claude/settings.json`. Each is held to this
-release's bytes. The CODEOWNERS check and the Claude settings check already own two of them. `Y024` owns the rest. A
-drifted `.gitattributes` is rewritten by local `project gate` and reported under `--ci`. The root `.gitignore` is never
-rewritten (LAW-181): one that lacks `/documents/`, `*.pdf`, `*.docx`, or `*.local` is an error, one that lacks another
-canonical line is a warning, and lines a Project adds are not drift. `navigator project repository sync-skills` restores
-the missing lines and keeps the Project's own. `Y028` refuses a tracked root file whose name begins with `LICENSE`,
-`COPYING`, or `UNLICENSE`, in any case. The finding names the path and says to delete it. A Project repository is
-private matter work product. A licence file under another directory is outside `Y028`. Every other path is one `Y024`
-error naming it. That covers a `package.json` or lockfile, `*.ts`, `*.tsx`, `*.js`, or `*.mjs`, `*.py`, `*.sh`, code
-under `tests/`, and any binary, under synced `.agents/` and `seeds/` too. `navigator project gate --tracked-files` runs
-`Y024` and `Y028`, writes nothing, and reads no network. The shared workflow's required `ci` job runs it, so a pull
-request that adds a script or a root licence file fails the check GitHub requires.
+files: the root `.gitignore`, `.gitattributes`, and `.claude/settings.json`. Each is held to this release's bytes. The
+Claude settings check owns one of them. `Y024` owns the rest. A drifted `.gitattributes` is rewritten by local
+`project gate` and reported under `--ci`. The root `.gitignore` is never rewritten (LAW-181): one that lacks
+`/documents/`, `*.pdf`, `*.docx`, or `*.local` is an error, one that lacks another canonical line is a warning, and
+lines a Project adds are not drift. `navigator project repository sync-skills` restores the missing lines and keeps the
+Project's own. `Y028` refuses a tracked root file whose name begins with `LICENSE`, `COPYING`, or `UNLICENSE`, in any
+case. The finding names the path and says to delete it. A Project repository is private matter work product. A licence
+file under another directory is outside `Y028`. Every other path is one `Y024` error naming it. That covers a
+`package.json` or lockfile, `*.ts`, `*.tsx`, `*.js`, or `*.mjs`, `*.py`, `*.sh`, code under `tests/`, and any binary,
+under synced `.agents/` and `seeds/` too. `navigator project gate --tracked-files` runs `Y024` and `Y028`, writes
+nothing, and reads no network. The generated gate workflow runs it, so a pull request that adds a script or a root
+licence file fails the required `gate / gate (pull_request)` check.
 
 `Y010` runs inside the Project-repository check the gate applies when the root is a Project repository. It reads each
 `templates/<code>.md` or `drafts/<code>.md` and compares any `Neon Law` spelled with a corporate suffix (`, Inc.`,

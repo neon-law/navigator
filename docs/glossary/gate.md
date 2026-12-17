@@ -17,31 +17,12 @@ release or a development build runs the pinned executable before applying any co
 output, and exit status. It verifies and caches a missing release. A failed download or version check stops the run.
 `navigator validate` uses the installed CLI's rules.
 
-In a Project repository the gate is the required check. Each repository carries two thin callers of Navigator's reusable
-workflow, pinned to the release in `navigator.yaml`; the public sample snapshots (`neon-law/sample-*`) show them in
-full:
-
-```yaml
-# .github/workflows/ci.yml — every pull request
-on:
-  pull_request:
-permissions:
-  contents: read
-  id-token: write
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@YY.M.D
-```
-
-```yaml
-# .github/workflows/cd.yml — every merge to main re-runs the gate with live checks
-on:
-  push:
-    branches: [main]
-jobs:
-  gate:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@YY.M.D
-```
+In a Project repository the gate is the required check. Each repository carries two Forgejo Actions workflows, generated
+byte-exact by `navigator project scaffold` and restored by `navigator project repository sync-skills`:
+`.forgejo/workflows/gate.yml` runs `navigator project gate --ci` on every pull request and posts the required context
+`gate / gate (pull_request)`, and `.forgejo/workflows/cd.yml` runs the live document check, the seed import and the
+main-push notice on every merge to `main`. Both install the release `navigator.yaml` pins. The gate refuses a tracked
+`.github/workflows/` directory in a Project repository.
 
 `navigator validate [DIR]` is the same rule set aimed at an arbitrary directory. It defaults to `.`, takes `--fix`,
 `--errors-only`, and `--ci`, and makes no assumption about the surrounding repository.

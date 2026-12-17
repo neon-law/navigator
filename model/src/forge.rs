@@ -54,29 +54,3 @@ pub enum ForgeError {
     #[error("this forge cannot {0}")]
     Unsupported(&'static str),
 }
-
-/// Selects the deployment's Project forge: `github` (the default) or
-/// `forgejo`.
-pub const NAVIGATOR_FORGE_BACKEND_ENV: &str = "NAVIGATOR_FORGE_BACKEND";
-
-/// Which forge creates a deployment's Project repositories.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ForgeBackend {
-    GitHub,
-    Forgejo,
-}
-
-impl ForgeBackend {
-    /// Read [`NAVIGATOR_FORGE_BACKEND_ENV`]. Unset is GitHub, the existing
-    /// deployments' forge; any other value than the two names fails closed.
-    ///
-    /// # Errors
-    /// [`ForgeError::InvalidConfig`] for an unknown value.
-    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, ForgeError> {
-        match get(NAVIGATOR_FORGE_BACKEND_ENV).as_deref().map(str::trim) {
-            None | Some("" | "github") => Ok(Self::GitHub),
-            Some("forgejo") => Ok(Self::Forgejo),
-            Some(_) => Err(ForgeError::InvalidConfig(NAVIGATOR_FORGE_BACKEND_ENV)),
-        }
-    }
-}

@@ -105,21 +105,9 @@ bump's `deploy.yml` run proves the full KIND integration suite before it tags. B
 
 ## Fleet sweep
 
-Run this only when asked, after the tag is published, with the CLI from that release. For each authorized Project
-repository:
-
-```bash
-navigator github setup <owner>/<repo> --action-version <version> --dry-run
-navigator github setup <owner>/<repo> --action-version <version>
-```
-
-That pull request writes `ci.yml`, `cd.yml`, the `navigator.yaml` version pin, and missing or drifted canonical Agent
-Skills. A CLI from another version cannot supply that release's skill bytes. On the update branch, run the Project gate
-before merge and keep custom skills:
-
-```bash
-navigator project repository sync-skills
-navigator project gate --check
-```
+Run this only when asked, after the tag is published, with the CLI from that release. Follow the `navigator-fleet-bump`
+skill: `navigator sync --bump <version>` opens one pull request per authorized Project repository on its Forgejo, and
+that pull request writes the `navigator.yaml` version pin, the `.forgejo/workflows/` files, and the canonical Agent
+Skills. A CLI from another version cannot supply that release's skill bytes.
 
 The sweep is done when every authorized repository resolves the tag and its canonical skills pass that release's gate.

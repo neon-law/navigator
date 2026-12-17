@@ -108,13 +108,6 @@ async fn import_tree(
         .context("POST source import")?;
     let status = response.status();
     let body: serde_json::Value = response.json().await.unwrap_or_default();
-    if status == reqwest::StatusCode::CONFLICT && body["error"] == "source_import_requires_forgejo"
-    {
-        println!(
-            "Source import skipped: this deployment's forge is GitHub; push the checkout instead."
-        );
-        return Ok(ExitCode::SUCCESS);
-    }
     if status == reqwest::StatusCode::CONFLICT && body["error"] == "source_already_initialized" {
         println!("Source is already initialized for {code}; nothing to import.");
         return Ok(ExitCode::SUCCESS);
@@ -318,11 +311,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_github_forge_or_an_initialized_source_is_a_clean_no_op() {
-        for reason in [
-            "source_import_requires_forgejo",
-            "source_already_initialized",
-        ] {
+    async fn an_initialized_source_is_a_clean_no_op() {
+        for reason in ["source_already_initialized"] {
             let server = deployment(409, serde_json::json!({ "error": reason })).await;
             let code = import_tree(&server.uri(), "token", "matter-one", &tree(), None, true)
                 .await

@@ -46,22 +46,10 @@ fn project() -> TempDir {
          private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n",
     );
     write(root, "README.md", "# synthetic\n\nProject source.\n");
-    // The layout pass holds the canonical CODEOWNERS and workflow bytes.
-    write(root, ".github/CODEOWNERS", "# CODEOWNERS\n\n* @shicholas\n");
-    write(
-        root,
-        ".github/workflows/ci.yml",
-        "name: ci\n\non:\n  pull_request:\n\npermissions:\n  contents: read\n  id-token: write\n\n\
-         jobs:\n  ci:\n    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.10.24\n",
-    );
-    write(
-        root,
-        ".github/workflows/cd.yml",
-        "name: cd\n\non:\n  push:\n    branches: [main]\n  workflow_dispatch:\n\npermissions:\n  \
-         contents: read\n  id-token: write\n\njobs:\n  gate:\n    \
-         uses: neon-law/navigator/.github/workflows/project-gate.yml@26.10.24\n  publish:\n    \
-         needs: gate\n    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.10.24\n",
-    );
+    // The layout pass holds the canonical Forgejo workflow bytes.
+    for (relative, contents) in project_scaffold::forgejo_workflow_files() {
+        write(root, &relative, &contents);
+    }
     write(
         root,
         "AGENTS.md",

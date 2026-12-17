@@ -82,15 +82,20 @@ An organization owner must sign up for or create all three organizations in the 
 4. Generate a private key and capture the numeric App ID. Store `NAVIGATOR_GITHUB_ORG` and
    `NAVIGATOR_GITHUB_APP_ID` in only the matching `config.toml`, and `NAVIGATOR_GITHUB_APP_PRIVATE_KEY` in that
    deployment's `secrets.enc.yaml`.
-5. Set `NAVIGATOR_FORGE_BACKEND=github`, run `ops secrets apply --deployment <name>`, create a synthetic Project, and
-   verify that its private repository appears in the matching organization and nowhere else.
+5. Run `ops secrets apply --deployment <name>` and confirm the App reads only its matching organization.
 
-The three Apps provision private Project repositories. They are independent of one another: no organization's App
-credentials belong in another deployment's `config.toml` or `secrets.enc.yaml`.
+Each organization holds that deployment's GitHub copies of Project repositories from before their Forgejo cutover. The
+Apps are independent of one another: no organization's App credentials belong in another deployment's `config.toml` or
+`secrets.enc.yaml`. Archive each GitHub copy once its Project records its Forgejo repository URL.
 
-Set `NAVIGATOR_FORGE_BACKEND=github` in every deployment's `config.toml`. The GKE stacks import that selector and the
-App credentials from their deployment Secret. The disposable local KIND integration surface keeps its in-cluster Forgejo
-and is not one of these stacks.
+## Forgejo: Project repositories
+
+Project repositories live on each deployment's own Forgejo. Set `NAVIGATOR_FORGEJO_ROOT_URL` in the deployment's
+`config.toml` to its Forgejo HTTPS origin and apply the Forgejo service secrets as [Forgejo beside
+Navigator](forgejo-deployment.md) describes. Provisioning then creates a private `<firm-org>/<code>` repository for each
+new Project, governed and seeded with the scaffold. Without the root URL, the repository surface is skipped. Create a
+synthetic Project and verify that its private repository appears in that deployment's Firm organization and nowhere
+else. The disposable local KIND integration surface runs its own in-cluster Forgejo.
 
 ## DocuSign: three isolated attachments
 

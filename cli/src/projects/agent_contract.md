@@ -71,9 +71,8 @@ the gap in the private matter handoff.
 * `main` is the only long-lived branch. Change it only through a pull request; never push to it directly.
 * Pull requests are squash-merged, and the head branch is deleted on merge.
 * Open pull requests ready for review by default; use a draft only when deliberately holding work for more changes.
-  On GitHub, respect App-owned automatic squash auto-merge and confirm `autoMergeRequest` is non-null or the pull
-  request is already merged. If automation does not arm it, inspect and report the blocker. On another forge, use its
-  equivalent ready-for-review and merge-when-checks-pass controls, and verify the pull-request state and merge policy.
+  The Project's Forgejo repository merges a ready pull request when its required checks pass. Verify the pull-request
+  state and merge policy; if the merge is not scheduled, inspect and report the blocker.
 * Before merging, review every changed document pointer (`blobs/**/*.yaml`): retain `visibility: internal` unless
   the client is meant to read that document. Treat every change to `visibility: client` as a deliberate client-release
   decision. Review every change to a `client:` lens under `pages:`; it is what the client sees. For each Deadline,

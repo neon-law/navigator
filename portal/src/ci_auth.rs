@@ -1,20 +1,20 @@
-//! Mint an explicitly scoped CI session from a GitHub Actions OIDC token.
+//! Mint an explicitly scoped CI session from a Forgejo Actions OIDC token.
 //!
-//! `POST /auth/ci/seed-token` and `POST /auth/ci/document-token` are the CI
-//! counterparts of `/auth/cli/start`. A Project repository's job presents
-//! GitHub's JWT; the door verifies it, binds the run to the live Project
-//! whose `repository_url` is that repository (or, in the deployment's own
-//! GitHub organization, to the Project of that name whose `repository_url` is
-//! on the trusted Forgejo; see [`resolve_project`]), and returns an HMAC-signed
+//! `POST /auth/ci/forgejo/seed-token` and `POST /auth/ci/forgejo/document-token`
+//! are the CI counterparts of `/auth/cli/start`. A Project repository's job
+//! presents the JWT its trusted Forgejo installation signed; the door verifies
+//! it, binds the run to the live Project whose `repository_url` is that
+//! repository on the issuing installation, and returns an HMAC-signed
 //! [`SessionData`] attributed to that Project's own lawyer DRI. Each door
 //! carries an explicit capability: the seed mint can reach its one write
 //! endpoint, while the document mint can reach only the metadata reads
-//! `navigator project gate --check` uses.
+//! `navigator project gate --check` uses. The seed door writes only for the
+//! deployment-trusted CD workflow on `refs/heads/main`; the gate on a pull
+//! request gets a dry-run seed session, and every other run is refused.
 //!
-//! Forgejo runs have their own pair of doors. `/auth/ci/forgejo/seed-token`
-//! writes only for the deployment-trusted CD workflow on `refs/heads/main`;
-//! the gate on a pull request gets a dry-run seed session, and every other
-//! Forgejo run is refused.
+//! `POST /auth/ci/e2e-token` is Navigator's own staging E2E exchange: it
+//! verifies a GitHub Actions OIDC token from the one configured repository and
+//! mints a session for the seeded bot person.
 
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -23,7 +23,6 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use store::seed::SeedModel;
-use url::Url;
 use views::brand::{admitted_brand_key, held_out_host, BrandKey};
 
 use crate::forgejo_oidc::{repository_matches_issuer, ForgejoOidc, ForgejoRun};
@@ -42,28 +41,10 @@ pub struct CiAuthState {
     pub github_oidc: GitHubOidc,
     pub forgejo_oidc: ForgejoOidc,
     pub canonical_host: CanonicalHost,
-    /// The deployment's `NAVIGATOR_GITHUB_ORG`. Unset or blank disables the
-    /// GitHub door's Forgejo-URL fallback.
-    pub github_org: Option<String>,
-    /// The deployment's `NAVIGATOR_FORGEJO_ROOT_URL`. The GitHub door's
-    /// Forgejo-URL fallback trusts this installation even while Forgejo
-    /// Actions, and so its OIDC issuer, is off.
-    pub forgejo_root: Option<Url>,
     /// The deployment's E2E bot configuration (`E2eMintConfig::from_env`).
     /// `None` — the default — keeps `POST /auth/ci/e2e-token` inert: it
     /// answers 404, exactly like an unknown route.
     pub e2e: Option<E2eMintConfig>,
-}
-
-impl CiAuthState {
-    /// Read the trusted Forgejo root from `NAVIGATOR_FORGEJO_ROOT_URL`; unset,
-    /// blank or unparsable trusts no root.
-    #[must_use]
-    pub fn forgejo_root_from_env() -> Option<Url> {
-        std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
-            .ok()
-            .and_then(|root| Url::parse(root.trim()).ok())
-    }
 }
 
 /// TTL of a minted E2E bot session: one harness run's working set. The
@@ -167,8 +148,6 @@ pub(crate) async fn require_scoped_bearer(
 /// Build the `/auth/ci/*` sub-router.
 pub fn routes(state: CiAuthState) -> Router {
     Router::new()
-        .route("/auth/ci/seed-token", post(mint_seed_token))
-        .route("/auth/ci/document-token", post(mint_document_token))
         .route("/auth/ci/e2e-token", post(mint_e2e_token))
         .route(
             "/auth/ci/forgejo/document-token",
@@ -213,47 +192,6 @@ fn forgejo_audience_status(
     }
 }
 
-async fn mint_seed_token(
-    State(state): State<CiAuthState>,
-    headers: HeaderMap,
-    Json(input): Json<MintRequest>,
-) -> Response {
-    match mint_inner(
-        &state,
-        &headers,
-        &input.token,
-        "ci.seed_token.minted",
-        CiSessionKind::Seed,
-    )
-    .await
-    {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
-/// `POST /auth/ci/document-token` — the `navigator project gate --check --ci`
-/// exchange. The minted session is limited to the named Project's lookup,
-/// revision metadata, and document-integrity reads.
-async fn mint_document_token(
-    State(state): State<CiAuthState>,
-    headers: HeaderMap,
-    Json(input): Json<MintRequest>,
-) -> Response {
-    match mint_inner(
-        &state,
-        &headers,
-        &input.token,
-        "ci.document_token.minted",
-        CiSessionKind::Document,
-    )
-    .await
-    {
-        Ok(body) => (StatusCode::OK, Json(body)).into_response(),
-        Err(error) => error.into_response(),
-    }
-}
-
 #[derive(Debug, Serialize)]
 struct E2eMintResponse {
     token: String,
@@ -286,10 +224,9 @@ async fn mint_e2e_token(
     }
 }
 
-/// The E2E door is stricter than the project doors: it binds the run to the
-/// deployment-configured repository alone and mints only for push and
-/// workflow_dispatch runs on `refs/heads/main`. A pull request's merge ref
-/// never mints — the harness runs from `main` alone.
+/// The E2E door binds the run to the deployment-configured repository alone
+/// and mints only for push and workflow_dispatch runs on `refs/heads/main`. A
+/// pull request's merge ref never mints — the harness runs from `main` alone.
 fn authorize_e2e_run(
     claims: &GitHubActionsClaims,
     expected_repository: &str,
@@ -481,79 +418,6 @@ fn ci_mint_origin(
     Ok((audience, Some(brand)))
 }
 
-async fn mint_inner(
-    state: &CiAuthState,
-    headers: &HeaderMap,
-    github_token: &str,
-    audit_event: &'static str,
-    kind: CiSessionKind,
-) -> Result<MintResponse, MintError> {
-    let (audience, brand) = ci_mint_origin(&state.canonical_host, headers)?;
-    let claims = state
-        .github_oidc
-        .verify(github_token, &audience)
-        .await
-        .map_err(|error| MintError::Unauthorized(error.to_string()))?;
-    authorize_github_run(&claims)?;
-    state
-        .github_oidc
-        .spend_jti(&claims.jti, claims.exp)
-        .map_err(|error| MintError::Unauthorized(error.to_string()))?;
-    let project = resolve_project(state, &claims).await?;
-    if let Some(brand) = brand.filter(|brand| brand.as_str() != project.brand) {
-        return Err(MintError::Forbidden(format!(
-            "this GitHub Actions run's Project uses Brand `{}`, not `{}`; set the manifest host to \
-             that Brand's host",
-            project.brand,
-            brand.as_str()
-        )));
-    }
-    let actor = lawyer_dri_actor(&state.application_store, &project, kind).await?;
-    let exp = now_unix_secs() + CI_SESSION_TTL_SECS;
-    let session = SessionData {
-        sub: actor
-            .oidc_subject
-            .clone()
-            .unwrap_or_else(|| actor.id.to_string()),
-        email: Some(actor.email.clone()),
-        person_id: Some(actor.id),
-        exp,
-        role: actor.role,
-        csrf_token: random_token_32(),
-        source: SessionSource::Ci,
-        provider: None,
-        authenticated_at_micros: chrono::Utc::now().timestamp_micros(),
-        email_verified: false,
-        scope: Some(match kind {
-            CiSessionKind::Seed => SessionScope::Seed(SeedScope {
-                endpoint: crate::api::SEED_ENDPOINT.to_string(),
-                models: SeedModel::ALL.to_vec(),
-                project_code: project.code.clone(),
-                dry_run_only: is_pull_request_run(&claims),
-            }),
-            CiSessionKind::Document => SessionScope::Document(DocumentScope {
-                project_id: project.id,
-                project_code: project.code.clone(),
-            }),
-        }),
-    };
-    let token = state.sessions.encode(&session);
-    tracing::info!(
-        target: "audit",
-        event = audit_event,
-        project_code = %project.code,
-        person_id = %actor.id,
-        repository = %claims.repository,
-        "ci: minted a project-scoped session",
-    );
-    Ok(MintResponse {
-        api_base_path: API_BASE_PATH,
-        token,
-        exp,
-        project_code: project.code,
-    })
-}
-
 fn forgejo_mint_origin(
     oidc: &ForgejoOidc,
     canonical: &CanonicalHost,
@@ -565,9 +429,9 @@ fn forgejo_mint_origin(
         .ok_or(MintError::Unavailable(
             "Forgejo Actions OIDC trust is not configured",
         ))?;
-    // The deployment can explicitly trust its canonical origin and serve the
-    // same admitted Brand origins as GitHub CI. A custom audience still
-    // authorizes only the request whose origin exactly matches it.
+    // The deployment can explicitly trust its canonical origin and serve its
+    // admitted Brand origins. A custom audience still authorizes only the
+    // request whose origin exactly matches it.
     let canonical_trusted = canonical.host().is_some_and(|host| {
         oidc.matches_configured_audience(&format!("https://{host}")) == Some(true)
     });
@@ -668,140 +532,6 @@ async fn mint_forgejo_inner(
     })
 }
 
-fn authorize_github_run(claims: &GitHubActionsClaims) -> Result<(), MintError> {
-    if claims.git_ref == "refs/heads/main"
-        && matches!(claims.event_name.as_str(), "push" | "workflow_dispatch")
-    {
-        return Ok(());
-    }
-    if is_pull_request_run(claims) {
-        return Ok(());
-    }
-    Err(MintError::Forbidden(
-        "GitHub Actions OIDC token must come from a push or workflow_dispatch on main, or a pull_request merge ref".into(),
-    ))
-}
-
-fn is_pull_request_run(claims: &GitHubActionsClaims) -> bool {
-    let Some(number) = claims
-        .git_ref
-        .strip_prefix("refs/pull/")
-        .and_then(|reference| reference.strip_suffix("/merge"))
-    else {
-        return false;
-    };
-    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
-        return false;
-    }
-    let Ok(number) = number.parse::<u64>() else {
-        return false;
-    };
-    number > 0
-        && claims.event_name == "pull_request"
-        && subject_repository(&claims.sub).as_deref() == Some(claims.repository.as_str())
-}
-
-/// Extract `owner/name` from a `pull_request` subject claim, accepting both
-/// GitHub's classic spelling (`repo:owner/name:pull_request`) and the
-/// immutable-subject spelling (`repo:owner@id/name@id:pull_request`) that
-/// repositories with immutable subject claims enabled send instead. The
-/// subject is parsed field-by-field rather than compared as an opaque
-/// string, since the two spellings are never byte-equal for the same repo.
-fn subject_repository(sub: &str) -> Option<String> {
-    let repo = sub.strip_prefix("repo:")?.strip_suffix(":pull_request")?;
-    let (owner, name) = repo.split_once('/')?;
-    let owner = owner.split('@').next().filter(|part| !part.is_empty())?;
-    let name = name.split('@').next().filter(|part| !part.is_empty())?;
-    Some(format!("{owner}/{name}"))
-}
-
-/// Shared refusal when this GitHub run cannot be bound to exactly one live
-/// Project. The message names nothing about whether a repository or row
-/// exists.
-const UNBOUND: &str = "this GitHub Actions run is not bound to a live project";
-
-/// Bind a GitHub run to exactly one live Project: the one whose
-/// `repository_url` is this GitHub repository. Only when none is, a run whose
-/// owner is the deployment's GitHub organization binds to the one Project
-/// named for the repository whose `repository_url` is a repository of that
-/// name on the trusted Forgejo installation. That owner pin keeps a
-/// same-named repository under any other GitHub owner out.
-async fn resolve_project(
-    state: &CiAuthState,
-    claims: &GitHubActionsClaims,
-) -> Result<store::projects::Project, MintError> {
-    let Some((owner, code)) = claims.repository.split_once('/') else {
-        return Err(MintError::Forbidden(UNBOUND.into()));
-    };
-    if owner != claims.repository_owner || code.is_empty() {
-        return Err(MintError::Forbidden(UNBOUND.into()));
-    }
-    let projects = store::projects::all(&state.application_store)
-        .await
-        .map_err(|error| MintError::Internal(error.to_string()))?;
-    let mut matches: Vec<&store::projects::Project> = projects
-        .iter()
-        .filter(|project| {
-            project
-                .repository_url
-                .as_deref()
-                .and_then(github_repository_from_url)
-                .as_deref()
-                == Some(claims.repository.as_str())
-        })
-        .collect();
-    let in_deployment_org = state
-        .github_org
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|org| !org.is_empty() && org == owner);
-    if matches.is_empty() && in_deployment_org {
-        matches = projects
-            .iter()
-            .filter(|project| {
-                project.code == code
-                    && project.repository_url.as_deref().is_some_and(|url| {
-                        state.forgejo_oidc.hosts_repository_named(url, code)
-                            || state.forgejo_root.as_ref().is_some_and(|root| {
-                                crate::forgejo_oidc::root_hosts_repository_named(root, url, code)
-                            })
-                    })
-            })
-            .collect();
-    }
-    let [project] = matches.as_slice() else {
-        // Only a run from the deployment's own organization learns why: a
-        // foreign owner keeps the generic refusal and cannot probe for rows.
-        return Err(MintError::Forbidden(if in_deployment_org {
-            unbound_in_org(state, code, matches.len())
-        } else {
-            UNBOUND.into()
-        }));
-    };
-    if project.code != code {
-        return Err(MintError::Forbidden(UNBOUND.into()));
-    }
-    Ok((*project).clone())
-}
-
-/// The refusal for a run in the deployment's organization, naming the binding
-/// the operator must repair. It names no other Project and no credential.
-fn unbound_in_org(state: &CiAuthState, code: &str, matched: usize) -> String {
-    if matched > 1 {
-        return format!(
-            "{UNBOUND}: more than one live Project records a repository named `{code}`"
-        );
-    }
-    let forgejo = match &state.forgejo_root {
-        Some(root) => format!("a `{code}` repository on {root}"),
-        None => "a Forgejo URL (NAVIGATOR_FORGEJO_ROOT_URL is not configured)".to_owned(),
-    };
-    format!(
-        "{UNBOUND}: no live Project `{code}` records this repository; its repository_url must \
-         be this GitHub repository or {forgejo}"
-    )
-}
-
 async fn resolve_forgejo_project(
     application_store: &store::application_store::ApplicationStore,
     issuer: &str,
@@ -862,27 +592,9 @@ async fn lawyer_dri_actor(
     Ok(person)
 }
 
-/// Extract `owner/name` from a GitHub HTTPS or SSH remote.
-#[must_use]
-pub fn github_repository_from_url(url: &str) -> Option<String> {
-    let url = url.trim().trim_end_matches('/').trim_end_matches(".git");
-    let rest = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("http://github.com/"))
-        .or_else(|| url.strip_prefix("git@github.com:"))?;
-    let rest = rest.trim_start_matches('/');
-    let mut parts = rest.split('/');
-    let owner = parts.next().filter(|part| !part.is_empty())?;
-    let name = parts.next().filter(|part| !part.is_empty())?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some(format!("{owner}/{name}"))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{authorize_github_run, github_repository_from_url, routes, CiAuthState};
+    use super::{routes, CiAuthState};
 
     #[tokio::test]
     async fn the_ci_api_requires_a_bearer_with_the_matching_project_and_operation() {
@@ -1016,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn github_mint_selects_only_a_live_host_in_the_configured_deployment() {
+    fn ci_mint_selects_only_a_live_host_in_the_configured_deployment() {
         use views::brand::BrandKey;
 
         let hosts = |deployment: &str, host: &str| {
@@ -1049,112 +761,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn github_https_and_ssh_remotes_yield_owner_name() {
-        assert_eq!(
-            github_repository_from_url("https://github.com/neon-law-staging/acme.git"),
-            Some("neon-law-staging/acme".into())
-        );
-        assert_eq!(
-            github_repository_from_url("git@github.com:neon-law-staging/acme"),
-            Some("neon-law-staging/acme".into())
-        );
-        assert_eq!(
-            github_repository_from_url("https://gitlab.example/acme"),
-            None
-        );
-    }
-
-    #[test]
-    fn a_pull_request_run_is_authorized_only_for_the_merge_ref_shape() {
-        let claims = GitHubActionsClaims {
-            sub: "repo:neon-law-staging/acme:pull_request".into(),
-            repository: "neon-law-staging/acme".into(),
-            repository_owner: "neon-law-staging".into(),
-            git_ref: "refs/pull/42/merge".into(),
-            event_name: "pull_request".into(),
-            ..GitHubActionsClaims::default()
-        };
-        assert!(authorize_github_run(&claims).is_ok());
-    }
-
-    #[test]
-    fn a_pull_request_run_with_an_immutable_subject_is_authorized() {
-        let claims = GitHubActionsClaims {
-            sub: "repo:neon-law-staging@318426496/sample-litigation@1336521864:pull_request".into(),
-            repository: "neon-law-staging/sample-litigation".into(),
-            repository_owner: "neon-law-staging".into(),
-            git_ref: "refs/pull/42/merge".into(),
-            event_name: "pull_request".into(),
-            ..GitHubActionsClaims::default()
-        };
-        assert!(authorize_github_run(&claims).is_ok());
-    }
-
-    #[test]
-    fn a_pull_request_run_rejects_branch_tag_and_untrusted_event_shapes() {
-        for (git_ref, event_name, sub) in [
-            (
-                "refs/heads/main",
-                "pull_request",
-                "repo:neon-law-staging/acme:pull_request",
-            ),
-            (
-                "refs/tags/v1",
-                "pull_request",
-                "repo:neon-law-staging/acme:pull_request",
-            ),
-            (
-                "refs/pull/42/merge",
-                "pull_request",
-                "repo:neon-law-staging/acme:ref:refs/heads/main",
-            ),
-            (
-                "refs/pull/42/merge",
-                "pull_request_target",
-                "repo:neon-law-staging/acme:pull_request",
-            ),
-            (
-                "refs/pull/42/merge",
-                "pull_request",
-                "repo:someone-else/other-repo:pull_request",
-            ),
-            (
-                "refs/pull/42/merge",
-                "pull_request",
-                "repo:someone-else@1/other-repo@2:pull_request",
-            ),
-        ] {
-            let claims = GitHubActionsClaims {
-                sub: sub.into(),
-                repository: "neon-law-staging/acme".into(),
-                repository_owner: "neon-law-staging".into(),
-                git_ref: git_ref.into(),
-                event_name: event_name.into(),
-                ..GitHubActionsClaims::default()
-            };
-            assert!(
-                authorize_github_run(&claims).is_err(),
-                "unexpectedly authorized {event_name} {git_ref} {sub}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_non_main_ref_is_not_a_seed_write() {
-        let claims = GitHubActionsClaims {
-            git_ref: "refs/heads/topic".into(),
-            ..GitHubActionsClaims::default()
-        };
-        assert!(authorize_github_run(&claims).is_err());
-    }
-
-    /// A live Project bound to `claims.repository`, carrying no lawyer-tier
-    /// lawyer DRI — the shared refusal both doors below hit.
+    /// A live Project `code` recorded at `repository_url`, carrying no
+    /// lawyer-tier lawyer DRI — the shared refusal both doors below hit.
     async fn project_with_no_lawyer_dri(
         application_store: &store::application_store::ApplicationStore,
         code: &str,
         brand: &str,
+        repository_url: &str,
     ) -> store::projects::Project {
         if store::brands::find_by_key(application_store, brand)
             .await
@@ -1177,13 +790,9 @@ mod tests {
         )
         .await
         .unwrap();
-        store::projects::set_repository_url(
-            application_store,
-            project.id,
-            Some(&format!("https://github.com/neon-law-staging/{code}")),
-        )
-        .await
-        .unwrap();
+        store::projects::set_repository_url(application_store, project.id, Some(repository_url))
+            .await
+            .unwrap();
         project
     }
 
@@ -1204,8 +813,6 @@ mod tests {
             }),
             forgejo_oidc: ForgejoOidc::rejecting(),
             canonical_host: CanonicalHost::new(Some("staging.neonlaw.com".to_string())),
-            github_org: None,
-            forgejo_root: None,
             e2e: None,
         }
     }
@@ -1275,36 +882,20 @@ mod tests {
         mint_request(state, "/auth/ci/e2e-token").await
     }
 
-    /// A live Project `acme` with a lawyer DRI, recorded at `repository_url`.
+    /// A live Project `code` with a lawyer DRI, recorded at `repository_url`.
     async fn project_at(
         application_store: &store::application_store::ApplicationStore,
+        code: &str,
         repository_url: &str,
         brand: &str,
     ) {
-        if let Some(project) = store::projects::all(application_store)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|project| project.code == "acme")
-        {
-            store::projects::set_repository_url(
-                application_store,
-                project.id,
-                Some(repository_url),
-            )
-            .await
-            .unwrap();
-            return;
-        }
-        let project = project_with_no_lawyer_dri(application_store, "acme", brand).await;
-        store::projects::set_repository_url(application_store, project.id, Some(repository_url))
-            .await
-            .unwrap();
+        let project =
+            project_with_no_lawyer_dri(application_store, code, brand, repository_url).await;
         let lawyer = store::persons::create(
             application_store,
             &store::persons::NewPerson::with_role(
                 "Lawyer Example",
-                "lawyer@example.com",
+                format!("lawyer-{code}@example.com"),
                 store::persons::Role::Lawyer,
             ),
         )
@@ -1318,228 +909,6 @@ mod tests {
         )
         .await
         .unwrap();
-    }
-
-    /// A GitHub run of `<owner>/acme` against a deployment whose GitHub
-    /// organization is `org` and whose Forgejo issuer is `forgejo.example`.
-    async fn forgejo_fallback_mint(
-        application_store: &store::application_store::ApplicationStore,
-        repository_url: &str,
-        owner: &str,
-        org: Option<&str>,
-        forgejo_oidc: ForgejoOidc,
-        forgejo_root: Option<&str>,
-    ) -> (StatusCode, serde_json::Value) {
-        project_at(application_store, repository_url, "neon").await;
-        let mut state = ci_state(
-            application_store.clone(),
-            &format!("{owner}/acme"),
-            "fallback-jti",
-        );
-        state.github_oidc = GitHubOidc::fixed(GitHubActionsClaims {
-            repository: format!("{owner}/acme"),
-            repository_owner: owner.to_string(),
-            git_ref: "refs/heads/main".into(),
-            event_name: "push".into(),
-            jti: "fallback-jti".into(),
-            exp: now_unix_secs() + 60,
-            ..GitHubActionsClaims::default()
-        });
-        state.github_org = org.map(str::to_string);
-        state.forgejo_oidc = forgejo_oidc;
-        state.forgejo_root = forgejo_root.map(|root| url::Url::parse(root).unwrap());
-        mint_request(state, "/auth/ci/document-token").await
-    }
-
-    fn trusted_forgejo() -> ForgejoOidc {
-        ForgejoOidc::configured(
-            "https://forgejo.example/api/actions",
-            "navigator-ci",
-            ".forgejo/workflows/project-gate.yml",
-        )
-        .unwrap()
-    }
-
-    const FORGEJO_URL: &str = "https://forgejo.example/example-forge-org/acme";
-
-    #[tokio::test]
-    async fn the_deployment_org_binds_a_project_recorded_at_its_trusted_forgejo_url() {
-        store::test_support::with_required_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
-            let (status, body) = forgejo_fallback_mint(
-                &db,
-                FORGEJO_URL,
-                "example-org",
-                Some("example-org"),
-                trusted_forgejo(),
-                None,
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert_eq!(body["project_code"], "acme");
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn the_exact_github_url_binds_without_the_fallback() {
-        store::test_support::with_required_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
-            let (status, body) = forgejo_fallback_mint(
-                &db,
-                "https://github.com/example-org/acme",
-                "example-org",
-                None,
-                ForgejoOidc::rejecting(),
-                None,
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert_eq!(body["project_code"], "acme");
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn the_forgejo_fallback_refuses_every_run_it_does_not_trust() {
-        store::test_support::with_required_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
-            for (case, repository_url, owner, org, forgejo_oidc) in [
-                (
-                    "a same-named repository under a foreign owner",
-                    FORGEJO_URL,
-                    "someone-else",
-                    Some("example-org"),
-                    trusted_forgejo(),
-                ),
-                (
-                    "a Project URL on an untrusted host",
-                    "https://other.example/example-forge-org/acme",
-                    "example-org",
-                    Some("example-org"),
-                    trusted_forgejo(),
-                ),
-                (
-                    "an unset GitHub organization",
-                    FORGEJO_URL,
-                    "example-org",
-                    None,
-                    trusted_forgejo(),
-                ),
-                (
-                    "a blank GitHub organization",
-                    FORGEJO_URL,
-                    "example-org",
-                    Some("  "),
-                    trusted_forgejo(),
-                ),
-                (
-                    "no trusted Forgejo issuer",
-                    FORGEJO_URL,
-                    "example-org",
-                    Some("example-org"),
-                    ForgejoOidc::rejecting(),
-                ),
-            ] {
-                let (status, body) =
-                    forgejo_fallback_mint(&db, repository_url, owner, org, forgejo_oidc, None)
-                        .await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{case}: {body}");
-                let message = body["message"].as_str().unwrap_or_default();
-                assert!(message.starts_with(super::UNBOUND), "{case}: {message}");
-                if org.map(str::trim) != Some(owner) {
-                    assert_eq!(
-                        message,
-                        super::UNBOUND,
-                        "{case}: a foreign run learns nothing"
-                    );
-                }
-            }
-        })
-        .await;
-    }
-
-    /// LAW-509 / ENG-1374: production runs Forgejo with Actions off, so no
-    /// Actions issuer is trusted. The configured Forgejo root still binds the
-    /// deployment organization's run to the Project recorded at that root.
-    #[tokio::test]
-    async fn the_configured_forgejo_root_binds_while_forgejo_actions_is_off() {
-        store::test_support::with_required_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
-            let (status, body) = forgejo_fallback_mint(
-                &db,
-                FORGEJO_URL,
-                "example-org",
-                Some("example-org"),
-                ForgejoOidc::rejecting(),
-                Some("https://forgejo.example/"),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert_eq!(body["project_code"], "acme");
-            for (case, owner, root) in [
-                (
-                    "a foreign owner",
-                    "someone-else",
-                    "https://forgejo.example/",
-                ),
-                (
-                    "another Forgejo root",
-                    "example-org",
-                    "https://other.example/",
-                ),
-            ] {
-                let (status, body) = forgejo_fallback_mint(
-                    &db,
-                    FORGEJO_URL,
-                    owner,
-                    Some("example-org"),
-                    ForgejoOidc::rejecting(),
-                    Some(root),
-                )
-                .await;
-                assert_eq!(status, StatusCode::FORBIDDEN, "{case}: {body}");
-            }
-        })
-        .await;
-    }
-
-    /// LAW-509: a run from the deployment's own organization is told which
-    /// binding to repair, naming the expected repository_url shapes.
-    #[tokio::test]
-    async fn an_in_org_refusal_names_the_binding_to_repair() {
-        store::test_support::with_required_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
-            let (status, body) = forgejo_fallback_mint(
-                &db,
-                "https://other.example/example-forge-org/acme",
-                "example-org",
-                Some("example-org"),
-                ForgejoOidc::rejecting(),
-                Some("https://forgejo.example/"),
-            )
-            .await;
-            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-            let message = body["message"].as_str().unwrap_or_default();
-            assert!(message.contains("no live Project `acme`"), "{message}");
-            assert!(message.contains("https://forgejo.example/"), "{message}");
-            let (_, body) = forgejo_fallback_mint(
-                &db,
-                FORGEJO_URL,
-                "example-org",
-                Some("example-org"),
-                ForgejoOidc::rejecting(),
-                None,
-            )
-            .await;
-            assert!(
-                body["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("NAVIGATOR_FORGEJO_ROOT_URL")),
-                "{body}"
-            );
-        })
-        .await;
     }
 
     async fn mint_request(state: CiAuthState, path: &str) -> (StatusCode, serde_json::Value) {
@@ -1569,184 +938,267 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
-    #[tokio::test]
-    async fn github_mint_binds_the_signed_audience_and_project_brand_to_the_host() {
-        store::test_support::with_postgres(check_github_mint_brand()).await;
-    }
+    const GATE: &str = ".forgejo/workflows/project-gate.yml";
+    const CD: &str = ".forgejo/workflows/cd.yml";
+    const CANONICAL: &str = "staging.neonlaw.com";
 
-    #[tokio::test]
-    async fn review_and_deployment_jobs_exchange_independently_and_reject_replay() {
-        use crate::session::{SessionScope, CI_SESSION_TTL_SECS};
-        use crate::test_support::{sign_rs256_claims, test_oidc_jwks_rsa, TEST_OIDC_KID};
-        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
-
-        store::test_support::with_required_postgres(async {
-            let db = store::application_store::ApplicationStore::uninitialized();
-            project_at(&db, "https://github.com/example/acme", "neon").await;
-            let mut state = ci_state(db, "example/acme", "unused");
-            let keys = MockServer::start().await;
-            Mock::given(method("GET"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(serde_json::json!({"keys": [test_oidc_jwks_rsa()]})),
-                )
-                .mount(&keys)
-                .await;
-            let issuer = "https://token.actions.test";
-            let host = "staging.example.test";
-            state.canonical_host = CanonicalHost::new(Some(host.into()));
-            state.github_oidc = GitHubOidc::jwks(issuer, keys.uri());
-            let seed_path = "/auth/ci/seed-token";
-            let document_path = "/auth/ci/document-token";
-            for (event, git_ref, sub) in [
-                (
-                    "pull_request",
-                    "refs/pull/1/merge",
-                    "repo:example/acme:pull_request",
-                ),
-                (
-                    "push",
-                    "refs/heads/main",
-                    "repo:example/acme:ref:refs/heads/main",
-                ),
-            ] {
-                let sign = |job: &str| {
-                    sign_rs256_claims(
-                        TEST_OIDC_KID,
-                        &serde_json::json!({
-                            "iss":issuer, "aud":format!("https://{host}"), "sub":sub,
-                            "repository":"example/acme", "repository_owner":"example",
-                            "ref":git_ref, "event_name":event, "sha":"synthetic-revision",
-                            "exp":now_unix_secs()+300, "jti":format!("{event}:{job}")
-                        }),
-                    )
-                };
-                let seed = sign("seed");
-                let documents = sign("documents");
-                let verify = sign("verify");
-                let (seed_result, doc_result, verify_result) = tokio::join!(
-                    mint_at(state.clone(), seed_path, host, &seed),
-                    mint_at(state.clone(), document_path, host, &documents),
-                    mint_at(state.clone(), document_path, host, &verify),
-                );
-                for ((status, body), is_seed) in [
-                    (seed_result, true),
-                    (doc_result, false),
-                    (verify_result, false),
-                ] {
-                    assert_eq!(status, StatusCode::OK);
-                    let session = state
-                        .sessions
-                        .decode(body["token"].as_str().unwrap())
-                        .unwrap();
-                    assert!((1..=CI_SESSION_TTL_SECS).contains(&(session.exp - now_unix_secs())));
-                    match session.scope {
-                        Some(SessionScope::Seed(scope)) if is_seed => {
-                            assert_eq!(scope.project_code, "acme");
-                            assert_eq!(scope.dry_run_only, event == "pull_request");
-                        }
-                        Some(SessionScope::Document(scope)) if !is_seed => {
-                            assert_eq!(scope.project_code, "acme");
-                        }
-                        _ => panic!("job received the wrong session scope"),
-                    }
-                }
-                let (status, body) = mint_at(state.clone(), document_path, host, &seed).await;
-                assert_eq!(status, StatusCode::UNAUTHORIZED);
-                assert_eq!(
-                    body["message"],
-                    "GitHub Actions OIDC token has already been exchanged"
-                );
-            }
-        })
-        .await;
-    }
-
-    async fn check_github_mint_brand() {
-        use crate::test_support::{sign_rs256_claims, test_oidc_jwks_rsa, TEST_OIDC_KID};
-        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
-
-        let db = store::application_store::ApplicationStore::uninitialized();
-        store::test_support::seed_firm_with_new_brand(&db, "vesta").await;
-        project_at(&db, "https://github.com/example/acme", "vesta").await;
-        let mut state = ci_state(db, "example/acme", "unused");
-        let keys = MockServer::start().await;
+    /// A loopback Forgejo publishing the test signing key. The server must
+    /// outlive every verification, so the caller holds it.
+    async fn loopback_forgejo() -> (wiremock::MockServer, String) {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let issuer = format!("{}/api/actions", server.uri());
         Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"keys": [test_oidc_jwks_rsa()]})),
-            )
-            .mount(&keys)
+            .and(path("/api/actions/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": issuer,
+                "jwks_uri": format!("{issuer}/.well-known/keys"),
+            })))
+            .mount(&server)
             .await;
-        let issuer = "https://token.actions.test";
-        state.github_oidc = GitHubOidc::jwks(issuer, keys.uri());
-        let vesta = "staging.vestaestateplanning.com";
-        let canonical = "staging.neonlaw.com";
-        for path in ["/auth/ci/document-token", "/auth/ci/seed-token"] {
-            for (host, audience, expected) in [
-                (vesta, canonical, StatusCode::UNAUTHORIZED),
-                (canonical, canonical, StatusCode::FORBIDDEN),
-                (vesta, vesta, StatusCode::OK),
-            ] {
-                let token = sign_rs256_claims(
-                    TEST_OIDC_KID,
-                    &serde_json::json!({
-                        "iss":issuer, "aud":format!("https://{audience}"), "sub":"repo:example/acme:ref:refs/heads/main",
-                        "repository":"example/acme", "repository_owner":"example", "ref":"refs/heads/main", "event_name":"push",
-                        "exp":now_unix_secs()+300, "jti":format!("{path}:{host}:{audience}")
-                    }),
-                );
-                let (status, body) = mint_at(state.clone(), path, host, &token).await;
-                assert_eq!(status, expected, "{body}");
-                if expected == StatusCode::FORBIDDEN {
-                    let message = body["message"].as_str().unwrap_or_default();
-                    assert!(
-                        message.contains("uses Brand `vesta`, not `neon`"),
-                        "{message}"
-                    );
-                }
-            }
+        Mock::given(method("GET"))
+            .and(path("/api/actions/.well-known/keys"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"keys": [crate::test_support::test_oidc_jwks_rsa()]}),
+            ))
+            .mount(&server)
+            .await;
+        (server, issuer)
+    }
+
+    /// A deployment on [`CANONICAL`] trusting `issuer`'s gate and CD workflows.
+    fn forgejo_state(
+        application_store: store::application_store::ApplicationStore,
+        issuer: &str,
+    ) -> CiAuthState {
+        CiAuthState {
+            forgejo_oidc: ForgejoOidc::local_test_issuer_with_cd(
+                issuer,
+                format!("https://{CANONICAL}"),
+                GATE,
+                CD,
+            )
+            .unwrap(),
+            canonical_host: CanonicalHost::new(Some(CANONICAL.to_string())),
+            ..ci_state(application_store, "unused/unused", "unused")
         }
     }
 
+    /// The repository URL of `firm/<code>` on the loopback installation.
+    fn forgejo_repository_url(issuer: &str, code: &str) -> String {
+        let root = url::Url::parse(issuer).unwrap();
+        format!(
+            "https://{}:{}/firm/{code}",
+            root.host_str().unwrap(),
+            root.port().unwrap()
+        )
+    }
+
+    #[derive(Clone, Copy)]
+    enum Run {
+        PullRequest,
+        MainGate,
+        MainCd,
+    }
+
+    /// A signed token for `run` of `firm/<code>`, for `audience`. `run_id`
+    /// keeps each token's bytes distinct.
+    fn forgejo_token(issuer: &str, code: &str, audience: &str, run: Run, run_id: u32) -> String {
+        let now = now_unix_secs();
+        let repository = format!("firm/{code}");
+        let (event, git_ref, base_ref, sub, workflow) = match run {
+            Run::PullRequest => (
+                "pull_request",
+                "refs/pull/7/head",
+                "main",
+                format!("repo:{repository}:pull_request"),
+                GATE,
+            ),
+            Run::MainGate | Run::MainCd => (
+                "push",
+                "refs/heads/main",
+                "",
+                format!("repo:{repository}:ref:refs/heads/main"),
+                if matches!(run, Run::MainCd) { CD } else { GATE },
+            ),
+        };
+        let claims = crate::forgejo_oidc::ForgejoActionsClaims {
+            sub,
+            iss: issuer.into(),
+            aud: audience.into(),
+            exp: now + 300,
+            iat: now - 10,
+            nbf: now - 10,
+            actor: "synthetic".into(),
+            base_ref: base_ref.into(),
+            event_name: event.into(),
+            head_ref: String::new(),
+            git_ref: git_ref.into(),
+            ref_protected: "true".into(),
+            ref_type: "branch".into(),
+            repository: repository.clone(),
+            repository_owner: "firm".into(),
+            repository_owner_id: String::new(),
+            repository_id: String::new(),
+            run_attempt: "1".into(),
+            run_id: run_id.to_string(),
+            run_number: "1".into(),
+            sha: "9f3ba2c7114e0d5689c0b1a2f4e5d6c7b8a9f0e1".into(),
+            workflow: workflow.rsplit('/').next().unwrap().into(),
+            workflow_ref: format!("{repository}/{workflow}@{git_ref}"),
+        };
+        crate::test_support::sign_rs256_claims(crate::test_support::TEST_OIDC_KID, &claims)
+    }
+
+    const SEED_PATH: &str = "/auth/ci/forgejo/seed-token";
+    const DOCUMENT_PATH: &str = "/auth/ci/forgejo/document-token";
+
     #[tokio::test]
-    async fn the_seed_door_names_a_ci_seed_write_when_no_lawyer_dri_exists() {
+    async fn forgejo_jobs_mint_their_own_scope_and_reject_replay() {
+        use crate::session::{SessionScope, CI_SESSION_TTL_SECS};
+
         store::test_support::with_required_postgres(async {
-            let postgres = store::application_store::ApplicationStore::uninitialized();
-            project_with_no_lawyer_dri(&postgres, "no-dri-seed", "neon").await;
-            let state = ci_state(postgres, "neon-law-staging/no-dri-seed", "seed-door-jti");
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (_forgejo, issuer) = loopback_forgejo().await;
+            let code = "forgejo-jobs";
+            project_at(&db, code, &forgejo_repository_url(&issuer, code), "neon").await;
+            let state = forgejo_state(db, &issuer);
+            let audience = format!("https://{CANONICAL}");
+            let token = |run, run_id| forgejo_token(&issuer, code, &audience, run, run_id);
 
-            let (status, body) = mint_request(state, "/auth/ci/seed-token").await;
+            for (run_id, (path, run, dry_run_only)) in (100..).zip([
+                (SEED_PATH, Run::PullRequest, Some(true)),
+                (SEED_PATH, Run::MainCd, Some(false)),
+                (DOCUMENT_PATH, Run::PullRequest, None),
+                (DOCUMENT_PATH, Run::MainGate, None),
+            ]) {
+                let presented = token(run, run_id);
+                let (status, body) = mint_at(state.clone(), path, CANONICAL, &presented).await;
+                assert_eq!(status, StatusCode::OK, "{path}: {body}");
+                assert_eq!(body["project_code"], code);
+                let session = state
+                    .sessions
+                    .decode(body["token"].as_str().unwrap())
+                    .unwrap();
+                assert!((1..=CI_SESSION_TTL_SECS).contains(&(session.exp - now_unix_secs())));
+                match (session.scope, dry_run_only) {
+                    (Some(SessionScope::Seed(scope)), Some(dry_run_only)) => {
+                        assert_eq!(scope.project_code, code);
+                        assert_eq!(scope.dry_run_only, dry_run_only);
+                    }
+                    (Some(SessionScope::Document(scope)), None) => {
+                        assert_eq!(scope.project_code, code);
+                    }
+                    _ => panic!("{path} issued the wrong session scope"),
+                }
+                let (status, body) = mint_at(state.clone(), path, CANONICAL, &presented).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+                assert_eq!(
+                    body["message"],
+                    "Forgejo Actions OIDC token has already been exchanged"
+                );
+            }
 
-            assert_eq!(status, StatusCode::FORBIDDEN);
+            let (status, body) =
+                mint_at(state, SEED_PATH, CANONICAL, &token(Run::MainGate, 200)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
             assert_eq!(
                 body["message"],
-                "the live project has no lawyer-tier lawyer DRI to attribute a CI seed write to"
+                "only the trusted Forgejo CD workflow on main may write seeds"
             );
         })
         .await;
     }
 
     #[tokio::test]
-    async fn the_document_door_names_verification_not_a_write_when_no_lawyer_dri_exists() {
+    async fn a_forgejo_mint_binds_the_project_brand_to_the_request_host() {
         store::test_support::with_required_postgres(async {
-            let application_store = store::application_store::ApplicationStore::uninitialized();
-            project_with_no_lawyer_dri(&application_store, "no-dri-document", "neon").await;
-            let state = ci_state(
-                application_store,
-                "neon-law-staging/no-dri-document",
-                "document-door-jti",
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (_forgejo, issuer) = loopback_forgejo().await;
+            let code = "forgejo-brand";
+            project_at(&db, code, &forgejo_repository_url(&issuer, code), "neon").await;
+            let state = forgejo_state(db, &issuer);
+            let vesta = "staging.vestaestateplanning.com";
+            let token = forgejo_token(
+                &issuer,
+                code,
+                &format!("https://{vesta}"),
+                Run::PullRequest,
+                300,
             );
 
-            let (status, body) = mint_request(state, "/auth/ci/document-token").await;
+            let (status, body) = mint_at(state, DOCUMENT_PATH, vesta, &token).await;
 
-            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
             assert_eq!(
                 body["message"],
-            "the live project has no lawyer-tier lawyer DRI to attribute CI document verification to"
+                "this Forgejo Actions run's Project does not use the requested Brand"
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn each_forgejo_door_names_its_purpose_when_no_lawyer_dri_exists() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (_forgejo, issuer) = loopback_forgejo().await;
+            let audience = format!("https://{CANONICAL}");
+            for (code, path, message) in [
+                (
+                    "no-dri-seed",
+                    SEED_PATH,
+                    "the live project has no lawyer-tier lawyer DRI to attribute a CI seed write to",
+                ),
+                (
+                    "no-dri-document",
+                    DOCUMENT_PATH,
+                    "the live project has no lawyer-tier lawyer DRI to attribute CI document \
+                     verification to",
+                ),
+            ] {
+                project_with_no_lawyer_dri(
+                    &db,
+                    code,
+                    "neon",
+                    &forgejo_repository_url(&issuer, code),
+                )
+                .await;
+                let token = forgejo_token(&issuer, code, &audience, Run::PullRequest, 400);
+                let (status, body) =
+                    mint_at(forgejo_state(db.clone(), &issuer), path, CANONICAL, &token).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+                assert_eq!(body["message"], message);
+            }
+        })
+        .await;
+    }
+
+    /// Project CI mints only through the Forgejo doors: a GitHub-shaped door
+    /// path is an unknown route.
+    #[tokio::test]
+    async fn the_unprefixed_project_door_paths_are_unknown_routes() {
+        let state = ci_state(
+            store::application_store::ApplicationStore::uninitialized(),
+            "firm/acme",
+            "unprefixed-jti",
+        );
+        for path in ["/auth/ci/seed-token", "/auth/ci/document-token"] {
+            let response = routes(state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(path)
+                        .header("host", CANONICAL)
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"token":"anything"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
     }
 
     fn e2e_claims(jti: &str) -> GitHubActionsClaims {

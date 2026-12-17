@@ -47,8 +47,8 @@ mod ssh_keys;
 
 use cli::commands::{
     cli_version, concise_help, fix_directory, parse_answer, print_license,
-    print_third_party_notices, print_violation, published_cli_version, run_projects, run_validate,
-    HostOpt, ProjectGateMarkdownFilter, ProjectsCmd, CLI_STACK_BYTES,
+    print_third_party_notices, print_violation, run_projects, run_validate, HostOpt,
+    ProjectGateMarkdownFilter, ProjectsCmd, CLI_STACK_BYTES,
 };
 #[cfg(test)]
 use cli::commands::{help_headline, parse_notarization};
@@ -2513,22 +2513,9 @@ enum GithubCmd {
         /// Print the reconciliation plan without writing GitHub.
         #[arg(long)]
         dry_run: bool,
-        /// Exact release tag a confirmed Project repository's reconciled
-        /// `ci.yml`/`cd.yml` callers pin Navigator's reusable workflows to.
-        /// Defaults to this binary's own version when — and only when — that
-        /// version is one this repository has actually published. Unused,
-        /// and never validated, against a repository this content
-        /// reconciliation does not apply to.
-        #[arg(long, default_value = published_cli_version())]
-        action_version: String,
-        /// `owner/repo` a confirmed Project repository's reconciled
-        /// `ci.yml`/`cd.yml` callers pin the reusable project-gate/publish
-        /// workflows to. Defaults to this repository. Once this repository is
-        /// private, a public Project repository cannot call a reusable
-        /// workflow hosted here (ENG-931), so the cutover repoints this at an
-        /// always-public home. Pass it only against a Project fixture proving
-        /// that home, never against a real repository before that home
-        /// carries the relocated workflows.
+        /// `owner/repo` hosting the reusable workflows. When it is the
+        /// repository being reconciled, its Actions access is raised to
+        /// `organization` if it reads `none` or `user`.
         #[arg(long, default_value = projects::repository::DEFAULT_WORKFLOW_HOME)]
         workflow_home: String,
     },

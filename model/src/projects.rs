@@ -248,3 +248,132 @@ pub fn is_valid_repository_url(url: &str) -> bool {
     // `@` in the authority is an embedded credential; a bare host has none.
     !authority.is_empty() && !authority.contains('@') && !path.trim_matches('/').is_empty()
 }
+
+/// Why [`recorded_repository_url_refusal`] refuses a URL's form.
+pub const RECORDED_REPOSITORY_URL_FORM: &str = "A Project repository URL is an absolute https:// \
+     address with no credentials, query, fragment, trailing slash, or .git suffix.";
+
+/// Why [`recorded_repository_url_refusal`] refuses a URL on another host.
+pub const RECORDED_REPOSITORY_URL_OFF_FORGE: &str =
+    "A Project repository URL names this deployment's Forgejo: <forgejo-root>/<organization>/<project-code>.";
+
+/// The reason a Project's `repository_url` set through the authenticated
+/// Project update door is refused, or `None` when it is accepted.
+///
+/// The URL is the exact clone address that checkouts and the fleet compare
+/// literally, so it is an absolute `https` URL with no credentials, query,
+/// fragment, trailing slash, or `.git` suffix. When the deployment configures
+/// its Forgejo root, the URL is on that Forgejo, under the root's path, as
+/// `<organization>/<project-code>`. With a configured root, the root's own
+/// scheme is accepted, which admits a loopback test forge.
+#[must_use]
+pub fn recorded_repository_url_refusal(
+    url: &str,
+    project_code: &str,
+    forgejo_root: Option<&str>,
+) -> Option<&'static str> {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return Some(RECORDED_REPOSITORY_URL_FORM);
+    };
+    let path = parsed.path();
+    if url != url.trim()
+        || !is_valid_repository_url(url)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || url.ends_with('/')
+        || std::path::Path::new(path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("git"))
+    {
+        return Some(RECORDED_REPOSITORY_URL_FORM);
+    }
+    let Some(root) = forgejo_root.map(str::trim).filter(|root| !root.is_empty()) else {
+        return (parsed.scheme() != "https").then_some(RECORDED_REPOSITORY_URL_FORM);
+    };
+    let Ok(root) = url::Url::parse(root) else {
+        return Some(RECORDED_REPOSITORY_URL_OFF_FORGE);
+    };
+    let segments = path
+        .strip_prefix(root.path().trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .map(|rest| rest.split('/').collect::<Vec<_>>());
+    match segments.as_deref() {
+        Some([organization, repository])
+            if parsed.origin() == root.origin()
+                && !organization.is_empty()
+                && *repository == project_code =>
+        {
+            None
+        }
+        _ => Some(RECORDED_REPOSITORY_URL_OFF_FORGE),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        recorded_repository_url_refusal, RECORDED_REPOSITORY_URL_FORM,
+        RECORDED_REPOSITORY_URL_OFF_FORGE,
+    };
+
+    #[test]
+    fn a_recorded_repository_url_is_the_exact_forgejo_address_of_its_project() {
+        let root = Some("https://forge.example.test/git/");
+        assert_eq!(
+            recorded_repository_url_refusal(
+                "https://forge.example.test/git/sample-firm/sample-matter",
+                "sample-matter",
+                root,
+            ),
+            None
+        );
+        assert_eq!(
+            recorded_repository_url_refusal(
+                "https://forge.example.test/sample-firm/sample-matter",
+                "sample-matter",
+                None,
+            ),
+            None
+        );
+        for url in [
+            "https://forge.example.test/git/sample-firm/sample-matter.git",
+            "https://forge.example.test/git/sample-firm/sample-matter/",
+            "https://user@forge.example.test/git/sample-firm/sample-matter",
+            "https://forge.example.test/git/sample-firm/sample-matter?ref=main",
+            "https://forge.example.test/git/sample-firm/sample-matter#readme",
+            " https://forge.example.test/git/sample-firm/sample-matter",
+            "ssh://git@forge.example.test/sample-firm/sample-matter",
+            "forge.example.test/git/sample-firm/sample-matter",
+        ] {
+            assert_eq!(
+                recorded_repository_url_refusal(url, "sample-matter", root),
+                Some(RECORDED_REPOSITORY_URL_FORM),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            recorded_repository_url_refusal(
+                "http://forge.example.test/sample-firm/sample-matter",
+                "sample-matter",
+                None,
+            ),
+            Some(RECORDED_REPOSITORY_URL_FORM)
+        );
+        for url in [
+            "https://other.example.test/git/sample-firm/sample-matter",
+            "https://forge.example.test/sample-firm/sample-matter",
+            "https://forge.example.test/gitx/sample-firm/sample-matter",
+            "https://forge.example.test/git/sample-firm/other-matter",
+            "https://forge.example.test/git/sample-matter",
+            "https://forge.example.test/git/a/sample-firm/sample-matter",
+        ] {
+            assert_eq!(
+                recorded_repository_url_refusal(url, "sample-matter", root),
+                Some(RECORDED_REPOSITORY_URL_OFF_FORGE),
+                "{url}"
+            );
+        }
+    }
+}

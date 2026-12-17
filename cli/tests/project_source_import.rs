@@ -324,11 +324,8 @@ async fn import_source_surfaces_a_refusal_found_while_waiting() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn import_source_treats_a_github_forge_and_an_initialized_source_as_done() {
-    for (error, expected) in [
-        ("source_import_requires_forgejo", "forge is GitHub"),
-        ("source_already_initialized", "already initialized"),
-    ] {
+async fn import_source_treats_an_initialized_source_as_done() {
+    for (error, expected) in [("source_already_initialized", "already initialized")] {
         let server = MockServer::start().await;
         let host = server.uri();
         let login = TempDir::new().unwrap();

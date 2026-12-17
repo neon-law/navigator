@@ -1270,7 +1270,7 @@ async fn review(
             );
             return Ok(json!({"status":"already_current","base_sha":base_sha}));
         }
-        Some(bump::prepare(dir, targets, &base_sha, tag, progress.scratch.as_deref()).await?)
+        Some(bump::prepare(dir, &base_sha, tag, progress.scratch.as_deref()).await?)
     } else {
         head
     };

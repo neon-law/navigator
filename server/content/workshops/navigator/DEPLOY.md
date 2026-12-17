@@ -706,7 +706,9 @@ attributeCondition  assertion.repository == '<owner>/<repo>'
 ```
 
 Navigator itself runs on github.com, so the public issuer is the one this workshop's own deployment uses. The tenant
-issuer above is for readers who do not.
+issuer above is for readers who do not. This federation publishes Navigator's own images; Project repositories run CI on
+Forgejo and authenticate through its Actions OIDC exchange (see [Trust Forgejo Actions
+OIDC](#trust-forgejo-actions-oidc)).
 
 ---
 
@@ -784,11 +786,14 @@ decrypted values. This division keeps setup idempotent and keeps credential payl
 
 ## Operate Forgejo beside Navigator
 
-### Deploy the forge before switching repositories
+### Deploy the forge
 
-Forgejo is an opt-in service per installation. It owns a separate `forgejo` database on the retained PostgreSQL server
-and a separate retained volume for repositories and other files. The release order prepares PostgreSQL, client logins,
-and migrations, then Forgejo's database and server, before the Navigator workloads.
+Forgejo hosts every Project repository, its pull requests, its CI, and its merges. It runs beside Navigator in each
+installation, owns a separate `forgejo` database on the retained PostgreSQL server, and keeps repositories and other
+files on its own retained volume. The release order prepares PostgreSQL, client logins, and migrations, then Forgejo's
+database and server, before the Navigator workloads. When a deployment sets `NAVIGATOR_FORGEJO_ROOT_URL`, provisioning
+creates a private `<firm-slug>/<code>` repository for each new Project, governed and seeded with the scaffold; without
+it, the repository surface is skipped.
 
 Configure the installation's HTTPS root URL, DNS and TLS, its own OIDC client and callback, the verified-email domain
 allowlist, and PostgreSQL certificate trust. Keep Forgejo credentials in its encrypted service file:
@@ -803,58 +808,192 @@ mounted-file Secrets; it does not deploy or restart Forgejo. Use
 [`docs/forgejo-deployment.md`](/docs/forgejo-deployment) and [`docs/deployment-secrets.md`](/docs/deployment-secrets)
 for the prerequisites and ordered application.
 
+Each Forgejo coordinate and secret key has one check that proves it took effect:
+
+- `NAVIGATOR_FORGEJO_ROOT_URL`: `curl -s https://<forge-host>/api/healthz` prints `"status": "pass"`.
+- `NAVIGATOR_FORGEJO_SIGNING_NAME` and `NAVIGATOR_FORGEJO_SIGNING_EMAIL`: a synthetic squash merge on `main` shows the
+  instance signature in the web UI.
+- `NAVIGATOR_FORGEJO_SIGNING_PRIVATE_KEY` and `NAVIGATOR_FORGEJO_SIGNING_PUBLIC_KEY`: `kubectl -n navigator get secret
+  navigator-forgejo-signing` lists the Secret.
+- `NAVIGATOR_FORGEJO_ACTIONS_ENABLED`: a synthetic repository shows its **Actions** tab.
+- `NAVIGATOR_FORGEJO_ACTIONS_OIDC_ISSUER`, `NAVIGATOR_FORGEJO_ACTIONS_OIDC_AUDIENCE`,
+  `NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW` and `NAVIGATOR_FORGEJO_ACTIONS_OIDC_CD_WORKFLOW`: `kubectl -n navigator get
+  configmap navigator-forgejo-actions-oidc -o yaml` prints the four trusted values.
+- `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES`: `hudson site firm provision-forgejo <firm-slug> --host <host>` reports the
+  Firm organization created or adopted.
+- `NAVIGATOR_FORGEJO_RUNNER_OWNER` and `NAVIGATOR_FORGEJO_RUNNER_AUDIENCE`: `kubectl -n navigator get deployment` shows
+  the runner controller available.
+- `NAVIGATOR_FORGEJO_RELEASE_PUBLISHER_AUDIENCE`: `curl -sI` on
+  `<forge>/api/packages/navigator/generic/navigator/<version>/navigator-<version>-linux.tar.gz` answers HTTP 200.
+- `NAVIGATOR_FORGEJO_ARMOR_POLICY` and `NAVIGATOR_FORGEJO_EGRESS_IPS`: from off the tailnet,
+  `curl -s -o /dev/null -w '%{http_code}' https://<forge-host>/` prints `403`.
+
 ---
 
-Review one synthetic deployment's dry-run without exposing decrypted values. Explain why deploying the forge and
-changing a Project's repository URL are separate operations. Keep the current forge until cutover passes.
+Review one synthetic deployment's dry-run without exposing decrypted values. Walk the table row by row: each coordinate
+has one command that proves it took effect. Deploying the forge and changing a Project's repository URL are separate
+operations.
 
-### Scope a Firm mirror token
+### Reach Forgejo through the Firm tailnet
 
-In Navigator, open the owning Firm and confirm each active Project's recorded primary. Match each mirror to its exact
-Forgejo organization and repository, confirm private visibility and check the main ref. Exclude closed Projects,
-archived repositories and uncertain matches. A Firm slug that differs from the mirror organization needs an explicit
-mapping or a coordinated migration. Creating an empty repository at the expected path can hide the mismatch.
+People reach Forgejo from devices enrolled in the Firm tailnet. Set `NAVIGATOR_FORGEJO_ARMOR_POLICY` to a backend Cloud
+Armor policy with a default HTTP 403 and `NAVIGATOR_FORGEJO_EGRESS_IPS` to the exact allowed sources. The policy covers
+the whole Forgejo host: web UI, API, Git over HTTPS, OIDC metadata, and packages.
 
-In Forgejo **Settings → Applications → New access token**, choose **Specific repositories** and select the verified
-mirrors. Grant **repository → Read and write** for fast-forward maintenance. Leave the other permissions at **No
-access**. Forgejo also permits public repository reads in this mode. Keep the inventory of selected private repositories
-in the Firm's operator record.
+Machines reach Forgejo by one of two paths. Either their traffic leaves through a reserved fixed egress address that the
+policy allows, or they use the in-cluster Forgejo service. The machine callers are the runner Jobs, Navigator's web pods
+(which fetch the Actions OIDC discovery and keys and hold the provisioner, operator Git credential and release publisher
+identities), and the nightly backups. Auto-allocated egress addresses change, so reserve them.
+
+---
+
+From an enrolled device, sign in, clone and push to a synthetic Project. From an off-tailnet connection, read the 403
+for the web UI, the API and Git over HTTPS. Then prove the machine path with a real Actions run that checks out the
+repository, downloads its pinned package and exchanges its OIDC token. To roll back, remove the policy coordinate and
+reconcile the same release.
+
+### Sign merges with the instance key pair
+
+Forgejo signs initial commits, web edits and squash merges with the instance's SSH signing key. A deployment cannot
+merge into a signed-commit `main` until that key exists. Store the signing identity as coordinates and the key pair as
+service secrets, read from stdin:
+
+```bash
+hudson ops deployments set "$DEPLOYMENT" --project-id "$PROJECT" \
+  NAVIGATOR_FORGEJO_SIGNING_NAME="$SIGNING_NAME" NAVIGATOR_FORGEJO_SIGNING_EMAIL="$SIGNING_EMAIL"
+hudson ops secrets set "$DEPLOYMENT" NAVIGATOR_FORGEJO_SIGNING_PRIVATE_KEY \
+  --project-id "$PROJECT" --service forgejo < signing_key
+hudson ops secrets set "$DEPLOYMENT" NAVIGATOR_FORGEJO_SIGNING_PUBLIC_KEY \
+  --project-id "$PROJECT" --service forgejo < signing_key.pub
+hudson ops secrets apply --deployment "$DEPLOYMENT" --project-id "$PROJECT" --service forgejo
+```
+
+Both keys are required together. The apply projects the pair into `navigator-forgejo-signing`, mounted read-only;
+private key bytes never enter `app.ini`.
+
+---
+
+Keep earlier keys recoverable when rotating the pair. Land a synthetic pull request and confirm the squash commit on
+`main` shows the instance signature.
+
+### Run Actions on disposable, isolated runners
+
+Actions stays off until isolated execution is proved. The runner controller starts one disposable runner Job for every
+queued job in a Firm's organization:
+
+```bash
+hudson ops forgejo runner-controller --url https://forge.example.test/ --owner example-firm \
+  --runner-namespace navigator-forgejo-runners --egress-host forge.example.test \
+  --egress-host www.example.test --once
+```
+
+Each Job is a repository-scoped ephemeral registration with its own service account and no API token, a read-only root
+filesystem, no host or Docker socket, and `/32` egress on TCP 443 to the addresses its `--egress-host` names resolve to.
+The standing controller is a Deployment in the application namespace; set `NAVIGATOR_FORGEJO_RUNNER_OWNER`,
+`NAVIGATOR_FORGEJO_RUNNER_AUDIENCE` and `NAVIGATOR_FORGEJO_RELEASE_PUBLISHER_AUDIENCE` to enable it. Then set
+`NAVIGATOR_FORGEJO_ACTIONS_ENABLED=true`.
+
+---
+
+Prove isolation with a probe job in a synthetic repository before enabling Actions: the Forgejo and Navigator hosts
+connect, while the metadata server, the Kubernetes API, internal services, and every other internet host are denied.
+Record the probe's run number and read its log with `hudson ops forgejo logs`.
+
+### Trust Forgejo Actions OIDC
+
+A Project repository's CI obtains a Navigator session only through the Forgejo Actions OIDC exchange at
+`/auth/ci/forgejo/document-token` and `/auth/ci/forgejo/seed-token`. Navigator trusts it from the
+`navigator-forgejo-actions-oidc` ConfigMap:
+
+| Key | Setting | Value |
+| --- | --- | --- |
+| `issuer` | `NAVIGATOR_FORGEJO_ACTIONS_OIDC_ISSUER` | the Forgejo origin plus `/api/actions` |
+| `audience` | `NAVIGATOR_FORGEJO_ACTIONS_OIDC_AUDIENCE` | the canonical Navigator URL, no trailing slash |
+| `workflow` | `NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW` | `.forgejo/workflows/gate.yml` |
+| `cd_workflow` | `NAVIGATOR_FORGEJO_ACTIONS_OIDC_CD_WORKFLOW` | `.forgejo/workflows/cd.yml` |
+
+Roll out `navigator-web` after changing it; trust is read once at startup. Navigator fetches discovery from
+`<issuer>/.well-known/openid-configuration` and accepts a same-origin JWKS only.
+
+---
+
+A pull request's gate gets a read-only document session and a dry-run seed session. Only `cd.yml` on `main` gets a
+writing seed session, attributed to the Project's lawyer DRI. Show a refused exchange for the gate on `main`.
+
+### Protect main on every Project repository
+
+Read the required context from a real gate run, then reconcile each repository's `main`:
+
+```bash
+hudson ops forgejo setup example-firm/sample-litigation \
+  --url https://forge.example.test/ --check-context 'gate / gate (pull_request)' --dry-run
+```
+
+Remove `--dry-run` to apply. The reconciler requires the check, signed commits and pull requests, applies protection to
+repository administrators, and sets squash-only merging. A second run reports that the controls already match.
+`hudson ops forgejo schedule-open` schedules the governed merge for open pull requests that pass.
+
+---
+
+Use a synthetic repository to attempt a denied direct push and inspect a required-check failure. Keep site
+administration out of operator and bot identities: an instance administrator's forced merge skips branch protection.
+
+### Cut each Project over
+
+A Project's repository is the URL it records. At cutover, confirm the Forgejo repository is private, in the Firm's
+organization, named for the code, and carries the same `main`. Then record it:
+
+```bash
+navigator project set sample-litigation --repository-url https://forge.example.test/example-firm/sample-litigation
+```
+
+The command writes the URL and reads it back. Set each checkout's `origin` fetch and push URLs to the same exact string,
+and land one change with `navigator jj push` so the gate, merge and `cd` run are proved on Forgejo. Then archive the
+Project's GitHub copy so it can no longer move.
+
+---
+
+Walk one synthetic Project through the cutover. Show the Project page's **Source repository** link change to the Forgejo
+address, then archive the old copy. Repositories, refs and history stay on Forgejo.
+
+### Scope a Firm's Forgejo token
+
+In Forgejo **Settings → Applications → New access token**, choose **Specific repositories** and select the Firm's
+verified private Project repositories. Grant **repository → Read and write**. Leave the other permissions at **No
+access**. Keep the inventory of selected repositories in the Firm's operator record.
 
 In Navigator **Owner → Firms**, select the owning Firm. Under **Integration secrets**, select **Forgejo access token**,
 enter the one-time value and save. Confirm the active credential metadata. Keep the token out of shell arguments,
 repository URLs, screenshots, workshop examples and agent prompts.
 
-Use the Project status command to check an enrolled mirror. A verified result identifies the expected destination. A
-missing result calls for checking the organization, repository name and token selection. Test a fast-forward on a
-synthetic private mirror and confirm divergent refs stay intact. Preserve branch protection and review rules. When
+Use the Project status command to check a repository. A verified result identifies the expected destination. When
 rotating, verify the replacement and revoke the previous token in Forgejo. Removing a Navigator secret alone leaves the
 provider token valid.
 
 ---
 
-Use a dedicated service identity for unattended work. Replace the token with a smaller allowlist when a Project closes
-or leaves the Firm. Exercise the denied path against a private synthetic repository outside the allowlist. A failed
-Project lookup is a reason to inspect its binding and scope before changing any permissions.
+Use a dedicated service identity for unattended work. Exercise the denied path against a private synthetic repository
+outside the allowlist. A failed Project lookup is a reason to inspect its binding and scope before changing any
+permissions.
 
 ### Separate people, Git transport, and machine access
 
-| Access | Current contract or migration requirement |
+| Access | Contract |
 | --- | --- |
-| People | Verified allowed-domain OIDC sign-in, mandatory TOTP, explicit repository grants |
-| Git transport | HTTPS; the deployment template disables SSH |
-| SSH certificates | Prove issuance, expiry, revocation, principal mapping and CA rotation before enabling |
-| Workflow identity | Add Forgejo Actions OIDC trust; Navigator's existing CI exchange trusts GitHub |
-| Repository automation | Restrict identity and API scope to its repositories and permitted operations |
-| Policy administration | Separate from the credentials available to untrusted PR jobs |
+| People | Enrolled tailnet device, verified allowed-domain OIDC sign-in, explicit repository grants |
+| Git transport | HTTPS through the Git OAuth helper or `navigator forgejo login`; SSH disabled |
+| Workflow identity | Forgejo Actions OIDC, exchanged at `/auth/ci/forgejo/...` |
+| Runners | Disposable repository-scoped Jobs with `/32` egress |
+| Repository automation | Workload identities scoped to their repositories and operations |
+| Policy administration | Separate from the credentials available to pull request jobs |
 
 Forgejo's reserved bootstrap administrator holds the first administrator seat; its random password is discarded and
 password sign-in is disabled. Operators use Forgejo's administrator CLI rather than sharing that password.
 
 ---
 
-An SSH certificate authenticates a Git connection. It does not grant repository access, sign a commit, or authorize a
-Navigator upload by itself. A service identity's repository scope and its credential lifetime are separate controls.
-Test both. Keep private signing keys and decrypted service configuration out of repositories, slides and logs.
+A service identity's repository scope and its credential lifetime are separate controls. Test both. Keep private signing
+keys and decrypted service configuration out of repositories, slides and logs.
 
 ### Move an existing Firm namespace
 
@@ -871,63 +1010,6 @@ repository-scoped token for daily maintenance. Reuse the same coordinates to res
 and organization IDs, private visibility, archived state, refs, Project URLs and integration access. Update each
 affected checkout remote, verify its fetch and push destinations, and test a synthetic signed review and deployment
 before reopening writes.
-
-### Require the gate and protected-main policy
-
-Read the actual gate's check context from a run on the installation. Review policy drift without writing:
-
-```bash
-hudson ops forgejo setup example-firm/sample-litigation \
-  --url https://forge.example.test/ --check-context ci --dry-run
-```
-
-Use the observed context in place of `ci`. The reconciler prepares required checks, signed commits, PR-only changes,
-administrator enforcement, and squash-only merging. Verify direct pushes, force pushes and branch deletion are denied.
-The scheduling command requests a governed merge; it does not install an automatic PR scheduler.
-
-CODEOWNERS, trusted check identity, merge-time review-thread enforcement, automatic scheduling, and branch cleanup on
-closure remain separate migration gates. A successful policy API response does not prove all of them.
-
----
-
-Use a synthetic repository to attempt a denied direct push and inspect a required-check failure. Prove that an
-administrator cannot bypass protected main. Keep unresolved-thread enforcement through merge time in the test plan; the
-command's point-in-time review check alone does not close that race.
-
-### Bind the workflow to one Project and one commit
-
-Deployment Actions stays disabled until isolated, ephemeral runners and the Project workflow are proved. Port the
-existing gate rather than replacing its checks. Every PR update must validate the pinned manifest and run `navigator
-project gate --ci`; authorized live reads use the document-check path.
-
-Forgejo Actions OIDC can identify a run to an external service. The migration must verify its issuer, audience, expiry,
-repository, workflow, event, ref and commit before issuing short-lived Navigator or cloud access. Resolve the authorized
-Project from the repository binding, then check the manifest agrees. Untrusted YAML cannot select another Project,
-deployment or artifact prefix.
-
-PR jobs receive no publication credentials. After a governed merge, verify the merged commit and publish only that
-Project's allowed artifacts. Prove the same flow after credential expiry and on a denied cross-Project request.
-
----
-
-The existing CI session exchange is GitHub-specific. A Forgejo OIDC token is not automatically accepted, and it is not
-itself a Forgejo repository API token. Preserve the provider boundary while adding the new verifier and tests. Never
-give an untrusted PR runner the policy administrator's credential or a shared privileged Docker socket.
-
-### Notify failures even when the manifest is broken
-
-The existing GitHub notice runs on a push to `main` after the manifest parses. The Forgejo migration must also report PR
-check failures, invalid or missing manifests, publication failures, and recovery to the existing Project channel.
-Resolve that channel independently from trusted repository metadata. Include the commit, run link and outcome, with
-durable retry and duplicate suppression. Document content and credentials stay out of notices.
-
-Notification failure must not turn a failed gate into success. Exercise a malformed manifest and a workflow that cannot
-start, then confirm the operator receives the failure through the trusted reporting path.
-
----
-
-Read the check result and notification separately. A green check does not prove the notification arrived, and an
-unavailable Slack service does not authorize a merge. Demonstrate a failure followed by its recovery.
 
 ### Restore the repository before cutting over
 
@@ -951,7 +1033,7 @@ excludes forge metadata, LFS and document objects. It does not schedule or uploa
 Upload a verified generation to the installation's private archive store, download it, and restore from the downloaded
 copy. Check its checksum, refs and default branch before marking the generation complete. Prove retention protection,
 separate archive writer and reader identities, scheduled coverage, and recovery of the full forge as separate checks.
-Only then switch the selected Project and prove gate, merge, publication and notifications with rollback available.
+Only then cut the Project over and prove its gate, merge, `cd` run and notice.
 
 ## Keep Project repositories current
 
@@ -1537,7 +1619,8 @@ instead of allowing the renderer to drop Dash0 silently.
 | Capability | Environment variables |
 | --- | --- |
 | Mounted Git writer | `NAVIGATOR_GIT_REPO_ROOT` |
-| Forge coordinate, both required | `NAVIGATOR_GIT_HOST` (default `github.com`), `NAVIGATOR_GITHUB_ORG` (no default) |
+| Project forge | `NAVIGATOR_FORGEJO_ROOT_URL`; without it the repository surface is skipped |
+| GitHub automation coordinate | `NAVIGATOR_GIT_HOST` (default `github.com`), `NAVIGATOR_GITHUB_ORG` (no default) |
 | GitHub App identity | `NAVIGATOR_GITHUB_APP_ID` |
 | GitHub App installation | `NAVIGATOR_GITHUB_INSTALLATION_ID` |
 | GitHub App proof | `NAVIGATOR_GITHUB_APP_PRIVATE_KEY` |
@@ -1857,7 +1940,7 @@ stack runs on) and **feature vendors** (each lights up one capability and stubs 
 | PostgreSQL with AGE | Application records and graph | platform | required |
 | DBOS | Durable workflow execution and checkpoints | platform | required |
 | Google Cloud Vertex | Inbound contract review | feature | optional — the stub reviewer until configured |
-| GitHub | Private per-Project repositories | platform | required in the requested cloud topology |
+| Forgejo | Private per-Project repositories, review, CI | platform | required for Project repositories |
 | DocuSign | E-signature | feature | CI-harness stub; required in a normal dev deployment and production |
 | Stripe | Unsent invoice drafts | feature | Firm credential and route gate required |
 | SendGrid | Outbound + inbound email | feature | CI-harness capture; otherwise required |

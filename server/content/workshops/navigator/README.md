@@ -7,8 +7,9 @@ description: Work one litigation matter end to end, from the retainer template t
 # Using Neon Law Navigator
 
 This workshop uses one local matter from start to finish: **Cruller v. Prine**. The matter code is `sample-litigation`,
-its source repository is the [litigation sample project](https://github.com/neon-law/sample-litigation), and its local
-data is synthetic. Every attendee sees the same matter through the role assigned to their local account.
+local development seeds it from the public [litigation sample snapshot](https://github.com/neon-law/sample-litigation),
+and its data is synthetic. On a staging deployment the same Project's repository lives on that deployment's Forgejo.
+Every attendee sees the same matter through the role assigned to their local account.
 
 The fixture seeds two more matters beside it — `sample-transactional` and `sample-estate` — so the participation-scoped
 project list has something in it. The exercises stay on one matter on purpose; the other two are there to be seen from
@@ -54,8 +55,9 @@ The local development fixture seeds three open Projects. This is the one the wor
 - **Name** — Cruller v. Prine
 - **Code** — `sample-litigation`
 - **Matter** — trespass to land, and rescission of the doughnut instrument
-- **Repository** —
+- **Seed snapshot** —
   [neon-law/sample-litigation](https://github.com/neon-law/sample-litigation)
+- **Repository on staging** — `<firm-slug>/sample-litigation` on the deployment's Forgejo
 - **Matter page** — `/app/projects/sample-litigation`
 
 The other two seeded matters are `sample-transactional` (a company on a monthly retainer) and `sample-estate` (an estate
@@ -431,55 +433,83 @@ purpose, running `jj undo`, and reading the step back in `jj op log`.
 
 ### Sign in, then receive repository access
 
-Forgejo hosts source repositories and pull requests. Open the repository recorded on the Project rather than guessing
-its host. During migration, an existing Project can still point to GitHub.
+Forgejo hosts every Project repository, its pull requests, and its CI. Open the repository URL recorded on the Project
+rather than guessing its host. Reach Forgejo from a device enrolled in the Firm tailnet: the Forgejo host answers only
+the tailnet's fixed egress, and an off-tailnet connection gets HTTP 403 for the web UI, the API and Git over HTTPS.
 
-On an installation with Forgejo admission configured, sign in through its identity provider with a verified address in
-an allowed domain, then enroll two-factor authentication. Registration creates an account; repository access is a
-separate grant. Navigator Project participation and Forgejo repository permissions are separate checks.
+Sign in through the installation's identity provider with a verified address in an allowed domain. Registration creates
+an account; repository access is a separate grant. Navigator Project participation and Forgejo repository permissions
+are separate checks. Git access is HTTPS only.
 
-The deployment template keeps Git access on HTTPS and SSH disabled. Short-lived SSH certificates are an access design to
-prove before enabling SSH; they are not a prerequisite for reading a pull request in the browser.
+Then give the checkout a short-lived Git credential for the Forgejo origin:
+
+```bash
+navigator forgejo login
+```
+
+It signs in to Navigator and stores a fresh credential for each Forgejo origin the checkout's remotes name.
 
 ---
 
-Open the synthetic Project's repository link. Identify its forge and confirm the signed-in account has explicit access
-to that private repository. Keep the local Navigator fixture login separate from the forge's sign-in flow.
+Open the synthetic Project's repository link from an enrolled device, then try the same link off the tailnet and read
+the 403. Confirm the signed-in account has explicit access to that private repository. Keep the local Navigator fixture
+login separate from the forge's sign-in flow.
+
+### Point origin at the recorded repository
+
+The checkout's `origin` fetch and push URLs must equal the Project's recorded `repository_url` exactly: `https`, no
+`.git` suffix, and no username. Read the recorded URL from the Project page or `navigator project status <code>`, then:
+
+```bash
+git remote set-url origin https://forge.example.test/example-firm/sample-litigation
+git remote set-url --push origin https://forge.example.test/example-firm/sample-litigation
+git remote -v
+```
+
+`navigator sync` reports a checkout whose origin names another repository.
+
+---
+
+Compare `git remote -v` with the Project page character by character before the first push.
 
 ### Send a change through the same gate
 
-Make a branch and open a pull request. Read `navigator.yaml`: its version pins the CLI, `project.name` identifies the
-Project, and `project.host` names its deployment. Then run:
+Make a change and read `navigator.yaml`: its version pins the CLI, `project.name` identifies the Project, and
+`project.host` names its deployment. Check it locally, then land it:
 
 ```bash
-navigator project gate --ci
+navigator project gate
+navigator jj push
 ```
 
-A Forgejo cutover requires a trusted required check for the current commit, protected `main`, and PR-only squash
-merging. A missing, skipped, or failed gate must block merge. Repository access does not grant a direct push to `main`
-or permission to change its protection.
+`navigator jj push` publishes a signed topic, opens the pull request, and follows the required `gate / gate
+(pull_request)` check from `.forgejo/workflows/gate.yml`, the protected squash merge, and the
+`.forgejo/workflows/cd.yml` run on the exact merge commit. It returns only when `cd` has concluded. A missing, skipped,
+or failed gate blocks the merge. Repository access does not grant a direct push to `main` or permission to change its
+protection.
 
 ---
 
-Use a synthetic branch to inspect a failing gate and its explanation. Correct the input and inspect the successful
-rerun. Ask the operator for evidence of the installed merge policy; a copied repository alone does not prove cutover.
+Use a synthetic change to inspect a failing gate and its explanation. Correct the input and land the rerun with
+`navigator jj push`.
 
-### Follow the gate and its status
+### Read a run
 
-The existing GitHub workflow reports main-push gate outcomes to the Project's private Slack channel. The Forgejo
-migration must prove that the same gate and notification paths work before switching the Project.
+Each run's page on Forgejo shows its number. An operator reads every job log of that run:
 
-The required notification flow includes failures to read `navigator.yaml`, failed checks, and recovery. It must resolve
-the channel from Navigator's trusted repository binding so a broken manifest cannot silence the alert. These are cutover
-requirements, not a claim that Forgejo notifications are already installed.
+```bash
+hudson ops forgejo logs example-firm/sample-litigation --run <n> \
+  --url https://forge.example.test/ --context <context>
+```
 
-Document YAML points to Navigator-managed objects. Keep legal-document bytes in that object store rather than adding
-them to Git or LFS. Gate success is the outcome to inspect.
+The `cd` run's `notify` job posts the main-push notice to the Project's private Slack channel, linking the merged commit
+and its pull request. Document YAML points to Navigator-managed objects. Keep legal-document bytes in that object store
+rather than adding them to Git or LFS.
 
 ---
 
-Find the gate result and the Project channel. In the Forgejo pilot, record any missing link as an incomplete migration
-step. Do not upload a legal document to a pull request or paste it into a notification.
+Find the run that `navigator jj push` followed, read its log, and find the notice in the Project channel. Do not upload
+a legal document to a pull request or paste it into a notification.
 
 ## Open a real Project
 
@@ -512,8 +542,8 @@ Close that gap from the matter page's admin retry, or from the CLI:
 navigator project setup <code>
 ```
 
-This creates — or adopts, if one already exists — an empty private GitHub repository and Drive folder, and records the
-repository URL on the row. It writes no files.
+This creates — or adopts, if one already exists — the private `<firm-slug>/<code>` repository on the deployment's
+Forgejo and the Drive folder, seeds the repository with the scaffold, and records the repository URL on the row.
 
 ---
 
@@ -522,24 +552,21 @@ and MCP paths, which provision both surfaces synchronously as part of opening.
 
 ### Populate the repository
 
-Clone the now-existing empty repository, then build its shell by hand: copy `AGENTS.md` and `.agents/skills/` from
-Navigator's own repository root, write `README.md` and a nested `navigator.yaml` naming this Project and host, and add a
-starting `templates/<code>.md`. Then reconcile the two generated workflows — `.github/workflows/ci.yml` (the thin CI
-caller) and `.github/workflows/cd.yml` (the main-push caller):
+Clone the repository from its recorded URL. Its shell came from the scaffold: `AGENTS.md`, `.agents/skills/`,
+`README.md`, a nested `navigator.yaml` naming this Project and host, `drafts/`, and the two Forgejo workflows,
+`.forgejo/workflows/gate.yml` for pull requests and `.forgejo/workflows/cd.yml` for pushes to `main`. Nothing lives
+under `.github/`. To restore any canonical file the scaffold owns, run:
 
 ```bash
-hudson ops github setup <owner>/<code> --action-version <YY.M.D>
+navigator project repository sync-skills
 ```
 
-This writes no application; the matter's pages are declared in `navigator.yaml`. Pass `--action-version` explicitly
-rather than relying on a default, which only resolves from a real release build.
-
-Commit and push. That push is what makes the CI gate live on the new repository.
+This writes no application; the matter's pages are declared in `navigator.yaml`. Add the starting Draft under `drafts/`
+and land it with `navigator jj push`.
 
 ---
 
-Build the shell against the freshly cloned repository and show the room the files it carries. Commit and push before
-moving on — the CI gate does not exist on the repository until that push lands.
+Show the room the files the scaffold wrote, then land one Draft through the gate before moving on.
 
 ### Stage a document and sync it
 

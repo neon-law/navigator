@@ -3,9 +3,9 @@
 //! Layout, origin, and every content rule run offline in the gate itself. This
 //! module checks whether `navigator.yaml` agrees with the live row and its
 //! required coordinates. Local runs use the stored `navigator site login`
-//! bearer; CI exchanges its GitHub or Forgejo Actions OIDC token on approved
-//! deployment refs (`remote::CiForge`). Both paths are
-//! read-only, and an unavailable or refused read fails as inconclusive.
+//! bearer; CI exchanges its Forgejo Actions OIDC token on approved deployment
+//! refs. Both paths are read-only, and an unavailable or refused read fails as
+//! inconclusive.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -505,30 +505,26 @@ fn manifest_host(dir: &Path) -> Result<String, String> {
         .ok_or_else(|| "navigator.yaml has no host".to_string())
 }
 
-/// Forgejo's runner exports the same `GITHUB_REF` and `GITHUB_EVENT_NAME`
-/// compatibility variables, so only the pull-request ref differs by forge.
+/// Forgejo's runner exports the run's ref and event in its `GITHUB_REF` and
+/// `GITHUB_EVENT_NAME` compatibility variables.
 fn can_mint_ci_session() -> bool {
     let git_ref = std::env::var("GITHUB_REF").unwrap_or_default();
     let event = std::env::var("GITHUB_EVENT_NAME").unwrap_or_default();
-    can_mint_ci_session_for(remote::CiForge::detect(), &git_ref, &event)
+    can_mint_ci_session_for(&git_ref, &event)
 }
 
-/// `main` pushes and dispatches, plus pull requests on the ref each forge
-/// runs them on: GitHub's `refs/pull/<n>/merge`, Forgejo's
-/// `refs/pull/<n>/head`. The deployment's mint enforces the same rule.
-fn can_mint_ci_session_for(forge: remote::CiForge, git_ref: &str, event: &str) -> bool {
-    let pull_suffix = match forge {
-        remote::CiForge::GitHub => "/merge",
-        remote::CiForge::Forgejo => "/head",
-    };
+/// `main` pushes and dispatches, plus pull requests on the
+/// `refs/pull/<n>/head` ref Forgejo runs them on. The deployment's mint
+/// enforces the same rule.
+fn can_mint_ci_session_for(git_ref: &str, event: &str) -> bool {
     (git_ref == "refs/heads/main" && matches!(event, "push" | "workflow_dispatch"))
-        || (event == "pull_request" && is_pull_request_ref(git_ref, pull_suffix))
+        || (event == "pull_request" && is_pull_request_ref(git_ref))
 }
 
-fn is_pull_request_ref(git_ref: &str, suffix: &str) -> bool {
+fn is_pull_request_ref(git_ref: &str) -> bool {
     let Some(number) = git_ref
         .strip_prefix("refs/pull/")
-        .and_then(|reference| reference.strip_suffix(suffix))
+        .and_then(|reference| reference.strip_suffix("/head"))
     else {
         return false;
     };
@@ -581,15 +577,7 @@ async fn check_live_with_token(dir: &Path, base: &str, token: &str) -> Result<()
     let live = matters.iter().find(|matter| matter.code == project);
     let urls = this_repository_urls(dir);
     let url_refs: Vec<&str> = urls.iter().map(String::as_str).collect();
-    disagreement(project, reason, live, &url_refs, github_actions_run())
-}
-
-/// A GitHub Actions run, and not a Forgejo Actions run. Forgejo exports the
-/// `GITHUB_*` compatibility variables, so the forge flag is what keeps its
-/// gate on the host match.
-fn github_actions_run() -> bool {
-    std::env::var("GITHUB_ACTIONS").ok().as_deref() == Some("true")
-        && std::env::var("FORGEJO_ACTIONS").ok().as_deref() != Some("true")
+    disagreement(project, reason, live, &url_refs)
 }
 
 fn rowless_reason(manifest: &Manifest) -> Option<&str> {
@@ -668,7 +656,6 @@ fn disagreement(
     reason: Option<&str>,
     live: Option<&LiveMatter>,
     urls: &[&str],
-    github_actions: bool,
 ) -> Result<()> {
     match (live, reason) {
         (None, Some(_)) => Ok(()),
@@ -685,7 +672,9 @@ fn disagreement(
         (Some(row), _) => {
             if let Some(live_url) = row.repository_url.as_deref() {
                 if !urls.is_empty()
-                    && !repository_binding_agrees(project, live_url, urls, github_actions)
+                    && !urls
+                        .iter()
+                        .any(|here| repository_urls_agree(live_url, here))
                 {
                     let here = urls.join(", ");
                     return Err(anyhow!(
@@ -696,55 +685,6 @@ fn disagreement(
             Ok(())
         }
     }
-}
-
-/// Whether this checkout is the repository the live row records.
-///
-/// Any candidate that names the same host, owner, and repository agrees,
-/// including another remote in a dual-forge checkout. On a GitHub Actions
-/// run, a recorded URL on another forge also agrees when both repository
-/// names are the Project code. A recorded GitHub URL still has to match the
-/// job's host, owner, and name, and a local run never takes the other-forge
-/// path.
-fn repository_binding_agrees(
-    project: &str,
-    live_url: &str,
-    urls: &[&str],
-    github_actions: bool,
-) -> bool {
-    if urls
-        .iter()
-        .any(|here| repository_urls_agree(live_url, here))
-    {
-        return true;
-    }
-    github_actions && recorded_on_another_forge(project, live_url, urls)
-}
-
-fn recorded_on_another_forge(project: &str, live_url: &str, urls: &[&str]) -> bool {
-    if github_host(live_url) || repository_name(live_url).as_deref() != Some(project) {
-        return false;
-    }
-    urls.iter()
-        .any(|url| github_host(url) && repository_name(url).as_deref() == Some(project))
-}
-
-fn github_host(url: &str) -> bool {
-    let Some((host, _)) = crate::host::split_remote(url) else {
-        return false;
-    };
-    let host = host.to_ascii_lowercase();
-    host.strip_prefix("ssh.").unwrap_or(&host) == "github.com"
-}
-
-fn repository_name(url: &str) -> Option<String> {
-    let (_, path) = crate::host::split_remote(url)?;
-    let path = path.trim_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path).trim_matches('/');
-    path.rsplit('/')
-        .next()
-        .filter(|part| !part.is_empty())
-        .map(str::to_string)
 }
 
 /// Whether two repository URLs name the same repository on the same forge.
@@ -776,7 +716,6 @@ mod tests {
         can_mint_ci_session_for, check_live_handles, disagreement, is_pull_request_ref,
         manifest_host, LiveMatter,
     };
-    use crate::remote::CiForge;
 
     use std::sync::LazyLock;
 
@@ -816,7 +755,7 @@ mod tests {
 
     #[test]
     fn missing_row_without_reason_fails() {
-        let error = disagreement("acme", None, None, &[], false)
+        let error = disagreement("acme", None, None, &[])
             .unwrap_err()
             .to_string();
         assert!(error.contains("no live row"), "{error}");
@@ -825,12 +764,12 @@ mod tests {
 
     #[test]
     fn missing_row_with_reason_passes() {
-        disagreement("acme", Some("the matter closed"), None, &[], false).unwrap();
+        disagreement("acme", Some("the matter closed"), None, &[]).unwrap();
     }
 
     #[test]
     fn open_row_with_reason_fails() {
-        let error = disagreement("acme", Some("closed"), Some(&row("open", None)), &[], false)
+        let error = disagreement("acme", Some("closed"), Some(&row("open", None)), &[])
             .unwrap_err()
             .to_string();
         assert!(error.contains("live status is `open`"), "{error}");
@@ -839,7 +778,7 @@ mod tests {
 
     #[test]
     fn closed_row_without_reason_fails() {
-        let error = disagreement("acme", None, Some(&row("closed", None)), &[], false)
+        let error = disagreement("acme", None, Some(&row("closed", None)), &[])
             .unwrap_err()
             .to_string();
         assert!(error.contains("live status is `closed`"), "{error}");
@@ -848,7 +787,7 @@ mod tests {
 
     #[test]
     fn archived_row_without_reason_fails() {
-        let error = disagreement("acme", None, Some(&row("archived", None)), &[], false)
+        let error = disagreement("acme", None, Some(&row("archived", None)), &[])
             .unwrap_err()
             .to_string();
         assert!(error.contains("live status is `archived`"), "{error}");
@@ -861,14 +800,13 @@ mod tests {
             Some("the matter closed"),
             Some(&row("closed", None)),
             &[],
-            false,
         )
         .unwrap();
     }
 
     #[test]
     fn open_row_without_reason_passes() {
-        disagreement("acme", None, Some(&row("open", None)), &[], false).unwrap();
+        disagreement("acme", None, Some(&row("open", None)), &[]).unwrap();
     }
 
     #[test]
@@ -878,7 +816,6 @@ mod tests {
             None,
             Some(&row("open", Some("https://github.com/org/other"))),
             &["https://github.com/org/acme"],
-            false,
         )
         .unwrap_err()
         .to_string();
@@ -893,7 +830,6 @@ mod tests {
             None,
             Some(&row("open", Some("https://github.com/org/acme.git"))),
             &["https://github.com/org/acme"],
-            false,
         )
         .unwrap();
     }
@@ -945,7 +881,6 @@ mod tests {
             None,
             Some(&row("open", Some("https://github.com/org/acme"))),
             &["ssh://git@ssh.github.com:443/org/acme"],
-            false,
         )
         .unwrap();
     }
@@ -963,66 +898,21 @@ mod tests {
                 "ssh://git@ssh.github.com:443/org/acme.git",
                 "https://forge.example.test/firm/acme.git",
             ],
-            false,
         )
         .unwrap();
     }
 
     #[test]
-    fn a_local_run_refuses_a_recorded_url_on_another_forge() {
+    fn a_recorded_url_on_another_forge_is_refused() {
         let error = disagreement(
             "acme",
             None,
             Some(&row("open", Some("https://forge.example.test/firm/acme"))),
             &["ssh://git@ssh.github.com:443/org/acme.git"],
-            false,
         )
         .unwrap_err()
         .to_string();
         assert!(error.contains("forge.example.test"), "{error}");
-    }
-
-    #[test]
-    fn a_github_actions_run_accepts_the_same_code_recorded_on_another_forge() {
-        disagreement(
-            "acme",
-            None,
-            Some(&row(
-                "open",
-                Some("https://forge.example.test/firm/acme.git"),
-            )),
-            &["https://github.com/org/acme"],
-            true,
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn a_github_actions_run_still_refuses_a_different_repository_name() {
-        let error = disagreement(
-            "acme",
-            None,
-            Some(&row("open", Some("https://forge.example.test/firm/other"))),
-            &["https://github.com/org/acme"],
-            true,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("firm/other"), "{error}");
-    }
-
-    #[test]
-    fn a_github_actions_run_still_refuses_a_different_github_repository() {
-        let error = disagreement(
-            "acme",
-            None,
-            Some(&row("open", Some("https://github.com/other/acme"))),
-            &["https://github.com/org/acme"],
-            true,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("other/acme"), "{error}");
     }
 
     #[test]
@@ -1078,56 +968,32 @@ mod tests {
 
     #[test]
     fn only_a_numbered_pull_request_ref_can_open_the_pr_live_check() {
-        assert!(is_pull_request_ref("refs/pull/7/merge", "/merge"));
-        assert!(!is_pull_request_ref("refs/pull/0/merge", "/merge"));
-        assert!(!is_pull_request_ref("refs/pull/7/head", "/merge"));
-        assert!(!is_pull_request_ref("refs/heads/main", "/merge"));
-        assert!(is_pull_request_ref("refs/pull/7/head", "/head"));
-        assert!(!is_pull_request_ref("refs/pull/x/head", "/head"));
+        assert!(is_pull_request_ref("refs/pull/7/head"));
+        assert!(!is_pull_request_ref("refs/pull/0/head"));
+        assert!(!is_pull_request_ref("refs/pull/7/merge"));
+        assert!(!is_pull_request_ref("refs/heads/main"));
+        assert!(!is_pull_request_ref("refs/pull/x/head"));
     }
 
+    /// Forgejo 15.0.9 runs a pull request on `refs/pull/<n>/head`; the
+    /// merge-ref spelling is one Forgejo never signs, so it stays closed.
     #[test]
     fn live_check_events_pair_with_their_intended_refs() {
-        let github = CiForge::GitHub;
-        assert!(can_mint_ci_session_for(
-            github,
+        assert!(can_mint_ci_session_for("refs/pull/7/head", "pull_request"));
+        assert!(!can_mint_ci_session_for(
             "refs/pull/7/merge",
             "pull_request"
         ));
         assert!(!can_mint_ci_session_for(
-            github,
-            "refs/pull/7/merge",
+            "refs/pull/7/head",
             "pull_request_target"
         ));
+        assert!(can_mint_ci_session_for("refs/heads/main", "push"));
         assert!(can_mint_ci_session_for(
-            github,
             "refs/heads/main",
             "workflow_dispatch"
         ));
-        assert!(!can_mint_ci_session_for(github, "refs/heads/topic", "push"));
-    }
-
-    /// Forgejo 15.0.9 runs a pull request on `refs/pull/<n>/head`; GitHub's
-    /// merge-ref spelling is what Forgejo never signs, so it stays closed.
-    #[test]
-    fn a_forgejo_pull_request_opens_the_live_check_on_its_head_ref() {
-        let forgejo = CiForge::Forgejo;
-        assert!(can_mint_ci_session_for(
-            forgejo,
-            "refs/pull/7/head",
-            "pull_request"
-        ));
-        assert!(!can_mint_ci_session_for(
-            forgejo,
-            "refs/pull/7/merge",
-            "pull_request"
-        ));
-        assert!(!can_mint_ci_session_for(
-            CiForge::GitHub,
-            "refs/pull/7/head",
-            "pull_request"
-        ));
-        assert!(can_mint_ci_session_for(forgejo, "refs/heads/main", "push"));
+        assert!(!can_mint_ci_session_for("refs/heads/topic", "push"));
     }
 
     #[tokio::test]
@@ -1180,7 +1046,7 @@ mod tests {
             .mount(&github)
             .await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
+            .and(path("/auth/ci/forgejo/document-token"))
             .and(body_json(serde_json::json!({ "token": "github-jwt" })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "token": "navigator-ci-token",
@@ -1209,81 +1075,9 @@ mod tests {
         result.expect("open live row must pass");
     }
 
-    /// The deployment binds this GitHub run to a Project recorded on another
-    /// forge. The gate agrees when both repositories are named for the code.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_github_actions_run_accepts_a_project_recorded_on_another_forge() {
-        let _lock = ENV_LOCK.lock().await;
-        let github = MockServer::start().await;
-        let navigator = MockServer::start().await;
-        let navigator_uri = navigator.uri();
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\n",
-        )
-        .unwrap();
-
-        let previous_url = std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL").ok();
-        let previous_token = std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN").ok();
-        let previous_repo = std::env::var("GITHUB_REPOSITORY").ok();
-        let previous_actions = std::env::var("GITHUB_ACTIONS").ok();
-        let previous_forgejo = std::env::var("FORGEJO_ACTIONS").ok();
-        std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", github.uri());
-        std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "github-oidc-request");
-        std::env::set_var("GITHUB_REPOSITORY", "org/acme");
-        std::env::set_var("GITHUB_ACTIONS", "true");
-        std::env::remove_var("FORGEJO_ACTIONS");
-
-        Mock::given(method("GET"))
-            .and(path("/"))
-            .and(query_param("audience", navigator_uri.as_str()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "value": "github-jwt"
-            })))
-            .mount(&github)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
-            .and(body_json(serde_json::json!({ "token": "github-jwt" })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "token": "navigator-ci-token",
-                "exp": 1,
-                "project_code": "acme"
-            })))
-            .mount(&navigator)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/app/api/projects"))
-            .and(header_matcher("authorization", "Bearer navigator-ci-token"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!([{
-                    "id": "00000000-0000-0000-0000-000000000001",
-                    "code": "acme",
-                    "status": "open",
-                    "repository_url": "https://forge.example.test/firm/acme"
-                }])),
-            )
-            .mount(&navigator)
-            .await;
-
-        let result = super::check_live(dir.path(), &navigator_uri).await;
-
-        restore_env(previous_url, previous_token, previous_repo);
-        match previous_actions {
-            Some(value) => std::env::set_var("GITHUB_ACTIONS", value),
-            None => std::env::remove_var("GITHUB_ACTIONS"),
-        }
-        match previous_forgejo {
-            Some(value) => std::env::set_var("FORGEJO_ACTIONS", value),
-            None => std::env::remove_var("FORGEJO_ACTIONS"),
-        }
-        result.expect("a GitHub Actions run recorded on another forge must pass");
-    }
-
     /// A Forgejo Actions run asks its own runner for the ID token (appending
     /// `audience` to a request URL that already carries a query) and trades it
-    /// at the Forgejo door, never the GitHub one.
+    /// at the Forgejo door.
     #[tokio::test(flavor = "current_thread")]
     async fn a_forgejo_run_mints_at_the_forgejo_document_door() {
         let _lock = ENV_LOCK.lock().await;
@@ -1335,12 +1129,6 @@ mod tests {
             .expect(1)
             .mount(&navigator)
             .await;
-        Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
-            .respond_with(ResponseTemplate::new(500))
-            .expect(0)
-            .mount(&navigator)
-            .await;
         Mock::given(method("GET"))
             .and(path("/app/api/projects"))
             .and(header_matcher("authorization", "Bearer navigator-ci-token"))
@@ -1356,8 +1144,7 @@ mod tests {
             .await;
 
         let result = async {
-            let (base, token) =
-                crate::remote::resolve_ci_document_on(&navigator_uri, CiForge::Forgejo).await?;
+            let (base, token) = crate::remote::resolve_ci_document(&navigator_uri).await?;
             super::check_live_with_token(dir.path(), &base, &token).await
         }
         .await;
@@ -1378,8 +1165,7 @@ mod tests {
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "");
 
         let available = crate::remote::ci_oidc_available();
-        let error =
-            crate::remote::resolve_ci_document_on("http://127.0.0.1:9", CiForge::Forgejo).await;
+        let error = crate::remote::resolve_ci_document("http://127.0.0.1:9").await;
 
         restore_env(previous_url, previous_token, previous_repo);
         assert!(!available);
@@ -1444,7 +1230,7 @@ mod tests {
             .mount(&github)
             .await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
+            .and(path("/auth/ci/forgejo/document-token"))
             .and(body_json(serde_json::json!({ "token": "github-jwt" })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "token": "navigator-ci-token",
@@ -1495,7 +1281,7 @@ mod tests {
             .mount(&github)
             .await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
+            .and(path("/auth/ci/forgejo/document-token"))
             .and(body_json(serde_json::json!({ "token": "github-jwt" })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "token": "navigator-ci-token",

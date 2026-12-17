@@ -72,7 +72,7 @@ pub use forge::{
     GITHUB_TOKEN_ENV, NAVIGATOR_GITHUB_APP_ID_ENV, NAVIGATOR_GITHUB_APP_PRIVATE_KEY_ENV,
     NAVIGATOR_GITHUB_INSTALLATION_ID_ENV, NAVIGATOR_GITHUB_TOKEN_ENV,
 };
-pub use forgejo_forge::{ForgeBackend, ForgejoForge};
+pub use forgejo_forge::ForgejoForge;
 pub use fs::FsStorage;
 pub use gcs::{GcsStorage, GcsStorageConfig};
 pub use kms::{

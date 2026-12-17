@@ -72,7 +72,6 @@ GOOGLE_OAUTH_REQUIRED_HD = "example.com"
 # NOT the automation home, so the webhook five-tuple must be absent:
 # `store::deployment` scopes that requirement to one project, and
 # `NAVIGATOR_GITHUB_CANONICAL_REPOSITORY` is part of it.
-NAVIGATOR_FORGE_BACKEND = "github"
 NAVIGATOR_GITHUB_ORG = "neon-law-source-code"
 NAVIGATOR_GIT_HOST = "git.example.invalid"
 NAVIGATOR_GITHUB_APP_ID = "100000"

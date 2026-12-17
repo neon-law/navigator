@@ -68,16 +68,10 @@ pub(crate) async fn request(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let person = lawyer.0.person_id.ok_or(ApiError::NotFound)?;
-    match cloud::ForgeBackend::from_lookup(|key| std::env::var(key).ok()) {
-        Ok(cloud::ForgeBackend::Forgejo) => {}
-        Ok(cloud::ForgeBackend::GitHub) => {
-            return Ok((
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({ "error": "source_import_requires_forgejo" })),
-            )
-                .into_response());
-        }
-        Err(_) => return Ok(unavailable("forge_backend_misconfigured")),
+    if std::env::var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+        .map_or(true, |root| root.trim().is_empty())
+    {
+        return Ok(unavailable("forgejo_not_configured"));
     }
     let Ok(pg) = store::postgres::PostgresDb::from_env().await else {
         return Ok(unavailable("source_import_store_unavailable"));

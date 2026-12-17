@@ -1056,12 +1056,10 @@ fn dispatch_with_dns_provider(
         crate::Command::Ops(crate::OpsCmd::Github(crate::GithubCmd::Setup {
             repository,
             dry_run,
-            action_version,
             workflow_home,
         })) => github_setup::run(
             &RepositoryTarget::resolve(repository)?,
             dry_run,
-            &action_version,
             &workflow_home,
         ),
         crate::Command::Ops(crate::OpsCmd::Github(crate::GithubCmd::AutoMerge {

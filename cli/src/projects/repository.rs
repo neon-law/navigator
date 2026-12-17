@@ -9,9 +9,8 @@
 //!
 //! ```text
 //! <organization>/<project-code>
-//! ├── .github/workflows/ci.yml
-//! ├── .github/workflows/cd.yml
-//! ├── .forgejo/workflows/gate.yml  # Forgejo-backed Projects only
+//! ├── .forgejo/workflows/gate.yml
+//! ├── .forgejo/workflows/cd.yml
 //! ├── .agents/skills/    # kept identical to Navigator's own canonical copies
 //! ├── drafts/            # *.md Drafts; templates/ is the alias spelling
 //! ├── blobs/             # *.yaml Blobs only, one per document; bytes stay in the store
@@ -67,7 +66,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::host::REQUIRED_CHECK;
 use anyhow::Context;
 
 /// The alias spelling of [`DRAFT_DIRECTORY`]; the gate warns until it is renamed.
@@ -116,55 +114,26 @@ const DOCUMENT_DIRECTORY: &str = crate::document_sync::DOCUMENT_DIRECTORY;
 /// The committed Blobs; see [`crate::document_sync::POINTER_DIRECTORY`].
 const POINTER_DIRECTORY: &str = crate::document_sync::POINTER_DIRECTORY;
 /// The legacy Portal's Vite workspace.
-///
-/// `pub` because [`super::super::devx::github_setup`] still uses its
-/// presence while reconciling the supported application layouts.
-pub const PORTAL_DIRECTORY: &str = "portal";
+const PORTAL_DIRECTORY: &str = "portal";
 /// Application workspaces, each declared by `apps/<app>/package.json`.
 const APPLICATIONS_DIRECTORY: &str = "apps";
-/// `pub` because [`super::super::devx::github_setup`] reconciles the
-/// live file at this path against [`workflow`]'s output, the same template
-/// `scaffold` writes, read back rather than duplicated.
-pub const WORKFLOW: &str = ".github/workflows/ci.yml";
-/// The retired generated-gate filename. Reconcile still reads it so a
-/// repository that has not yet been rewritten is classified, not ignored.
-pub const RETIRED_WORKFLOW: &str = ".github/workflows/gate.yml";
-/// `pub` for the same reason as [`WORKFLOW`], but for [`cd_workflow`].
-pub const CD_WORKFLOW: &str = ".github/workflows/cd.yml";
-/// The retired generated-publish filename, accepted the same one-release way
-/// as [`RETIRED_WORKFLOW`]: `validate_layout` reports a warning naming the
-/// replacement rather than refusing outright, so a repository has a release
-/// to rename it in before the gate stops accepting the old name. See
-/// [`docs/gate.md`](../../../docs/gate.md) for the documented transition.
-pub const RETIRED_CD_WORKFLOW: &str = ".github/workflows/publish.yml";
-/// The last Navigator CLI release that still accepts [`RETIRED_WORKFLOW`] or
-/// [`RETIRED_CD_WORKFLOW`] with a warning, closing the "one further release"
-/// transition [`docs/gate.md`](../../../docs/gate.md) documents. `resolve_workflow`
-/// refuses either retired filename outright once the running binary's own
-/// [`crate::cli_version`] names a release after this one — see
-/// `retired_workflow_refused`. Bump this only to deliberately extend the
-/// transition; the ordinary path is for it to stay put and the next release
-/// closes the door.
-const FINAL_RETIRED_WORKFLOW_RELEASE: &str = "26.9.23";
 /// The manifest a Project repository declares its Project in.
 ///
 /// `pub` rather than private because [`super::drift`] and
-/// [`super::super::devx::github_setup`] each read the same file and must not
-/// spell it a second time: two constants for one filename is a rename waiting
-/// to leave one of them stale, and the gate that *admits* the file, the
-/// command that *reads* it locally, and the command that *reads* it live over
-/// the API are exactly the trio that must agree. The same filename
+/// [`crate::github_setup`] each read the same file and must not spell it a
+/// second time: two constants for one filename is a rename waiting to leave
+/// one of them stale. The same filename
 /// `model::sample_project::MANIFEST_FILE` names, a Project repository's
 /// manifest and a staged sample bundle's manifest are the same file, read by
 /// different tools, not two schemas that happen to overlap.
 /// The Project manifest's canonical bytes live in `project-scaffold` so this
 /// CLI's scaffold and the server-side repository seeding agree on the file.
 pub use project_scaffold::PROJECT_MANIFEST;
-const CODEOWNERS: &str = "# CODEOWNERS\n\n* @shicholas\n";
 /// Seed-shaped YAML documents for `navigator site import`, one file per model.
 const SEED_DIRECTORY: &str = "seeds";
+/// GitHub's repository directory, which a Project repository does not carry.
+const GITHUB_DIRECTORY: &str = ".github";
 const ALLOWED_ROOTS: &[&str] = &[
-    ".github",
     // Forgejo Actions workflows; see [`FORGEJO_GATE_WORKFLOW`].
     ".forgejo",
     ".gitignore",
@@ -387,10 +356,6 @@ pub fn validate_gate(root: &Path, repository: Option<&str>, write_fixes: bool) -
     // checkout the move leaves rather than the one it found.
     validate_documents_gitignore(root, write_fixes, &mut errors, &mut warnings);
     let manifest_valid = validate_layout(root, &mut errors, &mut warnings);
-    validate_codeowners(root, &mut errors);
-    if !is_forgejo_backed(root) || root.join(AUTOMERGE_WORKFLOW).exists() {
-        validate_automerge_workflow(root, write_fixes, &mut errors);
-    }
     validate_tracked_files(root, write_fixes, &mut errors, &mut warnings);
     validate_client_visibility(root, &mut warnings);
     validate_firm_role_prose(root, write_fixes, &mut warnings);
@@ -481,166 +446,6 @@ fn blueprint_selection(
         BlueprintSelection::Selected(BlueprintDirectory::Drafts) | BlueprintSelection::Absent => {}
     }
     selection
-}
-
-/// A repository still carrying [`RETIRED_WORKFLOW`] or [`RETIRED_CD_WORKFLOW`]
-/// is not failed for it — it is warned, once, by name. The one-release
-/// transition this documents lives in `docs/gate.md`: this release still
-/// reads the retired filename, and the release after
-/// [`FINAL_RETIRED_WORKFLOW_RELEASE`] refuses it, so the warning is the
-/// operator's whole notice to rename it.
-fn retired_workflow_warning(path: &Path, canonical: &str) -> Finding {
-    Finding::at(
-        path,
-        format!(
-            "`{}` is the retired filename for `{canonical}`; releases through \
-             {FINAL_RETIRED_WORKFLOW_RELEASE} still accept it, but the release after that \
-             refuses it — rename the file to `{canonical}`",
-            path.display()
-        ),
-    )
-}
-
-/// Whether this binary's own release, `current` (from [`crate::cli_version`]),
-/// is a release after [`FINAL_RETIRED_WORKFLOW_RELEASE`] and must therefore
-/// refuse [`RETIRED_WORKFLOW`] or [`RETIRED_CD_WORKFLOW`] outright rather than
-/// warn about it.
-///
-/// An unparseable version on either side fails open — refusing a repository's
-/// CI over a version string this check cannot read would be a worse failure
-/// than accepting one release past the bound, and a plain local build without
-/// a baked release tag falls back to `CARGO_PKG_VERSION`, which is exactly
-/// [`FINAL_RETIRED_WORKFLOW_RELEASE`] until the next `chore(release)` bump —
-/// so a developer's own tree only starts refusing once it actually is a
-/// later release.
-fn retired_workflow_refused(current: &str) -> bool {
-    let Ok(current) = semver::Version::parse(current) else {
-        return false;
-    };
-    let Ok(final_release) = semver::Version::parse(FINAL_RETIRED_WORKFLOW_RELEASE) else {
-        return false;
-    };
-    current > final_release
-}
-
-/// The release named by [`FINAL_RETIRED_WORKFLOW_RELEASE`] has passed:
-/// `path`'s retired filename is refused outright, not merely warned about.
-fn retired_workflow_refusal(path: &Path, canonical: &str) -> Finding {
-    Finding::at(
-        path,
-        format!(
-            "`{}` is the retired filename for `{canonical}`; only releases through \
-             {FINAL_RETIRED_WORKFLOW_RELEASE} accepted it, and this release refuses it — \
-             rename the file to `{canonical}`",
-            path.display()
-        ),
-    )
-}
-
-/// `retired` still exists beside its canonical replacement `current`, so a
-/// repository can carry a structurally validated `current` and an
-/// unvalidated `retired` that GitHub still runs — the coexistence bypass this
-/// finding closes. Independent of [`retired_workflow_refused`]: this is
-/// refused in every release, not only past the bound, because the retired
-/// file is never even inspected once the canonical one is present.
-fn retired_workflow_beside_canonical(retired: &Path, current: &Path) -> Finding {
-    Finding::at(
-        retired,
-        format!(
-            "`{}` exists alongside its canonical replacement `{}`; GitHub still runs whichever \
-             workflows trigger, so a retired file beside the canonical one is a live, unvalidated \
-             CI/CD path — delete `{}`",
-            retired.display(),
-            current.display(),
-            retired.display()
-        ),
-    )
-}
-
-/// `expected` (a `.yml` path) is missing, but its `.yaml` sibling exists: name
-/// the extension actually on disk and the one Navigator reads, rather than
-/// reporting a bare "missing" that sends the operator looking for a typo they
-/// already made correctly.
-fn yaml_extension_finding(expected: &Path, canonical: &str) -> Option<Finding> {
-    let yaml_path = expected.with_extension("yaml");
-    if yaml_path.is_file() {
-        Some(Finding::at(
-            &yaml_path,
-            format!(
-                "`{}` uses the retired `.yaml` extension; Navigator only reads `{canonical}`",
-                yaml_path.display()
-            ),
-        ))
-    } else {
-        None
-    }
-}
-
-/// The fixed facts one workflow file's resolution needs: its current name,
-/// its retired name, the canonical name to name in a diagnostic, and the
-/// message for a bare "missing" finding.
-struct WorkflowSpec<'a> {
-    current: &'a Path,
-    retired: &'a Path,
-    canonical: &'a str,
-    missing_message: &'a str,
-}
-
-/// Resolve one workflow file against `spec`'s current name, its retired
-/// name, and a `.yaml` extension typo of either, then structurally validate
-/// whichever content was found with `validate`.
-///
-/// Shared by both `ci.yml` (with [`validate_workflow`]) and `cd.yml` (with
-/// [`validate_cd_workflow`]) in [`validate_layout`], which is what keeps this
-/// resolution order — current name, then retired name with a warning, then
-/// the precise extension diagnostic, then a bare "missing" — in exactly one
-/// place instead of drifting between the two callers.
-fn resolve_workflow(
-    spec: &WorkflowSpec,
-    manifest: Option<&super::manifest::Manifest>,
-    errors: &mut Vec<Finding>,
-    warnings: &mut Vec<Finding>,
-    validate: impl Fn(&Path, &str, Option<&super::manifest::Manifest>, &mut Vec<Finding>),
-) {
-    match fs::read_to_string(spec.current) {
-        Ok(contents) => {
-            validate(spec.current, &contents, manifest, errors);
-            if spec.retired.is_file() {
-                errors.push(retired_workflow_beside_canonical(
-                    spec.retired,
-                    spec.current,
-                ));
-            }
-        }
-        Err(_) => match fs::read_to_string(spec.retired) {
-            Ok(contents) => {
-                if retired_workflow_refused(crate::cli_version()) {
-                    errors.push(retired_workflow_refusal(spec.retired, spec.canonical));
-                } else {
-                    warnings.push(retired_workflow_warning(spec.retired, spec.canonical));
-                }
-                validate(spec.retired, &contents, manifest, errors);
-            }
-            Err(_) => match yaml_extension_finding(spec.current, spec.canonical)
-                .or_else(|| yaml_extension_finding(spec.retired, spec.canonical))
-            {
-                Some(finding) => errors.push(finding),
-                None => errors.push(Finding::at(spec.current, spec.missing_message)),
-            },
-        },
-    }
-}
-
-fn validate_codeowners(root: &Path, errors: &mut Vec<Finding>) {
-    let path = root.join(".github/CODEOWNERS");
-    match fs::read_to_string(&path) {
-        Ok(contents) if contents == CODEOWNERS => {}
-        Ok(_) => errors.push(Finding::at(
-            &path,
-            "`.github/CODEOWNERS` must contain the canonical single-owner rule",
-        )),
-        Err(_) => errors.push(Finding::at(&path, "missing required `.github/CODEOWNERS`")),
-    }
 }
 
 fn validate_documented_cli(root: &Path, errors: &mut Vec<Finding>) {
@@ -824,124 +629,29 @@ fn unlisted_root(
     let directory = root.join(&components[0]);
     if !seen.contains(&directory) {
         seen.push(directory.clone());
-        errors.push(Finding::at(
-            directory,
+        let message = if components[0] == GITHUB_DIRECTORY {
+            format!(
+                "`{GITHUB_DIRECTORY}/` is not part of a Project repository; its workflows live in \
+                 `.forgejo/workflows/`. Run `navigator project repository sync-skills` to remove \
+                 the generated files, then delete what remains"
+            )
+        } else {
             format!(
                 "`{}/` is outside the source-only Project repository layout; \
                  a Project repository holds only its listed top-level roots",
                 components[0]
-            ),
-        ));
+            )
+        };
+        errors.push(Finding::at(directory, message));
     }
 }
 
-/// Close `.github/` to exactly [`CODEOWNERS`], the two thin workflow callers,
-/// and their retired filenames during the one-release transition.
-///
-/// [`ALLOWED_ROOTS`] admits `.github` as a whole first path component, so
-/// nothing else in [`validate_layout`]'s walk descends into it — this is that
-/// descent. It closes which *paths* may exist; `.github/CODEOWNERS`'s
-/// content is [`validate_codeowners`]'s job, and each workflow's content is
-/// [`validate_workflow`]'s or [`validate_cd_workflow`]'s.
+/// A repository-relative path with `/` separators on every platform.
 fn slash_separated_path(path: &Path) -> String {
     path.components()
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
-}
-
-/// The auto-merge workflow every Project repository must carry, admitted to
-/// the closed `.github` set alongside [`WORKFLOW`] and [`CD_WORKFLOW`].
-///
-/// Its content is machine-owned and validated byte-exact against
-/// [`AUTOMERGE_WORKFLOW_CONTENTS`], the same shape as [`CODEOWNERS`] — no
-/// repository has a legitimate reason to differ from another, so any
-/// variation is drift rather than local intent.
-pub const AUTOMERGE_WORKFLOW: &str = ".github/workflows/automerge.yml";
-/// The byte-exact content [`AUTOMERGE_WORKFLOW`] must carry.
-///
-/// Arms as the merge-queue App, never as `GITHUB_TOKEN` — a token minted from
-/// the run's own `GITHUB_TOKEN` starts no further workflow on `main`, so a
-/// publish armed that way silently never runs (ENG-256) — and skips a draft
-/// PR, with `ready_for_review` in the trigger types so a draft marked ready
-/// later still fires a run rather than sitting green and unarmed forever.
-/// Carries no comments of its own beyond the one pinned-action version, for
-/// the same reason [`CODEOWNERS`] carries none: this file is machine-owned,
-/// and a comment is the part of a hand-copied file that rots unnoticed in
-/// twenty repositories. The rationale above lives here and in ENG-256, not
-/// re-typed into the file itself.
-const AUTOMERGE_WORKFLOW_CONTENTS: &str = r#"name: automerge
-
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-
-permissions:
-  contents: read
-
-jobs:
-  enable-automerge:
-    if: github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    steps:
-      - name: Look for the merge-queue App credentials
-        id: credentials
-        env:
-          APP_ID: ${{ secrets.AUTOMERGE_APP_ID }}
-          APP_PRIVATE_KEY: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -n "${APP_ID}" ] && [ -n "${APP_PRIVATE_KEY}" ]; then
-              echo "present=true" >> "${GITHUB_OUTPUT}"
-          else
-              echo "present=false" >> "${GITHUB_OUTPUT}"
-          fi
-      - name: Mint a merge-queue App token
-        id: app-token
-        if: steps.credentials.outputs.present == 'true'
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          app-id: ${{ secrets.AUTOMERGE_APP_ID }}
-          private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
-      - name: Arm auto-merge
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [ -z "${GH_TOKEN:-}" ]; then
-              echo "::notice::merge-queue App credentials absent — arming nothing, merge by hand"
-              exit 0
-          fi
-          gh pr merge --squash --auto "${PR_URL}"
-          verified="$(gh pr view "${PR_URL}" --json autoMergeRequest,state --jq '(.autoMergeRequest != null) or (.state == "MERGED")')"
-          if [ "${verified}" != "true" ]; then
-              echo "::error::GitHub did not arm auto-merge for ${PR_URL}" >&2
-              exit 1
-          fi
-"#;
-
-fn validate_github_path(path: &Path, relative: &Path, errors: &mut Vec<Finding>) {
-    let relative = slash_separated_path(relative);
-    let allowed = [
-        ".github/CODEOWNERS",
-        WORKFLOW,
-        CD_WORKFLOW,
-        AUTOMERGE_WORKFLOW,
-        RETIRED_WORKFLOW,
-        RETIRED_CD_WORKFLOW,
-    ];
-    if !allowed.contains(&relative.as_ref()) {
-        errors.push(Finding::at(
-            path,
-            format!(
-                "`{relative}` is outside the closed `.github` file set; only CODEOWNERS, \
-                 `{WORKFLOW}`, `{CD_WORKFLOW}`, and `{AUTOMERGE_WORKFLOW}` belong here"
-            ),
-        ));
-    }
 }
 
 /// Close `.forgejo/` to exactly [`FORGEJO_GATE_WORKFLOW`] and
@@ -972,56 +682,21 @@ fn validate_forgejo_path(path: &Path, relative: &Path, errors: &mut Vec<Finding>
     }
 }
 
-/// Hold [`AUTOMERGE_WORKFLOW`] to [`AUTOMERGE_WORKFLOW_CONTENTS`] byte-exact,
-/// the same shape as [`validate_codeowners`] — but unlike that check, this one
-/// self-repairs under `write_fixes`, the way [`validate_documents_gitignore`]
-/// does: the file is machine-owned, so a drifted or missing copy has exactly
-/// one correct byte sequence to converge on, and there is nothing a human
-/// judgment call could add.
-fn validate_automerge_workflow(root: &Path, write_fixes: bool, errors: &mut Vec<Finding>) {
-    let path = root.join(AUTOMERGE_WORKFLOW);
-    let current = fs::read_to_string(&path).ok();
-    if current.as_deref() == Some(AUTOMERGE_WORKFLOW_CONTENTS) {
-        return;
-    }
-    if write_fixes {
-        if let Some(parent) = path.parent() {
-            if let Err(error) = fs::create_dir_all(parent) {
-                errors.push(Finding::at(
-                    &path,
-                    format!("could not create {}: {error}", parent.display()),
-                ));
-                return;
-            }
-        }
-        if let Err(error) = fs::write(&path, AUTOMERGE_WORKFLOW_CONTENTS) {
+/// Require both generated Forgejo workflows. They are the repository's only
+/// CI: the gate on each pull request and the publish run on `main`.
+fn validate_forgejo_workflows(root: &Path, errors: &mut Vec<Finding>) {
+    for (relative, _) in project_scaffold::forgejo_workflow_files() {
+        let path = root.join(&relative);
+        if !path.is_file() {
             errors.push(Finding::at(
                 &path,
-                format!("could not write canonical `{AUTOMERGE_WORKFLOW}`: {error}"),
+                format!(
+                    "missing required `{relative}`; run `navigator project repository \
+                     sync-skills` to write it"
+                ),
             ));
-            return;
         }
-        println!("fixed {}", path.display());
-        return;
     }
-    errors.push(Finding::at(
-        &path,
-        if current.is_some() {
-            format!(
-                "`{AUTOMERGE_WORKFLOW}` must match the canonical auto-merge workflow byte-exact"
-            )
-        } else {
-            format!("missing required `{AUTOMERGE_WORKFLOW}`")
-        },
-    ));
-}
-
-/// A checkout that carries `.forgejo/` runs on Forgejo Actions, which ignores
-/// `.github/workflows/`. Its GitHub callers (`ci.yml`, `cd.yml`,
-/// `automerge.yml`) are inert there, so they are checked when present and no
-/// longer required.
-fn is_forgejo_backed(root: &Path) -> bool {
-    root.join(".forgejo").is_dir()
 }
 
 fn validate_layout(root: &Path, errors: &mut Vec<Finding>, warnings: &mut Vec<Finding>) -> bool {
@@ -1035,46 +710,7 @@ fn validate_layout(root: &Path, errors: &mut Vec<Finding>, warnings: &mut Vec<Fi
     validate_agent_contract(root, errors, warnings);
     validate_claude_settings(root, errors);
     let manifest_valid = validate_manifest(root, errors, warnings);
-    let manifest = fs::read_to_string(root.join(PROJECT_MANIFEST))
-        .ok()
-        .and_then(|contents| super::manifest::parse(&contents).ok());
-
-    let github_callers_required = !is_forgejo_backed(root);
-    let required_or_present = |current: &str, retired: &str| {
-        github_callers_required || root.join(current).exists() || root.join(retired).exists()
-    };
-    if required_or_present(WORKFLOW, RETIRED_WORKFLOW) {
-        resolve_workflow(
-            &WorkflowSpec {
-                current: &root.join(WORKFLOW),
-                retired: &root.join(RETIRED_WORKFLOW),
-                canonical: WORKFLOW,
-                missing_message: "missing required CI gate",
-            },
-            manifest.as_ref(),
-            errors,
-            warnings,
-            |path, contents, manifest, errors| {
-                validate_workflow(path, contents, manifest, DEFAULT_WORKFLOW_HOME, errors);
-            },
-        );
-    }
-    if required_or_present(CD_WORKFLOW, RETIRED_CD_WORKFLOW) {
-        resolve_workflow(
-            &WorkflowSpec {
-                current: &root.join(CD_WORKFLOW),
-                retired: &root.join(RETIRED_CD_WORKFLOW),
-                canonical: CD_WORKFLOW,
-                missing_message: "missing required CD workflow",
-            },
-            manifest.as_ref(),
-            errors,
-            warnings,
-            |path, contents, manifest, errors| {
-                validate_cd_workflow(path, contents, manifest, DEFAULT_WORKFLOW_HOME, errors);
-            },
-        );
-    }
+    validate_forgejo_workflows(root, errors);
 
     let Some(entries) = layout_entries(root, errors) else {
         return manifest_valid;
@@ -1118,7 +754,7 @@ struct LayoutWalk {
 /// Roots whose content the repo-local tooling warning leaves alone: synced
 /// agent skills and workflow callers, which Navigator owns, and seed YAML,
 /// which is data for `navigator site import`.
-const TOOLING_EXEMPT_ROOTS: &[&str] = &[".agents", ".github", SEED_DIRECTORY];
+const TOOLING_EXEMPT_ROOTS: &[&str] = &[".agents", ".forgejo", SEED_DIRECTORY];
 /// Node package-manager files, matched by exact filename.
 const NODE_TOOLING_FILES: &[&str] = &[
     "package.json",
@@ -1267,9 +903,6 @@ fn validate_layout_entry(
         && !ALLOWED_ROOTS.contains(&first.as_str())
     {
         unlisted_root(root, path, components, &mut seen.unlisted_roots, errors);
-    }
-    if first == ".github" && is_file {
-        validate_github_path(path, relative, errors);
     }
     if first == ".forgejo" && is_file {
         validate_forgejo_path(path, relative, errors);
@@ -1486,452 +1119,17 @@ fn validate_skills(root: &Path, errors: &mut Vec<Finding>) {
     }
 }
 
-/// Where a Project repository's `ci.yml`/`cd.yml` resolve the reusable
-/// project-gate/project-publish workflows from today.
-///
-/// The sample Project repositories are private in `neon-law`, and this source
-/// repository grants them Actions access. GitHub Actions does not follow
-/// redirects for `uses:` references, so the old source slug is invalid after
-/// transfer. [`workflow_for`] and [`cd_workflow_for`] still accept an explicit
-/// `workflow_home` for forks with their own workflow host.
+/// The repository that hosts the reusable GitHub `project-gate.yml` workflow.
+/// A GitHub workflow whose `ci` job calls it posts the compound `ci / ci`
+/// context; see `github_setup::required_check_context_in`.
 pub const DEFAULT_WORKFLOW_HOME: &str = "neon-law/navigator";
 
 /// The `uses:` prefix a `ci.yml` job calling the reusable Project gate
 /// workflow must start with, for an arbitrary `workflow_home`.
-///
-/// At [`DEFAULT_WORKFLOW_HOME`] this is the transferred repository's literal,
-/// `neon-law/navigator/.github/workflows/project-gate.yml@` — a
-/// test in this module pins that equality down so the two can never drift
-/// apart silently.
 #[must_use]
 pub fn gate_workflow_prefix(workflow_home: &str) -> String {
     format!("{workflow_home}/.github/workflows/project-gate.yml@")
 }
-
-/// Same as [`gate_workflow_prefix`], for the `publish` job's reusable
-/// project-publish workflow.
-#[must_use]
-pub fn publish_workflow_prefix(workflow_home: &str) -> String {
-    format!("{workflow_home}/.github/workflows/project-publish.yml@")
-}
-
-/// Just enough of a workflow to check its trigger, its top-level
-/// permissions, and each job's reusable-workflow call.
-///
-/// Unlike the old permissive reader this replaces, every field named here is
-/// closed against: an unrecognized job, an added trigger, or a widened
-/// `permissions` block is exactly what [`validate_workflow`] and
-/// [`validate_cd_workflow`] exist to reject. `#[serde(default)]` on each
-/// field only lets a workflow that omits it (no `on:`, no `permissions:`)
-/// parse at all — the validators still treat the omission as a finding where
-/// the canonical generator would have written something.
-#[derive(serde::Deserialize)]
-struct Workflow {
-    #[serde(default, rename = "on")]
-    on: Option<serde_yaml::Value>,
-    #[serde(default)]
-    permissions: Option<BTreeMap<String, String>>,
-    #[serde(default)]
-    jobs: BTreeMap<String, WorkflowJob>,
-}
-
-#[derive(serde::Deserialize)]
-struct WorkflowJob {
-    #[serde(default)]
-    uses: Option<String>,
-    #[serde(default)]
-    with: BTreeMap<String, serde_yaml::Value>,
-    #[serde(default)]
-    needs: Option<serde_yaml::Value>,
-    #[serde(default)]
-    permissions: Option<BTreeMap<String, String>>,
-}
-
-/// Every trigger name an `on:` value declares, reading either the mapping
-/// shape (`on:\n  pull_request:`) or the shorthand sequence
-/// (`on: [pull_request]`) as the same set — GitHub Actions treats them as the
-/// same trigger, so a caller that prefers one spelling over the other is a
-/// harmless formatting difference, not a structural one.
-fn trigger_names(on: &serde_yaml::Value) -> Option<Vec<String>> {
-    match on {
-        serde_yaml::Value::Mapping(map) => Some(
-            map.keys()
-                .filter_map(|key| key.as_str().map(str::to_string))
-                .collect(),
-        ),
-        serde_yaml::Value::Sequence(sequence) => Some(
-            sequence
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_string))
-                .collect(),
-        ),
-        serde_yaml::Value::String(value) => Some(vec![value.clone()]),
-        _ => None,
-    }
-}
-
-/// The CI caller triggers on `pull_request` and nothing else.
-///
-/// `pull_request_target` is named explicitly because it is not a formatting
-/// variant of `pull_request` — it runs with the base repository's token and
-/// secrets against a fork's checked-out code, which is exactly the
-/// privilege escalation a thin, unreviewed caller must not be able to gain by
-/// a one-word edit.
-fn validate_ci_trigger(path: &Path, on: Option<&serde_yaml::Value>, errors: &mut Vec<Finding>) {
-    let Some(names) = on.and_then(trigger_names) else {
-        errors.push(Finding::at(
-            path,
-            "CI gate must trigger on `pull_request` and nothing else",
-        ));
-        return;
-    };
-    if names.iter().any(|name| name == "pull_request_target") {
-        errors.push(Finding::at(
-            path,
-            "CI gate must trigger on `pull_request`, not `pull_request_target`, which runs \
-             with the base repository's secrets and write token against a fork's code",
-        ));
-        return;
-    }
-    if names != ["pull_request"] {
-        errors.push(Finding::at(
-            path,
-            format!("CI gate must trigger on exactly `pull_request`; found {names:?}"),
-        ));
-    }
-}
-
-/// The CD caller triggers on a push to `main` and `workflow_dispatch`, and
-/// nothing else — the shorthand sequence spelling is refused here rather than
-/// accepted the way [`validate_ci_trigger`] accepts it, because that shape
-/// cannot express `branches: [main]`: a `cd.yml` that triggers on every
-/// branch push mints the deployment token far wider than the manifest's one
-/// host was ever granted.
-fn validate_cd_trigger(path: &Path, on: Option<&serde_yaml::Value>, errors: &mut Vec<Finding>) {
-    let Some(serde_yaml::Value::Mapping(map)) = on else {
-        errors.push(Finding::at(
-            path,
-            "CD workflow must trigger on a `push` to `main` and `workflow_dispatch`",
-        ));
-        return;
-    };
-    let mut names: Vec<String> = map
-        .keys()
-        .filter_map(|key| key.as_str().map(str::to_string))
-        .collect();
-    if names
-        .iter()
-        .any(|name| name == "pull_request" || name == "pull_request_target")
-    {
-        errors.push(Finding::at(
-            path,
-            "CD workflow must not trigger on a pull request event; only a push to `main` and \
-             `workflow_dispatch` mint the deployment token",
-        ));
-        return;
-    }
-    names.sort();
-    if names != ["push".to_string(), "workflow_dispatch".to_string()] {
-        errors.push(Finding::at(
-            path,
-            format!(
-                "CD workflow must trigger on exactly `push` and `workflow_dispatch`; found {names:?}"
-            ),
-        ));
-        return;
-    }
-    let branches: Vec<String> = map
-        .get("push")
-        .and_then(|push| push.get("branches"))
-        .and_then(|value| value.as_sequence())
-        .map(|sequence| {
-            sequence
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    if branches != ["main".to_string()] {
-        errors.push(Finding::at(
-            path,
-            format!(
-                "CD workflow's `push` trigger must be scoped to `branches: [main]`; found {branches:?}"
-            ),
-        ));
-    }
-}
-
-/// When declared, the CI caller grants only checkout and OIDC token
-/// permissions. Older repository fixtures may omit the block; generated
-/// callers declare this exact minimum, and no declared write permission is
-/// accepted.
-const CI_PERMISSIONS: &[(&str, &str)] = &[("contents", "read"), ("id-token", "write")];
-
-fn validate_ci_permissions(
-    path: &Path,
-    permissions: Option<&BTreeMap<String, String>>,
-    errors: &mut Vec<Finding>,
-) {
-    let Some(found) = permissions else {
-        return;
-    };
-    let expected: BTreeMap<String, String> = CI_PERMISSIONS
-        .iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .collect();
-    if *found != expected {
-        errors.push(Finding::at(
-            path,
-            format!(
-                "CI gate must declare exactly `permissions: {{contents: read, id-token: write}}`; found {found:?}"
-            ),
-        ));
-    }
-}
-
-/// The exact scope the CD caller's token needs: read the checkout and mint
-/// the OIDC token the reusable publisher exchanges for a deployment session.
-/// Nothing wider — `contents: write` in particular is the privilege
-/// escalation a compromised or careless edit would reach for.
-const CD_PERMISSIONS: &[(&str, &str)] = &[("contents", "read"), ("id-token", "write")];
-
-fn validate_cd_permissions(
-    path: &Path,
-    permissions: Option<&BTreeMap<String, String>>,
-    errors: &mut Vec<Finding>,
-) {
-    let found = permissions.cloned().unwrap_or_default();
-    let expected: BTreeMap<String, String> = CD_PERMISSIONS
-        .iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .collect();
-    if found != expected {
-        errors.push(Finding::at(
-            path,
-            format!(
-                "CD workflow must declare exactly `permissions: {{contents: read, id-token: write}}`; found {found:?}"
-            ),
-        ));
-    }
-}
-
-/// Every name `needs:` lists, reading either the bare-string shape
-/// (`needs: gate`) or the sequence shape (`needs: [gate]`) as the same
-/// dependency.
-fn needs_list(needs: Option<&serde_yaml::Value>) -> Vec<String> {
-    match needs {
-        Some(serde_yaml::Value::String(value)) => vec![value.clone()],
-        Some(serde_yaml::Value::Sequence(sequence)) => sequence
-            .iter()
-            .filter_map(|value| value.as_str().map(str::to_string))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// One job's reusable-workflow call: it names no `permissions` of its own, no
-/// `with:` block of its own, and it calls `expected_prefix` at a pinned
-/// release that agrees with the repository's manifest.
-///
-/// The reusable workflow reads `project`/`host` from the caller's checked-out
-/// `navigator.yaml` directly, so a caller has nothing left to repeat there —
-/// any `with:` block at all is a duplicate of the manifest and is rejected
-/// outright, closing off the same duplicate the one-job rule on `ci.yml`
-/// already closes.
-///
-/// Shared by [`validate_workflow`] (the sole `ci` job, calling
-/// [`gate_workflow_prefix`]) and [`validate_cd_workflow`] (the `gate` and
-/// `publish` jobs, calling [`gate_workflow_prefix`] and
-/// [`publish_workflow_prefix`] respectively).
-fn validate_gate_call(
-    path: &Path,
-    job_name: &str,
-    job: &WorkflowJob,
-    expected_prefix: &str,
-    manifest: Option<&super::manifest::Manifest>,
-    errors: &mut Vec<Finding>,
-) {
-    if job.permissions.as_ref().is_some_and(|map| !map.is_empty()) {
-        errors.push(Finding::at(
-            path,
-            format!("job `{job_name}` must not declare its own `permissions`"),
-        ));
-    }
-    let Some(uses) = job.uses.as_deref().map(str::trim) else {
-        errors.push(Finding::at(
-            path,
-            format!("job `{job_name}` must call `{expected_prefix}` at a pinned release"),
-        ));
-        return;
-    };
-    let Some(action_version) = uses.strip_prefix(expected_prefix) else {
-        errors.push(Finding::at(
-            path,
-            format!(
-                "job `{job_name}` must call `{expected_prefix}` at a pinned release; found `{uses}`"
-            ),
-        ));
-        return;
-    };
-    if !job.with.is_empty() {
-        errors.push(Finding::at(
-            path,
-            format!(
-                "job `{job_name}` must not declare a `with:` block; the reusable workflow reads `project`/`host` from navigator.yaml"
-            ),
-        ));
-        return;
-    }
-    if let Some(expected_version) = manifest.and_then(|manifest| manifest.version.as_deref()) {
-        if action_version != expected_version {
-            errors.push(Finding::at(
-                path,
-                format!(
-                    "job `{job_name}` ref `{action_version}` must equal manifest version `{expected_version}`"
-                ),
-            ));
-        }
-    }
-    if !is_release_tag(action_version) {
-        errors.push(Finding::at(
-            path,
-            format!("job `{job_name}` ref `{action_version}` must be {RELEASE_TAG_SHAPE}"),
-        ));
-    }
-}
-
-/// Hold the CI gate to exactly one job, named [`REQUIRED_CHECK`], triggered
-/// only by `pull_request`, carrying the minimal checkout/OIDC `permissions`, and calling
-/// the pinned reusable project-gate workflow — resolved from `workflow_home`
-/// — at an exact release tag matching the repository manifest.
-fn validate_workflow(
-    path: &Path,
-    contents: &str,
-    manifest: Option<&super::manifest::Manifest>,
-    workflow_home: &str,
-    errors: &mut Vec<Finding>,
-) {
-    let workflow: Workflow = match serde_yaml::from_str(contents) {
-        Ok(workflow) => workflow,
-        Err(error) => {
-            errors.push(Finding::at(
-                path,
-                format!("CI gate is not valid YAML: {error}"),
-            ));
-            return;
-        }
-    };
-
-    validate_ci_trigger(path, workflow.on.as_ref(), errors);
-    validate_ci_permissions(path, workflow.permissions.as_ref(), errors);
-
-    if workflow.jobs.len() != 1 {
-        let mut names: Vec<&String> = workflow.jobs.keys().collect();
-        names.sort();
-        errors.push(Finding::at(
-            path,
-            format!(
-                "CI gate must define exactly one job, the pinned project-gate caller named \
-                 `{REQUIRED_CHECK}`; found {names:?}"
-            ),
-        ));
-        return;
-    }
-    let Some(job) = workflow.jobs.get(REQUIRED_CHECK) else {
-        errors.push(Finding::at(
-            path,
-            format!("CI gate's one job must be named `{REQUIRED_CHECK}`"),
-        ));
-        return;
-    };
-    validate_gate_call(
-        path,
-        REQUIRED_CHECK,
-        job,
-        &gate_workflow_prefix(workflow_home),
-        manifest,
-        errors,
-    );
-}
-
-/// Hold the CD workflow to exactly the `gate` and `publish` jobs, triggered
-/// only by a push to `main` and `workflow_dispatch`, carrying exactly
-/// `permissions: {contents: read, id-token: write}`, `publish` needing
-/// `gate`, and each job calling its pinned reusable workflow — resolved from
-/// `workflow_home` — at an exact release tag matching the repository
-/// manifest.
-fn validate_cd_workflow(
-    path: &Path,
-    contents: &str,
-    manifest: Option<&super::manifest::Manifest>,
-    workflow_home: &str,
-    errors: &mut Vec<Finding>,
-) {
-    let workflow: Workflow = match serde_yaml::from_str(contents) {
-        Ok(workflow) => workflow,
-        Err(error) => {
-            errors.push(Finding::at(
-                path,
-                format!("CD workflow is not valid YAML: {error}"),
-            ));
-            return;
-        }
-    };
-
-    validate_cd_trigger(path, workflow.on.as_ref(), errors);
-    validate_cd_permissions(path, workflow.permissions.as_ref(), errors);
-
-    let mut names: Vec<String> = workflow.jobs.keys().cloned().collect();
-    names.sort();
-    if names != vec!["gate".to_string(), "publish".to_string()] {
-        errors.push(Finding::at(
-            path,
-            format!(
-                "CD workflow must define exactly the `gate` and `publish` jobs; found {names:?}"
-            ),
-        ));
-        return;
-    }
-
-    if let Some(gate) = workflow.jobs.get("gate") {
-        validate_gate_call(
-            path,
-            "gate",
-            gate,
-            &gate_workflow_prefix(workflow_home),
-            manifest,
-            errors,
-        );
-    }
-    if let Some(publish) = workflow.jobs.get("publish") {
-        validate_gate_call(
-            path,
-            "publish",
-            publish,
-            &publish_workflow_prefix(workflow_home),
-            manifest,
-            errors,
-        );
-        let needs = needs_list(publish.needs.as_ref());
-        if needs != vec!["gate".to_string()] {
-            errors.push(Finding::at(
-                path,
-                format!("CD workflow's `publish` job must declare `needs: gate`; found {needs:?}"),
-            ));
-        }
-    }
-}
-
-fn is_release_tag(version: &str) -> bool {
-    crate::release::is_release_version(version)
-}
-
-/// What `is_release_tag` requires, spelled out once so `scaffold`'s CLI-time
-/// refusal, `validate_workflow`'s CI-time finding, and
-/// [`super::super::devx::github_setup`]'s own refusal describe the one rule in
-/// one sentence rather than three that are free to drift.
-pub const RELEASE_TAG_SHAPE: &str =
-    "an exact release tag, such as YY.M.D or YY.M.D-hotfix.N — never `main` or `latest`";
 
 fn validate_templates(
     root: &Path,
@@ -2209,13 +1407,11 @@ pub const CANONICAL_GITATTRIBUTES: &str = "* text=auto eol=lf\n";
 
 /// The only tracked files that are neither Markdown nor YAML, each paired
 /// with the bytes this release holds it to, or `None` where another pass
-/// already owns the byte check and names its own fix: `.github/CODEOWNERS`
-/// (`validate_codeowners`) and `.claude/settings.json`
+/// already owns the byte check and names its own fix: `.claude/settings.json`
 /// (`validate_claude_settings`).
 const CANONICAL_TRACKED_FILES: &[(&str, Option<&str>)] = &[
     (".gitignore", Some(ROOT_GITIGNORE)),
     (".gitattributes", Some(CANONICAL_GITATTRIBUTES)),
-    (".github/CODEOWNERS", None),
     (CLAUDE_SETTINGS, None),
 ];
 
@@ -2374,8 +1570,7 @@ fn validate_tracked_files(
                     "{TRACKED_FILE_CODE}: `{relative}` cannot be committed; a Project \
                      repository commits only `*.md`, `*.yml`, and `*.yaml` (no package-manager \
                      lockfile or config, whatever its syntax), plus the canonical \
-                     `.gitignore`, `.gitattributes`, \
-                     `.github/CODEOWNERS`, and `.claude/settings.json`. Delete it: matter pages \
+                     `.gitignore`, `.gitattributes`, and `.claude/settings.json`. Delete it: matter pages \
                      are declared under `pages:` in `navigator.yaml`, documents live in \
                      Navigator (`navigator project sync`), and the only CLI a Project uses is \
                      the public `navigator` release"
@@ -3253,36 +2448,15 @@ fn lint_project_template(
 /// not in checked-in agent instructions.
 const AGENT_CONTRACT_BASE: &str = include_str!("agent_contract.md");
 
-/// [`emit_scaffold_for`] a GitHub-backed Project.
-#[cfg(test)]
+/// Emit the canonical shell for a newly opened Project using resources
+/// embedded in this CLI release. No checkout of Navigator is needed. The
+/// repository's CI is [`FORGEJO_GATE_WORKFLOW`] and [`FORGEJO_CD_WORKFLOW`].
 pub fn emit_scaffold(
     root: &Path,
     code: &str,
     host: &str,
     lawyer_dri: &str,
     client_dri: &str,
-) -> anyhow::Result<()> {
-    emit_scaffold_for(
-        root,
-        code,
-        host,
-        lawyer_dri,
-        client_dri,
-        model::forge::ForgeBackend::GitHub,
-    )
-}
-
-/// Emit the canonical shell for a newly opened Project using resources
-/// embedded in this CLI release. No checkout of Navigator is needed. A
-/// Forgejo-backed Project also gets [`FORGEJO_GATE_WORKFLOW`] and
-/// [`FORGEJO_CD_WORKFLOW`].
-pub fn emit_scaffold_for(
-    root: &Path,
-    code: &str,
-    host: &str,
-    lawyer_dri: &str,
-    client_dri: &str,
-    forge: model::forge::ForgeBackend,
 ) -> anyhow::Result<()> {
     if !model::projects::is_valid_code(code) {
         anyhow::bail!("invalid immutable Project code `{code}`");
@@ -3305,31 +2479,11 @@ pub fn emit_scaffold_for(
             CLAUDE_SETTINGS.to_string(),
             CLAUDE_SETTINGS_CONTENTS.to_string(),
         ),
-        (
-            ".github/workflows/ci.yml".to_string(),
-            workflow_for(DEFAULT_WORKFLOW_HOME, crate::cli_version()),
-        ),
-        (
-            ".github/workflows/cd.yml".to_string(),
-            cd_workflow_for(DEFAULT_WORKFLOW_HOME, crate::cli_version()),
-        ),
-        (".github/CODEOWNERS".to_string(), CODEOWNERS.to_string()),
     ];
-    let forgejo = forge == model::forge::ForgeBackend::Forgejo;
-    let forgejo_workflows = if forgejo {
-        project_scaffold::forgejo_workflow_files()
-    } else {
-        Vec::new()
-    };
-    // Forgejo Actions ignores `.github/workflows/`; a Forgejo-backed Project
-    // carries only its own two workflows.
-    let files = files
-        .into_iter()
-        .filter(|(relative, _)| !(forgejo && relative.starts_with(".github/workflows/")));
     for (relative, contents) in project_scaffold::canonical_files(&source)
         .into_iter()
         .chain(files)
-        .chain(forgejo_workflows)
+        .chain(project_scaffold::forgejo_workflow_files())
     {
         let path = root.join(relative);
         if let Some(parent) = path.parent() {
@@ -3348,8 +2502,8 @@ pub fn emit_scaffold_for(
             anyhow::bail!("git init failed in {}", root.display());
         }
     }
-    // The gate owns machine-generated files such as the root .gitignore and
-    // automerge.yml. Generate those through the same gate used in production.
+    // The gate owns machine-generated files such as the root .gitignore.
+    // Generate those through the same gate used in production.
     let outcome = validate_gate(root, Some(code), true);
     if outcome.errors != 0 {
         anyhow::bail!(
@@ -3437,20 +2591,12 @@ pub fn needs_scaffold_resume(root: &Path) -> Option<String> {
 /// Require an existing Project checkout before the skills repair command can
 /// write. The Navigator source root and arbitrary folders are refused.
 ///
-/// Restores `AGENTS.md`, Claude permissions, and each canonical skill to the copy embedded in this
-/// CLI release, plus both Forgejo workflows for a Forgejo-backed Project
-/// (`NAVIGATOR_FORGE_BACKEND=forgejo`, or a checkout that already carries
-/// `.forgejo/`). Returns the repository-relative paths whose bytes changed.
-/// Custom skills and every other Project file stay untouched.
+/// Restores `AGENTS.md`, Claude permissions, each canonical skill, and both
+/// Forgejo workflows to the copy embedded in this CLI release, and removes
+/// the GitHub files an earlier release generated ([`GENERATED_GITHUB_FILES`]).
+/// Returns the repository-relative paths whose bytes changed. Custom skills
+/// and every other Project file stay untouched.
 pub fn repair_skills(root: &Path) -> anyhow::Result<Vec<String>> {
-    repair_skills_for(root, forge_backend_from_env()?)
-}
-
-/// [`repair_skills`] for a named forge.
-pub fn repair_skills_for(
-    root: &Path,
-    forge: model::forge::ForgeBackend,
-) -> anyhow::Result<Vec<String>> {
     let root = root.canonicalize()?;
     let navigator_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -3496,11 +2642,10 @@ pub fn repair_skills_for(
         let relative = format!(".agents/skills/{name}/SKILL.md");
         restore_canonical(&root, &relative, contents, &mut repaired)?;
     }
-    if forge == model::forge::ForgeBackend::Forgejo || root.join(".forgejo").exists() {
-        for (relative, contents) in project_scaffold::forgejo_workflow_files() {
-            restore_canonical(&root, &relative, &contents, &mut repaired)?;
-        }
+    for (relative, contents) in project_scaffold::forgejo_workflow_files() {
+        restore_canonical(&root, &relative, &contents, &mut repaired)?;
     }
+    remove_generated_github_files(&root, &mut repaired)?;
     for (name, canonical) in project_scaffold::WORKSPACE_SKILLS {
         if project_scaffold::workspace_skills::MIGRATED_WORKSPACE_SKILLS.contains(name) {
             remove_matching_skill(&root, name, &mut repaired, |bytes| {
@@ -3572,6 +2717,54 @@ fn remove_retired_skill(root: &Path, name: &str, removed: &mut Vec<String>) -> a
     Ok(())
 }
 
+/// The GitHub files an earlier release generated in every Project repository,
+/// each with a test that recognizes the generated copy. [`repair_skills`]
+/// deletes a recognized copy; a hand-written file at the same path stays for
+/// the gate to report.
+/// A generated path and the test that recognizes its generated bytes.
+type GeneratedFile = (&'static str, fn(&str) -> bool);
+
+const GENERATED_GITHUB_FILES: &[GeneratedFile] = &[
+    (".github/CODEOWNERS", |contents| {
+        contents == "# CODEOWNERS\n\n* @shicholas\n"
+    }),
+    (".github/workflows/ci.yml", calls_navigator_workflow),
+    (".github/workflows/cd.yml", calls_navigator_workflow),
+    (".github/workflows/gate.yml", calls_navigator_workflow),
+    (".github/workflows/publish.yml", calls_navigator_workflow),
+    (".github/workflows/automerge.yml", |contents| {
+        contents.starts_with("name: automerge\n") && contents.contains("enable-automerge:")
+    }),
+];
+
+/// Whether a workflow is a thin caller of Navigator's reusable Project gate
+/// or publish workflow.
+fn calls_navigator_workflow(contents: &str) -> bool {
+    contents.contains("/.github/workflows/project-gate.yml@")
+        || contents.contains("/.github/workflows/project-publish.yml@")
+}
+
+/// Delete each recognized [`GENERATED_GITHUB_FILES`] copy, then the
+/// `.github/workflows/` and `.github/` directories when that leaves them empty.
+fn remove_generated_github_files(root: &Path, removed: &mut Vec<String>) -> anyhow::Result<()> {
+    for (relative, generated) in GENERATED_GITHUB_FILES {
+        let path = root.join(relative);
+        if fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+            && fs::read_to_string(&path).is_ok_and(|contents| generated(&contents))
+        {
+            fs::remove_file(&path)?;
+            removed.push((*relative).to_string());
+        }
+    }
+    for directory in [".github/workflows", GITHUB_DIRECTORY] {
+        let path = root.join(directory);
+        if fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none()) {
+            fs::remove_dir(&path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Write `contents` to `relative` when the file is missing or different.
 /// `relative` is a fixed canonical path, the same set [`emit_synced_skills`]
 /// writes, plus `AGENTS.md`.
@@ -3598,108 +2791,14 @@ fn restore_canonical(
     Ok(())
 }
 
-/// A thin `ci.yml` caller: one required job named [`REQUIRED_CHECK`] that
-/// calls the reusable project-gate workflow, resolved from `workflow_home`,
-/// at `action_version`.
-///
-/// The jobs themselves live in `.github/workflows/project-gate.yml` in
-/// `workflow_home`. Pinning that file is the thing that scales; a Project
-/// repository does not copy them. The job carries no `with:` block: the
-/// reusable workflow reads `project`/`host` from this repository's own
-/// `navigator.yaml`, so the pinned `version` in `uses:` is the only value a
-/// caller repeats.
-#[must_use]
-pub fn workflow_for(workflow_home: &str, action_version: &str) -> String {
-    let gate = gate_workflow_prefix(workflow_home);
-    format!(
-        r"name: {REQUIRED_CHECK}
-
-on:
-  pull_request:
-
-permissions:
-  contents: read
-  id-token: write
-
-jobs:
-  {REQUIRED_CHECK}:
-    uses: {gate}{action_version}
-"
-    )
-}
-
-/// [`workflow_for`] at [`DEFAULT_WORKFLOW_HOME`] — a fixture shorthand for
-/// the still-real-in-production default. Every production caller now threads
-/// its own `workflow_home` explicitly through [`workflow_for`] instead, which
-/// is why this convenience wrapper is test-only.
-#[cfg(test)]
-#[must_use]
-pub fn workflow(action_version: &str) -> String {
-    workflow_for(DEFAULT_WORKFLOW_HOME, action_version)
-}
-
-/// The thin `cd.yml` caller for the reusable publisher, resolved from
-/// `workflow_home`.
-///
-/// `gate` re-invokes `project-gate.yml` on this same push-to-`main` event so
-/// its live document verification, live Project gate, and seed import run
-/// here — `ci.yml` above calls that file only on `pull_request`, so nothing
-/// else triggers those live jobs. `publish` `needs: gate`: a push publishes
-/// only after the live checks it depends on have passed. Neither job carries
-/// a `with:` block or a token-scoping comment: what the reusable workflow
-/// does with the token, and where it reads `project`/`host` from, is
-/// documented in the shared workflow, not repeated in every caller.
-#[must_use]
-pub fn cd_workflow_for(workflow_home: &str, action_version: &str) -> String {
-    let gate = gate_workflow_prefix(workflow_home);
-    let publish = publish_workflow_prefix(workflow_home);
-    format!(
-        r"name: cd
-
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-  id-token: write
-
-jobs:
-  gate:
-    uses: {gate}{action_version}
-  publish:
-    needs: gate
-    uses: {publish}{action_version}
-",
-    )
-}
-
 /// The required check is named by the gate tests and by Forgejo deployment
 /// fixtures; no production path re-derives it.
 #[cfg(test)]
 pub use project_scaffold::FORGEJO_REQUIRED_CHECK;
-/// The gate workflow a Forgejo-backed Project repository carries, and the
-/// commit-status context it posts. The canonical bytes live in
+/// The gate and publish workflows every Project repository carries. The canonical bytes live in
 /// `project-scaffold` so this CLI's scaffold and the server-side repository
 /// seeding write the same workflow.
 pub use project_scaffold::{FORGEJO_CD_WORKFLOW, FORGEJO_GATE_WORKFLOW};
-
-/// The forge this process scaffolds for, from `NAVIGATOR_FORGE_BACKEND`
-/// (unset is GitHub).
-pub fn forge_backend_from_env() -> anyhow::Result<model::forge::ForgeBackend> {
-    model::forge::ForgeBackend::from_lookup(|name| std::env::var(name).ok())
-        .map_err(|error| anyhow::anyhow!("{error}"))
-}
-
-/// [`cd_workflow_for`] at [`DEFAULT_WORKFLOW_HOME`] — see [`workflow`]'s
-/// comment: test-only, because production now threads `workflow_home`
-/// explicitly through [`cd_workflow_for`] instead.
-#[cfg(test)]
-#[must_use]
-pub fn cd_workflow(action_version: &str) -> String {
-    cd_workflow_for(DEFAULT_WORKFLOW_HOME, action_version)
-}
 
 #[cfg(test)]
 mod tests {
@@ -3714,142 +2813,20 @@ mod tests {
     }
 
     use super::{
-        blueprint_selection, california_law_firm_entity_claims, cd_workflow, cd_workflow_for,
-        compiled_firm_legal_names, emit_scaffold, firm_trade_name_claims, gate_workflow_prefix,
-        is_release_tag, lint_project_template, misnamed_firm_entities,
-        missing_root_gitignore_lines, publish_workflow_prefix, repair_root_gitignore,
-        repair_skills, repository_name, retired_workflow_refused, rewrite_firm_role_prose,
-        rewrite_letter_family_prose, signature_line, validate_agent_contract, validate_cd_workflow,
-        validate_client_visibility, validate_documents_gitignore, validate_gate,
-        validate_github_path, validate_layout, validate_skills, validate_templates,
-        validate_workflow, workflow, workflow_for, Finding, LayoutOutcome, AGENT_CONTRACT_BASE,
-        ALLOWED_ROOTS, AUTOMERGE_WORKFLOW_CONTENTS, CD_WORKFLOW, CLAUDE_SETTINGS,
-        CLAUDE_SETTINGS_CONTENTS, DEFAULT_WORKFLOW_HOME, DRAFT_DIRECTORY, ENTITY_CODE,
-        FINAL_RETIRED_WORKFLOW_RELEASE, FIRM_TRADE_NAME_CODE, PROJECT_MANIFEST,
-        RETIRED_CD_WORKFLOW, RETIRED_SYNCED_SKILLS, RETIRED_WORKFLOW, ROOT_GITIGNORE,
-        SYNCED_SKILLS, TEMPLATE_DIRECTORY, WORKFLOW,
+        blueprint_selection, california_law_firm_entity_claims, compiled_firm_legal_names,
+        emit_scaffold, firm_trade_name_claims, lint_project_template, misnamed_firm_entities,
+        missing_root_gitignore_lines, repair_root_gitignore, repair_skills, repository_name,
+        rewrite_firm_role_prose, rewrite_letter_family_prose, signature_line,
+        validate_agent_contract, validate_client_visibility, validate_documents_gitignore,
+        validate_gate, validate_layout, validate_skills, validate_templates, Finding,
+        LayoutOutcome, AGENT_CONTRACT_BASE, ALLOWED_ROOTS, CLAUDE_SETTINGS,
+        CLAUDE_SETTINGS_CONTENTS, DRAFT_DIRECTORY, ENTITY_CODE, FIRM_TRADE_NAME_CODE,
+        FORGEJO_CD_WORKFLOW, FORGEJO_GATE_WORKFLOW, PROJECT_MANIFEST, RETIRED_SYNCED_SKILLS,
+        ROOT_GITIGNORE, SYNCED_SKILLS, TEMPLATE_DIRECTORY,
     };
-    use super::{
-        tracked_file_admitted, validate_tracked_files, CANONICAL_GITATTRIBUTES, CODEOWNERS,
-    };
-    use crate::projects::manifest::Manifest;
+    use super::{tracked_file_admitted, validate_tracked_files, CANONICAL_GITATTRIBUTES};
     use std::fs;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
-    #[cfg(unix)]
-    use std::process::Command;
-
-    /// The pin the fixtures below scaffold with.
-    ///
-    /// A literal, not `crate::published_cli_version()`: a fixture that reads
-    /// the running binary's version makes every layout test depend on how
-    /// this build was stamped, and an ambient `NAVIGATOR_RELEASE_TAG` would
-    /// then decide whether they pass. The one test that must speak about the
-    /// real default says so itself.
-    const FIXTURE_PIN: &str = "26.8.23";
-
-    /// The messages `validate_workflow` reports for one gate file, resolved
-    /// against [`DEFAULT_WORKFLOW_HOME`].
-    fn findings(contents: &str) -> Vec<String> {
-        let mut errors: Vec<Finding> = Vec::new();
-        validate_workflow(
-            Path::new("gate.yml"),
-            contents,
-            None,
-            DEFAULT_WORKFLOW_HOME,
-            &mut errors,
-        );
-        errors.into_iter().map(|error| error.message).collect()
-    }
-
-    /// The messages `validate_cd_workflow` reports for one CD file, resolved
-    /// against [`DEFAULT_WORKFLOW_HOME`].
-    fn cd_findings(contents: &str) -> Vec<String> {
-        let mut errors: Vec<Finding> = Vec::new();
-        validate_cd_workflow(
-            Path::new("cd.yml"),
-            contents,
-            None,
-            DEFAULT_WORKFLOW_HOME,
-            &mut errors,
-        );
-        errors.into_iter().map(|error| error.message).collect()
-    }
-
-    /// Run the generated GitHub arm step against a synthetic `gh` binary. The
-    /// stub models the two successful postconditions: an armed request, or a
-    /// PR that merged before the workflow could read it back.
-    #[cfg(unix)]
-    fn run_automerge_step(
-        gh_token: &str,
-        merge_exit: &str,
-        armed: &str,
-        state: &str,
-    ) -> (std::process::Output, String) {
-        let workflow: serde_yaml::Value = serde_yaml::from_str(AUTOMERGE_WORKFLOW_CONTENTS)
-            .expect("canonical auto-merge workflow is valid YAML");
-        let steps = workflow["jobs"]["enable-automerge"]["steps"]
-            .as_sequence()
-            .expect("auto-merge steps");
-        let script = steps
-            .iter()
-            .find(|step| step["name"].as_str() == Some("Arm auto-merge"))
-            .and_then(|step| step["run"].as_str())
-            .expect("arm step script");
-
-        let root = tempfile::tempdir().unwrap();
-        let bin = root.path().join("bin");
-        fs::create_dir(&bin).unwrap();
-        let gh = bin.join("gh");
-        fs::write(
-            &gh,
-            r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "$CALL_LOG"
-case "${1:-} ${2:-}" in
-  "pr merge") exit "${GH_MERGE_EXIT:-0}" ;;
-  "pr view")
-    if [ "$PR_ARMED" = true ] || [ "$PR_STATE" = MERGED ]; then
-      printf 'true\n'
-    else
-      printf 'false\n'
-    fi
-    ;;
-  *) exit 64 ;;
-esac
-"#,
-        )
-        .unwrap();
-        let mut permissions = fs::metadata(&gh).unwrap().permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&gh, permissions).unwrap();
-
-        let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        )))
-        .unwrap();
-        let call_log = root.path().join("calls.log");
-        let output = Command::new("bash")
-            .arg("--noprofile")
-            .arg("--norc")
-            .arg("-e")
-            .arg("-o")
-            .arg("pipefail")
-            .arg("-c")
-            .arg(script)
-            .env("PATH", path)
-            .env("GH_TOKEN", gh_token)
-            .env("GH_MERGE_EXIT", merge_exit)
-            .env("PR_ARMED", armed)
-            .env("PR_STATE", state)
-            .env("PR_URL", "https://example.test/project/pull/1")
-            .env("CALL_LOG", call_log.as_os_str())
-            .output()
-            .unwrap();
-        let calls = fs::read_to_string(call_log).unwrap_or_default();
-        (output, calls)
-    }
 
     /// The warnings `validate_layout` reports for one checkout.
     fn layout_warnings(root: &Path) -> Vec<String> {
@@ -3865,10 +2842,12 @@ esac
     /// The smallest checkout `validate_layout` accepts, so a test adding one
     /// file measures that file and nothing else.
     fn scaffold_minimal(root: &Path) {
-        std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
         std::fs::write(root.join("README.md"), "# fixture\n").unwrap();
-        std::fs::write(root.join(WORKFLOW), workflow(FIXTURE_PIN)).unwrap();
-        std::fs::write(root.join(CD_WORKFLOW), cd_workflow(FIXTURE_PIN)).unwrap();
+        for (relative, contents) in project_scaffold::forgejo_workflow_files() {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
         std::fs::write(root.join("AGENTS.md"), AGENT_CONTRACT_BASE).unwrap();
         std::fs::create_dir_all(root.join(".claude")).unwrap();
         std::fs::write(root.join(CLAUDE_SETTINGS), CLAUDE_SETTINGS_CONTENTS).unwrap();
@@ -3931,18 +2910,6 @@ esac
     }
 
     #[test]
-    fn generated_template_has_a_stable_code() {
-        assert!(is_release_tag("26.7.27"));
-        assert!(is_release_tag("26.8.19-hotfix.14"));
-        assert!(!is_release_tag("main"));
-        assert!(!is_release_tag("26.8.19-hotfix."));
-        // The legacy four-component spelling is not a version Cargo can parse,
-        // so no release has been able to carry it since the tag started coming
-        // from `[workspace.package].version`.
-        assert!(!is_release_tag("26.7.27.4"));
-    }
-
-    #[test]
     fn a_licence_at_the_root_is_outside_the_layout() {
         for name in ["LICENSE.md", "LICENSE", "LICENSE-APACHE-2", "LICENSE-MIT"] {
             assert!(
@@ -3955,192 +2922,6 @@ esac
     #[test]
     fn gitattributes_at_the_root_is_part_of_the_layout() {
         assert!(ALLOWED_ROOTS.contains(&".gitattributes"));
-    }
-
-    /// The generated gate is one always-running required job.
-    ///
-    /// A `paths:` filter here would let a required check pass by being skipped,
-    /// so the job name matches the one `navigator github setup` binds and the gate
-    /// carries no filter at all.
-    #[test]
-    fn a_reusable_workflow_call_with_a_matching_pin_passes() {
-        let contents = r"name: ci
-on: [pull_request]
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.7.27
-";
-        assert_eq!(findings(contents), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_real_version_mismatch_is_still_caught() {
-        let contents = r"name: ci
-on: [pull_request]
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.7.27
-";
-        let manifest = Manifest {
-            version: Some("26.7.26".to_string()),
-            project: Some("acme".to_string()),
-            ..Manifest::default()
-        };
-        let mut errors = Vec::new();
-        validate_workflow(
-            Path::new("ci.yml"),
-            contents,
-            Some(&manifest),
-            DEFAULT_WORKFLOW_HOME,
-            &mut errors,
-        );
-        let found: Vec<String> = errors.into_iter().map(|error| error.message).collect();
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(
-            found[0].contains("must equal manifest version"),
-            "{found:?}"
-        );
-    }
-
-    #[test]
-    fn a_moving_ref_is_still_refused() {
-        let contents = r"name: ci
-on: [pull_request]
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@main
-";
-        let found = findings(contents);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(
-            found[0].contains("must be an exact release tag"),
-            "{found:?}"
-        );
-    }
-
-    /// The core of this issue: the reusable workflow reads `project`/`host`
-    /// from the caller's own `navigator.yaml`, so a caller has nothing left
-    /// to repeat there. A `with:` block of any shape is a duplicate of the
-    /// manifest and is rejected outright, not merely checked for agreement.
-    #[test]
-    fn a_with_block_is_rejected() {
-        let contents = r#"name: ci
-on: [pull_request]
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.7.27
-    with:
-      project: "acme"
-      host: "staging.neonlaw.com"
-"#;
-        let found = findings(contents);
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains("must not declare a `with:` block")),
-            "{found:?}"
-        );
-    }
-
-    /// [`gate_workflow_prefix`]/[`publish_workflow_prefix`] at
-    /// [`DEFAULT_WORKFLOW_HOME`] must keep naming this repository's own
-    /// reusable workflows — the historical literal every existing Project
-    /// repository is already pinned against. See ENG-931's "Keep Project
-    /// CI/CD working".
-    #[test]
-    fn the_default_workflow_home_resolves_this_repositorys_own_workflows() {
-        assert_eq!(
-            gate_workflow_prefix(DEFAULT_WORKFLOW_HOME),
-            "neon-law/navigator/.github/workflows/project-gate.yml@"
-        );
-        assert_eq!(
-            publish_workflow_prefix(DEFAULT_WORKFLOW_HOME),
-            "neon-law/navigator/.github/workflows/project-publish.yml@"
-        );
-
-        let legacy = workflow_for("neon-law-source-code/navigator", FIXTURE_PIN);
-        let mut errors = Vec::new();
-        validate_workflow(
-            Path::new("ci.yml"),
-            &legacy,
-            None,
-            DEFAULT_WORKFLOW_HOME,
-            &mut errors,
-        );
-        assert!(
-            !errors.is_empty(),
-            "Actions does not follow the old slug redirect"
-        );
-
-        let legacy_cd = cd_workflow_for("neon-law-source-code/navigator", FIXTURE_PIN);
-        let mut errors = Vec::new();
-        validate_cd_workflow(
-            Path::new("cd.yml"),
-            &legacy_cd,
-            None,
-            DEFAULT_WORKFLOW_HOME,
-            &mut errors,
-        );
-        assert!(
-            !errors.is_empty(),
-            "Actions does not follow the old slug redirect"
-        );
-    }
-
-    /// ENG-931's cross-organization Project fixture: a Project repository in
-    /// an organization other than `neon-law-source-code` — the same
-    /// `acme/navigator`-shaped fixture `cli/src/github_setup.rs` already
-    /// uses — reconciles cleanly to a `ci.yml`/`cd.yml` pinned to an
-    /// alternate, always-public `workflow_home` rather than this repository.
-    /// This is the round trip the reusable-workflow relocation must prove
-    /// before any real Project repository is repointed at a new home: the
-    /// generator and the validator must agree on the exact same alternate
-    /// `uses:` prefix, exactly as they already do for the default one above.
-    #[test]
-    fn a_cross_organization_project_fixture_validates_against_an_alternate_workflow_home() {
-        const ALTERNATE_HOME: &str = "neon-law-source-code/navigator-actions";
-
-        let ci = workflow_for(ALTERNATE_HOME, FIXTURE_PIN);
-        let mut errors = Vec::new();
-        validate_workflow(Path::new("ci.yml"), &ci, None, ALTERNATE_HOME, &mut errors);
-        assert!(errors.is_empty(), "{errors:?}");
-
-        let cd = cd_workflow_for(ALTERNATE_HOME, FIXTURE_PIN);
-        let mut errors = Vec::new();
-        validate_cd_workflow(Path::new("cd.yml"), &cd, None, ALTERNATE_HOME, &mut errors);
-        assert!(errors.is_empty(), "{errors:?}");
-
-        // Validating an alternate-home caller against the *default* home must
-        // still fail — the whole point is that the two homes are distinct,
-        // not that the validator has stopped checking the prefix at all.
-        let mut errors = Vec::new();
-        validate_workflow(
-            Path::new("ci.yml"),
-            &ci,
-            None,
-            DEFAULT_WORKFLOW_HOME,
-            &mut errors,
-        );
-        assert!(
-            !errors.is_empty(),
-            "expected the default home to reject an alternate-home caller"
-        );
-    }
-
-    /// A gate that does not parse is its own failure. Reporting it as a missing
-    /// action sends the reader looking for a step that is right there.
-    #[test]
-    fn an_unparseable_gate_says_so() {
-        let found = findings("name: ci\njobs: [oops\n");
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("not valid YAML"), "{found:?}");
-    }
-
-    /// The generator and the validator must agree. Nothing asserted this, which
-    /// is how three defects lived in one twelve-line function.
-    #[test]
-    fn the_scaffolded_gate_passes_its_own_validation() {
-        assert_eq!(findings(&workflow(FIXTURE_PIN)), Vec::<String>::new());
     }
 
     /// Six Project repositories declare their Project in a root manifest. The
@@ -4954,69 +3735,6 @@ jobs:
     }
 
     #[test]
-    #[cfg(unix)]
-    fn github_automerge_step_accepts_armed_or_already_merged_and_rejects_unarmed() {
-        let (unarmed, unarmed_calls) = run_automerge_step("app-token", "0", "false", "OPEN");
-        assert!(!unarmed.status.success());
-        assert!(
-            String::from_utf8_lossy(&unarmed.stderr).contains("did not arm auto-merge"),
-            "{}",
-            String::from_utf8_lossy(&unarmed.stderr)
-        );
-        assert!(unarmed_calls.contains("pr view"), "{unarmed_calls}");
-
-        let (armed, armed_calls) = run_automerge_step("app-token", "0", "true", "OPEN");
-        assert!(
-            armed.status.success(),
-            "{}",
-            String::from_utf8_lossy(&armed.stderr)
-        );
-        assert!(armed_calls.contains("pr merge"), "{armed_calls}");
-        assert!(armed_calls.contains("pr view"), "{armed_calls}");
-        assert!(
-            armed_calls.contains("autoMergeRequest,state"),
-            "{armed_calls}"
-        );
-        assert!(
-            armed_calls.contains("(.autoMergeRequest != null) or (.state == \"MERGED\")"),
-            "{armed_calls}"
-        );
-
-        let (merged, merged_calls) = run_automerge_step("app-token", "0", "false", "MERGED");
-        assert!(
-            merged.status.success(),
-            "{}",
-            String::from_utf8_lossy(&merged.stderr)
-        );
-        assert!(merged_calls.contains("pr view"), "{merged_calls}");
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn github_automerge_step_keeps_the_missing_credentials_fallback() {
-        let (output, calls) = run_automerge_step("", "0", "false", "OPEN");
-        assert!(output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stdout).contains("credentials absent"),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        assert!(calls.is_empty(), "credential-free step invoked gh: {calls}");
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn github_automerge_step_stops_when_the_arm_command_fails() {
-        let (output, calls) = run_automerge_step("app-token", "2", "false", "OPEN");
-        assert!(!output.status.success());
-        assert!(calls.contains("pr merge"), "{calls}");
-        assert!(
-            !calls.contains("pr view"),
-            "read-back ran after arm failure: {calls}"
-        );
-    }
-
-    #[test]
     fn repair_skills_restores_only_canonical_files_and_is_idempotent() {
         let root = tempfile::tempdir().unwrap();
         emit_scaffold(
@@ -5146,13 +3864,14 @@ jobs:
         )
         .unwrap();
         assert_eq!(
-            fs::read_to_string(root.path().join(WORKFLOW)).unwrap(),
-            workflow_for(DEFAULT_WORKFLOW_HOME, crate::cli_version())
+            fs::read_to_string(root.path().join(FORGEJO_GATE_WORKFLOW)).unwrap(),
+            project_scaffold::forgejo_gate_workflow()
         );
         assert_eq!(
-            fs::read_to_string(root.path().join(CD_WORKFLOW)).unwrap(),
-            cd_workflow_for(DEFAULT_WORKFLOW_HOME, crate::cli_version())
+            fs::read_to_string(root.path().join(FORGEJO_CD_WORKFLOW)).unwrap(),
+            project_scaffold::forgejo_cd_workflow()
         );
+        assert!(!root.path().join(".github").exists());
         assert_eq!(
             fs::read_to_string(root.path().join(PROJECT_MANIFEST)).unwrap(),
             format!(
@@ -5435,7 +4154,7 @@ jobs:
         );
     }
 
-    /// Synced `.agents/` and `.github/` content and `seeds/` data are exempt.
+    /// Synced `.agents/` and `.forgejo/` content and `seeds/` data are exempt.
     #[test]
     fn synced_content_and_seeds_are_exempt_from_the_tooling_warning() {
         let root = tempfile::tempdir().unwrap();
@@ -5474,12 +4193,10 @@ jobs:
                 "seeds/people.yaml",
                 "tests/README.md",
                 ".agents/skills/council/SKILL.md",
-                ".github/workflows/automerge.yml",
             ],
         );
         fs::write(root.path().join(".gitignore"), ROOT_GITIGNORE).unwrap();
         fs::write(root.path().join(".gitattributes"), CANONICAL_GITATTRIBUTES).unwrap();
-        fs::write(root.path().join(".github/CODEOWNERS"), CODEOWNERS).unwrap();
         assert_eq!(
             tracked_file_findings(root.path(), false),
             Vec::<String>::new()
@@ -5719,7 +4436,7 @@ jobs:
     fn canonical_exceptions_are_exact_paths() {
         assert!(tracked_file_admitted(".gitignore"));
         assert!(!tracked_file_admitted("documents/.gitignore"));
-        assert!(tracked_file_admitted(".github/CODEOWNERS"));
+        assert!(!tracked_file_admitted(".github/CODEOWNERS"));
         assert!(tracked_file_admitted(".claude/settings.json"));
         assert!(!tracked_file_admitted("LICENSE"));
         assert!(!tracked_file_admitted("drafts/.gitignore"));
@@ -6010,263 +4727,6 @@ jobs:
                 .any(|finding| finding.contains("must not be committed")),
             "{found:?}"
         );
-    }
-
-    #[test]
-    fn the_generated_gate_is_one_unfiltered_required_job() {
-        let generated = workflow(FIXTURE_PIN);
-        assert!(generated.contains("\n  ci:\n"), "{generated}");
-        assert!(
-            !generated.contains("paths:"),
-            "a path-filtered required check can be satisfied by a skip"
-        );
-        assert!(generated.contains("project-gate.yml@"));
-        assert!(
-            !generated.contains("with:"),
-            "the caller must carry no `with:` block; the reusable workflow reads project/host from navigator.yaml:\n{generated}"
-        );
-        assert!(!generated.contains("push:"));
-        assert!(generated.contains("permissions:\n  contents: read\n  id-token: write"));
-        assert!(!generated.contains("project_repository: true"));
-    }
-
-    /// The pin the caller names reaches both places that carry it, and no
-    /// literal survives in the generator.
-    #[test]
-    fn the_generated_gate_pins_the_version_it_was_given() {
-        let generated = workflow("26.8.23");
-        assert!(
-            generated
-                .contains("uses: neon-law/navigator/.github/workflows/project-gate.yml@26.8.23"),
-            "{generated}"
-        );
-        assert!(!generated.contains("with:"), "{generated}");
-        assert!(!generated.contains("version:"), "{generated}");
-        assert!(
-            !generated.contains("26.7.27"),
-            "a hard-coded literal is back:\n{generated}"
-        );
-    }
-
-    /// One command gates the repository, so one job runs it. `verify` builds
-    /// every application and then gates the whole tree; `documents` and
-    /// `seeds` remain because each asks the deployment something the offline
-    /// gate cannot.
-    #[test]
-    fn the_reusable_workflow_fans_two_jobs_into_the_required_check() {
-        let generated = include_str!("../../../.github/workflows/project-gate.yml");
-        for job in ["verify:", "documents:", "seeds:"] {
-            assert!(
-                generated.contains(&format!("\n  {job}\n")),
-                "missing job `{job}`:\n{generated}"
-            );
-        }
-        for retired in ["\n  lint:\n", "\n  notation:\n", "\n  manifest:\n"] {
-            assert!(
-                !generated.contains(retired),
-                "`{retired}` ground now belongs to verify:\n{generated}"
-            );
-        }
-        assert!(
-            generated.contains("\n  ci:\n    needs: [read-manifest, verify, documents, seeds]\n"),
-            "{generated}"
-        );
-    }
-
-    #[test]
-    fn the_required_check_asserts_every_dependencys_result() {
-        let generated = include_str!("../../../.github/workflows/project-gate.yml");
-        assert!(generated.contains("if: always()"), "{generated}");
-        for job in ["read-manifest", "verify", "documents", "seeds"] {
-            assert!(
-                generated.contains(&format!("needs.{job}.result")),
-                "the required check does not check `{job}`'s result:\n{generated}"
-            );
-        }
-        for retired in [
-            "needs.lint.result",
-            "needs.notation.result",
-            "needs.manifest.result",
-        ] {
-            assert!(
-                !generated.contains(retired),
-                "`{retired}` is retired, so nothing should still check it:\n{generated}"
-            );
-        }
-    }
-
-    /// A Project repository commits only source, so `verify` builds nothing:
-    /// it installs the pinned CLI and runs the gate, and no step sets up Node
-    /// or builds a portal.
-    #[test]
-    fn the_verify_job_builds_nothing_before_it_gates() {
-        let generated = include_str!("../../../.github/workflows/project-gate.yml");
-        let verify = generated
-            .split_once("\n  verify:\n")
-            .expect("no verify job")
-            .1
-            .split_once("\n  documents:\n")
-            .expect("verify is not followed by documents")
-            .0;
-        assert!(
-            verify.contains("navigator project gate --ci"),
-            "verify does not run the gate:\n{verify}"
-        );
-        assert!(
-            verify.contains("/.github/actions/navigator-install@"),
-            "verify validates without installing the pinned CLI:\n{verify}"
-        );
-        for retired in [
-            "navigator project portal",
-            "navigator project applications",
-            "setup-node",
-            "pnpm",
-        ] {
-            assert!(
-                !verify.contains(retired),
-                "verify still carries `{retired}`:\n{verify}"
-            );
-        }
-    }
-
-    /// LAW-62: `--check` (`run_document_check_gate` in `cli/src/commands.rs`)
-    /// runs only the live document check. `verify` already ran the whole
-    /// offline gate.
-    #[test]
-    fn the_documents_job_never_builds() {
-        let generated = include_str!("../../../.github/workflows/project-gate.yml");
-        let documents = generated
-            .split_once("\n  documents:\n")
-            .expect("no documents job")
-            .1
-            .split_once("\n  seeds:\n")
-            .expect("documents is not followed by seeds")
-            .0;
-        assert!(
-            !documents.contains("navigator project portal"),
-            "documents has nothing to build now that `--check` runs only the \
-             live document check:\n{documents}"
-        );
-        assert!(
-            documents.contains("navigator project gate --check --ci"),
-            "{documents}"
-        );
-        assert!(
-            documents.contains("/.github/actions/navigator-install@"),
-            "documents validates without installing the pinned CLI:\n{documents}"
-        );
-    }
-
-    /// The generated CD caller delegates publication to Navigator's reusable workflow.
-    #[test]
-    fn cd_workflow_publishes_through_the_pinned_actions() {
-        let generated = cd_workflow(FIXTURE_PIN);
-        assert!(!generated.contains("TBD"), "{generated}");
-        assert!(
-            generated.contains("push:\n    branches: [main]"),
-            "{generated}"
-        );
-        assert!(generated.contains("id-token: write"), "{generated}");
-        assert!(
-            generated.contains("neon-law/navigator/.github/workflows/project-publish.yml@26.8.23"),
-            "{generated}"
-        );
-        assert!(generated.contains("workflow_dispatch:"), "{generated}");
-        assert!(
-            !generated.contains("with:"),
-            "the gate/publish callers must carry no `with:` block; the reusable workflow reads project/host from navigator.yaml:\n{generated}"
-        );
-        assert!(
-            !generated.contains("NAVIGATOR_APPLICATIONS_BUCKET"),
-            "{generated}"
-        );
-    }
-
-    /// The pin reaches the reusable publisher, and no literal survives.
-    #[test]
-    fn cd_workflow_pins_the_version_it_was_given() {
-        let generated = cd_workflow("26.8.23");
-        assert!(
-            generated.contains("neon-law/navigator/.github/workflows/project-publish.yml@26.8.23"),
-            "{generated}"
-        );
-        assert!(
-            !generated.contains("26.7.27"),
-            "a hard-coded literal is back:\n{generated}"
-        );
-    }
-
-    /// Neither generated workflow takes a Project code, and this proves
-    /// nothing project-specific leaks in behind that: the only organization
-    /// named in either file is Navigator's own, the one exception
-    /// `cli/tests/forge_coordinate_retired.rs` allows.
-    #[test]
-    fn the_generated_workflows_name_no_project() {
-        for generated in [workflow(FIXTURE_PIN), cd_workflow(FIXTURE_PIN)] {
-            for line in generated.lines() {
-                let Some(reference) = line.trim_start().strip_prefix("uses: ") else {
-                    continue;
-                };
-                let owner = reference.split('/').next().unwrap_or_default();
-                assert!(
-                    matches!(owner, "actions" | "pnpm" | "neon-law"),
-                    "unexpected organization `{owner}` in generated workflow:\n{generated}"
-                );
-            }
-            assert!(
-                !generated.contains("NAVIGATOR_GCP_PROJECT_ID"),
-                "a deployment coordinate leaked into the generated workflow:\n{generated}"
-            );
-        }
-    }
-
-    /// Neither generated workflow ever names Google Drive as a publish
-    /// destination.
-    ///
-    /// ENG-73: object storage is the working-file authority and Drive is a
-    /// per-Project ingest source only — CI writes into the documents or
-    /// applications bucket, never into Drive. A folder ID committed to a
-    /// generated workflow would also be attacker-controlled the same way a
-    /// literal bucket name would be, so this guards the same class of
-    /// mistake `the_generated_workflows_name_no_project` guards for
-    /// organizations. Neither generated workflow requests a Drive OAuth
-    /// scope or writes Drive at all, so `contains("drive")` is exact — no
-    /// legitimate line needs the word.
-    #[test]
-    fn the_generated_workflows_never_target_drive() {
-        for generated in [workflow(FIXTURE_PIN), cd_workflow(FIXTURE_PIN)] {
-            let lowered = generated.to_lowercase();
-            assert!(
-                !lowered.contains("drive"),
-                "a generated workflow names Drive; CI must publish only to \
-                 object storage:\n{generated}"
-            );
-        }
-    }
-
-    /// The default `--action-version` pin `navigator github setup` falls back to is
-    /// empty, or it is a release tag — never a version-shaped string this
-    /// build merely happens to carry.
-    ///
-    /// This is the guard that makes the invariant structural rather than
-    /// asserted once: a hard-coded pin cannot be checked by anything, because
-    /// it is correct on the day it is typed and nothing revisits it, while
-    /// this assertion runs on every build. `cargo test` itself is the "cannot
-    /// vouch for it" case — it bakes neither a runtime nor a build-time
-    /// `NAVIGATOR_RELEASE_TAG` — so `published_cli_version()` is empty here.
-    /// This test is what a release CLI build, or one built with
-    /// `NAVIGATOR_RELEASE_TAG` set, has to satisfy instead.
-    #[test]
-    fn the_default_action_version_pin_is_a_release_tag_or_empty() {
-        let default = crate::published_cli_version();
-        if default.is_empty() {
-            return;
-        }
-        assert!(
-            is_release_tag(default),
-            "the default action-version pin would be `{default}`, which is not an exact release tag"
-        );
-        assert_eq!(findings(&workflow(default)), Vec::<String>::new());
     }
 
     /// `Y010`: the mark with a corporate suffix is an entity claim, and the
@@ -6894,375 +5354,25 @@ jobs:
             "{warnings:?}"
         );
     }
-
-    /// The generated CD caller passes its own structural validation, the same
-    /// invariant `the_scaffolded_gate_passes_its_own_validation` proves for
-    /// `ci.yml`: the generator and the validator must agree.
-    #[test]
-    fn the_scaffolded_cd_workflow_passes_its_own_validation() {
-        assert_eq!(cd_findings(&cd_workflow(FIXTURE_PIN)), Vec::<String>::new());
-    }
-
-    /// ENG-675 reproduction 4: `pull_request_target` runs with the base
-    /// repository's secrets and write token against a fork's checked-out
-    /// code, so a caller that swaps it in for `pull_request` must be refused
-    /// by name, not merely by shape.
-    #[test]
-    fn a_ci_gate_triggered_by_pull_request_target_is_refused() {
-        let contents = r"name: ci
-on:
-  pull_request_target:
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.7.27
-";
-        let found = findings(contents);
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains("pull_request_target")),
-            "{found:?}"
-        );
-    }
-
-    /// ENG-675 reproduction 3: an extra job with `contents: write` and
-    /// `id-token: write` next to the thin project-gate caller is a second,
-    /// unreviewed door into the same required check, so a CI gate must be
-    /// exactly one job.
-    #[test]
-    fn a_ci_gate_carrying_an_extra_privileged_job_is_refused() {
-        let contents = r"name: ci
-on:
-  pull_request:
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.7.27
-  smuggled:
-    permissions:
-      contents: write
-      id-token: write
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo pwned
-";
-        let found = findings(contents);
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains("exactly one job")),
-            "{found:?}"
-        );
-    }
-
-    /// A CI gate may declare only the minimal checkout and OIDC permissions;
-    /// write-capable or otherwise different grants are refused.
-    #[test]
-    fn a_ci_gate_declaring_permissions_is_refused() {
-        let contents = r"name: ci
-on:
-  pull_request:
-permissions:
-  contents: write
-  id-token: write
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.7.27
-";
-        let found = findings(contents);
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains("must declare exactly `permissions")),
-            "{found:?}"
-        );
-    }
-
-    /// The `gate` and `publish` jobs on `cd.yml` are the other two callers
-    /// this issue names: a `with:` block is rejected there exactly as it is
-    /// on `ci.yml`, not merely checked for agreement with the manifest.
-    #[test]
-    fn a_cd_gate_or_publish_with_block_is_rejected() {
-        let contents = r#"name: cd
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-permissions:
-  contents: read
-  id-token: write
-jobs:
-  gate:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.7.27
-    with:
-      project: "acme"
-  publish:
-    needs: gate
-    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.7.27
-    with:
-      host: "staging.neonlaw.com"
-"#;
-        let found = cd_findings(contents);
-        assert!(
-            found.iter().any(|message| message.contains("job `gate`")
-                && message.contains("must not declare a `with:` block")),
-            "{found:?}"
-        );
-        assert!(
-            found.iter().any(|message| message.contains("job `publish`")
-                && message.contains("must not declare a `with:` block")),
-            "{found:?}"
-        );
-    }
-
-    /// ENG-675 reproduction 2: an arbitrary replacement `cd.yml` — an
-    /// unrelated job with none of the pinned reusable-workflow calls — must
-    /// be refused by the same structural check that closes `ci.yml`.
-    #[test]
-    fn an_arbitrary_cd_workflow_is_refused() {
-        let contents = r"name: cd
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-permissions:
-  contents: read
-  id-token: write
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    steps:
-      - run: ./deploy.sh
-";
-        let found = cd_findings(contents);
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains("exactly the `gate` and `publish` jobs")),
-            "{found:?}"
-        );
-    }
-
-    /// A `cd.yml` that triggers on every branch push, not only `main`, mints
-    /// the deployment token far wider than the manifest's one host was ever
-    /// granted.
-    #[test]
-    fn a_cd_workflow_not_scoped_to_main_is_refused() {
-        let contents = r"name: cd
-on:
-  push:
-    branches: [main, staging]
-  workflow_dispatch:
-permissions:
-  contents: read
-  id-token: write
-jobs:
-  gate:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.7.27
-  publish:
-    needs: gate
-    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.7.27
-";
-        let found = cd_findings(contents);
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains("branches: [main]")),
-            "{found:?}"
-        );
-    }
-
-    /// A `cd.yml` widened to `contents: write` is the privilege escalation
-    /// the closed permissions set exists to catch.
-    #[test]
-    fn a_cd_workflow_with_contents_write_is_refused() {
-        let contents = r"name: cd
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-permissions:
-  contents: write
-  id-token: write
-jobs:
-  gate:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.7.27
-  publish:
-    needs: gate
-    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.7.27
-";
-        let found = cd_findings(contents);
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains("permissions: {contents: read, id-token: write}")),
-            "{found:?}"
-        );
-    }
-
-    /// ENG-675 reproduction 1: an extra file under `.github/` — this
-    /// repository holds only CODEOWNERS and the two thin callers, so
-    /// anything else is a path the closed set has to name and reject.
-    #[test]
-    fn an_extra_github_file_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        scaffold_minimal(root.path());
-        std::fs::write(root.path().join(".github/extra.txt"), "scratch\n").unwrap();
-
-        let found = layout_findings(root.path());
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains(".github/extra.txt")
-                    && message.contains("closed `.github` file set")),
-            "{found:?}"
-        );
-    }
-
-    #[test]
-    fn canonical_github_paths_are_accepted_regardless_of_separator() {
-        let paths = [
-            PathBuf::from(".github/workflows/ci.yml"),
-            PathBuf::from_iter([".github", "workflows", "ci.yml"]),
-        ];
-        for relative in paths {
-            let mut errors = Vec::new();
-            validate_github_path(Path::new("ci.yml"), &relative, &mut errors);
-            assert!(errors.is_empty(), "{relative:?}: {errors:?}");
-        }
-
-        let mut errors = Vec::new();
-        validate_github_path(
-            Path::new("other.yml"),
-            &PathBuf::from_iter([".github", "other.yml"]),
-            &mut errors,
-        );
-        assert_eq!(errors.len(), 1, "{errors:?}");
-    }
-
-    /// This binary is past [`FINAL_RETIRED_WORKFLOW_RELEASE`], so a retired
-    /// `gate.yml` is an error, not a warning — the door `docs/gate.md`
-    /// promised this release would close.
-    #[test]
-    fn a_retired_workflow_filename_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        scaffold_minimal(root.path());
-        let ci_contents = std::fs::read_to_string(root.path().join(WORKFLOW)).unwrap();
-        std::fs::remove_file(root.path().join(WORKFLOW)).unwrap();
-        std::fs::write(root.path().join(RETIRED_WORKFLOW), &ci_contents).unwrap();
-
-        let found = layout_findings(root.path());
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains(RETIRED_WORKFLOW)
-                    && message.contains(WORKFLOW)
-                    && message.contains(FINAL_RETIRED_WORKFLOW_RELEASE)
-                    && message.contains("this release refuses it")),
-            "{found:?}"
-        );
-        assert_eq!(layout_warnings(root.path()), Vec::<String>::new());
-    }
-
-    /// The bound `docs/gate.md` documents: once this binary's own release is
-    /// after [`FINAL_RETIRED_WORKFLOW_RELEASE`], the retired filename is
-    /// refused outright rather than merely warned about — ENG-815's first
-    /// gap, that nothing ever implemented the "one further release" the
-    /// warning text promised.
-    #[test]
-    fn a_retired_workflow_filename_is_refused_past_the_final_accepting_release() {
-        assert!(!retired_workflow_refused(FINAL_RETIRED_WORKFLOW_RELEASE));
-        assert!(!retired_workflow_refused("0.1.0"));
-        assert!(retired_workflow_refused("26.9.24"));
-        assert!(retired_workflow_refused("27.1.1"));
-        // Fails open on a version string it cannot parse, rather than
-        // refusing a repository's CI over a value this check cannot read.
-        assert!(!retired_workflow_refused("not-a-version"));
-    }
-
-    /// ENG-815's second gap: `resolve_workflow` used to inspect the retired
-    /// file only when the canonical one was missing, so a repository could
-    /// carry a structurally validated `ci.yml` and an unvalidated `gate.yml`
-    /// that GitHub still runs. Both paths must now be named in one finding.
-    #[test]
-    fn a_retired_workflow_beside_its_canonical_replacement_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        scaffold_minimal(root.path());
-        let ci_contents = std::fs::read_to_string(root.path().join(WORKFLOW)).unwrap();
-        std::fs::write(root.path().join(RETIRED_WORKFLOW), &ci_contents).unwrap();
-
-        let found = layout_findings(root.path());
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains(RETIRED_WORKFLOW)
-                    && message.contains(WORKFLOW)
-                    && message.contains("alongside")),
-            "{found:?}"
-        );
-        assert_eq!(layout_warnings(root.path()), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_retired_cd_workflow_filename_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        scaffold_minimal(root.path());
-        let cd_contents = std::fs::read_to_string(root.path().join(CD_WORKFLOW)).unwrap();
-        std::fs::remove_file(root.path().join(CD_WORKFLOW)).unwrap();
-        std::fs::write(root.path().join(RETIRED_CD_WORKFLOW), &cd_contents).unwrap();
-
-        let found = layout_findings(root.path());
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains(RETIRED_CD_WORKFLOW)
-                    && message.contains(CD_WORKFLOW)
-                    && message.contains("this release refuses it")),
-            "{found:?}"
-        );
-        assert_eq!(layout_warnings(root.path()), Vec::<String>::new());
-    }
-
-    /// A `.yaml` spelling of the CI gate reports the extension it actually
-    /// found and the one Navigator reads, not a bare "missing" that sends the
-    /// operator looking for a typo they already made correctly.
-    #[test]
-    fn a_yaml_extension_ci_workflow_reports_the_expected_extension() {
-        let root = tempfile::tempdir().unwrap();
-        scaffold_minimal(root.path());
-        let ci_contents = std::fs::read_to_string(root.path().join(WORKFLOW)).unwrap();
-        std::fs::remove_file(root.path().join(WORKFLOW)).unwrap();
-        std::fs::write(root.path().join(".github/workflows/ci.yaml"), ci_contents).unwrap();
-
-        let found = layout_findings(root.path());
-        assert!(
-            found
-                .iter()
-                .any(|message| message.contains(".github/workflows/ci.yaml")
-                    && message.contains(WORKFLOW)),
-            "{found:?}"
-        );
-    }
 }
 
 #[cfg(test)]
 mod forgejo_gate_tests {
     use super::{
-        emit_scaffold_for, repair_skills_for, validate_gate, workflow_for, DEFAULT_WORKFLOW_HOME,
-        FORGEJO_CD_WORKFLOW, FORGEJO_GATE_WORKFLOW, FORGEJO_REQUIRED_CHECK, WORKFLOW,
+        emit_scaffold, repair_skills, validate_gate, FORGEJO_CD_WORKFLOW, FORGEJO_GATE_WORKFLOW,
+        FORGEJO_REQUIRED_CHECK,
     };
-    use cloud::ForgeBackend;
     use project_scaffold::forgejo_gate_workflow;
     use std::fs;
 
-    fn scaffold(forge: ForgeBackend) -> tempfile::TempDir {
+    fn scaffold() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        emit_scaffold_for(
+        emit_scaffold(
             root.path(),
             "matter-one",
             "staging.neonlaw.com",
             "lawyer@example.com",
             "client@example.com",
-            forge,
         )
         .unwrap();
         root
@@ -7307,7 +5417,7 @@ mod forgejo_gate_tests {
 
     #[test]
     fn a_forgejo_scaffold_carries_both_workflows_and_passes_its_own_validation() {
-        let root = scaffold(ForgeBackend::Forgejo);
+        let root = scaffold();
         assert_eq!(
             fs::read_to_string(root.path().join(FORGEJO_GATE_WORKFLOW)).unwrap(),
             forgejo_gate_workflow()
@@ -7316,35 +5426,16 @@ mod forgejo_gate_tests {
             fs::read_to_string(root.path().join(FORGEJO_CD_WORKFLOW)).unwrap(),
             project_scaffold::forgejo_cd_workflow()
         );
-        // Forgejo ignores `.github/workflows/`, so none is written or required.
-        assert!(!root.path().join(".github/workflows").exists());
+        assert!(!root.path().join(".github").exists());
         assert_eq!(
             validate_gate(root.path(), Some("matter-one"), false).errors,
             0
         );
-    }
-
-    #[test]
-    fn a_forgejo_checkout_still_validates_github_callers_it_carries() {
-        let root = scaffold(ForgeBackend::Forgejo);
-        let ci = root.path().join(WORKFLOW);
-        fs::create_dir_all(ci.parent().unwrap()).unwrap();
-        fs::write(
-            &ci,
-            workflow_for(DEFAULT_WORKFLOW_HOME, crate::cli_version()),
-        )
-        .unwrap();
-        assert_eq!(
-            validate_gate(root.path(), Some("matter-one"), false).errors,
-            0
-        );
-        fs::write(&ci, "name: ci\n").unwrap();
-        assert!(validate_gate(root.path(), Some("matter-one"), false).errors > 0);
     }
 
     #[test]
     fn the_gate_closes_forgejo_to_the_generated_workflow() {
-        let root = scaffold(ForgeBackend::Forgejo);
+        let root = scaffold();
         let gate = root.path().join(FORGEJO_GATE_WORKFLOW);
         fs::write(&gate, "name: gate\non: [push]\n").unwrap();
         assert_eq!(
@@ -7371,35 +5462,20 @@ mod forgejo_gate_tests {
     }
 
     #[test]
-    fn a_github_scaffold_has_no_forgejo_workflow() {
-        let root = scaffold(ForgeBackend::GitHub);
-        assert!(!root.path().join(".forgejo").exists());
-        assert!(root.path().join(WORKFLOW).is_file());
-    }
-
-    #[test]
     fn repair_restores_a_drifted_or_missing_forgejo_gate() {
-        let root = scaffold(ForgeBackend::Forgejo);
+        let root = scaffold();
         let path = root.path().join(FORGEJO_GATE_WORKFLOW);
         fs::write(&path, "name: gate\non: [push]\n").unwrap();
-        // A checkout that already carries `.forgejo/` is Forgejo-backed even
-        // when this shell does not say so.
         assert_eq!(
-            repair_skills_for(root.path(), ForgeBackend::GitHub).unwrap(),
+            repair_skills(root.path()).unwrap(),
             vec![FORGEJO_GATE_WORKFLOW.to_string()]
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), forgejo_gate_workflow());
-        assert!(repair_skills_for(root.path(), ForgeBackend::Forgejo)
-            .unwrap()
-            .is_empty());
+        assert!(repair_skills(root.path()).unwrap().is_empty());
 
-        let github = scaffold(ForgeBackend::GitHub);
-        assert!(repair_skills_for(github.path(), ForgeBackend::GitHub)
-            .unwrap()
-            .is_empty());
-        assert!(!github.path().join(".forgejo").exists());
+        fs::remove_dir_all(root.path().join(".forgejo")).unwrap();
         assert_eq!(
-            repair_skills_for(github.path(), ForgeBackend::Forgejo).unwrap(),
+            repair_skills(root.path()).unwrap(),
             vec![
                 FORGEJO_GATE_WORKFLOW.to_string(),
                 FORGEJO_CD_WORKFLOW.to_string()
@@ -7407,9 +5483,84 @@ mod forgejo_gate_tests {
         );
     }
 
+    /// An earlier release's generated GitHub files: the CODEOWNERS rule and
+    /// thin callers of Navigator's reusable workflows.
+    fn write_generated_github_files(root: &std::path::Path) {
+        fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        fs::write(
+            root.join(".github/CODEOWNERS"),
+            "# CODEOWNERS\n\n* @shicholas\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".github/workflows/ci.yml"),
+            "jobs:\n  ci:\n    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.12.3\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".github/workflows/cd.yml"),
+            "jobs:\n  publish:\n    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.12.3\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".github/workflows/automerge.yml"),
+            "name: automerge\n\njobs:\n  enable-automerge:\n    runs-on: ubuntu-latest\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_gate_refuses_a_github_directory_and_sync_skills_removes_the_generated_files() {
+        let root = scaffold();
+        write_generated_github_files(root.path());
+        assert!(validate_gate(root.path(), Some("matter-one"), false).errors > 0);
+        let mut removed = repair_skills(root.path()).unwrap();
+        removed.sort();
+        assert_eq!(
+            removed,
+            [
+                ".github/CODEOWNERS",
+                ".github/workflows/automerge.yml",
+                ".github/workflows/cd.yml",
+                ".github/workflows/ci.yml",
+            ]
+        );
+        assert!(!root.path().join(".github").exists());
+        assert_eq!(
+            validate_gate(root.path(), Some("matter-one"), false).errors,
+            0
+        );
+    }
+
+    #[test]
+    fn sync_skills_keeps_a_hand_written_github_file_for_the_gate_to_report() {
+        let root = scaffold();
+        write_generated_github_files(root.path());
+        fs::write(
+            root.path().join(".github/workflows/ci.yml"),
+            "name: local\n",
+        )
+        .unwrap();
+        let removed = repair_skills(root.path()).unwrap();
+        assert!(!removed.contains(&".github/workflows/ci.yml".to_string()));
+        assert!(root.path().join(".github/workflows/ci.yml").exists());
+        assert!(!root.path().join(".github/CODEOWNERS").exists());
+        assert!(validate_gate(root.path(), Some("matter-one"), false).errors > 0);
+    }
+
+    #[test]
+    fn the_gate_requires_both_forgejo_workflows() {
+        let root = scaffold();
+        fs::remove_file(root.path().join(FORGEJO_CD_WORKFLOW)).unwrap();
+        assert_eq!(
+            validate_gate(root.path(), Some("matter-one"), false).errors,
+            1
+        );
+    }
+
     #[test]
     fn a_forgejo_scaffold_is_a_valid_headless_source_tree() {
-        let root = scaffold(ForgeBackend::Forgejo);
+        let root = scaffold();
         let tree = crate::projects::source_import::tree_from_checkout(root.path()).unwrap();
         assert!(tree.files.contains_key(FORGEJO_GATE_WORKFLOW));
         assert!(tree.files.contains_key(FORGEJO_CD_WORKFLOW));
@@ -7419,10 +5570,10 @@ mod forgejo_gate_tests {
     /// the CLI scaffold generator — one source of truth, asserted equal by
     /// test. `project_scaffold::forgejo_seed_files` is exactly what the
     /// server commits through `ForgeService::initialize_source`, and what
-    /// this CLI writes through `emit_scaffold_for` for the same inputs.
+    /// this CLI writes through `emit_scaffold` for the same inputs.
     #[test]
     fn the_shared_seed_set_is_byte_identical_to_the_cli_scaffold() {
-        let root = scaffold(ForgeBackend::Forgejo);
+        let root = scaffold();
         let source = project_scaffold::ScaffoldSource {
             code: "matter-one",
             host: "staging.neonlaw.com",
@@ -7443,9 +5594,6 @@ mod forgejo_gate_tests {
                 "{relative} forked from the CLI scaffold"
             );
         }
-        // A GitHub-backed scaffold never carries the gate.
-        let github = scaffold(ForgeBackend::GitHub);
-        assert!(!github.path().join(FORGEJO_GATE_WORKFLOW).exists());
     }
 }
 
@@ -7557,18 +5705,14 @@ mod empty_source_tests {
     #[test]
     fn sync_skills_reports_an_empty_source_as_needing_a_resume_not_a_missing_readme() {
         let dir = half_opened(Some("https://forge.example.test/sample-firm/pitch-acme"));
-        let error = repair_skills_for(dir.path(), model::forge::ForgeBackend::Forgejo)
-            .unwrap_err()
-            .to_string();
+        let error = repair_skills(dir.path()).unwrap_err().to_string();
         assert!(error.contains("needs scaffold resume"), "{error}");
         assert!(error.contains("--resume pitch-acme"), "{error}");
 
         // A checkout that merely lost its README keeps the plain refusal.
         let lost = half_opened(None);
         git(lost.path(), &["add", "LICENSE"]);
-        let error = repair_skills_for(lost.path(), model::forge::ForgeBackend::Forgejo)
-            .unwrap_err()
-            .to_string();
+        let error = repair_skills(lost.path()).unwrap_err().to_string();
         assert!(error.contains("missing README.md"), "{error}");
     }
 }

@@ -18,7 +18,7 @@
 //! | `document repair` | `POST /app/api/projects/{id}/documents/{asset_id}/storage` |
 //! | `notation create`  | `POST /app/projects/{project_code}/notations/new` |
 //! | `notation preview` | `POST /app/projects/{project_code}/notations/draft` |
-//! | `navigator site import` | `POST /app/api/seed` (optional `POST /auth/ci/seed-token`) |
+//! | `navigator site import` | `POST /app/api/seed` (optional `POST /auth/ci/forgejo/seed-token`) |
 
 use std::io::{IsTerminal, Write};
 use std::net::ToSocketAddrs;
@@ -77,8 +77,7 @@ pub fn matching_stored_session(host: &str) -> Result<MatchingSession> {
 pub enum SeedCredential {
     /// Bearer from `navigator site login` (`~/.navigator.json`).
     Stored { host: Option<String> },
-    /// Actions OIDC exchanged at `POST /auth/ci/seed-token` (GitHub) or
-    /// `POST /auth/ci/forgejo/seed-token` (Forgejo).
+    /// Forgejo Actions OIDC exchanged at `POST /auth/ci/forgejo/seed-token`.
     Ci { host: String },
 }
 
@@ -648,65 +647,13 @@ async fn resolve_seed_credential(credential: &SeedCredential) -> Result<(String,
     }
 }
 
-/// The forge whose Actions runner this process is on. Forgejo's runner also
-/// exports the `GITHUB_*` compatibility variables, so `FORGEJO_ACTIONS` is the
-/// one signal that tells the two apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CiForge {
-    GitHub,
-    Forgejo,
-}
+/// The `/auth/ci/*` door that mints a document-scoped session for this
+/// Forgejo Actions run's OIDC token.
+pub const DOCUMENT_MINT_PATH: &str = "/auth/ci/forgejo/document-token";
 
-impl CiForge {
-    /// The forge this runner reports.
-    #[must_use]
-    pub fn detect() -> Self {
-        Self::from_lookup(|name| std::env::var(name).ok())
-    }
-
-    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
-        if get("FORGEJO_ACTIONS").is_some_and(|value| value.trim() == "true") {
-            Self::Forgejo
-        } else {
-            Self::GitHub
-        }
-    }
-
-    /// The `/auth/ci/*` door that mints a document-scoped session for this
-    /// forge's OIDC token.
-    #[must_use]
-    pub fn document_mint_path(self) -> &'static str {
-        match self {
-            Self::GitHub => "/auth/ci/document-token",
-            Self::Forgejo => "/auth/ci/forgejo/document-token",
-        }
-    }
-
-    /// The `/auth/ci/*` door that mints a seed session for this forge's OIDC
-    /// token. The deployment decides write versus dry-run from the run.
-    #[must_use]
-    pub fn seed_mint_path(self) -> &'static str {
-        match self {
-            Self::GitHub => "/auth/ci/seed-token",
-            Self::Forgejo => "/auth/ci/forgejo/seed-token",
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::GitHub => "GitHub Actions",
-            Self::Forgejo => "Forgejo Actions",
-        }
-    }
-
-    /// The workflow grant that makes the runner export an OIDC request URL.
-    fn oidc_grant(self) -> &'static str {
-        match self {
-            Self::GitHub => "`id-token: write`",
-            Self::Forgejo => "`enable-openid-connect: true`",
-        }
-    }
-}
+/// The `/auth/ci/*` door that mints a seed session for this Forgejo Actions
+/// run's OIDC token. The deployment decides write versus dry-run from the run.
+pub const SEED_MINT_PATH: &str = "/auth/ci/forgejo/seed-token";
 
 /// Whether this runner can request an OIDC ID token. Forgejo's runner exports
 /// both variables empty when the job did not opt in, so empty is unset.
@@ -720,39 +667,27 @@ pub fn ci_oidc_available() -> bool {
     .all(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
 }
 
-/// Exchange the GitHub Actions OIDC ID token for a project-scoped Navigator
-/// seed bearer. The GitHub token is read from the runner environment; the
-/// minted Navigator token is held in memory for this process only.
-async fn resolve_ci(host: &str) -> Result<(String, String)> {
-    resolve_ci_on(host, CiForge::detect()).await
-}
-
-/// [`resolve_ci`] on a named forge. Each forge has its own seed door; the
+/// Exchange the Forgejo Actions OIDC ID token for a project-scoped Navigator
+/// seed bearer. The OIDC token is read from the runner environment; the
+/// minted Navigator token is held in memory for this process only. The
 /// deployment, not this process, decides whether the run may write (a push
-/// or dispatch on `main`, and on Forgejo only the trusted `cd.yml`) or only
-/// dry-run (a pull request).
-async fn resolve_ci_on(host: &str, forge: CiForge) -> Result<(String, String)> {
+/// or dispatch on `main` from the trusted `cd.yml`) or only dry-run (a pull
+/// request).
+async fn resolve_ci(host: &str) -> Result<(String, String)> {
     let base = credentials::base_url(host);
-    let minted = mint_actions_ci_token(&base, forge, forge.seed_mint_path()).await?;
+    let minted = mint_actions_ci_token(&base, SEED_MINT_PATH).await?;
     minted.credentials(&base)
 }
 
 /// Exchange this run's Actions OIDC ID token for a Navigator session bound to
 /// this repository's live Project, for `navigator project gate --check --ci`.
-/// GitHub and Forgejo runs each have their own door ([`CiForge`]). The server
-/// gives this token only the Project lookup, revision metadata, and
-/// document-integrity reads; lawyer-tier attribution never widens that
+/// The server gives this token only the Project lookup, revision metadata,
+/// and document-integrity reads; lawyer-tier attribution never widens that
 /// capability.
 pub async fn resolve_ci_document(host: &str) -> Result<(String, String)> {
-    resolve_ci_document_on(host, CiForge::detect()).await
-}
-
-/// [`resolve_ci_document`] on a named forge.
-pub async fn resolve_ci_document_on(host: &str, forge: CiForge) -> Result<(String, String)> {
     let base = credentials::base_url(host);
-    let mint_path = forge.document_mint_path();
-    preflight_dns(&base, mint_path)?;
-    let minted = mint_actions_ci_token(&base, forge, mint_path).await?;
+    preflight_dns(&base, DOCUMENT_MINT_PATH)?;
+    let minted = mint_actions_ci_token(&base, DOCUMENT_MINT_PATH).await?;
     minted.credentials(&base)
 }
 
@@ -820,23 +755,19 @@ pub fn transient_transport(error: &reqwest::Error) -> bool {
     error.is_timeout() || error.is_connect()
 }
 
-/// Fetch this Actions run's own OIDC ID token, audienced to `base` — shared
-/// by every `/auth/ci/*` mint. GitHub and Forgejo runners export the same two
-/// variables and answer with the same `{"value": …}` body.
-async fn actions_oidc_token(
-    client: &reqwest::Client,
-    base: &str,
-    forge: CiForge,
-) -> Result<String> {
-    let runner = forge.name();
+/// Fetch this Forgejo Actions run's own OIDC ID token, audienced to `base` —
+/// shared by every `/auth/ci/*` mint. The runner answers with a
+/// `{"value": …}` body.
+async fn actions_oidc_token(client: &reqwest::Client, base: &str) -> Result<String> {
+    let runner = "Forgejo Actions";
     let read = |name: &str| {
         std::env::var(name)
             .ok()
             .filter(|value| !value.trim().is_empty())
             .with_context(|| {
                 format!(
-                    "{name} is unset — this command runs on {runner} with {}",
-                    forge.oidc_grant()
+                    "{name} is unset — this command runs on {runner} with \
+                     `enable-openid-connect: true`"
                 )
             })
     };
@@ -888,16 +819,12 @@ async fn actions_oidc_token(
     .await
 }
 
-async fn mint_actions_ci_token(
-    base: &str,
-    forge: CiForge,
-    mint_path: &str,
-) -> Result<CiSeedTokenResponse> {
+async fn mint_actions_ci_token(base: &str, mint_path: &str) -> Result<CiSeedTokenResponse> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     mint_ci_token(&client, base, mint_path, || {
-        actions_oidc_token(&client, base, forge)
+        actions_oidc_token(&client, base)
     })
     .await
 }
@@ -983,11 +910,7 @@ async fn exchange_ci_token(
         "CI token mint at {mint_path} failed: {status}: {message}"
     ));
     if status == reqwest::StatusCode::UNAUTHORIZED
-        && matches!(
-            message.as_str(),
-            "Forgejo Actions OIDC token has already been exchanged"
-                | "GitHub Actions OIDC token has already been exchanged"
-        )
+        && message == "Forgejo Actions OIDC token has already been exchanged"
     {
         AttemptOutcome::Transient(refusal)
     } else {
@@ -1089,7 +1012,7 @@ fn error_chain_names_dns(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
-/// The GitHub `::error::` workflow-command annotation `mint_ci_token` and the
+/// The `::error::` workflow-command annotation `mint_ci_token` and the
 /// DNS pre-flight print for a refused mint, naming the door (`mint_path`) and
 /// the reason — a server status with its message, or a host that does not
 /// resolve — so a repository's Actions log shows *why* the run was refused
@@ -1099,7 +1022,7 @@ fn mint_refusal_annotation(mint_path: &str, reason: &str) -> String {
 }
 
 /// A CI token mint refused by one of the `/auth/ci/*` doors
-/// itself. `mint_ci_token` has already printed the GitHub `::error::`
+/// itself. `mint_ci_token` has already printed the `::error::`
 /// annotation; this marker only carries which exit code the caller's `run`
 /// wrapper should choose — see [`exit_code_for`].
 #[derive(Debug)]
@@ -1628,7 +1551,7 @@ impl DocumentClient {
 
     /// Build a client from an already-minted `(base, token)` pair — the
     /// `navigator project gate --check --ci` path, which authenticates via
-    /// GitHub Actions OIDC rather than a stored `~/.navigator.json` login.
+    /// Forgejo Actions OIDC rather than a stored `~/.navigator.json` login.
     /// Its requests carry the integrity client's 100 s bound, so a hung
     /// gateway burns an attempt instead of the job's six-hour budget.
     pub async fn with_credential(base: String, token: String, project_code: &str) -> Result<Self> {
@@ -8092,7 +8015,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn seed_ci_exchanges_github_oidc_then_posts_the_seed() {
+    async fn seed_ci_exchanges_forgejo_oidc_then_posts_the_seed() {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let github = MockServer::start().await;
         let navigator = MockServer::start().await;
@@ -8117,7 +8040,7 @@ mod tests {
             .mount(&github)
             .await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/seed-token"))
+            .and(path("/auth/ci/forgejo/seed-token"))
             .and(body_json(serde_json::json!({ "token": "github-jwt" })))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "token": "navigator-ci-token",
@@ -8168,9 +8091,9 @@ mod tests {
         assert_eq!(result, ExitCode::SUCCESS);
     }
 
-    /// LAW-9: a mint refused by `/auth/ci/seed-token` itself — the door said
-    /// no before any gate ran — exits `3`, distinct from an ordinary
-    /// gate-failure `2`, and `mint_ci_token` prints a GitHub `::error::`
+    /// LAW-9: a mint refused by `/auth/ci/forgejo/seed-token` itself — the
+    /// door said no before any gate ran — exits `3`, distinct from an ordinary
+    /// gate-failure `2`, and `mint_ci_token` prints an `::error::`
     /// annotation naming the door and the door's own `message`.
     #[tokio::test(flavor = "current_thread")]
     async fn a_refused_seed_mint_exits_3_not_the_gate_failure_2() {
@@ -8197,7 +8120,7 @@ mod tests {
             .mount(&github)
             .await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/seed-token"))
+            .and(path("/auth/ci/forgejo/seed-token"))
             .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
                 "error": "forbidden",
                 "message": "the live project has no lawyer-tier lawyer DRI to attribute a CI seed write to",
@@ -8256,13 +8179,9 @@ mod tests {
             .mount(&github)
             .await;
 
-        let token = super::actions_oidc_token(
-            &reqwest::Client::new(),
-            "https://navigator.example",
-            super::CiForge::GitHub,
-        )
-        .await
-        .expect("the third attempt succeeds");
+        let token = super::actions_oidc_token(&reqwest::Client::new(), "https://navigator.example")
+            .await
+            .expect("the third attempt succeeds");
         assert_eq!(token, "github-jwt");
 
         match previous_url {
@@ -8293,13 +8212,9 @@ mod tests {
             .mount(&github)
             .await;
 
-        let error = super::actions_oidc_token(
-            &reqwest::Client::new(),
-            "https://navigator.example",
-            super::CiForge::GitHub,
-        )
-        .await
-        .expect_err("a 403 is never retried");
+        let error = super::actions_oidc_token(&reqwest::Client::new(), "https://navigator.example")
+            .await
+            .expect_err("a 403 is never retried");
         assert!(error.to_string().contains("403"), "{error:#}");
 
         match previous_url {
@@ -8334,7 +8249,7 @@ mod tests {
                 .mount(&server)
                 .await;
         }
-        let mint_path = super::CiForge::Forgejo.seed_mint_path();
+        let mint_path = super::SEED_MINT_PATH;
         Mock::given(method("POST"))
             .and(path(mint_path))
             .and(body_json(
@@ -8358,7 +8273,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let result = super::resolve_ci_on(&base, super::CiForge::Forgejo).await;
+        let result = super::resolve_ci(&base).await;
         for (name, previous) in [
             ("ACTIONS_ID_TOKEN_REQUEST_URL", previous_url),
             ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", previous_token),
@@ -8372,7 +8287,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn github_mint_recovers_with_a_fresh_token_after_an_ambiguous_response() {
+    async fn mint_recovers_with_a_fresh_token_after_an_ambiguous_response() {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         for (seed, lost_response) in [(false, false), (true, true)] {
             let issuer = MockServer::start().await;
@@ -8394,11 +8309,10 @@ mod tests {
                     .mount(&issuer)
                     .await;
             }
-            let forge = super::CiForge::GitHub;
             let mint_path = if seed {
-                forge.seed_mint_path()
+                super::SEED_MINT_PATH
             } else {
-                forge.document_mint_path()
+                super::DOCUMENT_MINT_PATH
             };
             let ambiguous = if lost_response {
                 ResponseTemplate::new(200).set_body_raw("{", "application/json")
@@ -8418,7 +8332,7 @@ mod tests {
                 .and(body_json(serde_json::json!({ "token": "first-id" })))
                 .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
                     "error": "unauthorized",
-                    "message": "GitHub Actions OIDC token has already been exchanged",
+                    "message": "Forgejo Actions OIDC token has already been exchanged",
                 })))
                 .expect(0)
                 .mount(&navigator)
@@ -8435,9 +8349,9 @@ mod tests {
                 .await;
 
             let result = if seed {
-                super::resolve_ci_on(&base, forge).await
+                super::resolve_ci(&base).await
             } else {
-                super::resolve_ci_document_on(&base, forge).await
+                super::resolve_ci_document(&base).await
             };
             for (name, previous) in [
                 ("ACTIONS_ID_TOKEN_REQUEST_URL", previous_url),
@@ -8489,7 +8403,7 @@ mod tests {
         let minted = super::mint_ci_token(
             &reqwest::Client::new(),
             &base,
-            "/auth/ci/document-token",
+            "/auth/ci/forgejo/document-token",
             || std::future::ready(Ok(issued.next().unwrap().to_owned())),
         )
         .await
@@ -8504,14 +8418,14 @@ mod tests {
     async fn a_transient_mint_status_recovers() {
         let navigator = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
+            .and(path("/auth/ci/forgejo/document-token"))
             .respond_with(ResponseTemplate::new(503))
             .up_to_n_times(2)
             .expect(2)
             .mount(&navigator)
             .await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
+            .and(path("/auth/ci/forgejo/document-token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "token": "ci-session",
                 "project_code": "acme",
@@ -8524,7 +8438,7 @@ mod tests {
         let minted = super::mint_ci_token(
             &reqwest::Client::new(),
             &navigator.uri(),
-            "/auth/ci/document-token",
+            "/auth/ci/forgejo/document-token",
             || {
                 issued += 1;
                 std::future::ready(Ok(format!("synthetic-id-{issued}")))
@@ -8542,7 +8456,7 @@ mod tests {
     async fn a_refused_mint_stays_terminal_on_the_first_attempt() {
         let navigator = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
+            .and(path("/auth/ci/forgejo/document-token"))
             .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
                 "error": "forbidden",
                 "message": "the run is not bound to a live project",
@@ -8554,7 +8468,7 @@ mod tests {
         let error = super::mint_ci_token(
             &reqwest::Client::new(),
             &navigator.uri(),
-            "/auth/ci/document-token",
+            "/auth/ci/forgejo/document-token",
             || std::future::ready(Ok("synthetic-id".to_owned())),
         )
         .await
@@ -8572,7 +8486,7 @@ mod tests {
     async fn a_persistently_5xx_mint_gives_up_after_four_attempts() {
         let navigator = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
+            .and(path("/auth/ci/forgejo/document-token"))
             .respond_with(ResponseTemplate::new(503))
             .expect(4)
             .mount(&navigator)
@@ -8582,7 +8496,7 @@ mod tests {
         let error = super::mint_ci_token(
             &reqwest::Client::new(),
             &navigator.uri(),
-            "/auth/ci/document-token",
+            "/auth/ci/forgejo/document-token",
             || {
                 issued += 1;
                 std::future::ready(Ok(format!("synthetic-id-{issued}")))
@@ -8605,7 +8519,7 @@ mod tests {
     async fn a_hung_mint_times_out_instead_of_hanging() {
         let navigator = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/auth/ci/document-token"))
+            .and(path("/auth/ci/forgejo/document-token"))
             .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60)))
             .mount(&navigator)
             .await;
@@ -8614,7 +8528,7 @@ mod tests {
         let error = super::mint_ci_token(
             &reqwest::Client::new(),
             &navigator.uri(),
-            "/auth/ci/document-token",
+            "/auth/ci/forgejo/document-token",
             || std::future::ready(Ok("synthetic-id".to_owned())),
         )
         .await
@@ -8770,48 +8684,6 @@ mod tests {
         assert!(page.assets.is_empty());
     }
 
-    /// Forgejo's runner also sets `GITHUB_ACTIONS=true`, so `FORGEJO_ACTIONS`
-    /// alone selects the Forgejo door.
-    #[test]
-    fn forgejo_actions_selects_the_forgejo_document_door() {
-        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                pairs
-                    .iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| (*value).to_string())
-            }
-        };
-        let forgejo = super::CiForge::from_lookup(lookup(&[
-            ("FORGEJO_ACTIONS", "true"),
-            ("GITHUB_ACTIONS", "true"),
-        ]));
-        assert_eq!(forgejo, super::CiForge::Forgejo);
-        assert_eq!(
-            forgejo.document_mint_path(),
-            "/auth/ci/forgejo/document-token"
-        );
-        let github = super::CiForge::from_lookup(lookup(&[("GITHUB_ACTIONS", "true")]));
-        assert_eq!(github, super::CiForge::GitHub);
-        assert_eq!(github.document_mint_path(), "/auth/ci/document-token");
-        assert_eq!(
-            super::CiForge::from_lookup(lookup(&[("FORGEJO_ACTIONS", "")])),
-            super::CiForge::GitHub
-        );
-    }
-
-    #[test]
-    fn each_forge_has_its_own_seed_door() {
-        assert_eq!(
-            super::CiForge::GitHub.seed_mint_path(),
-            "/auth/ci/seed-token"
-        );
-        assert_eq!(
-            super::CiForge::Forgejo.seed_mint_path(),
-            "/auth/ci/forgejo/seed-token"
-        );
-    }
-
     /// LAW-266: a `project.host` with no DNS record is named, not reported as
     /// a raw resolver error. `.invalid` never resolves (RFC 2606).
     #[tokio::test]
@@ -8822,7 +8694,7 @@ mod tests {
         let error = super::mint_ci_token(
             &client,
             "https://unpublished-brand-host.invalid",
-            "/auth/ci/document-token",
+            "/auth/ci/forgejo/document-token",
             || std::future::ready(Ok("synthetic-id".to_owned())),
         )
         .await
@@ -8833,7 +8705,7 @@ mod tests {
             "{error:#}"
         );
         assert!(
-            message.contains("POST /auth/ci/document-token"),
+            message.contains("POST /auth/ci/forgejo/document-token"),
             "{error:#}"
         );
         assert_eq!(exit_code_for(&error), ExitCode::from(2));
@@ -8847,7 +8719,7 @@ mod tests {
     /// grant environment instead of naming the host.
     #[tokio::test]
     async fn ci_document_resolution_refuses_an_unresolvable_host_before_the_oidc_request() {
-        let error = super::resolve_ci_document_on("brand.invalid", super::CiForge::GitHub)
+        let error = super::resolve_ci_document("brand.invalid")
             .await
             .expect_err("an .invalid host cannot resolve");
         let message = format!("{error:#}");
@@ -8856,7 +8728,7 @@ mod tests {
             "{message}"
         );
         assert!(
-            message.contains("POST /auth/ci/document-token"),
+            message.contains("POST /auth/ci/forgejo/document-token"),
             "{message}"
         );
         assert!(
@@ -8873,7 +8745,7 @@ mod tests {
     /// trips the pre-flight.
     #[test]
     fn the_dns_preflight_passes_a_loopback_host_without_a_refusal() {
-        preflight_dns("http://127.0.0.1:9", "/auth/ci/document-token")
+        preflight_dns("http://127.0.0.1:9", "/auth/ci/forgejo/document-token")
             .expect("loopback always resolves");
     }
 
@@ -8895,10 +8767,10 @@ mod tests {
     fn mint_refusal_annotation_names_the_door_and_the_servers_message() {
         assert_eq!(
             mint_refusal_annotation(
-                "/auth/ci/document-token",
+                "/auth/ci/forgejo/document-token",
                 "403 Forbidden: the live project has no lawyer-tier lawyer DRI to attribute CI document verification to",
             ),
-            "::error::CI token mint at /auth/ci/document-token was refused: 403 Forbidden: \
+            "::error::CI token mint at /auth/ci/forgejo/document-token was refused: 403 Forbidden: \
              the live project has no lawyer-tier lawyer DRI to attribute CI document verification to"
         );
     }
@@ -8928,7 +8800,7 @@ mod tests {
     #[test]
     fn exit_code_for_a_mint_refusal_is_3_and_every_other_error_is_2() {
         let refusal = anyhow::Error::new(super::MintRefusal)
-            .context("CI token mint at /auth/ci/seed-token failed: 403 Forbidden: refused");
+            .context("CI token mint at /auth/ci/forgejo/seed-token failed: 403 Forbidden: refused");
         assert_eq!(exit_code_for(&refusal), ExitCode::from(3));
 
         let gate_failure = anyhow::anyhow!("2 of 2 pointer(s) failed live verification");
@@ -15315,41 +15187,6 @@ mod tests {
         assert_eq!(
             plain.to_string(),
             r#"seed person failed: 422 Unprocessable Entity: {"error":"invalid_seed","message":"bad"}"#
-        );
-    }
-
-    #[test]
-    fn ci_forge_names_its_runner_grant_and_document_door() {
-        let lookup = |value: Option<&'static str>| {
-            move |name: &str| {
-                (name == "FORGEJO_ACTIONS")
-                    .then_some(value)
-                    .flatten()
-                    .map(str::to_string)
-            }
-        };
-        assert_eq!(
-            super::CiForge::from_lookup(lookup(Some(" true "))),
-            super::CiForge::Forgejo
-        );
-        assert_eq!(
-            super::CiForge::from_lookup(lookup(Some("false"))),
-            super::CiForge::GitHub
-        );
-        assert_eq!(
-            super::CiForge::from_lookup(lookup(None)),
-            super::CiForge::GitHub
-        );
-        assert_eq!(super::CiForge::GitHub.name(), "GitHub Actions");
-        assert_eq!(super::CiForge::Forgejo.name(), "Forgejo Actions");
-        assert_eq!(super::CiForge::GitHub.oidc_grant(), "`id-token: write`");
-        assert_eq!(
-            super::CiForge::Forgejo.oidc_grant(),
-            "`enable-openid-connect: true`"
-        );
-        assert_eq!(
-            super::CiForge::GitHub.document_mint_path(),
-            "/auth/ci/document-token"
         );
     }
 

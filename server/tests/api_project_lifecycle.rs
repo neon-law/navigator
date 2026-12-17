@@ -633,6 +633,52 @@ async fn project_description_update_requires_participation_and_reads_back_on_sta
 }
 
 #[tokio::test]
+async fn project_repository_url_update_requires_participation_and_the_exact_clone_url() {
+    let Some(fx) = Fixture::new(None).await else {
+        return;
+    };
+    let path = format!("/app/api/projects/{}", fx.project);
+    let accepted = "https://forge.example.test/sample-firm/synthetic-onboarding";
+    let body = serde_json::json!({ "repository_url": accepted });
+    assert_eq!(
+        fx.write("PATCH", &path, fx.lawyer, body.clone())
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    fx.participate().await;
+    for refused in [
+        "https://forge.example.test/sample-firm/synthetic-onboarding.git",
+        "https://forge.example.test/sample-firm/synthetic-onboarding/",
+        "https://user@forge.example.test/sample-firm/synthetic-onboarding",
+        "https://forge.example.test/sample-firm/synthetic-onboarding?ref=main",
+        "http://forge.example.test/sample-firm/synthetic-onboarding",
+    ] {
+        let response = fx
+            .write(
+                "PATCH",
+                &path,
+                fx.lawyer,
+                serde_json::json!({ "repository_url": refused }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(
+            json(response).await["error"],
+            "invalid_request",
+            "{refused}"
+        );
+    }
+    let read = || fx.get(&path, Some(Role::Lawyer), Some(fx.lawyer));
+    assert!(json(read().await).await["repository_url"].is_null());
+    assert_eq!(
+        fx.write("PATCH", &path, fx.lawyer, body).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(json(read().await).await["repository_url"], accepted);
+}
+
+#[tokio::test]
 async fn postgres_status_requires_participation_and_verified_execution() {
     let Some(fx) = Fixture::new(None).await else {
         return;

@@ -431,11 +431,9 @@ pub struct AppState {
     /// the mounted brand manifest. See [`portal_only`].
     pub portal_only: PortalOnly,
     pub sessions: SessionStore,
-    /// Verifier for GitHub Actions OIDC tokens presented to `/auth/ci/seed-token`.
+    /// Verifier for the GitHub Actions OIDC tokens Navigator's own staging
+    /// E2E workflow presents to `/auth/ci/e2e-token`.
     pub github_oidc: github_oidc::GitHubOidc,
-    /// The deployment's `NAVIGATOR_GITHUB_ORG`: the one GitHub owner whose
-    /// runs `/auth/ci/*-token` binds to a Project recorded at its Forgejo URL.
-    pub github_org: Option<String>,
     /// The deployment's E2E bot configuration. `None` — the default — keeps
     /// `POST /auth/ci/e2e-token` inert, answering 404 like an unknown route.
     pub e2e: Option<ci_auth::E2eMintConfig>,
@@ -1812,9 +1810,7 @@ pub fn bootstrap_with_forgejo_oidc(
         sessions: state.sessions.clone(),
         application_store: state.application_store.clone(),
         github_oidc: state.github_oidc.clone(),
-        github_org: state.github_org.clone(),
         forgejo_oidc,
-        forgejo_root: ci_auth::CiAuthState::forgejo_root_from_env(),
         canonical_host: state.canonical_host.clone(),
         e2e: state.e2e.clone(),
     })

@@ -8,10 +8,9 @@ description: Open release update PRs for a Navigator workspace or land a publish
 1. Identify the requested scope and the authoritative remote. Verify the published tag and check that `navigator
    --version` matches it. Sign in to only the Navigator hosts in scope.
 2. Start one Project on its current authoritative main in an isolated checkout. Update the manifest pin and run
-   `navigator project repository sync-skills --dir .`. Set `NAVIGATOR_FORGE_BACKEND=forgejo` for a Forgejo-primary
-   Project. Align any retained workflow pins with the manifest and run `navigator format --dir .`. When a Firm binding
-   is missing, read the live Project and declare the verified Firm and Brand together. Preserve document pointers and
-   visibility.
+   `navigator project repository sync-skills --dir .`, which writes the Forgejo workflows and removes generated files
+   the Project layout does not carry. Run `navigator format --dir .`. When a Firm binding is missing, read the live
+   Project and declare the verified Firm and Brand together. Preserve document pointers and visibility.
 3. Run `CI=true navigator project gate --ci --offline` for source validation and `navigator project gate --check` for
    live documents. Run `navigator project repository push --dry-run --title "<title>"`. A dry run can print a valid plan
    and exit nonzero. On Forgejo, confirm the exact release archive and checksum are available. Run the push without

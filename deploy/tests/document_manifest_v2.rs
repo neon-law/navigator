@@ -43,9 +43,9 @@ fn navigator() -> Command {
     command.env_remove("GITHUB_REPOSITORY");
     // Exercise this build's rules; mismatched-release dispatch has its own suite.
     command.env("NAVIGATOR_RELEASE_TAG", env!("CARGO_PKG_VERSION"));
-    // `GITHUB_REF`/`GITHUB_EVENT_NAME` are ambient in a real GitHub Actions
-    // job — including the one running *this* test binary — and a pull
-    // request's `GITHUB_REF` (`refs/pull/<n>/merge`) satisfies
+    // `GITHUB_REF`/`GITHUB_EVENT_NAME` are ambient in a real Actions job —
+    // including the one running *this* test binary — and a Forgejo pull
+    // request's `GITHUB_REF` (`refs/pull/<n>/head`) satisfies
     // `can_mint_ci_session_for`. Left set, a `--ci` run here reaches
     // `live_status`'s own live-row request against this test's mock server,
     // which no fixture below mocks.
@@ -270,7 +270,7 @@ async fn site_document_get_reads_the_nested_manifest() {
 }
 
 /// `project gate --check --ci` reads the nested manifest and mints through
-/// GitHub Actions OIDC. The host is the manifest's, not a flag.
+/// Forgejo Actions OIDC. The host is the manifest's, not a flag.
 #[tokio::test(flavor = "multi_thread")]
 async fn project_gate_check_ci_reads_the_nested_manifest() {
     let server = MockServer::start().await;
@@ -288,13 +288,13 @@ async fn project_gate_check_ci_reads_the_nested_manifest() {
         .and(path("/actions/oidc"))
         .respond_with(
             ResponseTemplate::new(200)
-                .set_body_json(serde_json::json!({ "value": "github-oidc-token" })),
+                .set_body_json(serde_json::json!({ "value": "forgejo-oidc-token" })),
         )
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
-        .and(path("/auth/ci/document-token"))
+        .and(path("/auth/ci/forgejo/document-token"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(
                 serde_json::json!({ "token": "test-token", "project_code": "acme" }),

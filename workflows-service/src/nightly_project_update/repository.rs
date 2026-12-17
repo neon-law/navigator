@@ -21,7 +21,6 @@ use std::sync::Arc;
 
 use cloud::forge::ForgeService;
 use cloud::forgejo_governance::{FileUpdate, GovernedForge, UpdateProposal};
-use cloud::ForgeBackend;
 
 use rules::project_manifest::{
     pin_status, pinned_version, with_pinned_version, PinStatus, FILE as MANIFEST,
@@ -63,16 +62,13 @@ pub enum RepositoryForge {
     /// No forge is configured: the tag reports nothing.
     #[default]
     None,
-    /// One deployment-wide GitHub client. The pin is read, never written.
-    GitHub(Arc<dyn ForgeService>),
     /// Forgejo: each Project's own Firm client, which also governs the
     /// repository and proposes the version update.
     Forgejo(Arc<dyn FirmForges>),
-    /// Route recorded repositories by origin. The deployment default is
-    /// used only when a Project has no recorded repository.
+    /// Route recorded repositories by origin: a Project with no recorded
+    /// repository, or one on this deployment's Forgejo, uses Forgejo; any
+    /// other recorded repository is left alone.
     ByProject {
-        default: ForgeBackend,
-        github: Option<Arc<dyn ForgeService>>,
         forgejo: Arc<dyn FirmForges>,
         forgejo_origin: Option<url::Origin>,
     },
@@ -81,27 +77,20 @@ pub enum RepositoryForge {
 impl RepositoryForge {
     pub(super) fn for_repository(&self, repository_url: Option<&str>) -> Self {
         let Self::ByProject {
-            default,
-            github,
             forgejo,
             forgejo_origin,
         } = self
         else {
             return self.clone();
         };
-        let backend = match repository_url {
-            None => *default,
-            Some(recorded) => match url::Url::parse(recorded) {
-                Ok(url) if forgejo_origin.as_ref() == Some(&url.origin()) => ForgeBackend::Forgejo,
-                Ok(url) if url.origin().ascii_serialization() == "https://github.com" => {
-                    ForgeBackend::GitHub
-                }
-                _ => return Self::None,
-            },
-        };
-        match backend {
-            ForgeBackend::Forgejo => Self::Forgejo(Arc::clone(forgejo)),
-            ForgeBackend::GitHub => github.clone().map_or(Self::None, Self::GitHub),
+        let on_forgejo = repository_url.is_none_or(|recorded| {
+            url::Url::parse(recorded)
+                .is_ok_and(|url| forgejo_origin.as_ref() == Some(&url.origin()))
+        });
+        if on_forgejo {
+            Self::Forgejo(Arc::clone(forgejo))
+        } else {
+            Self::None
         }
     }
 }
@@ -191,7 +180,6 @@ pub async fn reconcile_repository(
     };
     let forge: &dyn ForgeService = match (&selected, governed.as_deref()) {
         (_, Some(governed)) => governed,
-        (RepositoryForge::GitHub(forge), None) => forge.as_ref(),
         _ => return Ok(RepositoryOutcome::default()),
     };
     if let Some(recorded) = project.repository_url.as_deref() {
@@ -335,21 +323,27 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn mixed_forges(github: &FakeForge, forgejo: &FakeForge) -> RepositoryForge {
+    fn by_project(forgejo: &FakeForge) -> RepositoryForge {
         RepositoryForge::ByProject {
-            default: ForgeBackend::GitHub,
-            github: Some(Arc::new(github.clone())),
             forgejo: Arc::new(FakeFirms(forgejo.clone())),
             forgejo_origin: Some(url::Url::parse("https://forge.example/").unwrap().origin()),
         }
     }
 
     #[test]
-    fn a_recorded_origin_selects_only_its_own_provider() {
-        let forges = mixed_forges(&FakeForge::new(), &FakeForge::new());
+    fn only_the_deployments_forgejo_is_selected() {
+        let forges = by_project(&FakeForge::new());
+        assert!(matches!(
+            forges.for_repository(None),
+            RepositoryForge::Forgejo(_)
+        ));
+        assert!(matches!(
+            forges.for_repository(Some("https://forge.example/firm/project")),
+            RepositoryForge::Forgejo(_)
+        ));
         assert!(matches!(
             forges.for_repository(Some("https://github.com/firm/project")),
-            RepositoryForge::GitHub(_)
+            RepositoryForge::None
         ));
         assert!(matches!(
             forges.for_repository(Some("https://forge.example.attacker.test/firm/project")),

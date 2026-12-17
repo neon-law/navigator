@@ -501,9 +501,6 @@ async fn project_source(
     let Some(recorded) = project.repository_url.as_deref() else {
         return (None, None);
     };
-    let Ok(backend) = cloud::ForgeBackend::from_lookup(|key| std::env::var(key).ok()) else {
-        return (None, None);
-    };
     let forgejo_url = match (
         std::env::var(NAVIGATOR_FORGEJO_ROOT_URL_ENV),
         project.firm_id,
@@ -535,23 +532,7 @@ async fn project_source(
         return (Some(url), activity);
     }
 
-    if backend == cloud::ForgeBackend::Forgejo {
-        return (None, None);
-    }
-    let activity = match cloud::workspace::WorkspaceConfig::from_env() {
-        Ok(workspace) if recorded == workspace.expected_repository_url(&project.code) => {
-            match cloud::forge::GitHubForge::from_env() {
-                Ok(forge) => forge
-                    .head_commit_committed_at(&project.code)
-                    .await
-                    .ok()
-                    .flatten(),
-                Err(_) => None,
-            }
-        }
-        _ => None,
-    };
-    (Some(recorded.to_owned()), activity)
+    (None, None)
 }
 
 /// The folders a document can be moved to: every standard matter folder,

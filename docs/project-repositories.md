@@ -22,8 +22,8 @@ holds that Project's notation templates and application workspaces side by side:
 
 ```text
 <the Project's repository>
-├── .github/workflows/ci.yml
-├── .github/workflows/cd.yml
+├── .forgejo/workflows/gate.yml
+├── .forgejo/workflows/cd.yml
 ├── .gitattributes       # keep checkout text files at LF
 ├── drafts/            # *.md Drafts; templates/ is the alias spelling
 ├── blobs/             # *.yaml Pointers: committed metadata to each document's live revision
@@ -36,16 +36,19 @@ holds that Project's notation templates and application workspaces side by side:
 └── README.md
 ```
 
-**The URL is stored, never composed.** Navigator does not build `https://<host>/<org>/<code>` from a deployment-wide
-forge host, because a Project's source is not the Firm's to place: it may sit on GitHub, on GitLab, on a self-hosted
-remote, in an organization the Firm does not own — one Project per forge if that is how the work arrived. A composed
-coordinate can express none of that, and worse, it always *exists*, so it produces a confident link for a Project that
-has no repository at all.
+**The URL is stored, never composed.** Provisioning creates the Project's private repository on the Firm's Forgejo and
+records the URL Forgejo returns; `navigator project set --repository-url <url>` records it for a repository that already
+exists. Every later reader takes the stored value rather than building `https://<host>/<org>/<code>` from deployment
+configuration, because a composed coordinate always *exists*, so it produces a confident link for a Project that has no
+repository at all.
 
 The value is validated rather than trusted, by `store::projects::is_valid_repository_url`: `http(s)` only, a non-empty
 host and path, no whitespace, and no embedded credential. That URL is handed to `git clone` and rendered to a lawyer as
 a link, so a `file://` value would read the serving host's disk and a `user:token@` value would put a secret in a column
-that is rendered into a page and logged.
+that is rendered into a page and logged. `navigator project set <code> --repository-url <url>` writes only the live
+Project row, requires firm-side participation, accepts only an exact `https` clone URL with no credentials, query,
+fragment, trailing slash, or `.git` suffix (on a deployment with `NAVIGATOR_FORGEJO_ROOT_URL`, the
+`<forgejo-root>/<organization>/<code>` repository on that Forgejo), and reads the row back, failing when it differs.
 
 The Project code is the stable Navigator `projects.code`, and the documents-bucket prefix is
 `projects/<code>/documents`. It is also the repository's own directory name, by the convention the next section states —
@@ -491,7 +494,7 @@ record using your own `navigator site login` session (the host comes from `navig
 same drift `log` and `get` report: a revision missing from the live chain, a `sha256` or size that disagrees, or an
 operative revision the pointer does not name; a drifted or missing pointer is rewritten in the checkout rather than
 merely reported. `navigator project gate --check --ci` runs that identical live check but mints the session from the
-GitHub Actions run's own OIDC token, because a runner carries no stored login, and reports every fix as a finding
+Forgejo Actions run's own OIDC token, because a runner carries no stored login, and reports every fix as a finding
 instead of writing it, since the checkout is about to be discarded; that is the mode a push to `main` uses. The local
 `--check` mode exists so that an operator who has just uploaded a document can confirm the asset exists remotely without
 reading a CI job (LAW-12).
@@ -689,11 +692,9 @@ navigator project setup --all --json
 
 `navigator project create` attempts integration and workspace setup after opening an active Project. Its report names
 the repository provider, the steps verified, and any step that needs attention. Run setup for the same code to retry.
-Setup initializes an empty private GitHub repository with a signed canonical scaffold, applies and checks the required
-branch protection, and fast-forwards the verified Forgejo mirror to the exact GitHub `main`. On a Forgejo-primary
-Project the provisioner owns initialization and setup verifies the configured Forgejo host, branch protection, and a
-successful Actions run for current `main`. The recorded repository URL determines which forge is authoritative. Setup
-keeps that URL and refuses to overwrite divergent history.
+The provisioner creates the private Forgejo repository and seeds it with the scaffold; setup verifies the configured
+Forgejo host, branch protection, and a successful Actions run for current `main`. Setup keeps the recorded repository
+URL and refuses to overwrite divergent history.
 
 A checkout whose repository was opened with an empty source (a `.git` with nothing tracked, and no README or
 `navigator.yaml`) fails `sync-skills` and the gate with `needs scaffold resume` and the exact command. A release bump
@@ -752,35 +753,19 @@ at all is eligible for create-or-adopt. Concurrent `ensure` calls for the same P
 in-process lock keyed by `workflows::IntegrationJob::job_id`, so a race cannot create two resources for one Project — a
 single-process guarantee, backed underneath by the provider adapters' own idempotent find-then-create.
 
-## The organization is configuration, not a name in source
+## The Forgejo origin is configuration, not a name in source
 
-Navigator spells no organization in its source, and one forge host: the named default
-`cloud::workspace::DEFAULT_GIT_HOST`. `NAVIGATOR_GITHUB_ORG` names the organization this deployment's *own* automation
-occupies, and `NAVIGATOR_GIT_HOST` names the host it lives on. The two are one `(host, organization)` coordinate — where
-this deployment's Project repositories are created, and the boundary `navigator github setup` refuses a governance write
-outside. Two organizations are admissible on a governance write: the public one holding Navigator itself, and this
-deployment's own. A remote in neither is refused before a token is read. The portal reads the same organization as the
-one GitHub owner whose CI runs may bind to a Project recorded at its Forgejo URL ([the GitHub
-mint](signed-url-delivery-audit.md)).
+Navigator spells no forge host or organization in its source. `NAVIGATOR_FORGEJO_ROOT_URL` names the deployment's
+Forgejo HTTPS origin, and each Firm is one Forgejo organization named by its `firm.slug`; a Project's repository is
+`<firm-slug>/<code>` beneath it (see [Forgejo beside Navigator](forgejo-deployment.md#firm-organizations)). When the
+root URL is unset, the repository surface is skipped.
 
-Repository provisioning uses the deployment's GitHub App when the App ID, installation ID, and private key are all set.
-Navigator signs a short-lived App JWT, exchanges it for an installation token, and reuses that token until it nears
-expiry. A partial App configuration is an error; it does not fall back to a broader personal token. When no App
-credentials are configured, `NAVIGATOR_GITHUB_TOKEN` takes precedence over `GITHUB_TOKEN` for standalone setups.
-
-Only the host carries a default, and only because it has a right answer. An organization has none, so a named deployment
-must state it. `cli/tests/forge_coordinate_retired.rs` is the guard that keeps the organization out of source, admits
-exactly one spelling of the host — that constant's own declaration — and keeps neither from being composed into a
-Project's URL.
-
-**Neither names a client matter's source.** That is `project.repository_url`, which is data. A deployment's organization
-and a Project's repository are independent: a deployment can serve a matter whose source lives in a client's own GitLab
-group.
+**Neither names a client matter's source.** That is `project.repository_url`, which is data.
 
 | Coordinate | Variable |
 | --- | --- |
 | GCP project | `NAVIGATOR_GCP_PROJECT_ID` |
-| Organization | `NAVIGATOR_GITHUB_ORG` |
+| Forgejo origin | `NAVIGATOR_FORGEJO_ROOT_URL` |
 | Projects folder | `NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID` |
 | Projects folder name | `NAVIGATOR_DRIVE_PROJECTS_ROOT_NAME`, default `Projects` |
 
@@ -793,15 +778,13 @@ dev/production switch and cannot name a deployment.
 A Project may record no repository at all, and that is correct rather than degraded: a matter opens before anyone
 creates its source, so `project.repository_url` is nullable and the lawyer matter page simply omits the pointer.
 
-`repository_url` supplies the Project source link. When it is absent, the Project page omits that link. In Forgejo mode,
-the recorded URL must match the configured host, Firm, and Project code; in GitHub mode, the page shows the recorded
-URL.
+`repository_url` supplies the Project source link. When it is absent, the Project page omits that link. The recorded URL
+must match the configured Forgejo host, the Project's Firm, and its code.
 
 | State | Answer |
 | --- | --- |
 | Forgejo URL matches the configured host and the Project's Firm and code | The lawyer sees the Forgejo browser link. |
-| Forgejo backend with any other recorded URL | The Source repository link is absent. |
-| GitHub backend with another recorded URL | The lawyer sees the recorded link. |
+| Any other recorded URL | The Source repository link is absent. |
 | `repository_url` absent | The pointer is absent. Not an error, and nothing is composed. |
 | A value that is not an `http(s)` URL with a host and path | Refused at the write, not stored. |
 
@@ -811,7 +794,7 @@ URL.
 the whole deployment. Admin can reconcile Projects owned by Firms where they currently hold Admin membership. The report
 reads PostgreSQL independently of Project participation or local clones, and discloses the code and repository URL.
 
-| Finding | Severity | Needs the forge pair |
+| Finding | Severity | Needs the forge origin |
 | --- | --- | --- |
 | `repository-name-is-not-code` — the recorded URL names a different repository | fail | no |
 | `records-navigator-itself` — the row records Navigator's own repository | fail | no |
@@ -821,9 +804,10 @@ reads PostgreSQL independently of Project participation or local clones, and dis
 | `repository-outside-deployment-forge` — recorded somewhere this deployment would not have created it | warn | yes |
 
 Every **failing** finding is computable from one row and a rule, because the code is the repository name. Only the last
-needs configuration, and it is a warning by design: a Project's source may live on any forge, in an organization the
-Firm does not own, which is the state a stored URL exists to permit. Where a deployment has no pair configured, the
-report carries `compared_against_deployment_forge: false`, so an absent warning is never read as agreement.
+needs configuration, and it is a warning by design: a row recorded before its Forgejo cutover still names its earlier
+host, and the warning lists it for `navigator project set --repository-url`. Where a deployment has no forge origin
+configured, the report carries `compared_against_deployment_forge: false`, so an absent warning is never read as
+agreement.
 
 Findings serialize internally tagged — each carries its own fields beside its `kind` and `severity` — so a consumer
 reads what it needs by name rather than parsing a sentence.
@@ -832,11 +816,11 @@ reads what it needs by name rather than parsing a sentence.
 
 Opening a Project records its identity, then `store::project_surfaces` creates or adopts its three external surfaces:
 the documents-bucket prefix `projects/<code>/documents` (a key convention; nothing is written), the Drive ingest folder,
-and a private repository named for the code. Setup reports GitHub separately. Provisioning is idempotent and adopts
-existing folders and repositories. A recorded `repository_url` stays unchanged, so Projects hosted on another forge are
-not moved. When every configuration key for Drive or the forge is absent, setup reports that surface as `skipped` with a
-reason and exits nonzero; partial or invalid configuration returns an initialization error. Matter-open still runs
-provisioning best-effort so a provider fault does not roll back an open Project.
+and a private Forgejo repository named for the code. Provisioning is idempotent and adopts existing folders and
+repositories. A recorded `repository_url` stays unchanged. When every configuration key for Drive or the forge is
+absent, setup reports that surface as `skipped` with a reason and exits nonzero; partial or invalid configuration
+returns an initialization error. Matter-open still runs provisioning best-effort so a provider fault does not roll back
+an open Project.
 
 ### Importing from the Drive dropbox
 
@@ -850,11 +834,11 @@ unchanged rerun writes nothing, a new Drive version becomes a new revision carry
 and checksum, and an interrupted pass converges when run again. A pass admits at most 50 files, 25 MiB each, 500 MiB in
 total. Every later read comes from object storage. A deployment without Drive answers `409`.
 
-**A Project repository is created private, and provisioning verifies rather than assumes it.** `GitHubForge` requests
-`"private": true` explicitly on every create — never the organization default, which member permissions or an enterprise
-policy can loosen without this deployment noticing — and re-reads the repository afterward, on both the freshly created
-path and the adopt-on-name-conflict path, failing closed if it is not private. That failure names a policy regression or
-a deliberate visibility change, either of which needs a human rather than a silent retry.
+**A Project repository is created private, and provisioning verifies rather than assumes it.** Provisioning requests a
+private repository explicitly on every create — never the organization default — and adopts an existing repository only
+when Forgejo reports it private, in the Firm's namespace, and named for the code. A repository that is not private fails
+closed. That failure names a policy regression or a deliberate visibility change, either of which needs a human rather
+than a silent retry.
 
 `POST /app/api/project-surfaces/{id}` retries provisioning. An Admin needs current Admin membership on the Project's
 owning Firm before Navigator contacts any provider. Owner has deployment-wide access.
@@ -864,24 +848,11 @@ resolves the given code to an id through `GET /app/api/projects` (the same looku
 never opens a database connection of its own, even against a local deployment. Project participation is never copied
 onto the forge.
 
-Use `navigator project repository repair-mirror --dry-run` from the checkout to preview mirror creation or adoption. The
-preview reads the provider and checks the local remote without changing either repository. If a scoped read does not
-find the mirror, the preview checks repository creation permission separately and leaves mirror existence unknown. A
-Firm administrator verifies the repository independently before repair. Forgejo checks write scopes when repair creates
-the repository. If Forgejo rejects the token, rotate it in the Firm's Integration secrets and retry.
-
-For a GitHub-backed Project whose secondary mirror is missing, run `navigator project repository repair-mirror --dir
-<checkout> [--host <site>]`. The admin API checks the caller's `use_integrations` access on the owning Firm, then
-creates or adopts the private Forgejo repository with that Firm's credential and returns Forgejo's verified repository
-URL. The CLI confirms that `origin` is the Project's GitHub source before adding the `forgejo` remote. If that remote
-already exists, repair verifies its repository before syncing. A missing repository or a different URL stops repair
-before it sends a provisioning request. Repair fast-forwards the mirror to GitHub main and verifies both commit IDs.
-GitHub remains the source repository and CI/CD provider. Project status reports the Forgejo URL only after verifying the
-repository with the same Firm-scoped credential. A provider 404 reports `unavailable` with `repository_not_visible`.
-Confirm absence independently before running mirror repair. Verification checks private visibility, the owning Firm, the
-Project code, and the URL under the configured Forgejo root. Mirror reads use the Firm's recorded Forgejo organization
-when one exists. Project status and sync display the cause and recovery step from `forgejo_issue` when verification
-fails. Repair reports the same recovery step for credential, access, and repository verification failures.
+Project status reports the Forgejo URL only after verifying the repository with the owning Firm's credential. A provider
+404 reports `unavailable` with `repository_not_visible`. Verification checks private visibility, the owning Firm, the
+Project code, and the URL under the configured Forgejo root, using the Firm's recorded Forgejo organization when one
+exists. Project status and sync display the cause and recovery step from `forgejo_issue` when verification fails. If
+Forgejo rejects the Firm's token, rotate it in the Firm's Integration secrets and retry.
 
 ## Reviewing a Project release
 
@@ -923,28 +894,13 @@ holds later reviews when a repository needs attention. Empty and archived reposi
 that pins the release and has no topic reports `base_pinned`. A closed or archived live Project without `no_live_row` is
 skipped. An unavailable live Project check holds the batch.
 
-Mark a reviewed draft ready on its forge, then use `--land` to follow the protected merge and its exact deployment.
-After a successful deployment, each other destination fast-forwards to the merge and each `main` ref is read back. A
-Forgejo mirror that is ahead of the merge or has diverged from it is preserved and the report names both SHAs; Navigator
-never forces a mirror. `navigator project repository push` applies the same rule to its mirror sync. `navigator project
-mirror-status [--dir <workspace>] [--json]` reads, for each checkout, GitHub `main`, Forgejo `main` and the mirror's
-relation to GitHub: `equal`, `behind` (a landing fast-forwards it), `ahead`, or `diverged`. It reads refs with `git
-ls-remote`, so it needs the credentials git already holds and no Forgejo API token, and it writes nothing.
+Mark a reviewed draft ready on Forgejo, then use `--land` to follow the protected merge and its exact deployment.
+Navigator verifies the identity, private visibility and write access of the Forgejo repository before publishing the
+signed topic to the checkout's origin. It reads the topic back. A different base or topic, a provider denial, or an
+unavailable check requires attention.
 
-Run `navigator project mirror-status --firm <name-or-uuid> --host <host>` for the live Firm inventory. It includes
-Projects without local checkouts. A Firm administrator with integration access can see the live `main` revisions and
-whether each source is readable. Forgejo-primary Projects without an enrolled GitHub mirror report their own `main`
-revision. An unavailable mirror or different revisions produce a failing status.
-
-A Forgejo-primary checkout uses Forgejo as the reference. Pass `--forgejo-first` during the transition to compare
-against the verified Forgejo repository while the recorded primary still owns review and merge. The report flags that
-cutover gap. Navigator verifies the identity, private visibility and write access of each destination before publishing
-the same signed topic to the explicit origin push URLs. It reads the topic back from each destination. A different base
-or topic, a provider denial, or an unavailable check requires attention.
-
-Review waits for the required checks on the reported head. Add `--land` to land a ready review through the recorded
-primary and verify its merge commit, successful deployment and matching default branches. The draft stays open until an
-authorized reviewer marks it ready.
+Review waits for the required checks on the reported head. Add `--land` to land a ready review and verify its merge
+commit and successful deployment. The draft stays open until an authorized reviewer marks it ready.
 
 ## The branch contract
 
@@ -954,27 +910,20 @@ Every Project repository follows one branch contract:
 - Every change reaches `main` through a pull request. Nobody pushes to it directly.
 - Pull requests are squash-merged. Merge commits and rebase merges are off.
 - The head branch is deleted when its pull request merges.
-- The required check is `ci`, which runs `navigator project gate` (see [The CI gate](#the-ci-gate)).
-- Open pull requests ready for review by default; use a draft only when deliberately holding work for more changes. On
-  GitHub, respect App-owned automatic squash auto-merge. The `automerge` run arms it about ten to fifteen seconds after
-  the pull request opens, so wait for that run before confirming `autoMergeRequest` is non-null or the pull request is
-  already merged; a read in the first seconds shows `null` on a pull request about to be armed. If the finished run left
-  it unarmed, inspect and report the policy or permission blocker. An operator opening many Project pull requests at
-  once runs `hudson ops github auto-merge --pull-request <n> --await-app 90 <owner/name>` on each: it reports the App's
-  arm when it lands and arms as the caller only after the window closes unarmed, naming what the `automerge` run did. On
-  another forge, use its native ready-for-review and merge-when-checks-pass controls and verify them; GitHub's
-  `autoMergeRequest` field does not apply.
+- The required check is `gate / gate (pull_request)`, which runs `navigator project gate` (see [The CI
+  gate](#the-ci-gate)).
+- Open pull requests ready for review by default; use a draft only when deliberately holding work for more changes.
+  `navigator jj push` opens the review, schedules Forgejo's merge when checks succeed, and follows the gate, the merge
+  and the `cd` run on the exact merge commit. Read a run's job logs with `hudson ops forgejo logs`.
 - Before merging, review every changed document pointer (`blobs/**/*.yaml`): retain `visibility: internal` unless
   the client is meant to read that document. Treat every change to `visibility: client` as a deliberate client-release
   decision. For each Deadline, choose deliberately whether it is internal or client-visible and review that choice.
 - Publishing a page or a Draft means merging its pull request.
 
-On a Forgejo checkout, `navigator project repository push` reads the Forgejo origin from the checkout's remote and the
-short-lived OAuth access token from the Git credential helper for that exact origin. Sign in again if the helper cannot
-renew the token. `NAVIGATOR_FORGEJO_ROOT_URL` overrides the origin. A remote containing an embedded password is refused.
-
-On a GitHub checkout with a configured Forgejo mirror, the push checks that the mirror is readable before publishing the
-topic. If the mirror cannot be read, the error names the Project and directs the operator to check access or repair it.
+`navigator project repository push` reads the Forgejo origin from the checkout's remote and the short-lived OAuth access
+token from the Git credential helper for that exact origin. `navigator forgejo login` signs in to Navigator and stores a
+fresh credential for each Forgejo origin the checkout's remotes name. Sign in again if the helper cannot renew the
+token. `NAVIGATOR_FORGEJO_ROOT_URL` overrides the origin. A remote containing an embedded password is refused.
 
 `navigator project repository push` checks the live document ledger with the local site session before it branches,
 stages files, or opens a pull request. The check writes nothing. It prints every Pointer path it would create or repair,
@@ -983,10 +932,10 @@ rules with `navigator project repository sync-skills`. Then run `navigator proje
 checkout, review the YAML under `blobs/`, and retry. Root `/mail/` and `/notes/` rules keep private material out of Git
 without hiding a Pointer under `blobs/mail/`.
 
-The forge enforces the branch and merge settings; client-visibility decisions remain part of human review. Project
-repositories use GitHub for CI/CD where configured, and GitHub branch protection and merge settings carry those
-controls. `navigator github setup` reconciles the repository contract. A local pre-commit hook that runs `navigator
-project gate` is a convenience only: a contributor can skip it, so it never stands in for the required check.
+Forgejo enforces the branch and merge settings; client-visibility decisions remain part of human review.
+`hudson ops forgejo setup` reconciles each repository's `main` protection and squash-only settings (see [Forgejo beside
+Navigator](forgejo-deployment.md#repository-policy)). A local pre-commit hook that runs `navigator project gate` is a
+convenience only: a contributor can skip it, so it never stands in for the required check.
 
 The canonical `AGENTS.md` states the same contract, including deliberate client-visibility review and PR readiness. A
 change to it reaches each Project repository when that repository runs `navigator project repository sync-skills` at its
@@ -994,59 +943,47 @@ next CLI bump.
 
 ## The CI gate
 
-A Project repository's `ci.yml` and `cd.yml` are thin callers of Navigator's reusable workflows, pinned to one exact
-release tag. `navigator.yaml` carries the same CLI version; the gate reads it after checkout and before downloading the
-the CLI. `navigator github setup` reconciles both callers and the manifest pin, and does not resolve `latest`. Validate
-does not check that the pin exists on the registry. A tag that was never published fails on the run that downloads it.
+A Project repository carries two Forgejo Actions workflows, `.forgejo/workflows/gate.yml` and
+`.forgejo/workflows/cd.yml`, and nothing under `.github/`. `navigator project scaffold` writes both byte-exact and
+`navigator project repository sync-skills` restores them; in an older checkout it also removes the scaffold-owned
+`.github/workflows/ci.yml`, `.github/workflows/cd.yml` and `.github/CODEOWNERS`. The gate refuses a tracked
+`.github/workflows/` directory. Both workflows install the release `navigator.yaml` pins from the Forgejo installation's
+package registry and verify its SHA-256 (see [Forgejo beside
+Navigator](forgejo-deployment.md#releases-come-from-forgejos-own-package-registry)). A tag that was never published
+fails on the run that downloads it.
 
-```yaml
-jobs:
-  ci:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@YY.M.D
+`gate.yml` runs on every pull request to `main` and posts the required context `gate / gate (pull_request)`. It checks
+out the pull request ref and runs `navigator project gate --ci` over the whole tree: content rules and layout. It builds
+nothing; a Project repository carries no application to build. A malformed manifest is reported against `navigator.yaml`
+and stops the template pass, so one bad map cannot produce misleading findings. The same run dry-runs `seeds/` against
+the live Project. Protect `main` with that context:
+
+```bash
+hudson ops forgejo setup <firm-slug>/<code> --url <forgejo-origin> --check-context 'gate / gate (pull_request)'
 ```
 
-No `with:` block: the reusable workflow reads `project`/`host` from the caller's own checked-out `navigator.yaml`, so
-the pinned tag in `uses:` is the only value a caller repeats. `navigator github setup` refuses a caller that declares
-one.
-
-The caller is pull-request-only. The live jobs request OIDC credentials for the Project's own pull requests. `cd.yml`'s
-`gate` job invokes the same reusable workflow for a push to `main`. The `ci` job is the required check. Because it calls
-a reusable workflow, GitHub posts a check for each job inside the called workflow, named `<caller job id> / <called job
-id>`. `project-gate.yml`'s own terminal job is spelled `ci` too, so the required status check `navigator github setup`
-binds a Project repository's ruleset to is the compound context `ci / ci`, not the bare `ci` a repository whose `ci.yml`
-runs its own steps (like Navigator's own) requires.
-
-The reusable gate workflow declares three feeder jobs — verify, documents, and seeds — for the Project check. A
-malformed manifest is reported against `navigator.yaml` and stops the template pass, so one bad map cannot produce
-misleading findings. Each feeder job runs unconditionally and no-ops over a half this repository does not carry.
-`verify` installs the CLI through `.github/actions/navigator-install` and runs `navigator project gate --ci` over the
-whole tree: content rules and layout. It builds nothing; a Project repository carries no application to build. On a push
-to `main` the same run also checks `navigator.yaml` against the live row.
+`cd.yml` runs on every push to `main`. Its `documents` job runs `navigator project gate --check --ci`, its `seeds` job
+runs `navigator site import --ci` without `--overwrite`, and its `notify` job posts the main-push notice to the
+Project's private channel (see [CD on Forgejo](forgejo-deployment.md#cd-on-forgejo)).
 
 Use `navigator project gate --check --since <ref>` for a read-only comparison of tracked Pointers changed since the
 merge base with the reference. Use the full document check to reconcile removed Pointers. CI and deep verification use
 the full inventory.
 
-The `documents` job runs `navigator project gate --check --ci`. `--check` (LAW-62) runs only the live document check —
-comparing committed pointers with the live record — and none of `verify`'s offline passes. The host and Project code
-come from `navigator.yaml`, and the session is minted at `POST /auth/ci/document-token`. It runs unconditionally
-alongside the others. A repository with no `blobs/` directory still runs the check, so a live document with no pointer
-is reported. `--ci` writes nothing: a fix the gate would make locally fails the job. It is one of the required check's
-dependencies.
+`--check` (LAW-62) runs only the live document check — comparing committed pointers with the live record — and none of
+the offline passes. The host and Project code come from `navigator.yaml`, and the session is minted at `POST
+/auth/ci/forgejo/document-token`. A repository with no `blobs/` directory still runs the check, so a live document with
+no pointer is reported. `--ci` writes nothing: a fix the gate would make locally fails the job.
 
-Each job that needs live access obtains its own OIDC token through its runner. Navigator verifies the issuer and the
-audience of the Project's Brand HTTPS origin, then mints a short-lived session scoped to the live Project and command.
-The CLI requests a fresh token after a lost mint response or a retryable upstream failure. Navigator rejects any
-exchange that presents a spent token.
-
-The `seeds` job validates seed files against the live Project in dry-run mode on pull requests and reconciles them on
-`main`. Its result is a dependency of the required `ci` check.
+Each job that needs live access requests its own Forgejo Actions OIDC token. Navigator verifies the issuer, the audience
+of the Project's Brand HTTPS origin, and the trusted workflow path, then mints a short-lived session scoped to the live
+Project and command. The seed session comes from `POST /auth/ci/forgejo/seed-token`: a pull request gets a dry-run
+session, and only `cd.yml` on `main` gets a writing one. The CLI requests a fresh token after a lost mint response or a
+retryable upstream failure. Navigator rejects any exchange that presents a spent token.
 
 **There is no path filter, and that is deliberate.** A filtered job that skips reports success for work it never did,
 and a required check a skip can satisfy is not a gate. So every job always runs and each half no-ops over a repository
-that does not carry it, rather than being skipped. The required job is spelled `ci`, which is the one context `navigator
-github setup` binds — and, because a **skipped** job reports no result at all, that job asserts each feeder job's
-`result` explicitly rather than trusting a bare `needs:`, which a skip would satisfy silently.
+that does not carry it, rather than being skipped.
 
 What the gate proves:
 
@@ -1061,55 +998,9 @@ What the gate proves:
   script, is a warning that points at `pages:`: a Project repository runs no tooling of its own, and the gate no longer
   validates an application's shape or scripts.
 
-Pin both callers to an exact immutable release tag (`YY.M.D`, `YY.M.D-rc.N`, or `YY.M.D-hotfix.N`), never `main` or
-`latest`. Publishing a rolling pointer is allowed; consuming one is not. The tag must also be one this repository
-actually published: a `uses:` at a ref that does not exist fails the run outright with "unable to resolve action", and
-unlike a renamed repository — which GitHub redirects, so the old spelling keeps working — a missing ref has nothing to
-redirect to. The shape rule is machine-checkable and `validate` enforces it; whether the tag exists is not, which is why
-`navigator github setup`'s `--action-version` derives the pin from a confirmed release rather than accepting a version
-someone typed from memory.
-
-## The retained publish caller
-
-`cd.yml` is the thin main-only caller of two reusable workflows, both pinned to the same `YY.M.D`. Its `gate` job
-re-invokes `project-gate.yml`, the same file `ci.yml` calls on pull requests, so the live Project gate and the seed
-import that only run on a push to `main` actually run on one. The documents job's live check runs on pull requests too.
-Its `publish` job `needs: gate` and calls `project-publish.yml`.
-
-**`project-publish.yml` is a retained no-op.** Portal publishing is retired, so the workflow builds nothing, reads no
-publisher variable, and uploads nothing; its one job only prints that there is nothing to publish. It stays callable so
-every existing `cd.yml` keeps passing, and its deprecated `project`/`host` inputs are accepted and ignored. The
-`.github/actions/application-publish` action, the per-Project publisher service accounts, and the
-`NAVIGATOR_APP_PUBLISHER_*` repository variables are gone with it.
-
-The thin caller workflow lives in the Project repository. `navigator github setup` writes and reconciles
-`.github/workflows/cd.yml` for a confirmed Project repository, so it never hand-copies a job implementation:
-
-```yaml
-# <project-code>/.github/workflows/cd.yml — an example of what a
-# Project repository contains, not a file in this repository.
-name: cd
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-permissions:
-  contents: read
-  id-token: write            # both main-only callers below mint WIF
-jobs:
-  gate:
-    uses: neon-law/navigator/.github/workflows/project-gate.yml@YY.M.D
-  publish:
-    needs: gate
-    uses: neon-law/navigator/.github/workflows/project-publish.yml@YY.M.D
-```
-
-Neither job carries a `with:` block, for the same reason `ci.yml` above does not: both reusable workflows read
-`project`/`host` from the caller's own `navigator.yaml`.
-
-Seed and document reconciliation remains in the reusable gate's main-only jobs, and `gate` (above) is what runs them:
-`ci.yml` calls the same reusable workflow only on `pull_request`, so nothing else would trigger their live half. The
-caller carries no deployment variable or CLI command; its deployment coordinates come from `navigator.yaml`.
+Pin `navigator.yaml`'s `version:` to an exact immutable release tag (`YY.M.D`, `YY.M.D-rc.N`, or `YY.M.D-hotfix.N`),
+never `main` or `latest`. The shape rule is machine-checkable and `validate` enforces it; whether the tag exists is not,
+so move the pin with the release CLI (`navigator sync --bump <tag>`) rather than typing a version from memory.
 
 ### The sample Project lane
 
@@ -1120,50 +1011,40 @@ manifest, the Drafts, and the commit under `.devx/sample-projects/<code>/`. The 
 `pages:`, persists each Draft pinned to that commit, opens the matter's Notations, and writes the records each declared
 section reads (`store::seed`'s sample records), so every page renders from the store.
 
-The example at `docs/examples/sample-portal-publish.yml` is the same thin `cd.yml` caller `navigator github setup`
-reconciles a Project repository's caller to. It passes only the release pin; it contains no build script, Python, bucket
-name, or credential.
-
 The CLI parser refuses unknown manifest keys by naming the accepted set.
 
-The shared reusable-workflow home is this Navigator repository today. A Project repository consumes one `uses:` line for
-CI and one for CD; it does not copy the job implementations or any Python helper. `navigator github setup` accepts a
-`--workflow-home <owner>/<repo>` override (default: the current source slug) that repoints both `uses:` lines and the
-required-check binding. The sample snapshots on GitHub are public with Actions disabled: they are a seed source for
-local development, and their workflow files are shown, not run. GitHub does not let a public repository call a private
-reusable workflow. Staging's sample repositories live on that deployment's Forgejo and are gated there.
+The sample snapshots on GitHub are public with Actions disabled: they are a seed source for local development, and their
+workflow files are shown, not run. Staging's sample repositories live on that deployment's Forgejo and are gated there.
 
 ## A repository's fixed shell
 
-Nothing generates a Project repository's shell; it is built by hand — a checkout, `git init`, and the files below,
-copied from Navigator's own repository root or another Project repository — and then checked by `navigator project
-gate`:
+`navigator project scaffold` generates a Project repository's shell, `navigator project repository sync-skills` restores
+its canonical files, and `navigator project gate` checks it:
 
 ```bash
 navigator project gate
 ```
 
-The shell a fresh repository carries: `.gitattributes` pinning checkout text files to LF, `.github/CODEOWNERS` with the
-canonical `* @shicholas` ownership rule, a versioned nested `navigator.yaml`, the thin PR-only `ci.yml` caller, the thin
-`cd.yml` caller for pushes to `main`, `README.md`, `AGENTS.md`, and the canonical `.agents/skills/` catalog copied
-byte-for-byte. It also carries a root `.gitignore` that ignores `/documents/` and `notes/`, and one `drafts/<code>.md`
-for the notation the Project actually opens on. Copy no licence file from Navigator or from another Project repository.
-A tracked root file whose name begins with `LICENSE`, `COPYING`, or `UNLICENSE` fails the gate (`Y028`), which names the
-path and says to delete it. A repository commits only Markdown and YAML (rule `Y024`): every tracked or stageable file
-is `*.md`, `*.yml`, or `*.yaml`, apart from the canonical `.gitignore`, `.gitattributes`, `.github/CODEOWNERS`, and
-`.claude/settings.json`, each held to this release's bytes. No `package.json` or lockfile, no TypeScript, JavaScript,
-Python, or shell, no `tests/` code, and no binaries; the finding names each path. A `tests/` folder may hold Markdown
-notes, but anything worth checking about a template or seed is a gate rule in the CLI instead. `AGENTS.md` is the only
-portable contract file and `.agents/skills/` the only skill catalog. The narrow `.claude/` exception is root
-`.claude/settings.json`. It denies Claude Code Gmail send, reply and forward tools while preserving draft creation. The
-rules match the tool name under any MCP server prefix — `claude_ai_Gmail` in the CLI, a connector UUID in the desktop
-app — plus the Codex Gmail tool families, and hold in bypass-permissions mode. The gate requires it byte-for-byte. The
-gate names retired mirrors and gives a remedy instead of anonymous root-layout wording. It also refuses an
-`apps/<app>/CLAUDE.md`. `navigator project gate` requires the canonical CODEOWNERS file and that `AGENTS.md` exist and
-name the Lawyers team as where a Navigator CLI gap is filed rather than recorded as a workaround in the matter
-repository. The same `validate` walk extracts every *navigator …* invocation from the repository's Markdown and checks
-each against this binary's clap command tree, so a documented verb that does not exist fails the gate at the commit that
-introduced the rename.
+The shell a fresh repository carries: `.gitattributes` pinning checkout text files to LF, a versioned nested
+`navigator.yaml`, `.forgejo/workflows/gate.yml` for pull requests, `.forgejo/workflows/cd.yml` for pushes to `main`,
+`README.md`, `AGENTS.md`, and the canonical `.agents/skills/` catalog copied byte-for-byte. It also carries a root
+`.gitignore` that ignores `/documents/` and `notes/`, and one `drafts/<code>.md` for the notation the Project actually
+opens on. Copy no licence file from Navigator or from another Project repository. A tracked root file whose name begins
+with `LICENSE`, `COPYING`, or `UNLICENSE` fails the gate (`Y028`), which names the path and says to delete it. A
+repository commits only Markdown and YAML (rule `Y024`): every tracked or stageable file is `*.md`, `*.yml`, or
+`*.yaml`, apart from the canonical `.gitignore`, `.gitattributes`, and `.claude/settings.json`, each held to this
+release's bytes. No `package.json` or lockfile, no TypeScript, JavaScript, Python, or shell, no `tests/` code, and no
+binaries; the finding names each path. A `tests/` folder may hold Markdown notes, but anything worth checking about a
+template or seed is a gate rule in the CLI instead. `AGENTS.md` is the only portable contract file and `.agents/skills/`
+the only skill catalog. The narrow `.claude/` exception is root `.claude/settings.json`. It denies Claude Code Gmail
+send, reply and forward tools while preserving draft creation. The rules match the tool name under any MCP server prefix
+— `claude_ai_Gmail` in the CLI, a connector UUID in the desktop app — plus the Codex Gmail tool families, and hold in
+bypass-permissions mode. The gate requires it byte-for-byte. The gate names retired mirrors and gives a remedy instead
+of anonymous root-layout wording. It also refuses an `apps/<app>/CLAUDE.md`. `navigator project gate` requires that
+`AGENTS.md` exist and name the Lawyers team as where a Navigator CLI gap is filed rather than recorded as a workaround
+in the matter repository. The same `validate` walk extracts every *navigator …* invocation from the repository's
+Markdown and checks each against this binary's clap command tree, so a documented verb that does not exist fails the
+gate at the commit that introduced the rename.
 
 **`AGENTS.md` is one canonical file everywhere.** It carries the same short tool list and Navigator safety contract in
 every Project repository. Project-specific identity and coordinates belong in `navigator.yaml` and the live Project row,
@@ -1172,10 +1053,9 @@ does each synced skill. Restore missing or drifted canonical skills and `AGENTS.
 sync-skills`; it writes only those canonical paths and preserves custom skills. Run `navigator project gate` afterward
 to verify the repository.
 
-For a Project version-bump PR, use the CLI from the exact target release. `navigator github setup` then includes missing
-or drifted canonical Agent Skills with the workflow and manifest pins. The canonical skill text is embedded in that
-binary; custom skills remain untouched. A different `--action-version` updates pins but prints a diagnostic requiring
-the matching release CLI for skills. Follow the fleet sweep in the [`cut-release`
+For a Project version-bump PR, use the CLI from the exact target release. Its `sync-skills` restores missing or drifted
+canonical Agent Skills and the Forgejo workflows with the manifest pin. The canonical skill text is embedded in that
+binary; custom skills remain untouched. Follow the fleet sweep in the [`cut-release`
 skill](../.agents/skills/cut-release/SKILL.md#fleet-sweep).
 
 Drift in a synced skill, `AGENTS.md`, or `.claude/settings.json` is repaired with `navigator project repository
@@ -1183,16 +1063,6 @@ sync-skills`; the gate detects the mismatch. These canonical files are embedded 
 carrying a retired `.claude/skills/` relocates it by hand: confirm each file's bytes agree with the canonical copy or
 move it under `.agents/skills/` by hand, then delete the `.claude/` content other than root `settings.json`. The gate
 refuses retired mirrors by name until they are gone.
-
-`navigator github setup --action-version YY.M.D` writes and reconciles a confirmed Project repository's `ci.yml`,
-`cd.yml`, and `navigator.yaml` version pin in one pull request, preserving all other manifest content. A retry repairs a
-partial update on the same branch and reuses its pull request; once the pins and applicable canonical skills converge,
-another run writes nothing. `--action-version` defaults to the release the running `navigator` reports as its own
-version — but only when this binary can actually vouch for that version: a downloaded release binary, or one built with
-`NAVIGATOR_RELEASE_TAG` set, both of which can only report a version this repository has already published. A plain
-local build cannot make that promise: `[workspace.package].version` is bumped on `main` days before the matching tag
-exists. It carries no default, so `--action-version` must be named explicitly. A value that is not an exact release tag
-— including no value, when this binary cannot vouch for one — is refused before any file is written.
 
 A Project repository carries no `apps/` and no root `portal/`. A Vite application in either place is a gate warning that
 points at `pages:`; the matter's pages are declared in `navigator.yaml` and render on the matter show page.
@@ -1328,11 +1198,11 @@ navigator project scaffold --dir <directory> --resume <code> [--no-repository]
 The interactive scaffold gathers the Project code, client contact, Entity or jurisdiction, and conflict attestation
 before it opens the Project. It reuses existing contacts and Entities, creates a missing client contact, and creates a
 Human Entity only after validating the jurisdiction. A duplicate immutable code is refused. The CLI release emits the
-canonical manifest, agent contract, workflows, CODEOWNERS, synced skills, the root `.gitignore` that ignores
-`/documents/` and `notes/`, and `drafts/onboarding__letter.md` as an unedited stub, initializes Git, and validates the
-generated repository. The gate accepts the exact generated stub without a jurisdiction. Once drafted, the letter
-requires an explicit jurisdiction, and `navigator project onboard` can open a notation from it. Add any other
-Project-specific Draft or application content deliberately afterward.
+canonical manifest, agent contract, Forgejo workflows, synced skills, the root `.gitignore` that ignores `/documents/`
+and `notes/`, and `drafts/onboarding__letter.md` as an unedited stub, initializes Git, and validates the generated
+repository. The gate accepts the exact generated stub without a jurisdiction. Once drafted, the letter requires an
+explicit jurisdiction, and `navigator project onboard` can open a notation from it. Add any other Project-specific Draft
+or application content deliberately afterward.
 
 When scaffold writes a new tree, it keeps the configured deployment host in `project.host` and warns if the compiled
 Brand registry does not recognize it. Custom development hosts can still be scaffolded.
@@ -1352,15 +1222,15 @@ When the live row has a `repository_url`, the scaffold sets `origin` and `remote
 provisioning was requested and the row still has no repository URL, the command says to add `origin` by hand before
 pushing.
 
-With `NAVIGATOR_FORGE_BACKEND=forgejo`, provisioning creates a private `<firm-slug>/<code>` repository on the instance
-at `NAVIGATOR_FORGEJO_ROOT_URL`, authenticated with the owning Firm's projected Forgejo identity. An existing repository
-is adopted only when Forgejo reports it private, in that Firm's namespace, and named for the code. Missing settings are
-named together, and nothing falls back to another Firm's token or namespace. The repository URL and
-`forge_provisioned_at` are written in one statement and never replace a URL another writer recorded;
-`git_initialized_at` stays empty until source has actually landed. Unset, the backend is GitHub.
+When the deployment sets `NAVIGATOR_FORGEJO_ROOT_URL`, provisioning creates a private `<firm-slug>/<code>` repository on
+that Forgejo, authenticated with the owning Firm's projected Forgejo identity. An existing repository is adopted only
+when Forgejo reports it private, in that Firm's namespace, and named for the code. Missing settings are named together,
+and nothing falls back to another Firm's token or namespace. The repository URL and `forge_provisioned_at` are written
+in one statement and never replace a URL another writer recorded; `git_initialized_at` stays empty until source has
+actually landed. Without the root URL, the repository surface is skipped.
 
-On Forgejo, the scaffold then sends the checkout as a [Headless Source Archive](glossary/headless-source-archive.md),
-the repository's first commit. The same step runs on its own:
+The scaffold then sends the checkout as a [Headless Source Archive](glossary/headless-source-archive.md), the
+repository's first commit. The same step runs on its own:
 
 ```bash
 navigator project import-source <code> [--dir <checkout>] [--operation-key <key>] [--wait]
@@ -1377,8 +1247,6 @@ Then converge the other setup resources:
 ```bash
 navigator project setup <code>
 ```
-
-On GitHub, single-Project setup initializes an empty repository. Its first push runs the generated `cd.yml` caller.
 
 Use `navigator project status <code>` for workspace progress or `navigator project gate` to validate a checkout.
 
@@ -1437,12 +1305,10 @@ Dry runs and commands without a terminal list every required login command in on
 canceled, the command reports any sessions that still need attention before it starts workspace work.
 
 Sync clones missing checkouts with `jj git clone --colocate` and colocates clean existing Git directories with jj. It
-checks the Project and host in the manifest and fetches bookmarks from the recorded origin. When the host verifies a
-secondary Forgejo URL, sync configures the mirror, checks both push destinations and fetches both remotes. When the
-mirror is hidden, missing, unconfigured or unavailable, sync reports the status and fetches only from origin. Existing
-push settings stay in place. The contributor authenticates to the origin with their own forge account. Local edits and
-conflicts prevent working-copy advancement. Unsafe paths skip the checkout. Closed checkouts stay on disk. Document
-hydration uses `project sync` or `project watch` with the caller's document permissions.
+checks the Project and host in the manifest and fetches bookmarks from the recorded origin. Existing push settings stay
+in place. The contributor authenticates to the origin with their own forge account. Local edits and conflicts prevent
+working-copy advancement. Unsafe paths skip the checkout. Closed checkouts stay on disk. Document hydration uses
+`project sync` or `project watch` with the caller's document permissions.
 
 Run `navigator project watch --checkouts-only --host <host>` as a login or scheduled process to keep repositories
 current without downloading document revisions. It polls every 30 seconds and advances an empty working copy when its
@@ -1614,8 +1480,8 @@ navigator project drift --host <host> --dir . --all --json
 The same drift run also reads the caller's participating open and pitch Projects and fails for each missing local
 checkout. This coverage check includes an empty checkout root and does not require `--forge-parity`.
 
-During the GitHub and Forgejo dual run, add `--forge-parity` to compare the live `main` refs advertised by the `origin`
-and `forgejo` fetch remotes for each checked-out Project that reconciles to a live row. It reports absent remote
+Before a Project's Forgejo cutover, add `--forge-parity` to compare the live `main` refs advertised by the `origin` and
+`forgejo` fetch remotes for each checked-out Project that reconciles to a live row. It reports absent remote
 configuration, unreadable remotes, missing `main` refs, and mismatched commit IDs as failures. The check does not fetch,
 push, verify forge identity, or grant cutover approval. A forge can return the same error for a missing private
 repository and insufficient access.
@@ -1658,12 +1524,12 @@ beside its `kind` and `severity`, so a consumer reads the repository or code it 
 
 ### Check Project links at Forgejo cutover
 
-When a Project is promoted, update its recorded repository URL and verify the Project from `/app/projects`. Open its
-detail page and confirm the **Source repository** action and the repository field on the edit page use the verified
-Forgejo address. When Forgejo is reachable with the Firm's configured credentials, the last source commit should agree
-with the Project's Forgejo `main`. Confirm that Projects still using GitHub keep their current links and that access
-still follows Project participation. If the switch is rolled back, verify the same surfaces against the restored
-repository URL.
+When a Project moves to its Forgejo repository, record the URL with `navigator project set --repository-url <url>`,
+which writes it and reads it back, and set the checkout's `origin` fetch and push URLs to the same exact string. Verify
+the Project from `/app/projects`: open its detail page and confirm the **Source repository** action and the repository
+field on the edit page use the verified Forgejo address. The last source commit should agree with the Project's Forgejo
+`main`, and access still follows Project participation. Archive the earlier GitHub copy once a change has landed through
+the Forgejo gate and `cd` run.
 
 ## A repository declares its own absence
 
@@ -1741,12 +1607,11 @@ and the repository's review team.
 3. From the Project checkout, a repository administrator runs `navigator jj policy` to reconcile the ordinary gate.
    Run `navigator jj policy --review-team <team> --dry-run`, then `navigator jj policy --review-team <team>`. Confirm
    the command verifies the team rule before granting contributor write access. The rule covers every PR to `main`,
-   including PRs opened in the browser. New changes require fresh approval. On GitHub the rule has its own ruleset,
-   `project-supervision`. On Forgejo it uses the protected branch's approval count and team allowlist.
+   including PRs opened in the browser. New changes require fresh approval. Forgejo enforces it through the protected
+   branch's approval count and team allowlist.
 4. Give the contributor write access to the Project repository with a personal account. Reserve repository and
    workflow administration for administrators. The contributor pushes a signed topic branch to the source forge and
-   opens a PR against `main`, naming the supervising lawyer as reviewer. For an existing dual-remote checkout, verify
-   the branch's push destination before publishing.
+   opens a PR against `main`, naming the supervising lawyer as reviewer.
 5. In the Project checkout, run `navigator jj reviews` to list open PRs with their author, draft status, requested
    people and teams, and forge link. The supervising lawyer assigns an eligible reviewer to each ready PR, requests
    changes or approves the current revision on the forge. The reviewer checks client visibility on changed Pointers.

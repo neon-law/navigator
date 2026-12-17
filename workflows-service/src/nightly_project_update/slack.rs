@@ -502,7 +502,6 @@ async fn repository_activity(
             return "Repository activity unavailable: no forge provider for the recorded repository."
                 .into()
         }
-        RepositoryForge::GitHub(forge) => forge.as_ref(),
         RepositoryForge::Forgejo(firms) => match firms.for_project(application_store, project.id).await {
             Ok(forge) => {
                 firm_forge = forge;

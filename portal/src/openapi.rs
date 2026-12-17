@@ -4087,7 +4087,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/projects/{id}/source-imports": {
           "post": {
             "summary": "Import a headless Project source archive",
-            "description": "Validates a raw application/zip headless source archive with the shared bounded rules (canonical ASCII paths, no links or special entries, size and inflation ceilings, headless roots only, UTF-8 text only, no credentials) and records a durable import bound to the tree digest. The SourceImport schedule creates or adopts the Firm's Forgejo repository and writes the tree as its first commit; an existing repository with other source is never replaced. An invalid archive changes nothing. Requires NAVIGATOR_FORGE_BACKEND=forgejo. Authorization: lawyer tier and Project participation; otherwise 404.",
+            "description": "Validates a raw application/zip headless source archive with the shared bounded rules (canonical ASCII paths, no links or special entries, size and inflation ceilings, headless roots only, UTF-8 text only, no credentials) and records a durable import bound to the tree digest. The SourceImport schedule creates or adopts the Firm's Forgejo repository and writes the tree as its first commit; an existing repository with other source is never replaced. An invalid archive changes nothing. Requires NAVIGATOR_FORGEJO_ROOT_URL; otherwise 503 forgejo_not_configured. Authorization: lawyer tier and Project participation; otherwise 404.",
             "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }, { "name": "operation_key", "in": "query", "required": true, "schema": { "type": "string", "minLength": 1, "maxLength": 200 } }],
             "requestBody": { "required": true, "content": { "application/zip": { "schema": { "type": "string", "format": "binary" } } } },
             "responses": { "202": { "description": "The pending or existing import", "content": { "application/json": { "schema": { "type": "object" } } } }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "No such Project or the caller does not participate" }, "409": { "description": "Forgejo not selected, another import pending, source already initialized, or key conflict", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "413": { "description": "Archive exceeds the upload ceiling" }, "422": { "description": "The archive breaks a headless source rule", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }, "503": { "description": "PostgreSQL is unavailable", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } } }
@@ -8619,9 +8619,11 @@ fn canonical_document(base: &str) -> Value {
                                                Send an empty string to clear it. Leave it out or send JSON `null` \
                                                to preserve the current value." },
               "repository_url": { "type": "string",
-                               "description": "The matter's source repository, as a whole URL on any forge. Omit to leave \
-                                               unchanged; a blank string clears it. A value must be an http(s) URL naming a \
-                                               host and a path, with no embedded credential." },
+                               "description": "The matter's source repository, as its exact clone URL. Editing requires \
+                                               firm-side Project participation. Omit to leave unchanged; a blank string clears it. \
+                                               A value is an absolute https URL with no credentials, query, fragment, trailing \
+                                               slash, or .git suffix. When the deployment configures NAVIGATOR_FORGEJO_ROOT_URL, \
+                                               it is <forgejo-root>/<organization>/<project-code> on that Forgejo." },
               "internal_slack_channel_url": { "type": "string",
                                "description": "The lawyer-only Slack channel. Omit to leave unchanged; a blank string clears it." },
               "external_slack_channel_url": { "type": "string",
