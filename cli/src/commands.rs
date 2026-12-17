@@ -2064,6 +2064,16 @@ pub enum FirmCmd {
 
 #[derive(Subcommand)]
 pub enum SurfacesCmd {
+    /// Archive a closed Project's recorded private Slack channel.
+    Archive {
+        project_code: String,
+        #[arg(long, required = true)]
+        slack: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Create or adopt each Project's source repository — seeded and
     /// governed when the forge is Forgejo — through
     /// `POST /app/api/project-surfaces/{id}`.
@@ -2517,6 +2527,37 @@ pub enum CommunicationCmd {
         id: uuid::Uuid,
         #[arg(long)]
         reason: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Post an approved note to the Project's recorded private Slack channel.
+    SlackNote {
+        /// A new UUID for this note. Repeat this ID and file when retrying.
+        #[arg(long)]
+        request_id: uuid::Uuid,
+        #[arg(long)]
+        body_file: PathBuf,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
+    /// Ring the signed-in lawyer and bridge their answered call to the destination.
+    Call {
+        #[arg(long)]
+        request_id: uuid::Uuid,
+        #[arg(long, required_unless_present = "person_email")]
+        to: Option<String>,
+        #[arg(long)]
+        person_email: Option<String>,
+        #[arg(long)]
+        subject: Option<String>,
+        #[arg(long)]
+        record: bool,
+        #[arg(long, requires = "record")]
+        confirm_consent: bool,
         #[arg(long)]
         project: Option<String>,
         #[command(flatten)]
@@ -4007,6 +4048,39 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 )
                 .await
             }
+            CommunicationCmd::SlackNote {
+                request_id,
+                body_file,
+                project,
+                host,
+            } => {
+                projects::communication::slack_note(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    request_id,
+                    &body_file,
+                )
+                .await
+            }
+            CommunicationCmd::Call {
+                request_id,
+                to,
+                person_email,
+                subject,
+                record,
+                confirm_consent,
+                project,
+                host,
+            } => {
+                projects::communication::outbound_call(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    serde_json::json!({"request_id":request_id,"subject":subject,"preview":{
+                        "to":to,"person_email":person_email,"record":record,"confirm_consent":confirm_consent
+                    }}),
+                )
+                .await
+            }
             CommunicationCmd::CallPreview {
                 to,
                 person_email,
@@ -5190,6 +5264,19 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             }
         }
         ProjectsCmd::Surfaces { action } => match action {
+            SurfacesCmd::Archive {
+                project_code,
+                slack: _,
+                dry_run,
+                host,
+            } => {
+                projects::surfaces_reconcile::archive_slack(
+                    host.host.as_deref(),
+                    &project_code,
+                    dry_run,
+                )
+                .await
+            }
             SurfacesCmd::Reconcile {
                 project,
                 json,

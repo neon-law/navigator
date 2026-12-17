@@ -141,6 +141,26 @@ pub async fn list(
     )
 }
 
+pub async fn outbound_call(host: Option<&str>, project: Option<&str>, input: Value) -> ExitCode {
+    finish(
+        async {
+            let (base, token, id) = coordinates(host, project).await?;
+            call(
+                remote::authenticated_client_builder(&base)?
+                    .build()?
+                    .post(format!(
+                        "{base}/app/api/projects/{id}/communications/outbound-call"
+                    ))
+                    .bearer_auth(token)
+                    .json(&input),
+                "place outbound call",
+            )
+            .await
+        }
+        .await,
+    )
+}
+
 pub async fn preview_call(host: Option<&str>, project: Option<&str>, input: Value) -> ExitCode {
     finish(
         async {
@@ -153,6 +173,33 @@ pub async fn preview_call(host: Option<&str>, project: Option<&str>, input: Valu
                     .bearer_auth(token)
                     .json(&input),
                 "preview call",
+            )
+            .await
+        }
+        .await,
+    )
+}
+
+pub async fn slack_note(
+    host: Option<&str>,
+    project: Option<&str>,
+    request_id: Uuid,
+    body_file: &Path,
+) -> ExitCode {
+    finish(
+        async {
+            let body =
+                std::fs::read_to_string(body_file).context("read the approved Slack note")?;
+            let (base, token, id) = coordinates(host, project).await?;
+            call(
+                remote::authenticated_client_builder(&base)?
+                    .build()?
+                    .post(format!(
+                        "{base}/app/api/projects/{id}/communications/slack-note"
+                    ))
+                    .bearer_auth(token)
+                    .json(&json!({"request_id":request_id,"body":body})),
+                "post private Slack note",
             )
             .await
         }

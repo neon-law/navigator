@@ -1314,6 +1314,11 @@ enum DevCmd {
     },
     /// Print env vars (one KEY=VALUE per line) for a host-side `web`.
     Env,
+    /// Serve a disposable Slack fixture on localhost.
+    SlackSimulator {
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+    },
     /// Show whether the cluster and port-forwards are up.
     Status,
     /// Serve the local website, rebuild Rust/catalog changes, and refresh browsers.

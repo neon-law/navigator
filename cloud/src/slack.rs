@@ -3,6 +3,10 @@
 //! The adapter accepts only provider-issued member IDs. Navigator never turns
 //! an email address or a client participation row into a Slack invite.
 
+mod notes;
+pub mod simulator;
+pub use notes::NoteReceipt;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -132,6 +136,8 @@ pub enum SlackError {
     NameTaken,
     #[error("Slack returned a channel that is not private")]
     NotPrivate,
+    #[error("Slack note request already names different text")]
+    NoteKeyConflict,
 }
 
 /// `is_archived` is `false` on every channel `find_private_channel` can
@@ -184,6 +190,14 @@ pub trait SlackService: Send + Sync {
         channel_id: &str,
         members: &[SlackMemberId],
     ) -> Result<(), SlackError>;
+    /// Post or read back a lawyer-authorized note in the exact private channel.
+    async fn post_private_note(
+        &self,
+        channel_id: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<NoteReceipt, SlackError>;
+
     async fn post_message(&self, channel_id: &str, text: &str) -> Result<(), SlackError>;
     /// Look up the exact channel Navigator already recorded, by id. Unlike a
     /// name search, this sees a channel even after it has been renamed away
@@ -287,6 +301,9 @@ pub async fn converge_recorded_channel<S: SlackService + ?Sized>(
     let Some(channel) = service.get_channel(channel_id).await? else {
         return Ok(ChannelLifecycle::Missing);
     };
+    if channel.id != channel_id || !channel.is_private {
+        return Err(SlackError::NotPrivate);
+    }
     if channel.is_archived != open {
         return Ok(ChannelLifecycle::Unchanged);
     }
@@ -455,6 +472,15 @@ impl FakeSlack {
 
 #[async_trait]
 impl SlackService for FakeSlack {
+    async fn post_private_note(
+        &self,
+        _channel_id: &str,
+        _key: &str,
+        _text: &str,
+    ) -> Result<NoteReceipt, SlackError> {
+        Err(SlackError::MissingCredential)
+    }
+
     async fn find_private_channel(
         &self,
         project_code: &str,
@@ -898,6 +924,15 @@ struct UploadUrlResponse {
 
 #[async_trait]
 impl SlackService for SlackClient {
+    async fn post_private_note(
+        &self,
+        channel_id: &str,
+        key: &str,
+        text: &str,
+    ) -> Result<NoteReceipt, SlackError> {
+        self.deliver_note(channel_id, key, text).await
+    }
+
     async fn find_private_channel(
         &self,
         project_code: &str,
@@ -1048,7 +1083,10 @@ impl SlackService for SlackClient {
             id: channel.id,
             name: channel.name,
             is_archived: channel.is_archived,
-            is_private: channel.is_private,
+            is_private: channel.is_private
+                && !channel.is_shared
+                && !channel.is_ext_shared
+                && !channel.is_pending_ext_shared,
         }))
     }
 
@@ -1567,6 +1605,25 @@ mod tests {
 
     /// Slack answers an archive of an archived channel with `already_archived`,
     /// the steady state of a re-run, so it reads as "nothing to do".
+    #[tokio::test]
+    async fn a_public_recorded_channel_is_never_archived() {
+        let slack = FakeSlack::default();
+        let channel = slack.create_private_channel("example").await.unwrap();
+        slack.set_public(&channel.id);
+        assert!(matches!(
+            converge_recorded_channel(&slack, &channel.id, false, false).await,
+            Err(SlackError::NotPrivate)
+        ));
+        assert!(
+            !slack
+                .get_channel(&channel.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_archived
+        );
+    }
+
     #[tokio::test]
     async fn archiving_posts_the_channel_and_reads_already_archived_as_no_change() {
         let server = MockServer::start().await;

@@ -80,6 +80,29 @@ deployment — and a channel found under its recorded id but another name is ren
 that has connected Slack needs no further Slack step; a Project whose Firm has not stored the token reports
 `credential_missing`, and the worker refuses to post rather than borrowing another token.
 
+A participating lawyer can post approved note text with this command.
+
+```bash
+navigator project communication slack-note --request-id <uuid> --body-file <path>
+```
+
+Navigator verifies the Project's recorded private channel and returns the Slack message timestamp and permalink. Retry
+the same note with the same ID and file. The Firm bot needs private-channel history access for readback. An
+administrator can preview archiving a closed Project's recorded channel with `navigator project surfaces archive <code>
+--slack --dry-run`. A current active Project reference protects the channel.
+
+`hudson dev slack-simulator` serves a disposable fixture on loopback and prints its origin. Its `/api` prefix implements
+synthetic Slack Web API calls. Read captured messages at `/_fixture/messages` with the synthetic `ci-harness` bearer.
+Point a development harness at the fixture by setting `SLACK_API_BASE_URL` to the printed origin plus `/api`.
+
+### Outbound Voice calls
+
+`navigator project communication call-preview` checks the lawyer's phone, destination and recording choice.
+`navigator project communication call --request-id <uuid> --to <number>` uses the Brand's uniquely registered Voice
+number and its owning Firm's credential. Twilio rings the participating lawyer before dialing the destination. The
+Communication keeps the request and its signed terminal receipt. Reusing the same request ID reads the saved result
+instead of placing another call. The `--record` option requires `--confirm-consent` from the lawyer for all parties.
+
 ### Scheduled Slack notifications
 
 A Firm with a Slack bot has notification controls in **Firm → Integrations**. Its Owner or Admin DRI can switch the

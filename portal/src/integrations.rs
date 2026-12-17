@@ -169,6 +169,12 @@ fn secret_error(error: &store::firm_secrets::SecretStoreError) -> IntegrationErr
     }
 }
 
+/// The uniquely registered Brand Voice number and its scoped credential.
+pub struct VoiceNumber {
+    pub number: store::brand_phone_numbers::BrandPhoneNumber,
+    pub credential: store::firm_secrets::ResolvedCredential,
+}
+
 /// Build one Project's provider client from its Firm's stored credential.
 #[async_trait]
 pub trait IntegrationProviders: Send + Sync {
@@ -206,6 +212,15 @@ pub trait IntegrationProviders: Send + Sync {
         application_store: &ApplicationStore,
         project_id: Uuid,
     ) -> Result<Arc<dyn cloud::SlackService>, IntegrationError>;
+
+    /// A Brand's unique registered Voice number and its Firm-owned token.
+    async fn twilio_voice(
+        &self,
+        _db: &ApplicationStore,
+        _project: &store::projects::Project,
+    ) -> Result<VoiceNumber, IntegrationError> {
+        Err(IntegrationError::CredentialUnusable)
+    }
 
     /// The Firm's Slack app signing secret, verifying an inbound
     /// interactivity callback came from that Slack app (LAW-714).
@@ -456,6 +471,33 @@ impl IntegrationProviders for FirmIntegrations {
             )
             .await?;
         Ok(Arc::new(cloud::SlackClient::new(token)))
+    }
+
+    async fn twilio_voice(
+        &self,
+        db: &ApplicationStore,
+        project: &store::projects::Project,
+    ) -> Result<VoiceNumber, IntegrationError> {
+        let firm = project.firm_id.ok_or(IntegrationError::NoFirm)?;
+        let pg = db
+            .postgres()
+            .await
+            .map_err(|error| IntegrationError::Db(error.to_string()))?;
+        let number = store::brand_phone_numbers::unique_voice_number(&pg, &project.brand)
+            .await
+            .map_err(|error| IntegrationError::Db(error.to_string()))?
+            .ok_or(IntegrationError::CredentialMissing)?;
+        let (credential, owner) = store::firm_secrets::resolve_twilio_auth_token_by_ref(
+            db,
+            number.auth_token_secret_ref,
+            self.kms.as_ref(),
+        )
+        .await
+        .map_err(|_| IntegrationError::CredentialUnusable)?;
+        if owner != firm {
+            return Err(IntegrationError::CredentialUnusable);
+        }
+        Ok(VoiceNumber { number, credential })
     }
 
     async fn slack_signing_secret(

@@ -143,6 +143,26 @@ impl Spine<'_> {
         params: &[(String, String)],
         provided_signature: Option<&str>,
     ) -> Result<ResolvedTwilioWebhook, ResolutionError> {
+        self.resolve_at(
+            lane,
+            host_lookup,
+            key_number,
+            params,
+            provided_signature,
+            lane.signed_path(),
+        )
+        .await
+    }
+
+    pub(crate) async fn resolve_at(
+        &self,
+        lane: Lane,
+        host_lookup: impl Fn(&str) -> Option<String>,
+        key_number: &str,
+        params: &[(String, String)],
+        provided_signature: Option<&str>,
+        signed_path: &str,
+    ) -> Result<ResolvedTwilioWebhook, ResolutionError> {
         // 1. Registry lookup. Fail closed on anything unregistered: brand
         //    inference from the request host is exactly what the spine
         //    exists to make impossible.
@@ -164,7 +184,7 @@ impl Spine<'_> {
         .map_err(|_| ResolutionError::CredentialUnavailable)?;
         // 3. The canonical URL Twilio signed, rebuilt from the deployment host.
         let host = canonical_host(&host_lookup).ok_or(ResolutionError::MissingPublicHost)?;
-        let webhook_url = format!("https://{host}{}", lane.signed_path());
+        let webhook_url = format!("https://{host}{signed_path}");
         // 4. Constant-time verification with that number's token.
         let provided = provided_signature.ok_or(ResolutionError::BadSignature)?;
         if !crate::twilio_sms::verify_signature(
@@ -197,7 +217,7 @@ impl Spine<'_> {
 /// `CANONICAL_HOST` a GKE pod receives instead — `ops ship` rewrites every
 /// literal `NAVIGATOR_PUBLIC_HOST` in the manifest, env names included, so
 /// no pod env can carry the first name.
-fn canonical_host(host_lookup: &impl Fn(&str) -> Option<String>) -> Option<String> {
+pub(crate) fn canonical_host(host_lookup: &impl Fn(&str) -> Option<String>) -> Option<String> {
     let host = host_lookup("NAVIGATOR_PUBLIC_HOST")
         .or_else(|| host_lookup("CANONICAL_HOST"))?
         .trim()

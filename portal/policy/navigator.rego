@@ -1033,11 +1033,29 @@ route_allow if {
     is_lawyer(input.session)
 }
 
+project_slack_note_path if {
+    count(input.path) == 6
+    array.slice(input.path, 0, 3) == ["app", "api", "projects"]
+    input.path[4] == "communications"
+    input.path[5] == "slack-note"
+}
+
+route_allow if {
+    project_slack_note_path
+    input.method == "POST"
+    is_lawyer(input.session)
+}
+
+ci_matter_content_denied if {
+    project_slack_note_path
+    input.session.source == "ci"
+}
+
 route_allow if {
     count(input.path) == 6
     array.slice(input.path, 0, 3) == ["app", "api", "projects"]
     input.path[4] == "communications"
-    input.path[5] in {"import-meetings", "share-summary", "call-preview"}
+    input.path[5] in {"import-meetings", "share-summary", "call-preview", "outbound-call"}
     input.method == "POST"
     is_lawyer(input.session)
 }
@@ -1064,7 +1082,7 @@ ci_matter_content_denied if {
     count(input.path) == 6
     array.slice(input.path, 0, 3) == ["app", "api", "projects"]
     input.path[4] == "communications"
-    input.path[5] == "call-preview"
+    input.path[5] in {"call-preview", "outbound-call"}
 }
 
 # Record an E-Filing Transaction status (LAW-128): POST

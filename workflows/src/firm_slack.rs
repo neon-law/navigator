@@ -170,6 +170,9 @@ pub fn deployment_bot(
 ) -> Result<Option<Arc<dyn SlackBot>>, String> {
     let firm = DeploymentSlackFirm::from_lookup(&lookup)?;
     if let Some(base_url) = crate::harness_override(&lookup, "SLACK_API_BASE_URL")? {
+        if lookup(store::NAVIGATOR_ENVIRONMENT).as_deref() != Some("dev") {
+            return Err("SLACK_API_BASE_URL requires the development profile".into());
+        }
         return Ok(Some(Arc::new(SlackBotClient::with_base_url(
             "ci-harness",
             base_url,
@@ -505,6 +508,16 @@ mod tests {
             application_store(),
             kms(),
             get(&[
+                ("NAVIGATOR_CI_HARNESS", "1"),
+                ("SLACK_API_BASE_URL", "http://127.0.0.1:9")
+            ])
+        )
+        .is_err());
+        assert!(deployment_bot(
+            application_store(),
+            kms(),
+            get(&[
+                ("NAVIGATOR_ENVIRONMENT", "dev"),
                 ("NAVIGATOR_CI_HARNESS", "1"),
                 ("SLACK_API_BASE_URL", "http://127.0.0.1:9")
             ])

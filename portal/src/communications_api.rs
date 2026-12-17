@@ -8,6 +8,8 @@
 //! or an email with its source, counterparty role, and optional call confirmation or receipt relation.
 //! Manually filed SMS records retain the transport channel and stay in the firm view.
 
+pub(crate) mod slack_note;
+
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -337,12 +339,12 @@ fn attachment_views(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CallPreviewRequest {
-    to: Option<String>,
-    person_email: Option<String>,
+    pub(crate) to: Option<String>,
+    pub(crate) person_email: Option<String>,
     #[serde(default)]
-    record: bool,
+    pub(crate) record: bool,
     #[serde(default)]
-    confirm_consent: bool,
+    pub(crate) confirm_consent: bool,
 }
 
 fn require_recording_consent(request: &CallPreviewRequest) -> Result<(), ApiError> {
@@ -361,8 +363,25 @@ pub(crate) async fn preview_call(
     Path(project): Path<Uuid>,
     Json(request): Json<CallPreviewRequest>,
 ) -> Result<Response, ApiError> {
-    require_participant(&state, session.person_id, session.role, project).await?;
-    require_recording_consent(&request)?;
+    let (lawyer_phone, destination) =
+        resolve_call_preview(&state, &session, project, &request).await?;
+    Ok(Json(serde_json::json!({
+        "bridge_to_lawyer": lawyer_phone,
+        "destination": destination,
+        "record": request.record,
+        "state": "preview",
+    }))
+    .into_response())
+}
+
+pub(crate) async fn resolve_call_preview(
+    state: &ApiState,
+    session: &crate::SessionData,
+    project: Uuid,
+    request: &CallPreviewRequest,
+) -> Result<(String, String), ApiError> {
+    require_participant(state, session.person_id, session.role, project).await?;
+    require_recording_consent(request)?;
     let actor = session.person_id.ok_or(ApiError::NotFound)?;
     let db = &state.application_store;
     let actor = store::persons::find_by_id(db, actor)
@@ -406,6 +425,7 @@ pub(crate) async fn preview_call(
     }
     let destination = request
         .to
+        .clone()
         .or(person_phone)
         .filter(|n| store::brand_phone_numbers::is_e164(n) && n != lawyer_phone)
         .ok_or_else(|| {
@@ -413,13 +433,7 @@ pub(crate) async fn preview_call(
                 "choose an E.164 destination different from your own phone".into(),
             )
         })?;
-    Ok(Json(serde_json::json!({
-        "bridge_to_lawyer": lawyer_phone,
-        "destination": destination,
-        "record": request.record,
-        "state": "preview",
-    }))
-    .into_response())
+    Ok((lawyer_phone.to_owned(), destination))
 }
 
 #[cfg(test)]

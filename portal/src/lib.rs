@@ -271,6 +271,7 @@ pub mod tenant;
 /// use it; see the module docs.
 pub mod test_support;
 mod tiktok_comments;
+pub(crate) mod twilio_outbound;
 pub mod twilio_resolution;
 pub mod twilio_sms;
 pub mod twilio_voice;
@@ -840,6 +841,10 @@ fn public_ingress_routes() -> Router<AppState> {
         .route(
             twilio_sms::SMS_WEBHOOK_PATH,
             axum::routing::post(twilio_sms::webhook),
+        )
+        .route(
+            crate::twilio_outbound::STATUS_ROUTE,
+            axum::routing::post(crate::twilio_outbound::callback),
         )
         .route(
             crate::twilio_voice::VOICE_STATUS_PATH,

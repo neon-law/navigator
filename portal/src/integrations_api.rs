@@ -794,6 +794,8 @@ pub(crate) struct SlackLifecycleRequest {
     all: bool,
     #[serde(default)]
     dry_run: bool,
+    #[serde(default)]
+    archive_only: bool,
 }
 
 /// `POST /app/api/integrations/slack/lifecycle` — bring each selected
@@ -816,11 +818,51 @@ pub(crate) async fn slack_lifecycle_door(
     };
     let mut results = Vec::new();
     for project in targets(&state, &authed, &selector).await? {
-        results.push(
-            converge_project_channel(&state, authed.0.person_id, &project, request.dry_run).await,
-        );
+        let outcome = if request.archive_only {
+            explicit_channel_archive(&state, authed.0.person_id, &project, request.dry_run).await?
+        } else {
+            converge_project_channel(&state, authed.0.person_id, &project, request.dry_run).await
+        };
+        results.push(outcome);
     }
     Ok(report(results))
+}
+
+async fn explicit_channel_archive(
+    state: &ApiState,
+    actor: Option<uuid::Uuid>,
+    project: &store::projects::Project,
+    dry_run: bool,
+) -> Result<ProjectOutcome, ApiError> {
+    use store::project_slack::{admit_recorded_archive, ArchiveAdmission};
+    let (status, guard) = match admit_recorded_archive(&state.application_store, project)
+        .await
+        .map_err(archive_db)?
+    {
+        ArchiveAdmission::Allowed { status, guard } => (status, guard),
+        ArchiveAdmission::MissingProject => return Err(ApiError::NotFound),
+        ArchiveAdmission::CoordinatesChanged => {
+            return Ok(ProjectOutcome::plain(
+                project.code.clone(),
+                "coordinates_changed",
+            ));
+        }
+        ArchiveAdmission::ActiveProjectProtected => {
+            return Ok(ProjectOutcome::plain(
+                project.code.clone(),
+                "active_project_protected",
+            ));
+        }
+    };
+    let mut project = project.clone();
+    project.status = status;
+    let outcome = converge_project_channel(state, actor, &project, dry_run).await;
+    guard.finish().await.map_err(archive_db)?;
+    Ok(outcome)
+}
+
+fn archive_db(error: impl std::fmt::Display) -> ApiError {
+    ApiError::Db(error.to_string())
 }
 
 /// Bring one Project's recorded channel in step with its status. The
