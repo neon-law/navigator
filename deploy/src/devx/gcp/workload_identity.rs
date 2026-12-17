@@ -31,10 +31,34 @@ const RELEASE_TRANSCRIPT_PERMISSIONS: &[&str] = &[
 ];
 const KUBERNETES_SERVICE_ACCOUNTS: &[&str] = &["navigator-web", "workflows-service"];
 /// The Kubernetes service account behind the WAL archive and base-backup
-/// workloads. Object admin, because replacing the in-progress `.partial` WAL
-/// segment needs delete.
+/// workloads.
 const POSTGRES_BACKUP_KUBERNETES_ACCOUNT: &str = "navigator-postgres-backup";
-const POSTGRES_BACKUP_ROLE: &str = "roles/storage.objectAdmin";
+/// The backup account's unconditional roles: create and read. Neither holds
+/// `storage.objects.delete`, and Cloud Storage replaces an object only by
+/// deleting its live generation, so neither can delete or overwrite a backup.
+const POSTGRES_BACKUP_ROLES: &[&str] =
+    &["roles/storage.objectCreator", "roles/storage.objectViewer"];
+/// The receiver re-copies the in-progress `.partial` WAL segment as it grows,
+/// which replaces that object. This role is granted only on objects whose
+/// name ends in `.partial`; base backups and finished segments stay out of
+/// its reach.
+const POSTGRES_PARTIAL_WAL_ROLE: &str = "roles/storage.objectUser";
+/// The restore drill's own Kubernetes service account: read and list only.
+const POSTGRES_RESTORE_KUBERNETES_ACCOUNT: &str = "navigator-postgres-restore-reader";
+const POSTGRES_RESTORE_ROLE: &str = "roles/storage.objectViewer";
+#[cfg(test)]
+const OBJECT_CREATOR_PERMISSIONS: &[&str] = RELEASE_TRANSCRIPT_PERMISSIONS;
+#[cfg(test)]
+const OBJECT_VIEWER_PERMISSIONS: &[&str] = &[
+    "resourcemanager.projects.get",
+    "resourcemanager.projects.list",
+    "storage.folders.get",
+    "storage.folders.list",
+    "storage.managedFolders.get",
+    "storage.managedFolders.list",
+    "storage.objects.get",
+    "storage.objects.list",
+];
 /// The archive writer probes its bucket's retention policy before every
 /// write (`storage.buckets.get`), which `objectAdmin` does not include. This
 /// is the smallest predefined role that does; it adds list and nothing that
@@ -253,39 +277,67 @@ pub async fn ensure_ship_transcript_writer(
     )
 }
 
-/// Grant the PostgreSQL backup Kubernetes account, and only it, object admin on
-/// this deployment's backups bucket. The member is the GKE Workload Identity
-/// principal directly; no Google service account stands in between.
-pub async fn ensure_postgres_backup_writer(
+/// Grant this deployment's backups bucket to its two PostgreSQL Kubernetes
+/// accounts, and to nothing else: the backup account creates and reads, and
+/// replaces only `.partial` WAL objects; the restore drill account reads. The
+/// members are GKE Workload Identity principals directly; no Google service
+/// account stands in between.
+pub async fn ensure_postgres_backup_access(
     client: &GcpClient,
     project_id: &str,
     config: &SetupConfig,
     backups_bucket: &str,
 ) -> SetupResult<()> {
-    let member = format!(
-        "serviceAccount:{project_id}.svc.id.goog[{}/{POSTGRES_BACKUP_KUBERNETES_ACCOUNT}]",
-        config.kubernetes_namespace
+    let member = |account: &str| {
+        format!(
+            "serviceAccount:{project_id}.svc.id.goog[{}/{account}]",
+            config.kubernetes_namespace
+        )
+    };
+    let partial = format!(
+        "expression=resource.name.startsWith('projects/_/buckets/{backups_bucket}/objects/') && \
+         resource.name.endsWith('.partial'),\
+         title=navigator-postgres-partial-wal,description=Replace only in-progress WAL segments"
     );
-    // `gcloud ... add-iam-policy-binding` merges this binding into the current
+    let grants = POSTGRES_BACKUP_ROLES
+        .iter()
+        .map(|role| (POSTGRES_BACKUP_KUBERNETES_ACCOUNT, *role, None))
+        .chain([
+            (
+                POSTGRES_BACKUP_KUBERNETES_ACCOUNT,
+                POSTGRES_PARTIAL_WAL_ROLE,
+                Some(partial.as_str()),
+            ),
+            (
+                POSTGRES_RESTORE_KUBERNETES_ACCOUNT,
+                POSTGRES_RESTORE_ROLE,
+                None,
+            ),
+        ]);
+    // `gcloud ... add-iam-policy-binding` merges each binding into the current
     // bucket policy; rerunning setup therefore leaves an existing grant alone.
-    classify(
-        client
-            .shell_out(
-                "gcloud",
-                &[
-                    "storage",
-                    "buckets",
-                    "add-iam-policy-binding",
-                    &format!("gs://{backups_bucket}"),
-                    "--member",
-                    &member,
-                    "--role",
-                    POSTGRES_BACKUP_ROLE,
-                ],
-            )
-            .await?,
-        "bind PostgreSQL backup bucket role",
-    )
+    for (account, role, condition) in grants {
+        let bucket = format!("gs://{backups_bucket}");
+        let member = member(account);
+        let mut args = vec![
+            "storage",
+            "buckets",
+            "add-iam-policy-binding",
+            &bucket,
+            "--member",
+            &member,
+            "--role",
+            role,
+        ];
+        if let Some(condition) = condition {
+            args.extend(["--condition", condition]);
+        }
+        classify(
+            client.shell_out("gcloud", &args).await?,
+            "bind PostgreSQL backup bucket role",
+        )?;
+    }
+    Ok(())
 }
 
 pub async fn bind_kubernetes_accounts(
@@ -411,14 +463,41 @@ mod tests {
         assert!(command.contains("projects/_/buckets/example-prod-logs/objects/ship/"));
     }
 
+    #[test]
+    fn postgres_backup_account_cannot_delete_or_overwrite_and_the_drill_cannot_write() {
+        assert_eq!(
+            POSTGRES_BACKUP_ROLES,
+            ["roles/storage.objectCreator", "roles/storage.objectViewer"]
+        );
+        assert_eq!(POSTGRES_RESTORE_ROLE, "roles/storage.objectViewer");
+        let backup: Vec<_> = OBJECT_CREATOR_PERMISSIONS
+            .iter()
+            .chain(OBJECT_VIEWER_PERMISSIONS)
+            .collect();
+        assert!(backup.contains(&&"storage.objects.create"));
+        for forbidden in [
+            "storage.objects.delete",
+            "storage.objects.update",
+            "storage.objects.move",
+            "storage.objects.setIamPolicy",
+        ] {
+            assert!(!backup.contains(&&forbidden), "{forbidden}");
+            assert!(
+                !OBJECT_VIEWER_PERMISSIONS.contains(&forbidden),
+                "{forbidden}"
+            );
+        }
+        assert!(!OBJECT_VIEWER_PERMISSIONS.contains(&"storage.objects.create"));
+    }
+
     #[tokio::test]
-    async fn postgres_backup_grant_names_only_the_backup_kubernetes_account() {
+    async fn postgres_backup_grants_name_only_the_two_postgres_kubernetes_accounts() {
         let client = GcpClient::new(Arc::new(StaticToken("t".into()))).with_dry_run();
         let config = SetupConfig {
             kubernetes_namespace: "example-a".into(),
             ..SetupConfig::default()
         };
-        ensure_postgres_backup_writer(
+        ensure_postgres_backup_access(
             &client,
             "example-prod",
             &config,
@@ -427,17 +506,47 @@ mod tests {
         .await
         .unwrap();
 
-        let calls = client.recorded_calls();
-        assert_eq!(calls.len(), 1, "one bucket binding, no GSA: {calls:?}");
-        let command = calls[0].url.as_str();
-        assert!(command.contains(
-            "gcloud storage buckets add-iam-policy-binding gs://example-prod-postgres-backups"
+        let commands: Vec<_> = client
+            .recorded_calls()
+            .into_iter()
+            .map(|call| call.url)
+            .collect();
+        assert_eq!(
+            commands.len(),
+            4,
+            "bucket bindings only, no GSA: {commands:?}"
+        );
+        let backup = "serviceAccount:example-prod.svc.id.goog[example-a/navigator-postgres-backup]";
+        let drill =
+            "serviceAccount:example-prod.svc.id.goog[example-a/navigator-postgres-restore-reader]";
+        for command in &commands {
+            assert!(command.contains(
+                "gcloud storage buckets add-iam-policy-binding gs://example-prod-postgres-backups"
+            ));
+            assert!(!command.contains("objectAdmin"), "{command}");
+        }
+        for (index, member, role) in [
+            (0, backup, "roles/storage.objectCreator"),
+            (1, backup, "roles/storage.objectViewer"),
+            (2, backup, "roles/storage.objectUser"),
+            (3, drill, "roles/storage.objectViewer"),
+        ] {
+            let command = &commands[index];
+            assert!(
+                command.contains(&format!("--member {member} --role {role}")),
+                "{command}"
+            );
+            // Only the replace grant is conditioned, and only to `.partial` objects.
+            assert_eq!(
+                command.contains("--condition"),
+                role == "roles/storage.objectUser",
+                "{command}"
+            );
+        }
+        assert!(commands[2].contains(
+            "resource.name.startsWith('projects/_/buckets/example-prod-postgres-backups/objects/') \
+             && resource.name.endsWith('.partial')"
         ));
-        assert!(command.contains(
-            "serviceAccount:example-prod.svc.id.goog[example-a/navigator-postgres-backup]"
-        ));
-        assert!(command.contains("roles/storage.objectAdmin"));
-        assert!(!command.contains("--condition"));
     }
 
     #[tokio::test]

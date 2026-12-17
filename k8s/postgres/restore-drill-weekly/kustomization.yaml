@@ -1,0 +1,14 @@
+# The weekly restore drill that each environment's PostgreSQL overlay applies:
+# the CronJob, its scripts ConfigMap, and its read-only ServiceAccount, without
+# the on-demand Job.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - schedule
+patches:
+  - patch: |-
+      $patch: delete
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: navigator-postgres-restore-drill

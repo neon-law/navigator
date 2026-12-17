@@ -239,10 +239,12 @@ pub struct SetupConfig {
     pub offsite_archives_bucket: Option<String>,
     /// The locked Git bundle archive, under the same rules as the offsite
     /// pair above: both set or both absent, in a project other than the
-    /// deployment's, written with create and read roles only. The runtime
+    /// deployment's. A create-only writer and a read-only verifier, each its
+    /// own Workload Identity provider named for the tier, hold it. The runtime
     /// reads it as `NAVIGATOR_FORGEJO_ARCHIVES_BUCKET`.
     pub forgejo_archives_project_id: Option<String>,
     pub forgejo_archives_bucket: Option<String>,
+    pub forgejo_archives_tier: Option<buckets::ArchiveTier>,
     /// Google service-account id used by the web and workflows Kubernetes
     /// service accounts through GKE Workload Identity. Deployments sharing a
     /// GCP project set this explicitly so their principals stay isolated.
@@ -291,6 +293,7 @@ impl Default for SetupConfig {
             offsite_archives_bucket: None,
             forgejo_archives_project_id: None,
             forgejo_archives_bucket: None,
+            forgejo_archives_tier: None,
             google_service_account_id: "navigator-web".to_string(),
             drive_service_account_id: "navigator-drive".to_string(),
             kubernetes_namespace: "navigator".to_string(),
@@ -405,7 +408,7 @@ async fn ensure_buckets(
     // and only the backup Kubernetes account is granted on it.
     buckets::ensure_bucket(client, project_id, &names.postgres_backups, region).await?;
     buckets::ensure_lifecycle(client, &names.postgres_backups).await?;
-    workload_identity::ensure_postgres_backup_writer(
+    workload_identity::ensure_postgres_backup_access(
         client,
         project_id,
         config,
@@ -501,6 +504,12 @@ fn resolve_locked_lane<'a>(
         (Some(_), None) => Err(SetupError::MissingConfiguration(bucket_flag)),
         (None, Some(_)) => Err(SetupError::MissingConfiguration(project_flag)),
     }?;
+    if resolved.is_some()
+        && lane == LockedLane::GitBundles
+        && config.forgejo_archives_tier.is_none()
+    {
+        return Err(SetupError::MissingConfiguration("--forgejo-archives-tier"));
+    }
     if let Some((_, bucket)) = &resolved {
         if BucketNames::resolve(project_id, config)
             .granted()
@@ -526,8 +535,19 @@ async fn provision_locked_archive(
     lane: LockedLane,
 ) -> SetupResult<()> {
     buckets::ensure_locked_archive(client, archive_project, bucket, &config.region, lane).await?;
-    if matches!(lane, LockedLane::GitBundles) {
-        return buckets::ensure_git_bundle_identities(client, project_id, bucket).await;
+    if lane == LockedLane::GitBundles {
+        let tier = config
+            .forgejo_archives_tier
+            .ok_or(SetupError::MissingConfiguration("--forgejo-archives-tier"))?;
+        return buckets::ensure_git_bundle_identities(
+            client,
+            project_id,
+            archive_project,
+            bucket,
+            config,
+            tier,
+        )
+        .await;
     }
     buckets::ensure_locked_archive_writer(
         client,
@@ -949,10 +969,16 @@ mod tests {
     #[tokio::test]
     async fn git_bundle_lane_is_provisioned_locked_with_distinct_archive_grants() {
         let lane = super::LockedLane::GitBundles;
-        let config = super::SetupConfig {
+        let untiered = super::SetupConfig {
             forgejo_archives_project_id: Some("example-archive".into()),
             forgejo_archives_bucket: Some("example-deployment-bundles".into()),
             ..super::SetupConfig::default()
+        };
+        let err = super::resolve_locked_lane("example-deploy", &untiered, lane).unwrap_err();
+        assert!(err.to_string().contains("--forgejo-archives-tier"), "{err}");
+        let config = super::SetupConfig {
+            forgejo_archives_tier: Some(super::buckets::ArchiveTier::Production),
+            ..untiered
         };
         assert_eq!(
             super::resolve_locked_lane("example-deploy", &config, lane).unwrap(),
@@ -987,20 +1013,39 @@ mod tests {
             plan.contains("/storage/v1/b/example-deployment-bundles/lockRetentionPolicy"),
             "{plan}"
         );
-        assert_bundle_grants(&plan, "example-deploy", "example-deployment-bundles");
+        assert_bundle_grants(
+            &plan,
+            "example-deploy",
+            "example-archive",
+            "example-deployment-bundles",
+            ("prod", "Production"),
+        );
         // The offsite lane was declined, so nothing names it.
         assert!(!plan.contains("archives-offsite"), "{plan}");
     }
 
     #[tokio::test]
     async fn standalone_forgejo_archive_plan_is_scoped_to_each_deployment() {
-        for deployment in ["example-staging", "example-production"] {
+        for (deployment, tier, names) in [
+            (
+                "example-staging",
+                super::buckets::ArchiveTier::Staging,
+                ("stage", "Staging"),
+            ),
+            (
+                "example-production",
+                super::buckets::ArchiveTier::Production,
+                ("prod", "Production"),
+            ),
+        ] {
             let client = offline_dry_run_client();
             let config = super::SetupConfig {
                 region: "us-west4".into(),
+                cluster_name: deployment.into(),
+                kubernetes_namespace: deployment.into(),
                 forgejo_archives_project_id: Some("example-recovery".into()),
                 forgejo_archives_bucket: Some(format!("{deployment}-bundles")),
-                google_service_account_id: format!("{deployment}-web"),
+                forgejo_archives_tier: Some(tier),
                 ..super::SetupConfig::default()
             };
             super::run_forgejo_archives(&client, deployment, &config)
@@ -1022,36 +1067,80 @@ mod tests {
                 .map(|call| call.url.as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
-            assert_bundle_grants(&plan, deployment, &format!("{deployment}-bundles"));
-        }
-    }
-
-    fn assert_bundle_grants(plan: &str, deployment: &str, bucket: &str) {
-        let grants: Vec<_> = plan
-            .lines()
-            .filter(|line| line.contains("add-iam-policy-binding"))
-            .collect();
-        assert_eq!(grants.len(), 3, "{plan}");
-        for (member, role) in [
-            ("navigator-bundle-uploader", "roles/storage.objectCreator"),
-            ("navigator-bundle-verifier", "roles/storage.objectViewer"),
-            (
-                "navigator-bundle-verifier",
-                "roles/storage.legacyBucketReader",
-            ),
-        ] {
-            assert!(grants.iter().any(|grant| grant.contains(&format!(
-                "gs://{bucket} --member serviceAccount:{member}@{deployment}.iam.gserviceaccount.com --role {role}"
-            ))), "{plan}");
-        }
-        for account in ["navigator-bundle-uploader", "navigator-bundle-verifier"] {
+            assert_bundle_grants(
+                &plan,
+                deployment,
+                "example-recovery",
+                &format!("{deployment}-bundles"),
+                names,
+            );
+            assert!(plan.contains(&format!(
+                "--issuer-uri https://container.googleapis.com/v1/projects/{deployment}/locations/us-west4/clusters/{deployment}"
+            )), "{plan}");
             assert!(
                 plan.contains(&format!(
-                    "iam service-accounts create {account} --project {deployment}"
+                    "assertion.sub == 'system:serviceaccount:{deployment}:navigator-web'"
                 )),
                 "{plan}"
             );
         }
+    }
+
+    /// The bundle lane's grants: the tier's custom writer and reader roles,
+    /// each bound to its own provider subject, and no service account.
+    fn assert_bundle_grants(
+        plan: &str,
+        deployment: &str,
+        archive: &str,
+        bucket: &str,
+        (pool, role): (&str, &str),
+    ) {
+        let pool_name = format!(
+            "projects/000000000000/locations/global/workloadIdentityPools/navigator-forgejo-{pool}-archive"
+        );
+        let grants: Vec<_> = plan
+            .lines()
+            .filter(|line| line.contains("add-iam-policy-binding"))
+            .collect();
+        assert_eq!(grants.len(), 2, "{plan}");
+        for (duty, suffix, permissions) in [
+            ("writer", "Writer", "storage.objects.create"),
+            (
+                "verifier",
+                "Reader",
+                "storage.buckets.get,storage.objects.get,storage.objects.list",
+            ),
+        ] {
+            assert!(grants.iter().any(|grant| grant.contains(&format!(
+                "gs://{bucket} --member principal://iam.googleapis.com/{pool_name}/subject/forgejo-{pool}-archive-{duty} \
+                 --role projects/{archive}/roles/navigatorForgejo{role}Archive{suffix}"
+            ))), "{plan}");
+            assert!(
+                plan.contains(&format!(
+                    "iam roles create navigatorForgejo{role}Archive{suffix} --project {archive}"
+                )) && plan.contains(&format!("--permissions {permissions} --stage GA")),
+                "{plan}"
+            );
+            // Each provider admits only tokens minted for its own audience.
+            let audience = format!("https://iam.googleapis.com/{pool_name}/providers/{duty}");
+            assert!(
+                plan.contains(&format!(
+                    "providers create-oidc {duty} --project {deployment} --location global \
+                 --workload-identity-pool navigator-forgejo-{pool}-archive"
+                )),
+                "{plan}"
+            );
+            assert!(
+                plan.contains(&format!("--allowed-audiences {audience}")),
+                "{plan}"
+            );
+            assert!(
+                plan.contains(&format!("'{audience}' in assertion.aud")),
+                "{plan}"
+            );
+        }
+        assert!(!plan.contains("service-accounts create"), "{plan}");
+        assert!(!plan.contains("roles/storage."), "{plan}");
     }
 
     #[tokio::test]
@@ -1264,7 +1353,7 @@ mod tests {
         // Log retention: logs lifecycle patch + Cloud Logging `_Default` = 2.
         // No ship flags, so the release-ship stage records nothing; the
         // backup-target ConfigMap adds get-credentials + apply = 2.
-        assert_eq!(calls.len(), 53, "expected 53 calls, got {calls:?}");
+        assert_eq!(calls.len(), 56, "expected 56 calls, got {calls:?}");
         let urls: Vec<&str> = calls.iter().map(|c| c.url.as_str()).collect();
         let methods: Vec<&str> = calls.iter().map(|c| c.method).collect();
 
@@ -1358,13 +1447,33 @@ mod tests {
             ),
             "step 4e PostgreSQL backups expire at the retention window",
         );
-        assert!(
-            urls[15].contains("gs://my-project-postgres-backups")
-                && urls[15].contains("my-project.svc.id.goog[navigator/navigator-postgres-backup]")
-                && urls[15].contains("roles/storage.objectAdmin"),
-            "step 4e PostgreSQL backup Kubernetes account grant: {}",
-            urls[15]
-        );
+        for (index, account, role) in [
+            (
+                15,
+                "navigator-postgres-backup",
+                "roles/storage.objectCreator",
+            ),
+            (
+                16,
+                "navigator-postgres-backup",
+                "roles/storage.objectViewer",
+            ),
+            (17, "navigator-postgres-backup", "roles/storage.objectUser"),
+            (
+                18,
+                "navigator-postgres-restore-reader",
+                "roles/storage.objectViewer",
+            ),
+        ] {
+            assert!(
+                urls[index].contains("gs://my-project-postgres-backups")
+                    && urls[index]
+                        .contains(&format!("my-project.svc.id.goog[navigator/{account}]"))
+                    && urls[index].contains(role),
+                "step 4e PostgreSQL backup Kubernetes account grant: {}",
+                urls[index]
+            );
+        }
         // The web runtime identity gets no access to database backups.
         assert!(
             !calls
@@ -1374,156 +1483,156 @@ mod tests {
             "the runtime identity must not be granted the backups bucket: {calls:?}"
         );
         assert_body_contains(
-            &calls[16],
+            &calls[19],
             "my-project-applications",
             "step 4f applications bucket",
         );
         assert_eq!(
-            methods[17], "PATCH",
+            methods[20], "PATCH",
             "step 4f applications lifecycle: {}",
-            urls[17]
+            urls[20]
         );
         assert_body_contains(
-            &calls[17],
+            &calls[20],
             &format!("\"age\":{}", super::buckets::APPLICATIONS_RETENTION_DAYS),
             "step 4f applications bucket expires orphaned assets at the retention limit",
         );
-        // Steps 18..=26 are direct runtime and Workspace identity shell-outs.
-        for (i, m) in methods.iter().enumerate().take(27).skip(18) {
+        // Steps 21..=29 are direct runtime and Workspace identity shell-outs.
+        for (i, m) in methods.iter().enumerate().take(30).skip(21) {
             assert_eq!(*m, "SHELL", "step {i} should be SHELL, got {m}");
         }
-        assert!(urls[18].contains("service-accounts create navigator-web"));
-        assert!(urls[19].contains("service-accounts create navigator-drive"));
-        assert!(urls[20].contains("roles/secretmanager.secretAccessor"));
-        assert!(urls[21].contains("roles/aiplatform.user"));
-        assert!(urls[27].contains("roles/iam.serviceAccountTokenCreator"));
+        assert!(urls[21].contains("service-accounts create navigator-web"));
+        assert!(urls[22].contains("service-accounts create navigator-drive"));
+        assert!(urls[23].contains("roles/secretmanager.secretAccessor"));
+        assert!(urls[24].contains("roles/aiplatform.user"));
+        assert!(urls[30].contains("roles/iam.serviceAccountTokenCreator"));
         assert!(
-            urls[28].contains("service-accounts add-iam-policy-binding navigator-drive@")
-                && urls[28].contains("roles/iam.serviceAccountTokenCreator"),
+            urls[31].contains("service-accounts add-iam-policy-binding navigator-drive@")
+                && urls[31].contains("roles/iam.serviceAccountTokenCreator"),
             "the web account signs as the Workspace account: {}",
-            urls[28]
+            urls[31]
         );
 
-        // Steps 29..=39 are the Artifact Registry REST calls.
+        // Steps 32..=42 are the Artifact Registry REST calls.
         assert!(
-            urls[29].contains("/repositories?repositoryId=navigator"),
+            urls[32].contains("/repositories?repositoryId=navigator"),
             "step 5a repo create: {}",
-            urls[29]
+            urls[32]
         );
-        assert_eq!(methods[30], "PATCH", "step 5b cleanup policy: {}", urls[30]);
+        assert_eq!(methods[33], "PATCH", "step 5b cleanup policy: {}", urls[33]);
         // Retention is a version COUNT, not an age. Both halves are asserted
         // because the DELETE half matches every version and would empty the
         // repository without its KEEP partner.
-        assert_body_contains(&calls[30], "\"keepCount\":10", "step 5b retained versions");
-        assert_body_contains(&calls[30], "\"action\":\"KEEP\"", "step 5b keep policy");
+        assert_body_contains(&calls[33], "\"keepCount\":10", "step 5b retained versions");
+        assert_body_contains(&calls[33], "\"action\":\"KEEP\"", "step 5b keep policy");
         assert!(
-            urls[31].ends_with("/serviceAccounts"),
+            urls[34].ends_with("/serviceAccounts"),
             "step 5c CI service account: {}",
-            urls[31]
+            urls[34]
         );
         assert!(
-            urls[37].contains("workloadIdentityPools/github/providers"),
+            urls[40].contains("workloadIdentityPools/github/providers"),
             "step 5j WIF provider: {}",
-            urls[37]
+            urls[40]
         );
         assert_body_contains(
-            &calls[37],
+            &calls[40],
             "assertion.repository_owner == 'neon-law' && assertion.ref == 'refs/heads/main'",
             "step 5j WIF provider owner condition",
         );
         assert_body_contains(
-            &calls[37],
+            &calls[40],
             &super::artifact_registry::wif_attribute_condition(super::DEFAULT_GITHUB_REPO),
             "step 5j WIF provider Navigator grant",
         );
         assert_body_contains(
-            &calls[37],
+            &calls[40],
             super::artifact_registry::GITHUB_OIDC_ISSUER,
             "step 5j WIF provider issuer",
         );
-        // Steps 40..=46 create GKE, bind its pool, then add integrations.
+        // Steps 43..=49 create GKE, bind its pool, then add integrations.
         // Bounded rather than open-ended: these are the shell-out steps, not
         // "everything after 36" — the KMS stage below is REST and follows them.
-        for (i, m) in methods.iter().enumerate().take(47).skip(40) {
+        for (i, m) in methods.iter().enumerate().take(50).skip(43) {
             assert_eq!(*m, "SHELL", "step {i} should be SHELL, got {m}");
         }
         assert!(
-            urls[40].contains("compute addresses create"),
+            urls[43].contains("compute addresses create"),
             "step 6a static IP: {}",
-            urls[40]
+            urls[43]
         );
         assert!(
-            urls[41].contains("container clusters create-auto"),
+            urls[44].contains("container clusters create-auto"),
             "step 6b cluster: {}",
-            urls[41]
-        );
-        assert!(urls[42].contains("navigator/navigator-web"));
-        assert!(urls[43].contains("navigator/workflows-service"));
-        assert!(
-            urls[44].contains("fleet config-management enable"),
-            "step 6c fleet enable: {}",
             urls[44]
         );
+        assert!(urls[45].contains("navigator/navigator-web"));
+        assert!(urls[46].contains("navigator/workflows-service"));
         assert!(
-            urls[45].contains(&format!(
-                "container clusters update {}",
-                config.cluster_name
-            )) && urls[45].contains("--enable-fleet"),
-            "step 6d fleet reconciliation through the GKE cluster API: {}",
-            urls[45]
+            urls[47].contains("fleet config-management enable"),
+            "step 6c fleet enable: {}",
+            urls[47]
         );
         assert!(
-            urls[46].starts_with("kubectl apply"),
+            urls[48].contains(&format!(
+                "container clusters update {}",
+                config.cluster_name
+            )) && urls[48].contains("--enable-fleet"),
+            "step 6d fleet reconciliation through the GKE cluster API: {}",
+            urls[48]
+        );
+        assert!(
+            urls[49].starts_with("kubectl apply"),
             "step 6e kubectl apply: {}",
-            urls[46]
+            urls[49]
         );
         // Step 8: the key this deployment's `secrets.enc.yaml` is encrypted
         // against. Ring before key — the key create 404s otherwise.
         assert!(
-            urls[47].contains("keyRings?keyRingId=navigator-secrets"),
+            urls[50].contains("keyRings?keyRingId=navigator-secrets"),
             "step 8a key ring: {}",
-            urls[47]
+            urls[50]
         );
         assert!(
-            urls[48]
+            urls[51]
                 .contains("keyRings/navigator-secrets/cryptoKeys?cryptoKeyId=deployment-config"),
             "step 8b crypto key: {}",
-            urls[48]
+            urls[51]
         );
-        assert_body_contains(&calls[48], "ENCRYPT_DECRYPT", "step 8b key purpose");
+        assert_body_contains(&calls[51], "ENCRYPT_DECRYPT", "step 8b key purpose");
         // Step 10: logs keep for the log window, independent of backups.
         assert_eq!(
-            methods[49], "PATCH",
+            methods[52], "PATCH",
             "step 10a logs lifecycle: {}",
-            urls[49]
+            urls[52]
         );
-        assert!(urls[49].contains("my-project-logs"), "{}", urls[49]);
+        assert!(urls[52].contains("my-project-logs"), "{}", urls[52]);
         assert_body_contains(
-            &calls[49],
+            &calls[52],
             &format!("\"age\":{}", super::logging::LOG_RETENTION_DAYS),
             "step 10a logs bucket expires at the log window",
         );
         assert!(
-            urls[50].contains("logging buckets update _Default")
-                && urls[50].contains("--retention-days 180")
-                && urls[50].contains("--project my-project"),
+            urls[53].contains("logging buckets update _Default")
+                && urls[53].contains("--retention-days 180")
+                && urls[53].contains("--project my-project"),
             "step 10b Cloud Logging retention: {}",
-            urls[50]
+            urls[53]
         );
         assert!(
-            urls[51].contains("container clusters get-credentials navigator-prod")
-                && urls[51].contains("--project my-project"),
+            urls[54].contains("container clusters get-credentials navigator-prod")
+                && urls[54].contains("--project my-project"),
             "step 12a cluster credentials: {}",
-            urls[51]
+            urls[54]
         );
         assert!(
-            urls[52].contains("kubectl --context gke_my-project_example-region_navigator-prod")
-                && urls[52].contains("--server-side"),
+            urls[55].contains("kubectl --context gke_my-project_example-region_navigator-prod")
+                && urls[55].contains("--server-side"),
             "step 12b backup target apply: {}",
-            urls[52]
+            urls[55]
         );
         assert_body_contains(
-            &calls[52],
+            &calls[55],
             "name: navigator-postgres-backup-target\n  namespace: navigator\ndata:\n  bucket: my-project-postgres-backups",
             "step 12b backup target names the backups bucket",
         );

@@ -653,6 +653,17 @@ pub enum GcpCmd {
             requires_all = ["forgejo_archives_project_id"]
         )]
         forgejo_archives_bucket: Option<String>,
+        /// The environment the Git bundle archive serves, which names its
+        /// Workload Identity pool, provider subjects, and custom roles.
+        /// Required with `--forgejo-archives-bucket`. Falls back to
+        /// `NAVIGATOR_FORGEJO_ARCHIVES_TIER`.
+        #[arg(
+            long,
+            value_enum,
+            env = "NAVIGATOR_FORGEJO_ARCHIVES_TIER",
+            requires_all = ["forgejo_archives_bucket"]
+        )]
+        forgejo_archives_tier: Option<gcp::buckets::ArchiveTier>,
         /// Telemetry landing zone (`<deployment>-telemetry`), where the `OTel`
         /// collector writes Parquet before the nightly lane promotes it into
         /// the archive. Provisioned with a flat 90-day object expiry. Omit to
@@ -714,9 +725,18 @@ pub enum GcpCmd {
         /// Cloud Storage location for this bucket.
         #[arg(long, env = "NAVIGATOR_GCP_LOCATION")]
         region: String,
-        /// Existing runtime Google service account ID for this deployment.
-        #[arg(long, env = "NAVIGATOR_GCP_SERVICE_ACCOUNT_ID")]
-        google_service_account_id: String,
+        /// The environment this archive serves: it names the Workload
+        /// Identity pool, provider subjects, and custom roles.
+        #[arg(long, value_enum, env = "NAVIGATOR_FORGEJO_ARCHIVES_TIER")]
+        tier: gcp::buckets::ArchiveTier,
+        /// GKE cluster whose `navigator-web` tokens the providers admit.
+        /// Defaults to the deployment name.
+        #[arg(long, env = "NAVIGATOR_GKE_CLUSTER_NAME")]
+        cluster_name: Option<String>,
+        /// Namespace of that `navigator-web` service account. Defaults to the
+        /// deployment name.
+        #[arg(long, env = "NAVIGATOR_K8S_NAMESPACE")]
+        kubernetes_namespace: Option<String>,
         /// Print the storage and IAM operations without sending them.
         #[arg(long)]
         dry_run: bool,
@@ -1085,6 +1105,7 @@ fn dispatch_with_dns_provider(
             offsite_archives_bucket,
             forgejo_archives_project_id,
             forgejo_archives_bucket,
+            forgejo_archives_tier,
             google_service_account_id,
             drive_service_account_id,
             kubernetes_namespace,
@@ -1122,6 +1143,7 @@ fn dispatch_with_dns_provider(
                 offsite_archives_bucket,
                 forgejo_archives_project_id,
                 forgejo_archives_bucket,
+                forgejo_archives_tier,
                 ..gcp::SetupConfig::default()
             };
             if let Some(v) = google_service_account_id {
@@ -1170,16 +1192,20 @@ fn dispatch_with_dns_provider(
             project_id,
             archive_project_id,
             region,
-            google_service_account_id,
+            tier,
+            cluster_name,
+            kubernetes_namespace,
             dry_run,
         })) => gcp_setup(
             project_id,
             dry_run,
             gcp::SetupConfig {
                 region,
-                google_service_account_id,
+                cluster_name: cluster_name.unwrap_or_else(|| deployment.clone()),
+                kubernetes_namespace: kubernetes_namespace.unwrap_or_else(|| deployment.clone()),
                 forgejo_archives_project_id: Some(archive_project_id),
                 forgejo_archives_bucket: Some(format!("{deployment}-bundles")),
+                forgejo_archives_tier: Some(tier),
                 ..gcp::SetupConfig::default()
             },
             GcpSetupScope::ForgejoArchives,

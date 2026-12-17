@@ -1,0 +1,19 @@
+# The drill resources plus a CronJob whose job spec is the drill Job's spec.
+# The parent directory removes the Job; a replacement must read its source
+# before any patch in the same kustomization deletes it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../restore-drill
+  - cronjob.yaml
+replacements:
+  - source:
+      kind: Job
+      name: navigator-postgres-restore-drill
+      fieldPath: spec
+    targets:
+      - select:
+          kind: CronJob
+          name: navigator-postgres-restore-drill-weekly
+        fieldPaths:
+          - spec.jobTemplate.spec

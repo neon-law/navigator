@@ -274,8 +274,9 @@ impl LockedLane {
     }
 }
 
-/// The exact roles the deployment's workflows-service identity holds on a
-/// locked archive bucket, and nothing else: create, read, and the bucket
+/// The exact roles the deployment's workflows-service identity holds on the
+/// locked offsite archive bucket, and nothing else (the Git bundle bucket has
+/// its own identities, [`ensure_git_bundle_identities`]): create, read, and the bucket
 /// metadata read the retention probe needs
 /// ([`super::workload_identity::ARCHIVE_PROBE_ROLE`]), with no delete,
 /// overwrite, or administration anywhere in the grant. The writer path in
@@ -819,58 +820,190 @@ pub async fn ensure_locked_archive_writer(
     Ok(())
 }
 
-/// Provision separate principals for the locked Git bundle lane.
+/// The environment a Git bundle archive serves. It names that environment's
+/// Workload Identity pool, provider subjects, and custom bucket roles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ArchiveTier {
+    Production,
+    Staging,
+}
+
+impl ArchiveTier {
+    /// The pool, in the deployment project, holding the writer and verifier
+    /// providers.
+    #[must_use]
+    pub const fn pool(self) -> &'static str {
+        match self {
+            Self::Production => "navigator-forgejo-prod-archive",
+            Self::Staging => "navigator-forgejo-stage-archive",
+        }
+    }
+
+    const fn role_label(self) -> &'static str {
+        match self {
+            Self::Production => "Production",
+            Self::Staging => "Staging",
+        }
+    }
+}
+
+/// One of the two Git bundle archive duties: a provider, its fixed subject,
+/// and its custom role on the bundle bucket.
+struct BundleDuty {
+    provider: &'static str,
+    role_suffix: &'static str,
+    permissions: &'static [&'static str],
+}
+
+/// The uploader creates objects and does nothing else: it cannot read, list,
+/// overwrite (which needs delete), or delete a bundle.
+const BUNDLE_WRITER: BundleDuty = BundleDuty {
+    provider: "writer",
+    role_suffix: "Writer",
+    permissions: &["storage.objects.create"],
+};
+/// The verifier reads the exact generation, lists, and probes the bucket's
+/// retention policy; it cannot write.
+const BUNDLE_VERIFIER: BundleDuty = BundleDuty {
+    provider: "verifier",
+    role_suffix: "Reader",
+    permissions: &[
+        "storage.buckets.get",
+        "storage.objects.get",
+        "storage.objects.list",
+    ],
+};
+
+async fn gcloud(client: &GcpClient, operation: &'static str, args: &[&str]) -> SetupResult<()> {
+    classify(client.shell_out("gcloud", args).await?, operation)
+}
+
+/// Provision the locked Git bundle lane's two identities: Workload Identity
+/// providers in the deployment project that each admit `navigator-web` only
+/// for their own audience, so the writer's token cannot be exchanged as the
+/// verifier, and a custom role for each on the bundle bucket, granted to the
+/// provider's fixed subject. No service account stands in between.
 pub(super) async fn ensure_git_bundle_identities(
     client: &GcpClient,
     project: &str,
+    archive_project: &str,
     bucket: &str,
+    config: &super::SetupConfig,
+    tier: ArchiveTier,
 ) -> SetupResult<()> {
-    for (account, label, roles) in [
-        (
-            "navigator-bundle-uploader",
-            "Git bundle uploader",
-            &["roles/storage.objectCreator"][..],
-        ),
-        (
-            "navigator-bundle-verifier",
-            "Git bundle verifier",
-            &[
-                "roles/storage.objectViewer",
-                super::workload_identity::ARCHIVE_PROBE_ROLE,
-            ][..],
-        ),
-    ] {
-        super::workload_identity::create_service_account(
+    let pool = tier.pool();
+    super::artifact_registry::ensure_named_wif_pool(client, project, pool, "Forgejo Git archive")
+        .await?;
+    let number = super::artifact_registry::project_number(client, project).await?;
+    let pool_name = format!("projects/{number}/locations/global/workloadIdentityPools/{pool}");
+    let issuer = format!(
+        "https://container.googleapis.com/v1/projects/{project}/locations/{}/clusters/{}",
+        config.region, config.cluster_name
+    );
+    for duty in [BUNDLE_WRITER, BUNDLE_VERIFIER] {
+        let provider = format!("{pool_name}/providers/{}", duty.provider);
+        let audience = format!("https://iam.googleapis.com/{provider}");
+        let subject = format!(
+            "{}-{}",
+            pool.trim_start_matches("navigator-"),
+            duty.provider
+        );
+        let mapping = format!("google.subject='{subject}'");
+        let condition = format!(
+            "assertion.sub == 'system:serviceaccount:{}:navigator-web' && '{audience}' in assertion.aud",
+            config.kubernetes_namespace
+        );
+        gcloud(
             client,
-            project,
-            account,
-            label,
-            "create Git bundle service account",
+            "create Git bundle Workload Identity provider",
+            &[
+                "iam",
+                "workload-identity-pools",
+                "providers",
+                "create-oidc",
+                duty.provider,
+                "--project",
+                project,
+                "--location",
+                "global",
+                "--workload-identity-pool",
+                pool,
+                "--issuer-uri",
+                &issuer,
+                "--allowed-audiences",
+                &audience,
+                "--attribute-mapping",
+                &mapping,
+                "--attribute-condition",
+                &condition,
+            ],
         )
         .await?;
-        let member = format!("serviceAccount:{account}@{project}.iam.gserviceaccount.com");
-        for role in roles {
-            classify(
-                client
-                    .shell_out(
-                        "gcloud",
-                        &[
-                            "storage",
-                            "buckets",
-                            "add-iam-policy-binding",
-                            &format!("gs://{bucket}"),
-                            "--member",
-                            &member,
-                            "--role",
-                            role,
-                        ],
-                    )
-                    .await?,
-                "bind dedicated Git bundle role",
-            )?;
-        }
+        let member = format!("principal://iam.googleapis.com/{pool_name}/subject/{subject}");
+        ensure_bundle_role(client, archive_project, bucket, tier, &duty, &member).await?;
+        eprintln!(
+            "Git bundle {} provider: {provider} (NAVIGATOR_FORGEJO_ARCHIVE_{}_PROVIDER)",
+            duty.provider,
+            duty.provider.to_ascii_uppercase()
+        );
     }
     Ok(())
+}
+
+/// Create the tier's custom role for one duty in the archive project and
+/// grant it on the bundle bucket to that duty's provider subject.
+async fn ensure_bundle_role(
+    client: &GcpClient,
+    archive_project: &str,
+    bucket: &str,
+    tier: ArchiveTier,
+    duty: &BundleDuty,
+    member: &str,
+) -> SetupResult<()> {
+    let role = format!(
+        "navigatorForgejo{}Archive{}",
+        tier.role_label(),
+        duty.role_suffix
+    );
+    let title = format!(
+        "Navigator Forgejo {} archive {}",
+        tier.role_label().to_ascii_lowercase(),
+        duty.provider
+    );
+    gcloud(
+        client,
+        "create Git bundle custom role",
+        &[
+            "iam",
+            "roles",
+            "create",
+            &role,
+            "--project",
+            archive_project,
+            "--title",
+            &title,
+            "--permissions",
+            &duty.permissions.join(","),
+            "--stage",
+            "GA",
+        ],
+    )
+    .await?;
+    gcloud(
+        client,
+        "bind dedicated Git bundle role",
+        &[
+            "storage",
+            "buckets",
+            "add-iam-policy-binding",
+            &format!("gs://{bucket}"),
+            "--member",
+            member,
+            "--role",
+            &format!("projects/{archive_project}/roles/{role}"),
+        ],
+    )
+    .await
 }
 
 /// Reject a `NAV_BASE_URL` that cannot become a CORS origin *before* the
@@ -921,6 +1054,42 @@ fn legacy_assets_font_cors_rule() -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    /// The provisioned roles are exactly what the runtime's effective-permission
+    /// check admits: the writer cannot read, list, overwrite (which needs
+    /// delete), or delete, and the verifier cannot create, replace, or delete.
+    #[test]
+    fn git_bundle_roles_are_exactly_create_only_and_read_only() {
+        let objects = |permissions: &[&str]| -> Vec<String> {
+            permissions
+                .iter()
+                .filter(|permission| permission.starts_with("storage.objects."))
+                .map(ToString::to_string)
+                .collect()
+        };
+        cloud::git_bundle::verify_object_permissions(
+            &objects(super::BUNDLE_WRITER.permissions),
+            true,
+        )
+        .unwrap();
+        cloud::git_bundle::verify_object_permissions(
+            &objects(super::BUNDLE_VERIFIER.permissions),
+            false,
+        )
+        .unwrap();
+        for forbidden in ["get", "list", "update", "delete", "move", "restore"] {
+            let permission = format!("storage.objects.{forbidden}");
+            assert!(!super::BUNDLE_WRITER
+                .permissions
+                .contains(&permission.as_str()));
+        }
+        for forbidden in ["create", "update", "delete", "move", "restore"] {
+            let permission = format!("storage.objects.{forbidden}");
+            assert!(!super::BUNDLE_VERIFIER
+                .permissions
+                .contains(&permission.as_str()));
+        }
+    }
 
     /// An archive bucket under whichever prefix this process resolves.
     fn archive_bucket() -> String {

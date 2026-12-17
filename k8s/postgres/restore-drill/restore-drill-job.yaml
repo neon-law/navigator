@@ -20,7 +20,7 @@ spec:
         app: navigator-postgres-restore-drill
     spec:
       restartPolicy: Never
-      serviceAccountName: navigator-postgres-backup
+      serviceAccountName: navigator-postgres-restore-reader
       securityContext:
         runAsNonRoot: true
         runAsUser: 999

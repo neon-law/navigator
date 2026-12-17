@@ -534,10 +534,11 @@ uploads it with GCS's create-only generation precondition, downloads that exact 
 SHA-256, and restores every ref and the default branch into a fresh mirror before writing the receipt. Set
 `NAVIGATOR_FORGEJO_ARCHIVES_BUCKET` to the locked bundle bucket `hudson ops gcp setup` provisions from
 `--forgejo-archives-project-id` and `--forgejo-archives-bucket` ([archive buckets](environments.md#archive-buckets)) and
-use a unique capture UUID in the object key. Use the uploader's GKE workload identity or an explicit credential file
-named by `NAVIGATOR_FORGEJO_ARCHIVE_UPLOADER_CREDENTIALS`. Use a separate read-only workload credential file named by
-`NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS` for exact-generation verification. The receipt describes an object
-generation and the refs it restores. Keep it with the archive under the same access controls.
+use a unique capture UUID in the object key. Name the create-only writer's credential file with
+`NAVIGATOR_FORGEJO_ARCHIVE_UPLOADER_CREDENTIALS` and the read-only verifier's with
+`NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS` ([archive buckets](environments.md#archive-buckets)). The pod's own
+Workload Identity is never the uploader. Only the verifier reads back the exact generation. The receipt describes an
+object generation and the refs it restores. Keep it with the archive under the same access controls.
 
 `hudson ops forgejo restore <receipt-path> <new-mirror-path>` downloads the receipt's exact generation, verifies the
 digest and bundle integrity, and publishes a fresh bare mirror only after all ref hashes and the default branch match.

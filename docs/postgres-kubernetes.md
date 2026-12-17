@@ -6,7 +6,7 @@ authority history. Explicit captured import and recovery commands retain their c
 
 | Overlay | Applies | When |
 | --- | --- | --- |
-| `examples/deploy/k8s/gke/postgres/<env>` | PostgreSQL, archive, backups (100 GiB) | Before app and Forgejo |
+| `examples/deploy/k8s/gke/postgres/<env>` | PostgreSQL, backups (100 GiB), weekly drill | Before app and Forgejo |
 | `examples/deploy/k8s/gke/postgres/access/<env>` | Navigator client roles | After server readiness |
 | `examples/deploy/k8s/gke/postgres/migrate/<env>` | `navigator-migrate` Job | After roles, before workloads |
 | `examples/deploy/k8s/gke/postgres/admission/<env>` | Application readiness Job | Before application rollout |
@@ -162,8 +162,17 @@ Backups go to the deployment's own bucket under `<namespace>/<archive>/`, where 
 `navigator-postgres-archive` ConfigMap's `name`, one per PostgreSQL major (`navigator-postgres-pg18`). Physical backups
 and WAL restore only into the major that wrote them. The bucket name is a deployment coordinate: `hudson ops gcp setup`
 creates `<project>-postgres-backups`, and the operator records it as the `navigator-postgres-backup-target` ConfigMap
-(`bucket` key). The `navigator-postgres-backup` Kubernetes service account is the only reader and writer. It has no
-Workload Identity annotation; setup grants the KSA principal object admin on that bucket directly.
+(`bucket` key). Setup grants two Kubernetes service accounts on that bucket, and nothing else; neither has a Workload
+Identity annotation, because setup grants each KSA principal directly:
+
+| Account | Storage roles | Can |
+| --- | --- | --- |
+| `navigator-postgres-backup` | Object Creator, Viewer; Object User on `*.partial` | Create, read, replace `.partial` |
+| `navigator-postgres-restore-reader` | Object Viewer | Read and list |
+
+Cloud Storage replaces an object by deleting its live generation, so without `storage.objects.delete` the backup account
+can neither delete nor overwrite a base backup or a finished WAL segment. The Object User grant is conditioned on object
+names ending in `.partial`, because the uploader re-copies the in-progress segment as it grows.
 
 - **WAL archive.** `navigator-postgres-wal-archive` streams WAL with `pg_receivewal --synchronous` through the physical
   replication slot `navigator_wal_archive` into a retained spool claim. Its uploader copies each finished segment to
@@ -194,8 +203,17 @@ replay ([Iceberg archive](iceberg-archive.md#recovery-physical-backups-first)).
 
 ### Restore drill
 
-The drill restores into scratch storage in the same namespace. It never connects to the live server. Run it in staging
-first, and in production before calling PostgreSQL recoverable there:
+The drill restores into scratch storage in the same namespace. It never connects to the live server, and it reads the
+bucket as `navigator-postgres-restore-reader`, which cannot write. Each environment's PostgreSQL overlay applies
+`navigator-postgres-restore-drill-weekly`, a CronJob that runs the drill Job's exact spec every Sunday at 13:00 UTC
+against the newest completed base backup and the archive's newest WAL. `k8s/postgres/restore-drill-weekly` copies that
+spec from the Job, so the two cannot drift.
+
+Every run ends in a stable operations signal on stderr: `postgres_restore_drill_passed: base_backup=<stamp> ...` after
+verification, or `postgres_restore_drill_failed: fetch|restore exited <status>`. A missing WAL segment between the base
+backup and the archive's newest fails the drill; `scripts/tests/check-postgres-restore-wal-gap.sh` proves it in the
+drill's own image. Run the drill on demand in staging first, and in production before calling PostgreSQL recoverable
+there:
 
 ```bash
 kubectl kustomize examples/deploy/k8s/gke/postgres/restore-drill/<env> | place \
@@ -337,11 +355,10 @@ its environment's context, namespace, and deployment row.
    OpenSSL 3's `req -x509` default adds `CA:TRUE`, which rustls (`navigator-migrate`) refuses as `certificate unknown`;
    a `keyUsage` without `keyCertSign` makes libpq (`psql`) refuse it. Copy the same certificate into the row's
    `NAVIGATOR_FORGEJO_POSTGRES_CA_CERT`.
-2. **Backup target.** `hudson ops gcp setup` creates `<project>-postgres-backups` with its 30-day lifecycle
-   rule and grants `serviceAccount:<project>.svc.id.goog[<namespace>/navigator-postgres-backup]` object admin on it;
-   replacing the in-progress `.partial` segment needs delete. It also server-side applies the
-   `navigator-postgres-backup-target` ConfigMap, whose `bucket` key names that bucket, into the row namespace for the
-   backup workloads.
+2. **Backup target.** `hudson ops gcp setup` creates `<project>-postgres-backups` with its 30-day lifecycle rule and
+   grants the backup and restore-drill accounts on it ([backups](#backups-and-point-in-time-recovery)). It also
+   server-side applies the `navigator-postgres-backup-target` ConfigMap, whose `bucket` key names that bucket, into the
+   row namespace for the backup workloads.
 
 3. **Server and backups.** Render with `kubectl kustomize examples/deploy/k8s/gke/postgres/<env> | place`, review,
    pipe the same render to `kubectl --context <context> -n "$NS" apply --dry-run=server -f -`, then apply. The server
