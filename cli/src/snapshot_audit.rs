@@ -757,7 +757,12 @@ const PLACEHOLDER_CLOUD_WORDS: &[&str] = &[
 ];
 
 /// Google's own public image projects, which every self-hosted build pulls.
-const PUBLIC_PROJECTS: &[&str] = &["distroless", "google-containers", "cloudsdktool"];
+const PUBLIC_PROJECTS: &[&str] = &[
+    "distroless",
+    "google-containers",
+    "cloudsdktool",
+    "debian-cloud",
+];
 
 /// A project number spelled as a placeholder: one repeated digit, or a run
 /// of `123…`.
@@ -1096,7 +1101,8 @@ mod tests {
     fn placeholder_cloud_coordinates_are_not_findings() {
         let text = "gs://example-bucket projects/my-project/secrets/x \
                     svc@example-deployment.iam.gserviceaccount.com --project=$PROJECT \
-                    gcr.io/distroless/cc NAVIGATOR_DOCUMENTS_BUCKET=sample-documents";
+                    gcr.io/distroless/cc NAVIGATOR_DOCUMENTS_BUCKET=sample-documents \
+                    projects/debian-cloud/global/images/family/debian-12";
         assert!(
             !has("docs/deploy.md", text, Class::Gcp),
             "{:?}",
