@@ -801,8 +801,6 @@ pub static VESTA_BRANDING: Branding = Branding {
             NavLink::leaf("Estate Planning", "/#estate-plan"),
             NavLink::leaf("Probate", "/probate#probate"),
             NavLink::leaf("Trust Administration", "/probate#trust-administration"),
-            NavLink::leaf("Pricing", "/#prices"),
-            NavLink::leaf("Reduced fees", "/#ppp"),
             NavLink::leaf("Testimonials", "/testimonials"),
         ],
         is_law_firm: true,
