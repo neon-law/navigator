@@ -92,9 +92,10 @@ pub(super) fn dispatch_kind(action: Action, cfg: &super::KindConfig) -> Result<(
                 &boundary,
                 &id,
                 |cluster| {
-                    // Namespace deletion closes the old forwards; recreate every
-                    // dependency, SeaweedFS credential, and worker from the same
-                    // renderer.
+                    // Namespace deletion closes the old forwards and takes
+                    // Forgejo, its PostgreSQL, and its volumes with it; recreate
+                    // every dependency, SeaweedFS credential, worker, and
+                    // Forgejo, as quickstart does.
                     wait_namespace_absent(
                         cluster,
                         &context,
@@ -102,7 +103,12 @@ pub(super) fn dispatch_kind(action: Action, cfg: &super::KindConfig) -> Result<(
                         NAMESPACE_DELETE_ATTEMPTS,
                     )?;
                     ensure_namespace(cluster, &context, &namespace)?;
-                    super::up(None, cfg)
+                    super::up(None, cfg)?;
+                    // `dev up` writes this checkout's slot; Forgejo reads it.
+                    let root = super::workspace_root()?;
+                    dotenvy::from_path_override(root.join(".devx/env"))
+                        .context("load .devx/env")?;
+                    super::forgejo::up(&super::KindConfig::from_env())
                 },
             )?;
             announce(&context, &namespace, &id);

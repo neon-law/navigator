@@ -27,7 +27,8 @@ pub const STAGING_VALUE: &str = "staging";
 pub enum Action {
     /// Create or reconcile the disposable staging environment.
     Up,
-    /// Delete and recreate every resource in the disposable boundary.
+    /// Delete and recreate every resource in the disposable boundary,
+    /// Forgejo included.
     Reset,
     /// Report the environment identity and lifecycle readiness.
     Status,

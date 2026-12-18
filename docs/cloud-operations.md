@@ -41,7 +41,8 @@ cluster authority.
 ## Local development
 
 `hudson dev staging` requires exact `NAVIGATOR_ENVIRONMENT=dev`, an explicit non-production context, Navigator-managed
-labels, and an immutable environment ID before reset or deletion.
+labels, and an immutable environment ID before reset or deletion. `reset` deletes the whole namespace, Forgejo included,
+and brings back the tier and Forgejo together.
 
 The standard local loop is KIND through the `navigator` CLI:
 
