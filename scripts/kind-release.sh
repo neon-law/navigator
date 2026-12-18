@@ -104,7 +104,7 @@ postgres=$(awk '/newName:/ {name=$2} /digest: sha256:/ {print name "@" $2; exit}
 forgejo=$(awk '/newName:/ {name=$2} /digest: sha256:/ {print name "@" $2; exit}' k8s/forgejo/kustomization.yaml)
 for image in "$postgres" "$forgejo"; do
     docker pull --platform "linux/$arch" "$image"
-    docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}} {{join .RepoDigests " "}}' "$image"
+    docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}} {{json .RepoDigests}}' "$image"
 done
 docker run --rm --platform "linux/$arch" --network none \
     --mount "type=bind,src=$receiver,dst=/tmp/receiver,readonly" \
@@ -130,7 +130,7 @@ docker build --platform "linux/$arch" -f "$scratch/bin/Containerfile" --tag "$op
 operator_built=true
 for image in "$web_image" "$operator_image"; do
     [[ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" == "linux/$arch" ]]
-    docker image inspect --format '{{.Id}} {{join .RepoTags " "}}' "$image"
+    docker image inspect --format '{{.Id}} {{json .RepoTags}}' "$image"
 done
 
 export KUBECONFIG="$scratch/kubeconfig" NAVIGATOR_KIND_CLUSTER="$cluster"
