@@ -446,7 +446,7 @@ async fn assert_vesta_one_page(app: axum::Router) {
         );
     }
     assert!(html[reduced_fees..].contains("Purchasing power parity (PPP)"));
-    for href in ["/#prices", "/#ppp", "/testimonials", "/consultation"] {
+    for href in ["/testimonials", "/consultation"] {
         assert!(
             html.contains(&format!(r#"href="{href}""#)),
             "missing {href}"

@@ -233,7 +233,13 @@ pub fn PublicHeader(
             utility: links(&chrome.utility),
             menu_id,
             sticky: chrome.header_position == HeaderPosition::Sticky,
-            phone: chrome.firm_phone.clone(),
+            // A signed-in reader (the utility group offers Sign out) is already
+            // a client or the firm, so the header drops the call button.
+            phone: if chrome.utility.iter().any(|link| link.href == "/auth/logout") {
+                String::new()
+            } else {
+                chrome.firm_phone.clone()
+            },
             star_repo: chrome.star_repo.then_some(chrome.github_stars),
         }
     }
@@ -446,7 +452,7 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
                 href: link.href.to_string(),
             })
             .collect(),
-        firm_name: brand.site_name.to_string(),
+        firm_name: footer_firm_name(brand),
         firm_logo_href: FIRM_BRAND.logo_href.to_string(),
         firm_home_href: FIRM_BRAND.home_href.to_string(),
         legal_entity: FIRM_BRAND.legal_entity.to_string(),
@@ -528,6 +534,17 @@ fn chrome_for(brand: &views::brand::SiteBrand, utility: Vec<ChromeNavLink>) -> P
             })
             .collect(),
         social: chrome_social(),
+    }
+}
+
+/// The name beside the footer's firm mark. Vesta and Abhaya sign it with the
+/// firm's own name, since that mark opens the firm's home, not the brand's.
+#[cfg(feature = "server")]
+fn footer_firm_name(brand: &views::brand::SiteBrand) -> String {
+    use views::brand::{BrandKey, FIRM_BRAND};
+    match views::brand::brand_key() {
+        BrandKey::Vesta | BrandKey::Abhaya => FIRM_BRAND.legal_entity.to_string(),
+        _ => brand.site_name.to_string(),
     }
 }
 
@@ -809,6 +826,46 @@ mod tests {
             );
         })
         .await;
+    }
+
+    /// Vesta and Abhaya sign the footer's firm mark as the firm; Daybridge
+    /// keeps its own name there.
+    #[tokio::test]
+    async fn vesta_and_abhaya_footers_name_the_firm() {
+        use views::brand::{scope, ABHAYA_BRANDING, DAYBRIDGE_BRANDING, VESTA_BRANDING};
+        for branding in [&VESTA_BRANDING, &ABHAYA_BRANDING] {
+            scope(branding, async {
+                assert_eq!(
+                    firm_public_chrome(Vec::new()).firm_name,
+                    "Guieb & Shook P.C."
+                );
+            })
+            .await;
+        }
+        scope(&DAYBRIDGE_BRANDING, async {
+            assert_eq!(
+                firm_public_chrome(Vec::new()).firm_name,
+                "Daybridge Divorce"
+            );
+        })
+        .await;
+    }
+
+    /// The header's call button is for visitors; a signed-in reader sees none.
+    #[test]
+    fn a_signed_in_header_has_no_call_button() {
+        fn visitor() -> Element {
+            rsx! { PublicHeader { chrome: firm_chrome() } }
+        }
+        fn signed_in() -> Element {
+            let utility = vec![ChromeNavLink {
+                label: "Sign out".to_string(),
+                href: "/auth/logout".to_string(),
+            }];
+            rsx! { PublicHeader { chrome: PublicChrome { utility, ..firm_chrome() } } }
+        }
+        assert!(ssr(visitor).contains("tel:+15550100100"));
+        assert!(!ssr(signed_in).contains("tel:"));
     }
 
     /// A bundle that renames the firm does not inherit Neon Law's profiles.
