@@ -283,10 +283,10 @@ signature during that review.
 
 ### Find a Gmail link's API id
 
-`navigator mail id '<gmail web URL or id>'` prints the Gmail API id the link names and contacts nothing: it decodes the
-browser's `FMfcgz…` token offline and drops the `?compose=` suffix of an open draft. Pass that id to a Gmail client that
-takes API ids, such as the Gmail connector's thread and message reads. A link Gmail encodes without an API id (drafts,
-some sent mail) is refused with a pointer to `navigator mail search`.
+`navigator mail id '<gmail web URL or id>'` prints the Gmail API ID offline. It reads a conversation link or the
+message-specific URL from Gmail's **Show original** menu. Pass that ID to a Gmail client that takes API IDs, such as the
+Gmail connector. For browser references such as `thread-a` and `msg-a`, Navigator reports the decoded reference and asks
+you to copy the intended message's **Show original** URL or use its API ID.
 
 ### Read a Gmail conversation
 
@@ -424,10 +424,10 @@ navigator mail save "https://mail.google.com/mail/u/0/#inbox/18fa3bc2d4e5f6a7"
 ```
 
 Both `mail save` and `mail parse` accept a Gmail message ID or a one-message Gmail thread ID, as a bare ID or a web URL.
-For a thread with several messages, choose a message ID before saving or filing. The save receipt beside the original
-bytes records the source mailbox, Gmail message ID, and SENT and DRAFT labels. URL filing and saved-copy filing record
-the same Gmail identity. They use the RFC 822 identifier, or the message digest when there is no Message-ID, to file the
-Communication once.
+Use Gmail's **Show original** URL to select a single message in a longer conversation. For a thread with several
+messages, choose a message ID before saving or filing. The save receipt beside the original bytes records the source
+mailbox, Gmail message ID, and SENT and DRAFT labels. URL filing and saved-copy filing record the same Gmail identity.
+They use the RFC 822 identifier, or the message digest when there is no Message-ID, to file the Communication once.
 
 - **Default path.** `mail/` in the current directory. An explicit `--dir` saves locally without filing.
 - **Filename convention.** The default name is `YYYY.MM.DD_<subject>.eml`, the send date first, the subject as a
