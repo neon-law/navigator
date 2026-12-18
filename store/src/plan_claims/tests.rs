@@ -90,6 +90,7 @@ fn approved_outstanding_uses_net_cash_and_denial_preserves_the_partial_payment()
             &Event::Payment {
                 reference: "sample-payment".into(),
                 cents: 5_000,
+                remittance: None,
             },
         )
         .unwrap();
@@ -185,6 +186,7 @@ fn a_receipt_establishes_submission_without_pricing_missing_coverage() {
             &Event::Payment {
                 reference: "example-payment".into(),
                 cents: 2_000,
+                remittance: None,
             },
         )
         .unwrap();

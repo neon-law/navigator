@@ -46,6 +46,7 @@ closeout, file the delivery evidence and verify the full balance due on each Leg
 
 While a claim balance is pending, keep the Project open and record a private payment follow-up on the Project. A
 remittance notice alone or a partial payment leaves that follow-up open. Confirm that a deposit posted and match it to
-the claim. Use `navigator project billing pay` to record the posting date, amount received, and remittance reference.
-Read back the remaining balance with `navigator project billing`. Clear the payment follow-up once verified receipts
-cover the amount due. Refer unresolved exceptions to the lawyer before closing.
+the claim. Use `navigator legal-plans payments match` to match a payment notice's lines to their claims by claim number
+and record them, or `navigator project billing pay` for a payment with no Explanation of Payment. Read back the
+remaining balance with `navigator project billing`. Clear the payment follow-up once verified receipts cover the amount
+due. Refer unresolved exceptions to the lawyer before closing.

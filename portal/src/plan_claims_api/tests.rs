@@ -729,3 +729,6 @@ async fn a_reviewed_claim_files_its_receipt_once_and_completes_its_filing_deadli
     }))
     .await;
 }
+
+#[path = "tests/payments.rs"]
+mod payments;

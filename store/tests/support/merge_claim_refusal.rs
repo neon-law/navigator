@@ -75,6 +75,7 @@ async fn history(
         plan_claims::Event::Payment {
             reference: "synthetic-claim-payment".into(),
             cents: 5_000,
+            remittance: None,
         },
         plan_claims::Event::Reversal {
             reference: "synthetic-claim-reversal".into(),

@@ -2178,6 +2178,27 @@ fn canonical_document(base: &str) -> Value {
             "responses": { "200": { "description": "Firm-scoped activity, receipts, and plan time and collections totals" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Firm outside the caller's plan-metrics capability" }, "503": { "description": "Practice reporting unavailable" } }
           }
         },
+        "/app/api/firms/{id}/legal-plan-payments": {
+          "post": {
+            "summary": "Match legal-plan payments to their claims",
+            "description": "Each payment notice's Explanation of Payment lines are matched to the Firm's claims by the provider claim number recorded at submission, across the Projects the caller can see. The deposit must equal the payment total and arrive within 14 days of the payment date. Without `write` nothing is recorded. With `write`, the Explanation of Payment is filed on each Project with a line to record, and one payment is recorded per claim with the payment number as its reference. A claim already holding a payment entered by hand for the line's amount gets the payment number attached to that payment instead, without a second payment. A line already recorded is reported, not recorded again; an unmatched line or a short payment is flagged for review.",
+            "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "additionalProperties": false, "required": ["payments"], "properties": {
+              "write": { "type": "boolean", "default": false },
+              "payments": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["notice"], "properties": {
+                "notice": { "type": "object", "additionalProperties": false, "required": ["payment_number", "paid_on", "total_cents", "lines", "deposit"], "properties": {
+                  "payment_number": { "type": "string" }, "paid_on": { "type": "string", "format": "date" }, "total_cents": { "type": "integer" },
+                  "notice_message_id": { "type": "string" },
+                  "lines": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["claim_reference", "cents"], "properties": { "claim_reference": { "type": "string" }, "cents": { "type": "integer" } } } },
+                  "deposit": { "type": "object", "additionalProperties": false, "required": ["cents", "deposited_on"], "properties": { "cents": { "type": "integer" }, "deposited_on": { "type": "string", "format": "date" } } }
+                } },
+                "explanation": { "$ref": "#/components/schemas/FiledFile" },
+                "project_explanations": { "type": "object", "description": "For a payment spanning Projects: each Project's own extract, by Project code. The original names other matters and is never filed whole on one.", "additionalProperties": { "$ref": "#/components/schemas/FiledFile" } }
+              } } }
+            } } } } },
+            "responses": { "200": { "description": "Each payment's deposit check; per paid line, the matched claim and action (`record_payment`, `add_reference` for a payment entered by hand, `already_recorded`, or `review`); and every `review` line across all payments" }, "401": { "description": "Authenticated session required" }, "403": { "description": "Lawyer tier required" }, "404": { "description": "Firm or Project outside the caller's scope" }, "409": { "description": "A recorded payment reference conflicts" }, "422": { "description": "Missing Explanation of Payment or an invalid line" }, "503": { "description": "Legal Plan storage unavailable" } }
+          }
+        },
         "/app/api/firms/{id}/legal-plan-collections": {
           "get": {
             "summary": "Review plan claims and confirmed net collections",

@@ -541,6 +541,143 @@ pub(super) async fn receipt(
     ))
 }
 
+/// One payment notice as the agent read it, and its Explanation of Payment.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PaymentNotice {
+    notice: plan_claims::remittance::Remittance,
+    /// Required to write a payment whose lines are all on one Project.
+    explanation: Option<FiledFile>,
+    /// For a payment that spans Projects: each Project's own extract of the
+    /// Explanation of Payment, by Project code. The original names other
+    /// matters and is never filed whole on any one of them.
+    #[serde(default)]
+    project_explanations: std::collections::BTreeMap<String, FiledFile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PaymentsBody {
+    payments: Vec<PaymentNotice>,
+    /// Record the matched payments. Without it, the request writes nothing.
+    #[serde(default)]
+    write: bool,
+}
+
+/// The formats an Explanation of Payment arrives in.
+const EXPLANATION_TYPES: [&str; 4] = [
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "message/rfc822",
+];
+
+/// `POST /app/api/firms/{id}/legal-plan-payments` — match each payment
+/// notice's paid lines to the Firm's claims by claim number and check the
+/// deposit (LAW-756). With `write`, file the Explanation of Payment on each
+/// Project with a line to record and record one payment per claim, or tie
+/// the payment number to a payment entered by hand (LAW-757). A rerun
+/// records only what is still missing.
+pub(super) async fn match_payments(
+    State(state): State<ApiState>,
+    lawyer: LawyerSession,
+    Path(firm): Path<Uuid>,
+    Json(body): Json<PaymentsBody>,
+) -> Result<Response, ApiError> {
+    legal_plans_api::authorize(&state, &lawyer.0, firm, FirmCapability::ViewDirectory).await?;
+    let actor = lawyer.0.person_id.ok_or(ApiError::Forbidden)?;
+    let projects: Vec<Uuid> = store::access::visible_projects_as_lawyer(
+        &state.application_store,
+        lawyer.0.person_id,
+        lawyer.0.role,
+    )
+    .await
+    .map_err(ApiError::Db)?
+    .into_iter()
+    .filter(|project| project.firm_id == Some(firm))
+    .map(|project| project.id)
+    .collect();
+    let pg = match legal_plans_api::plan_store().await {
+        Ok(pg) => pg,
+        Err(unavailable) => return Ok(unavailable),
+    };
+    let mut matched = Vec::new();
+    for payment in body.payments {
+        let mut matching =
+            match plan_claims::remittance::plan(&pg, firm, &projects, &payment.notice).await {
+                Ok(matching) => matching,
+                Err(error) => return Ok(response::<()>(Err(error))),
+            };
+        let to_write = matching.projects_to_write();
+        if body.write && matching.writable() && !to_write.is_empty() {
+            let description = format!(
+                "Legal Plan payment {} Explanation of Payment",
+                matching.payment_number
+            );
+            let one_project = matching.projects().len() == 1;
+            for project in to_write {
+                let (matter, _) = scope(&state, &lawyer, project).await?;
+                let file = if one_project {
+                    payment.explanation.as_ref()
+                } else {
+                    payment.project_explanations.get(&matter.code)
+                };
+                let Some((explanation, bytes)) =
+                    file.and_then(|file| Some((file, file.decode(&EXPLANATION_TYPES)?)))
+                else {
+                    return Ok(packet_refusal(if one_project {
+                        "attach the Explanation of Payment as a PDF, image, or saved email"
+                    } else {
+                        "a payment that spans Projects needs each Project's own Explanation of Payment extract"
+                    }));
+                };
+                let timezone =
+                    store::projects::calendar_timezone(&state.application_store, &matter)
+                        .await
+                        .map_err(|_| {
+                            ApiError::Db("read the Project calendar timezone".to_owned())
+                        })?;
+                let filed = store::documents::ingest_bytes_exactly_once(
+                    &state.application_store,
+                    &state.storage,
+                    &store::documents::IngestArgs {
+                        project_id: project,
+                        source: store::documents::source::UPLOAD,
+                        filename: explanation.filename.trim(),
+                        kind: "invoice",
+                        content_type: &explanation.content_type,
+                        description: Some(&description),
+                        visibility: store::documents::visibility::INTERNAL,
+                        secondary_storage_key: None,
+                    },
+                    &bytes,
+                )
+                .await
+                .map_err(|error| ApiError::Db(error.to_string()))?;
+                if let Err(error) = plan_claims::remittance::write(
+                    &pg,
+                    firm,
+                    actor,
+                    timezone,
+                    project,
+                    filed.asset_id,
+                    &mut matching,
+                )
+                .await
+                {
+                    return Ok(response::<()>(Err(error)));
+                }
+            }
+        }
+        matched.push(matching);
+    }
+    let review = plan_claims::remittance::review(&matched);
+    Ok(
+        Json(serde_json::json!({ "written": body.write, "payments": matched, "review": review }))
+            .into_response(),
+    )
+}
+
 /// `GET .../legal-plan-disengagement` — the sent letter, delivery evidence,
 /// claims, and closure status, each read on its own.
 pub(super) async fn disengagement(

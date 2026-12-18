@@ -59,20 +59,22 @@ For closure, use the shared [disengagement steps](../legal-plan-workflows/SKILL.
 
 ## Remittances
 
-1. Read the original notice and each remittance line. Match its CaseAssist confirmation number to exactly one
-   authorized Project and verify that the claim reference and covered work agree. Use the payment or E-number as
-   remittance evidence after the match. If the notice only gives a payment number, look up the underlying case reference
-   in the authorized provider record.
-2. For a notice covering one matched Project, retain the raw message privately through Gmail MCP and the approved
-   local EML handoff. Use `navigator mail parse --host "$host" --project "$project" --visibility internal "$eml"`.
-   Verify the original internal document and its Communication, including any attachments authorized for that Project.
-   Reuse an existing filing on a retry. Then archive the notice as the `message-processing` skill's **Archive the
-   message** section describes.
-3. Keep unmatched and multi-Project originals in the Firm's approved private records. Any Project receives only
-   its authorized line evidence after the lawyer confirms the match. Report the unresolved items privately. Archive the
-   notice once every line is filed; until then it stays in the inbox.
-4. Record a payment only after the lawyer confirms the actual received amount, date, claim UUID and remittance
-   reference. Reconcile against existing payment entries first, then verify the updated claim status.
+1. Read the payment notice, its Explanation of Payment, and the bank deposit through the Gmail connector and the bank
+   export. Write the payment number, payment date, total, each paid line's CaseAssist claim number and amount, the
+   notice's message id, and the deposit's amount and date to a private remittance file outside Git (see "Match a payment
+   to its claims" in `docs/legal-plans.md`).
+2. Run `navigator legal-plans --firm "$firm" payments match --input "$remittance"` and show the lawyer every line: its
+   matched Project and claim, any `short_by_cents`, and every `review` line with its reason. A deposit problem stops the
+   whole payment.
+3. After the lawyer confirms, run the same command with `--write`. A payment that covers one Project files the
+   Explanation of Payment there. For one that spans Projects, give each Project its own extract under
+   `project_explanations`; the original stays in the Firm's approved private records. Rerunning records only what is
+   missing. A claim that already shows the amount entered by hand reports `add_reference`; writing it ties the payment
+   number to that payment without recording a second one.
+4. Report unmatched lines privately and keep the notice in the inbox until every line is resolved. Then archive it as
+   the `message-processing` skill's **Archive the message** section describes.
+5. A payment the matcher cannot take, such as one with no Explanation of Payment, is recorded by hand only after the
+   lawyer confirms the received amount, date, claim UUID and remittance reference:
 
 ```sh
 navigator project billing pay --host "$host" --project "$project" --claim "$claim" \

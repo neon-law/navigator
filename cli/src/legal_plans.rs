@@ -24,6 +24,8 @@ use crate::{
 
 #[path = "legal_plan_claim_forms.rs"]
 mod claim_forms;
+#[path = "legal_plan_payments.rs"]
+pub mod payments;
 #[path = "legal_plan_portal.rs"]
 pub mod portal;
 
@@ -48,6 +50,11 @@ pub enum LegalPlansCmd {
         /// Omit claim amounts from the filing-review table.
         #[arg(long, requires = "filing_review")]
         counts_only: bool,
+    },
+    /// Match a provider's payments to the Firm's claims by claim number.
+    Payments {
+        #[command(subcommand)]
+        action: payments::Action,
     },
     /// Register a plan and effective-dated rules from a private YAML file.
     Configure {
@@ -495,6 +502,7 @@ async fn firm_command(base: &str, token: &str, firm: &str, action: LegalPlansCmd
             .await
         }
 
+        LegalPlansCmd::Payments { action } => payments::run(base, token, firm, action).await,
         LegalPlansCmd::Configure { file, dry_run } => {
             configure_plan(&client, &route, token, &file, dry_run).await
         }

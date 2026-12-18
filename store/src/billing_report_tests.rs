@@ -212,6 +212,7 @@ async fn check_reconciled_claim(
         Event::Payment {
             reference: "remittance".into(),
             cents: 4_000,
+            remittance: None,
         },
     ];
     for event in events {

@@ -264,6 +264,15 @@ async fn json(response: Response) -> serde_json::Value {
     serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
 }
 
+/// A hand-entered payment.
+fn payment(reference: &str, cents: i32) -> store::plan_claims::Event {
+    store::plan_claims::Event::Payment {
+        reference: reference.into(),
+        cents,
+        remittance: None,
+    }
+}
+
 #[tokio::test]
 async fn routine_close_waits_for_confirmed_legal_plan_cash() {
     use serde_json::json;
@@ -327,13 +336,7 @@ async fn routine_close_waits_for_confirmed_legal_plan_cash() {
         .unwrap();
         for (event, outstanding) in [
             (None, "$100.00"),
-            (
-                Some(Event::Payment {
-                    reference: "synthetic-deposit-a".into(),
-                    cents: 4_000,
-                }),
-                "$60.00",
-            ),
+            (Some(payment("synthetic-deposit-a", 4_000)), "$60.00"),
             (
                 Some(Event::Reversal {
                     reference: "synthetic-reversal".into(),
@@ -359,12 +362,9 @@ async fn routine_close_waits_for_confirmed_legal_plan_cash() {
             );
         }
 
-        record(Event::Payment {
-            reference: "synthetic-deposit-b".into(),
-            cents: 10_000,
-        })
-        .await
-        .unwrap();
+        record(payment("synthetic-deposit-b", 10_000))
+            .await
+            .unwrap();
         for _ in 0..2 {
             let response = fx.post(&path, fx.lawyer, completed()).await;
             assert_eq!(response.status(), StatusCode::OK, "{name}");
