@@ -257,14 +257,14 @@ mod tests {
         let out = normalize(&[
             (
                 "people__children",
-                r#"[{"name":"Robin Ash Doe"},
+                r#"[{"name":"Jules Kit Doe"},
                     {"name":"Sam Doe","given":"Samuel","birth_date":"2015-06-01"},
                     {"name":"Kit"}]"#,
             ),
             ("people__children.0.birth_date", "2012-01-02"),
         ]);
-        assert_eq!(out["people__children.0.given"], "Robin");
-        assert_eq!(out["people__children.0.middle"], "Ash");
+        assert_eq!(out["people__children.0.given"], "Jules");
+        assert_eq!(out["people__children.0.middle"], "Kit");
         assert_eq!(out["people__children.0.family"], "Doe");
         assert_eq!(out["people__children.0.birth_date"], "01/02/2012");
         assert_eq!(out["people__children.1.given"], "Samuel");
