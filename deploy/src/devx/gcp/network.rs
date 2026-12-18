@@ -166,9 +166,13 @@ fn nat_ips(nat: &serde_json::Value) -> Vec<&str> {
 fn has_expected_nat(router: &serde_json::Value, expected: &serde_json::Value) -> bool {
     let field = |nat: &serde_json::Value, key: &str| nat.get(key).cloned();
     live_nats(router).iter().any(|nat| {
-        ["name", "natIpAllocateOption", "sourceSubnetworkIpRangesToNat"]
-            .iter()
-            .all(|key| field(nat, key) == field(expected, key))
+        [
+            "name",
+            "natIpAllocateOption",
+            "sourceSubnetworkIpRangesToNat",
+        ]
+        .iter()
+        .all(|key| field(nat, key) == field(expected, key))
             && nat_ips(nat) == nat_ips(expected)
     })
 }

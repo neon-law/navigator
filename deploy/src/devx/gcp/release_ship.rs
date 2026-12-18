@@ -896,7 +896,11 @@ mod tests {
             .expect(5)
             .mount(&server)
             .await;
-        for role in PROJECT_ROLES.iter().copied().chain([CUSTOM_ROLE, ARMOR_ROLE]) {
+        for role in PROJECT_ROLES
+            .iter()
+            .copied()
+            .chain([CUSTOM_ROLE, ARMOR_ROLE])
+        {
             mount_once(
                 &server,
                 "POST",
