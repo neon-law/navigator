@@ -19,11 +19,11 @@ const INTERVAL: Duration = Duration::from_secs(30);
 const NAVIGATOR_SOURCE: &str = "https://github.com/neon-law/navigator.git";
 
 #[derive(Deserialize)]
-struct Project {
+pub(super) struct Project {
     #[serde(default)]
     id: uuid::Uuid,
-    code: String,
-    status: String,
+    pub(super) code: String,
+    pub(super) status: String,
     repository_url: Option<String>,
 }
 
@@ -116,7 +116,7 @@ fn checkout_preview(
     Ok(report)
 }
 
-fn manifest_matches(root: &Path, host: &str, code: &str) -> bool {
+pub(super) fn manifest_matches(root: &Path, host: &str, code: &str) -> bool {
     std::fs::symlink_metadata(root.join("navigator.yaml")).is_ok_and(|entry| entry.is_file())
         && read_manifest(root).is_ok_and(|(name, declared_host)| {
             name == code
@@ -410,7 +410,7 @@ async fn poll(
     Ok(())
 }
 
-async fn visible_projects(base: &str, token: &str) -> Result<Vec<Project>> {
+pub(super) async fn visible_projects(base: &str, token: &str) -> Result<Vec<Project>> {
     let client = remote::authenticated_client_builder(base)?
         .timeout(INTERVAL)
         .build()?;
@@ -452,6 +452,31 @@ async fn sync_checkout(
     token: &str,
     release: bool,
 ) -> Result<()> {
+    let url = verified_project_origin(project, base, token).await?;
+    if release {
+        let root = dir.join(&project.code);
+        if root.join(".git").exists() {
+            verify_release_remotes(&root, url)?;
+        }
+    }
+    update_checkout(dir, project, url, base).await?;
+    if !release {
+        let checkout = dir.join(&project.code);
+        if let Err(error) =
+            crate::mail::provider_settings::sync_project_route(&checkout, base, token, project.id)
+                .await
+        {
+            eprintln!("navigator: Project {} mail route: {error:#}", project.code);
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn verified_project_origin<'a>(
+    project: &'a Project,
+    base: &str,
+    token: &str,
+) -> Result<&'a str> {
     ensure!(
         model::workspace::is_valid_slug(&project.code),
         "invalid Project code"
@@ -477,23 +502,7 @@ async fn sync_checkout(
         status["repository_remotes"]["origin"].as_str() == Some(url),
         "repository inventory changed; retry sync"
     );
-    if release {
-        let root = dir.join(&project.code);
-        if root.join(".git").exists() {
-            verify_release_remotes(&root, url)?;
-        }
-    }
-    update_checkout(dir, project, url, base).await?;
-    if !release {
-        let checkout = dir.join(&project.code);
-        if let Err(error) =
-            crate::mail::provider_settings::sync_project_route(&checkout, base, token, project.id)
-                .await
-        {
-            eprintln!("navigator: Project {} mail route: {error:#}", project.code);
-        }
-    }
-    Ok(())
+    Ok(url)
 }
 
 async fn update_checkout(dir: &Path, project: &Project, url: &str, base: &str) -> Result<()> {
