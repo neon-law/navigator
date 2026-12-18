@@ -199,7 +199,15 @@ fn checkout_forge(dir: &Path) -> Result<Box<dyn Forge>> {
 /// Deliver exactly one selected Jujutsu head and the changes it introduces.
 /// Pin the commit and use the full change ID
 /// for the topic so a rewrite keeps the same review branch.
-pub async fn dispatch_jj(dir: &Path, revision: &str, documents: &[PathBuf]) -> Result<()> {
+///
+/// The document preflight checks only the Pointers the revision touches;
+/// `full_document_check` checks every live document in the Project instead.
+pub async fn dispatch_jj(
+    dir: &Path,
+    revision: &str,
+    documents: &[PathBuf],
+    full_document_check: bool,
+) -> Result<()> {
     let mut selected = super::jj_changes::change(dir, revision)?;
     let forge = checkout_forge(dir)?;
     let pointers = if documents.is_empty() {
@@ -239,7 +247,7 @@ pub async fn dispatch_jj(dir: &Path, revision: &str, documents: &[PathBuf]) -> R
         );
         pointers
     };
-    let report = run_jj(dir, selected, forge.as_ref()).await?;
+    let report = run_jj(dir, selected, forge.as_ref(), full_document_check).await?;
     if !pointers.is_empty() {
         verify_review_pointers(dir, &report.merge_commit, &pointers)?;
     }
@@ -250,6 +258,7 @@ async fn run_jj(
     dir: &Path,
     selected: super::jj_changes::JujutsuChange,
     forge: &dyn Forge,
+    full_document_check: bool,
 ) -> Result<LaneReport> {
     anyhow::ensure!(
         !selected.conflict && !selected.divergent,
@@ -274,9 +283,14 @@ async fn run_jj(
         let pin = check_version_pin(manifest.version.as_deref(), env!("CARGO_PKG_VERSION"))?;
         println!("  {pin}");
         check_signing(dir)?;
-        run_document_preflight(dir).await?;
-
+        // The narrow preflight diffs against the fetched main.
         super::jj::output(dir, &["git", "fetch", "--remote", "origin"])?;
+        if full_document_check {
+            run_document_preflight(dir).await?;
+        } else {
+            let outcome = super::document_check::push_preflight(dir, &head).await?;
+            report_document_preflight(dir, &outcome)?;
+        }
         let outgoing = super::jj_changes::changes(
             dir,
             &format!("ancestors({head}) ~ ancestors(main@origin)"),
@@ -364,7 +378,11 @@ pub(super) fn rest_on_merged_main(dir: &Path, merge_commit: &str) -> Result<()> 
 /// stage files, or open a review request. The check uses the local site
 /// session, writes no pointers, and names all metadata paths that need review.
 async fn run_document_preflight(dir: &Path) -> Result<()> {
-    let outcome = super::document_check::publish_preflight(dir).await?;
+    report_document_preflight(dir, &super::document_check::publish_preflight(dir).await?)
+}
+
+/// Print a preflight outcome and refuse the push on any difference.
+fn report_document_preflight(dir: &Path, outcome: &super::document_check::Outcome) -> Result<()> {
     for warning in &outcome.warnings {
         println!(
             "document preflight warning: {}: {}",
@@ -1206,7 +1224,9 @@ mod tests {
 
         // No Git checkout, site session, or manifest is needed to resume a
         // verified merger. The review identifies the work that already landed.
-        let report = super::run_jj(dir.path(), selected, &forge).await.unwrap();
+        let report = super::run_jj(dir.path(), selected, &forge, false)
+            .await
+            .unwrap();
 
         assert!(forge.opened.lock().unwrap().is_empty());
         assert_eq!(report.merge_commit, forge.merge_sha);
@@ -1831,7 +1851,7 @@ mod tests {
         }))
         .expect("change");
         let forge = MockForge::green_after(1);
-        let error = super::run_jj(dir.path(), selected, &forge)
+        let error = super::run_jj(dir.path(), selected, &forge, false)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("resolve the selected change"));
@@ -1845,7 +1865,7 @@ mod tests {
             "divergent": true,
         }))
         .expect("divergent change");
-        let error = super::run_jj(dir.path(), divergent, &forge)
+        let error = super::run_jj(dir.path(), divergent, &forge, false)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("resolve the selected change"));

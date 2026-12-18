@@ -34,6 +34,10 @@ pub enum JjCommand {
         /// File an explicitly selected, Git-ignored document in the working-copy change.
         #[arg(long = "document", value_name = "PATH")]
         documents: Vec<PathBuf>,
+        /// Check every live document in the Project before pushing, not only
+        /// the Pointers this change adds, edits, or removes.
+        #[arg(long)]
+        full_document_check: bool,
     },
     /// Reconcile the checkout's repository review policy.
     Policy {
@@ -57,7 +61,8 @@ pub async fn run(action: JjCommand) -> ExitCode {
             revision,
             dir,
             documents,
-        } => push::dispatch_jj(&dir, &revision, &documents).await,
+            full_document_check,
+        } => push::dispatch_jj(&dir, &revision, &documents, full_document_check).await,
         JjCommand::Policy {
             dir,
             dry_run,
@@ -109,6 +114,7 @@ mod tests {
                 revision: revision(),
                 dir: dir(),
                 documents: Vec::new(),
+                full_document_check: false,
             },
             JjCommand::Policy {
                 dir: dir(),

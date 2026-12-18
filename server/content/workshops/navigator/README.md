@@ -8,8 +8,9 @@ description: Work one litigation matter end to end, from the retainer template t
 
 This workshop uses one local matter from start to finish: **Cruller v. Prine**. The matter code is `sample-litigation`,
 local development seeds it from the public [litigation sample snapshot](https://github.com/neon-law/sample-litigation),
-and its data is synthetic. On a staging deployment the same Project's repository lives on that deployment's Forgejo.
-Every attendee sees the same matter through the role assigned to their local account.
+and its data is synthetic. On a staging deployment the same Project's repository lives on that deployment's Forgejo, and
+Forgejo is where every review, gate, merge and `cd` run in this workshop happens. The GitHub snapshot is a seed for
+local development only. Every attendee sees the same matter through the role assigned to their local account.
 
 The fixture seeds two more matters beside it — `sample-transactional` and `sample-estate` — so the participation-scoped
 project list has something in it. The exercises stay on one matter on purpose; the other two are there to be seen from
@@ -447,7 +448,12 @@ Then give the checkout a short-lived Git credential for the Forgejo origin:
 navigator forgejo login
 ```
 
-It signs in to Navigator and stores a fresh credential for each Forgejo origin the checkout's remotes name.
+It signs in to Navigator and stores a fresh credential for each Forgejo origin the checkout's remotes name. Pass
+`--host <host>` to choose the Navigator site and `--forge <origin>` to cover an origin no remote names yet.
+
+The tailnet is the path for people. Machines take another path: the runner Jobs that run a Project's gate and `cd`, and
+Navigator itself, reach Forgejo through a reserved fixed egress address the Forgejo policy allows, or through the
+in-cluster Forgejo service. An attendee never needs a runner's access, and a runner never needs a tailnet device.
 
 ---
 
@@ -487,6 +493,17 @@ navigator jj push
 `.forgejo/workflows/cd.yml` run on the exact merge commit. It returns only when `cd` has concluded. A missing, skipped,
 or failed gate blocks the merge. Repository access does not grant a direct push to `main` or permission to change its
 protection.
+
+Before it pushes, `navigator jj push` checks only the document Pointers the change adds, edits or removes against their
+live documents, and prints each Pointer it verifies. The required gate still checks the whole committed tree. To run the
+whole-Project document check before pushing, ask for it:
+
+```bash
+navigator jj push --full-document-check
+```
+
+A Project whose recorded repository is still on GitHub has not been cut over, and this lane does not land changes there.
+An operator cuts it over first; see the Operating Navigator workshop.
 
 ---
 

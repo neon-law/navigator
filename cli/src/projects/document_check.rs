@@ -158,13 +158,77 @@ async fn check_changed_pointers(
     client: &DocumentClient,
     reference: &str,
 ) -> Result<Outcome> {
-    let changed = changed_pointers(dir, reference)?;
-    let total = changed.len();
+    let base = merge_base(dir, reference, "HEAD")?;
+    let changes = pointer_changes(dir, &base, None)?;
+    check_pointer_changes(dir, client, changes).await
+}
+
+/// The `navigator jj push` document preflight: verify only the Pointers the
+/// pushed revision adds, edits, or removes against their live chains. The
+/// `gate / gate (pull_request)` check still covers the whole committed tree.
+/// The checkout must hold the revision's content.
+pub async fn push_preflight(dir: &Path, head: &str) -> Result<Outcome> {
+    let (project, host) = read_manifest(dir)?;
+    let host = host
+        .filter(|host| !host.trim().is_empty())
+        .ok_or_else(|| anyhow!("navigator.yaml names no host"))?;
+    let client = DocumentClient::connect(Some(&host), &project).await?;
+    push_preflight_with(dir, &client, head).await
+}
+
+/// [`push_preflight`] with an already authenticated client.
+pub async fn push_preflight_with(
+    dir: &Path,
+    client: &DocumentClient,
+    head: &str,
+) -> Result<Outcome> {
+    let base = merge_base(dir, "refs/remotes/origin/main", head)?;
+    let changes = pointer_changes(dir, &base, Some(head))?;
+    check_pointer_changes(dir, client, changes).await
+}
+
+/// Tracked Pointers one side of a diff adds or edits, and those it removes.
+#[derive(Debug, Default)]
+struct PointerChanges {
+    present: Vec<PathBuf>,
+    removed: Vec<PathBuf>,
+}
+
+async fn check_pointer_changes(
+    dir: &Path,
+    client: &DocumentClient,
+    changes: PointerChanges,
+) -> Result<Outcome> {
+    use futures::StreamExt as _;
+
+    let total = changes.present.len() + changes.removed.len();
+    eprintln!(
+        "documents: checking {total} changed pointers ({} removed)",
+        changes.removed.len()
+    );
+    let reads = changes
+        .present
+        .iter()
+        .map(|relative| (relative, false))
+        .chain(changes.removed.iter().map(|relative| (relative, true)));
+    let mut checked = futures::stream::iter(reads)
+        .map(|(relative, removed)| async move {
+            let result = if removed {
+                check_one_removed_pointer(dir, client, relative).await
+            } else {
+                check_one_changed_pointer(dir, client, relative).await
+            };
+            (relative, result)
+        })
+        .buffered(REVISION_CONCURRENCY);
     let mut errors = Vec::new();
     let mut verified = 0;
-    for relative in changed {
-        match check_one_changed_pointer(dir, client, &relative).await {
-            Ok(()) => verified += 1,
+    while let Some((relative, result)) = checked.next().await {
+        match result {
+            Ok(()) => {
+                verified += 1;
+                eprintln!("documents: verified {}", relative.display());
+            }
             Err(error) if is_session_failure(&error) => return Err(error),
             Err(error) => errors.push(CheckFailure {
                 location: relative.display().to_string(),
@@ -180,44 +244,59 @@ async fn check_changed_pointers(
     })
 }
 
-fn changed_pointers(dir: &Path, reference: &str) -> Result<Vec<PathBuf>> {
+fn merge_base(dir: &Path, reference: &str, head: &str) -> Result<String> {
+    use super::lifecycle::git_text;
+    let commit = |name: &str| {
+        git_text(
+            dir,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{name}^{{commit}}"),
+            ],
+        )
+    };
+    let (reference, head) = (commit(reference)?, commit(head)?);
+    git_text(dir, &["merge-base", &reference, &head])
+}
+
+/// The tracked Pointers that differ between `base` and `head`, or the work
+/// tree when `head` is `None`. Untracked files are not part of either side.
+fn pointer_changes(dir: &Path, base: &str, head: Option<&str>) -> Result<PointerChanges> {
     use std::os::unix::ffi::OsStrExt as _;
 
-    use super::lifecycle::{git, git_text};
-    let commit = git_text(
-        dir,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{reference}^{{commit}}"),
-        ],
-    )?;
-    let base = git_text(dir, &["merge-base", &commit, "HEAD"])?;
-    let output = git(
-        dir,
-        &[
+    use super::lifecycle::git;
+    let list = |filter: &str| -> Result<Vec<PathBuf>> {
+        let filter = format!("--diff-filter={filter}");
+        let mut arguments = vec![
             "diff",
             "--name-only",
             "--no-renames",
             "-z",
-            &base,
-            "--",
-            "blobs",
-        ],
-    )?;
-    anyhow::ensure!(
-        output.status.success(),
-        "could not find changed pointers: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(output
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter(|name| !name.is_empty())
-        .map(|name| PathBuf::from(std::ffi::OsStr::from_bytes(name)))
-        .filter(|path| crate::document_sync::is_pointer_path(path))
-        .collect())
+            filter.as_str(),
+            base,
+        ];
+        arguments.extend(head);
+        arguments.extend(["--", "blobs"]);
+        let output = git(dir, &arguments)?;
+        anyhow::ensure!(
+            output.status.success(),
+            "could not find changed pointers: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| PathBuf::from(std::ffi::OsStr::from_bytes(name)))
+            .filter(|path| crate::document_sync::is_pointer_path(path))
+            .collect())
+    };
+    Ok(PointerChanges {
+        present: list("d")?,
+        removed: list("D")?,
+    })
 }
 
 async fn check_one_changed_pointer(
@@ -229,12 +308,10 @@ async fn check_one_changed_pointer(
         .ancestors()
         .filter(|path| !path.as_os_str().is_empty())
     {
-        let metadata = dir.join(prefix).symlink_metadata().with_context(|| {
-            format!(
-                "could not read {}; use the full `navigator project gate --check` for removed pointers",
-                relative.display()
-            )
-        })?;
+        let metadata = dir
+            .join(prefix)
+            .symlink_metadata()
+            .with_context(|| format!("could not read {}", relative.display()))?;
         anyhow::ensure!(
             !metadata.is_symlink(),
             "a changed pointer cannot be verified through a symlink"
@@ -247,6 +324,24 @@ async fn check_one_changed_pointer(
         crate::document_read::read_pointer_chain(client, slug, Some(&local)).await?;
     }
     Ok(())
+}
+
+/// A removed Pointer whose live document is still open is the pending
+/// deletion the full check reports: `navigator project sync` asks first.
+async fn check_one_removed_pointer(
+    dir: &Path,
+    client: &DocumentClient,
+    relative: &Path,
+) -> Result<()> {
+    let slug = slug_from_pointer(dir, relative)?;
+    match client.list_revisions(&slug).await {
+        Ok(live) if live.kind != "closed_repository" => Err(anyhow!(
+            "its pointer was removed; `navigator project sync` asks whether to soft-delete the live document"
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.is::<crate::remote::RevisionNotFound>() => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Read the live document ledger with the local site session and report every
@@ -274,6 +369,24 @@ pub type Remint =
 
 /// How many revision reads the check keeps in flight at once.
 const REVISION_CONCURRENCY: usize = 8;
+
+/// How many integrity pages the check keeps in flight at once.
+const INTEGRITY_PAGE_CONCURRENCY: usize = 4;
+
+/// Chain reads at or above this count report progress this often.
+const CHAIN_PROGRESS_EVERY: usize = 50;
+
+/// One progress line per folded integrity page, when there is more than one.
+fn report_integrity_progress(merged: &crate::remote::IntegrityResponse, paged: bool) {
+    if !paged {
+        return;
+    }
+    let read = merged.assets.len();
+    match merged.total {
+        Some(total) => eprintln!("document integrity: read {read} of {total} asset rows"),
+        None => eprintln!("document integrity: read {read} asset rows"),
+    }
+}
 
 /// The CI session's server-side TTL is ten minutes at most (`CI_SESSION_TTL_SECS`
 /// in the portal); the runner's OIDC token can only shorten it, and the mint
@@ -357,8 +470,12 @@ impl<'a> LiveSession<'a> {
     /// Every asset row the deployment sees, paged through the renewable
     /// session: a `401` on any page renews the session once and retries
     /// that page, so a long run never loses the job to a session that died
-    /// mid-paging.
+    /// mid-paging. Once the first page names the total, the remaining pages
+    /// are read concurrently and folded in order; a page whose `next_offset`
+    /// departs from that plan drops the rest and pages on one at a time.
     async fn integrity(&self, deep: bool) -> Result<crate::remote::IntegrityResponse> {
+        use futures::StreamExt as _;
+
         let limit = crate::remote::integrity_page_limit(deep);
         let mut merged = crate::remote::IntegrityResponse {
             assets: Vec::new(),
@@ -367,28 +484,31 @@ impl<'a> LiveSession<'a> {
             integrations: Vec::new(),
             onboarding: None,
         };
-        let mut offset = 0;
-        loop {
-            let page = self
-                .renewing_read(|client| {
-                    Box::pin(async move { client.integrity_page(deep, offset, limit).await })
-                })
-                .await?;
-            let next = crate::remote::integrity_advance(&mut merged, page, offset)?;
-            if offset > 0 || next.is_some() {
-                let read = merged.assets.len();
-                match merged.total {
-                    Some(total) => {
-                        eprintln!("document integrity: read {read} of {total} asset rows");
-                    }
-                    None => eprintln!("document integrity: read {read} asset rows"),
+        let page = |offset: usize| {
+            self.renewing_read(move |client| {
+                Box::pin(async move { client.integrity_page(deep, offset, limit).await })
+            })
+        };
+        let mut next = crate::remote::integrity_advance(&mut merged, page(0).await?, 0)?;
+        report_integrity_progress(&merged, next.is_some());
+        if let (Some(step), Some(total)) = (next, merged.total) {
+            let planned = (step..total).step_by(step);
+            let mut pages = futures::stream::iter(planned)
+                .map(|offset| async move { (offset, page(offset).await) })
+                .buffered(INTEGRITY_PAGE_CONCURRENCY);
+            while let Some((offset, read)) = pages.next().await {
+                if next != Some(offset) {
+                    break;
                 }
-            }
-            match next {
-                None => return Ok(merged),
-                Some(next) => offset = next,
+                next = crate::remote::integrity_advance(&mut merged, read?, offset)?;
+                report_integrity_progress(&merged, true);
             }
         }
+        while let Some(offset) = next {
+            next = crate::remote::integrity_advance(&mut merged, page(offset).await?, offset)?;
+            report_integrity_progress(&merged, true);
+        }
+        Ok(merged)
     }
 
     /// One read against the live session: renew ahead of the session's
@@ -503,16 +623,28 @@ impl<'a> LiveSession<'a> {
 
     /// Read each slug's revisions with bounded concurrency, answered in the
     /// order of `slugs`.
+    /// A large read reports its progress as it goes, so a long check never
+    /// looks hung.
     async fn list_each<'s>(
         &self,
         slugs: impl IntoIterator<Item = &'s String>,
     ) -> Vec<(&'s String, Result<RevisionsResponse>)> {
         use futures::StreamExt as _;
-        futures::stream::iter(slugs)
+        let slugs: Vec<&'s String> = slugs.into_iter().collect();
+        let total = slugs.len();
+        let mut reads = futures::stream::iter(slugs)
             .map(|slug| async move { (slug, self.list_revisions(slug).await) })
-            .buffered(REVISION_CONCURRENCY)
-            .collect()
-            .await
+            .buffered(REVISION_CONCURRENCY);
+        let mut answered = Vec::with_capacity(total);
+        while let Some(read) = reads.next().await {
+            answered.push(read);
+            let done = answered.len();
+            if total >= CHAIN_PROGRESS_EVERY && (done % CHAIN_PROGRESS_EVERY == 0 || done == total)
+            {
+                eprintln!("documents: read {done} of {total} live chains");
+            }
+        }
+        answered
     }
 }
 
@@ -2350,6 +2482,157 @@ mod tests {
         assert!(outcome.fixes.is_empty());
     }
 
+    /// ENG-1563: the `navigator jj push` preflight reads only the Pointers
+    /// the pushed revision adds, edits, or removes against fetched main —
+    /// never the integrity inventory or an untouched Pointer — and still
+    /// refuses an edit that names a revision the live document lacks.
+    #[tokio::test]
+    async fn the_push_preflight_reads_only_the_pointers_the_revision_touches() {
+        use super::super::lifecycle::git_text;
+
+        let (server, project_id, _) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let mut full = vec![
+                "-c",
+                "user.name=Synthetic fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            full.extend(args);
+            git_text(dir.path(), &full).unwrap()
+        };
+        git(&["init", "-q"]);
+        let removed_id = Uuid::now_v7();
+        write_tree(
+            dir.path(),
+            &pointer_relative("filings/untouched.pdf"),
+            &pointer_yaml(Uuid::now_v7(), SHA),
+        );
+        write_tree(
+            dir.path(),
+            &pointer_relative("filings/edited.pdf"),
+            &pointer_yaml(Uuid::now_v7(), SHA),
+        );
+        write_tree(
+            dir.path(),
+            &pointer_relative("filings/removed.pdf"),
+            &pointer_yaml(removed_id, SHA),
+        );
+        git(&["add", "blobs"]);
+        git(&["commit", "-qm", "Synthetic base"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+        let added_id = Uuid::now_v7();
+        let edited_id = Uuid::now_v7();
+        write_tree(
+            dir.path(),
+            &pointer_relative("filings/added.pdf"),
+            &pointer_yaml(added_id, SHA),
+        );
+        write_tree(
+            dir.path(),
+            &pointer_relative("filings/edited.pdf"),
+            &pointer_yaml(edited_id, SHA),
+        );
+        std::fs::remove_file(dir.path().join(pointer_relative("filings/removed.pdf"))).unwrap();
+        git(&["add", "-A", "blobs"]);
+        git(&["commit", "-qm", "Synthetic change"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        mount_revisions(&server, project_id, "filings/added.pdf", added_id, SHA).await;
+        mount_revisions(
+            &server,
+            project_id,
+            "filings/edited.pdf",
+            edited_id,
+            OTHER_SHA,
+        )
+        .await;
+        mount_revisions(&server, project_id, "filings/removed.pdf", removed_id, SHA).await;
+
+        let outcome = push_preflight_with(dir.path(), &client(&server, project_id), &head)
+            .await
+            .unwrap();
+
+        let paths: BTreeSet<_> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| request.url.to_string())
+            .collect();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        assert!(
+            paths
+                .iter()
+                .all(|path| !path.contains("integrity") && !path.contains("untouched")),
+            "{paths:?}"
+        );
+        let errors: BTreeMap<_, _> = outcome
+            .errors
+            .iter()
+            .map(|error| (error.location.as_str(), error.message.as_str()))
+            .collect();
+        assert_eq!(errors.len(), 2, "{outcome:?}");
+        assert!(errors["blobs/filings/edited.pdf.yaml"].contains("sha256 mismatch"));
+        assert!(errors["blobs/filings/removed.pdf.yaml"].contains("its pointer was removed"));
+        assert!(outcome.fixes.is_empty());
+    }
+
+    /// A page whose `next_offset` departs from the planned concurrent reads
+    /// drops the plan and pages on one at a time, with no row lost or
+    /// repeated.
+    #[tokio::test]
+    async fn uneven_integrity_pages_fall_back_to_sequential_paging() {
+        struct Uneven(Vec<serde_json::Value>);
+        impl wiremock::Respond for Uneven {
+            fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+                let query: BTreeMap<_, _> = request.url.query_pairs().into_owned().collect();
+                let offset: usize = query["offset"].parse().unwrap();
+                let end = (offset + if offset == 2 { 1 } else { 2 }).min(self.0.len());
+                let mut body = serde_json::json!({
+                    "assets": self.0[offset..end],
+                    "total": self.0.len(),
+                });
+                if end < self.0.len() {
+                    body["next_offset"] = serde_json::json!(end);
+                }
+                ResponseTemplate::new(200).set_body_json(body)
+            }
+        }
+        let (server, project_id, _) = server().await;
+        let ids: Vec<_> = (0..5).map(|_| Uuid::now_v7()).collect();
+        let rows = ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| asset(*id, Some(&format!("d/{index}.pdf")), true, None))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/documents/integrity"
+            )))
+            .respond_with(Uneven(rows))
+            .mount(&server)
+            .await;
+        let client = client(&server, project_id);
+
+        let integrity = LiveSession::new(&client, None)
+            .integrity(false)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            integrity
+                .assets
+                .iter()
+                .map(|asset| asset.asset_id)
+                .collect::<Vec<_>>(),
+            ids
+        );
+    }
+
     #[tokio::test]
     async fn integrity_skips_revision_reads_only_when_it_proves_the_pointer() {
         let slug = "pleadings/summons.pdf";
@@ -3517,7 +3800,9 @@ mod tests {
                 limits: limits.clone(),
             })
             .with_priority(2)
-            .expect(20)
+            // Pages read concurrently: the page after the refused one may
+            // already be in flight under the lapsed session.
+            .expect(20..=21)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -3539,7 +3824,7 @@ mod tests {
                 rows,
                 limits: limits.clone(),
             })
-            .expect(1)
+            .expect(0..=1)
             .mount(&server)
             .await;
         let (remint, mints) = counting_remint();

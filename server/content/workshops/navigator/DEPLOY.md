@@ -10,7 +10,8 @@ Our firm runs Neon Law Navigator on Google Cloud. This workshop is for **admin**
 repository, [neon-law/navigator](https://github.com/neon-law/navigator): the people who own billing, secrets, OIDC,
 runtime configuration, and release verification. Its deployment contract is **PostgreSQL with AGE and DBOS**. It stands
 up your **own** instance — the same Rust stack our attorneys use, on your own Google Cloud project, for your own
-community.
+community. GitHub hosts Navigator's own source and release workflow. Every Project repository your instance governs
+lives on its Forgejo, which reviews, gates and merges each change.
 
 One command does most of the work: `hudson ops gcp setup`, a provisioner written in Rust that talks to Google's REST
 APIs directly and ships with a dry-run so you can read the whole plan before a single packet leaves your laptop.
@@ -228,7 +229,8 @@ gcp setup [ROW] COMPLETE
 ```
 
 Stage 18 runs only when `--ship-deployment`, `--ship-repository`, and `--ship-environment` name the row, repository, and
-GitHub Environment the release workflow ships from; see `docs/release-automation.md`.
+GitHub Environment Navigator's own release workflow ships from; see `docs/release-automation.md`. Project repositories
+have no GitHub Environment.
 
 Long-running REST writes print the service, operation ID, scoped polling path, and `DONE`. Output never includes the
 store URL, access token, service-account key, or any other secret value, and the pipeline generates no credential that
@@ -706,8 +708,8 @@ attributeCondition  assertion.repository == '<owner>/<repo>'
 ```
 
 Navigator itself runs on github.com, so the public issuer is the one this workshop's own deployment uses. The tenant
-issuer above is for readers who do not. This federation publishes Navigator's own images; Project repositories run CI on
-Forgejo and authenticate through its Actions OIDC exchange (see [Trust Forgejo Actions
+issuer above is for readers who do not. This GitHub federation applies only to publishing Navigator's own images.
+Project repositories run CI on Forgejo and authenticate through its Actions OIDC exchange (see [Trust Forgejo Actions
 OIDC](#trust-forgejo-actions-oidc)).
 
 ---
@@ -717,10 +719,10 @@ account gets an explicit reader binding rather than relying on a public image. T
 operation that treats a **409 Conflict** as already-exists, and the cleanup policy is a PATCH; both are safe to
 re-apply, keeping this step as idempotent as the rest.
 
-Push access is keyless, and the two values above are where a day disappears. **A GitHub Enterprise data-residency tenant
-issues its own OIDC tokens.** If your repository lives on `<tenant>.ghe.com`, the pool must trust that tenant's issuer;
-every public federation tutorial assumes github.com, and a pool pinned to `token.actions.githubusercontent.com` is
-accepted at create time, reports `ACTIVE`, and then fails every single token exchange. Nothing warns you, because
+Image push access is keyless, and the two values above are where a day disappears. **A GitHub Enterprise data-residency
+tenant issues its own OIDC tokens.** If your repository lives on `<tenant>.ghe.com`, the pool must trust that tenant's
+issuer; every public federation tutorial assumes github.com, and a pool pinned to `token.actions.githubusercontent.com`
+is accepted at create time, reports `ACTIVE`, and then fails every single token exchange. Nothing warns you, because
 nothing is wrong until a workflow asks for a token. Read the issuer off the tenant instead of copying one:
 
 ```bash
@@ -808,30 +810,91 @@ mounted-file Secrets; it does not deploy or restart Forgejo. Use
 [`docs/forgejo-deployment.md`](/docs/forgejo-deployment) and [`docs/deployment-secrets.md`](/docs/deployment-secrets)
 for the prerequisites and ordered application.
 
-Each Forgejo coordinate and secret key has one check that proves it took effect:
+---
 
-- `NAVIGATOR_FORGEJO_ROOT_URL`: `curl -s https://<forge-host>/api/healthz` prints `"status": "pass"`.
-- `NAVIGATOR_FORGEJO_SIGNING_NAME` and `NAVIGATOR_FORGEJO_SIGNING_EMAIL`: a synthetic squash merge on `main` shows the
-  instance signature in the web UI.
-- `NAVIGATOR_FORGEJO_SIGNING_PRIVATE_KEY` and `NAVIGATOR_FORGEJO_SIGNING_PUBLIC_KEY`: `kubectl -n navigator get secret
-  navigator-forgejo-signing` lists the Secret.
-- `NAVIGATOR_FORGEJO_ACTIONS_ENABLED`: a synthetic repository shows its **Actions** tab.
-- `NAVIGATOR_FORGEJO_ACTIONS_OIDC_ISSUER`, `NAVIGATOR_FORGEJO_ACTIONS_OIDC_AUDIENCE`,
-  `NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW` and `NAVIGATOR_FORGEJO_ACTIONS_OIDC_CD_WORKFLOW`: `kubectl -n navigator get
-  configmap navigator-forgejo-actions-oidc -o yaml` prints the four trusted values.
-- `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES`: `hudson site firm provision-forgejo <firm-slug> --host <host>` reports the
-  Firm organization created or adopted.
-- `NAVIGATOR_FORGEJO_RUNNER_OWNER` and `NAVIGATOR_FORGEJO_RUNNER_AUDIENCE`: `kubectl -n navigator get deployment` shows
-  the runner controller available.
-- `NAVIGATOR_FORGEJO_RELEASE_PUBLISHER_AUDIENCE`: `curl -sI` on
-  `<forge>/api/packages/navigator/generic/navigator/<version>/navigator-<version>-linux.tar.gz` answers HTTP 200.
-- `NAVIGATOR_FORGEJO_ARMOR_POLICY` and `NAVIGATOR_FORGEJO_EGRESS_IPS`: from off the tailnet,
-  `curl -s -o /dev/null -w '%{http_code}' https://<forge-host>/` prints `403`.
+Review one synthetic deployment's dry-run without exposing decrypted values. Deploying the forge and changing a
+Project's repository URL are separate operations.
+
+### Make Forgejo the Project forge
+
+`NAVIGATOR_FORGEJO_ROOT_URL` in the deployment's published record makes Forgejo the Project forge. No other switch
+selects it. The value is the bare `https://<host>/` origin; its host becomes Forgejo's Ingress rule and certificate.
+Store it with the other public coordinates:
+
+```bash
+hudson ops deployments set "$DEPLOYMENT" --project-id "$PROJECT" \
+  NAVIGATOR_FORGEJO_ROOT_URL=https://forge.example.test/
+```
+
+With it set, Navigator provisions each new Project's repository on Forgejo, `navigator jj push` lands changes there, and
+a signed pull request runs `.forgejo/workflows/gate.yml`. Forgejo signs the squash merge with the instance key, and
+`.forgejo/workflows/cd.yml` runs `documents`, `seeds` and `notify` on the merge commit. Disposable, network-isolated
+runner Jobs started by the runner controller run every job. The `NAVIGATOR_GITHUB_*` settings in the [Environment
+Matrix](#deployed-runtime-repositories-content-inference-and-scheduled-work) are a fallback. They only read Projects
+whose recorded repository is still on GitHub before cutover. They also drive engineering automation for Navigator's own
+repository.
 
 ---
 
-Review one synthetic deployment's dry-run without exposing decrypted values. Walk the table row by row: each coordinate
-has one command that proves it took effect. Deploying the forge and changing a Project's repository URL are separate
+Show the coordinate in the published record, then show a synthetic Project page whose **Source repository** link names
+the Forgejo host. Point out that no second switch exists to drift from it.
+
+### Every Forgejo coordinate and secret key
+
+A deployment reads the names below. The private deployment record holds their values per environment; this list holds
+names and example placeholders only. Run each check from an enrolled tailnet device with the deployment's Kubernetes
+context, unless it says otherwise. Each check proves its setting took effect.
+
+- `NAVIGATOR_FORGEJO_ROOT_URL` (record coordinate): `curl -s https://<forge-host>/api/healthz` prints `"status":
+  "pass"`.
+- `NAVIGATOR_FORGEJO_OIDC_NAME` and `NAVIGATOR_FORGEJO_OIDC_DISCOVERY_URL` (record coordinates): `kubectl --context
+  <context> -n navigator get configmap navigator-forgejo-oidc -o yaml` prints them as `name` and `discovery_url`.
+- `NAVIGATOR_FORGEJO_OIDC_CLIENT_ID` and `NAVIGATOR_FORGEJO_OIDC_CLIENT_SECRET` (record coordinate and Forgejo service
+  secret): `hudson ops secrets apply --deployment "$DEPLOYMENT" --project-id "$PROJECT" --service forgejo --dry-run`
+  names `navigator-forgejo-oidc` under `Kubernetes Secret target(s):`.
+- `NAVIGATOR_FORGEJO_ADMISSION_DOMAINS` (record coordinate): `kubectl --context <context> -n navigator logs
+  navigator-forgejo-0 -c admission` prints `external registration open to <domains>`.
+- `NAVIGATOR_FORGEJO_DATABASE_PASSWORD`, `NAVIGATOR_FORGEJO_SECRET_KEY`, `NAVIGATOR_FORGEJO_INTERNAL_TOKEN`,
+  `NAVIGATOR_FORGEJO_OAUTH2_JWT_SECRET` and `NAVIGATOR_FORGEJO_POSTGRES_CA_CERT` (Forgejo service secrets): the same
+  `--service forgejo --dry-run` names `navigator-forgejo-config`, `navigator-forgejo-postgres-ca` and
+  `navigator-forgejo-database` under `Kubernetes Secret target(s):`.
+- `NAVIGATOR_FORGEJO_SIGNING_NAME` and `NAVIGATOR_FORGEJO_SIGNING_EMAIL` (record coordinates): a synthetic squash merge
+  on `main` shows the instance signature in the web UI.
+- `NAVIGATOR_FORGEJO_SIGNING_PRIVATE_KEY` and `NAVIGATOR_FORGEJO_SIGNING_PUBLIC_KEY` (Forgejo service secrets): `kubectl
+  --context <context> -n navigator get secret navigator-forgejo-signing` lists the Secret.
+- `NAVIGATOR_FORGEJO_ACTIONS_ENABLED` (record coordinate): a synthetic repository shows its **Actions** tab.
+- `NAVIGATOR_FORGEJO_ACTIONS_OIDC_ISSUER`, `NAVIGATOR_FORGEJO_ACTIONS_OIDC_AUDIENCE`,
+  `NAVIGATOR_FORGEJO_ACTIONS_OIDC_WORKFLOW` and `NAVIGATOR_FORGEJO_ACTIONS_OIDC_CD_WORKFLOW` (record coordinates):
+  `kubectl --context <context> -n navigator get configmap navigator-forgejo-actions-oidc -o yaml` prints them as
+  `issuer`, `audience`, `workflow` and `cd_workflow`.
+- `NAVIGATOR_FORGEJO_WORKLOAD_IDENTITIES` (record coordinate): `hudson site firm provision-forgejo <firm-slug> --host
+  <host>` reports the Firm organization created or adopted.
+- `NAVIGATOR_FORGEJO_OPERATOR_LOGIN` (record coordinate): `navigator forgejo login` in a synthetic checkout stores a
+  credential for its Forgejo origin.
+- `NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN` and `NAVIGATOR_FORGEJO_IDENTITY_DIR` (record coordinates): `hudson ops forgejo
+  ssh-keys sync --dry-run` lists outstanding revocations and writes nothing.
+- `NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS` (record coordinate): after `navigator project setup <code>` for a synthetic
+  Project, the Firm's team lists its repository.
+- `NAVIGATOR_FORGEJO_RULES_IDENTITIES` (record coordinate): after `navigator sync`, the synced Firm skills match the
+  rules repository's `main`.
+- `NAVIGATOR_FORGEJO_RUNNER_OWNER` and `NAVIGATOR_FORGEJO_RUNNER_AUDIENCE` (record coordinates): `kubectl --context
+  <context> -n navigator get deployment navigator-forgejo-runner-controller` shows `1/1` ready.
+- `NAVIGATOR_FORGEJO_RELEASE_PUBLISHER_AUDIENCE` (record coordinate): `curl -sI` on
+  `<forge>/api/packages/navigator/generic/navigator/<version>/navigator-<version>-linux.tar.gz` answers HTTP 200.
+- `NAVIGATOR_FORGEJO_ARMOR_POLICY`, `NAVIGATOR_FORGEJO_EGRESS_IPS` and `NAVIGATOR_NAT_IP_NAME` (record coordinates):
+  from off the tailnet, `curl -s -o /dev/null -w '%{http_code}' https://<forge-host>/` prints `403`.
+- `FORGEJO_WEBHOOK_HMAC_KEY` and `FORGEJO_WEBHOOK_SECRET` (web secrets): `hudson ops secrets apply --deployment
+  "$DEPLOYMENT" --project-id "$PROJECT" --dry-run` lists the configured keys after `from Secret Manager:`.
+- `NAVIGATOR_FORGEJO_ARCHIVES_BUCKET` (record coordinate): `hudson ops forgejo verify-backups --host <host> --firm
+  <firm-uuid>` reports each Project's backup fresh and restore-tested.
+
+The runner controller and queue observer have no static token. A Forgejo service file carrying
+`NAVIGATOR_FORGEJO_RUNNER_CONTROLLER_TOKEN` or `NAVIGATOR_FORGEJO_QUEUE_OBSERVER_TOKEN` is refused.
+
+---
+
+Review one synthetic deployment's dry-run without exposing decrypted values. Walk the table row by row: each name has
+one check that proves it took effect. Deploying the forge and changing a Project's repository URL are separate
 operations.
 
 ### Reach Forgejo through the Firm tailnet
@@ -843,7 +906,9 @@ the whole Forgejo host: web UI, API, Git over HTTPS, OIDC metadata, and packages
 Machines reach Forgejo by one of two paths. Either their traffic leaves through a reserved fixed egress address that the
 policy allows, or they use the in-cluster Forgejo service. The machine callers are the runner Jobs, Navigator's web pods
 (which fetch the Actions OIDC discovery and keys and hold the provisioner, operator Git credential and release publisher
-identities), and the nightly backups. Auto-allocated egress addresses change, so reserve them.
+identities), and the nightly backups. Auto-allocated egress addresses change, so reserve them: set
+`NAVIGATOR_NAT_IP_NAME` to a reserved regional address so `hudson ops gcp setup` pins the cluster's Cloud NAT to it, and
+list that address in `NAVIGATOR_FORGEJO_EGRESS_IPS`.
 
 ---
 
@@ -955,6 +1020,68 @@ Project's GitHub copy so it can no longer move.
 
 Walk one synthetic Project through the cutover. Show the Project page's **Source repository** link change to the Forgejo
 address, then archive the old copy. Repositories, refs and history stay on Forgejo.
+
+### Where Project jobs run
+
+Follow one Project change through the runners. The private deployment record names, per environment, the cluster and its
+Kubernetes context, the runner namespace, the controller's scope, its runner limit and egress allow-list, its workload
+identity, and the pinned runner image digest. Read them from there; the commands below use placeholders. To set the
+controller up, see [Run Actions on disposable, isolated runners](#run-actions-on-disposable-isolated-runners).
+
+1. **`navigator jj push` opens the pull request.** From the Project checkout, `navigator jj push` prints the review
+   request's URL and head commit, then follows the gate.
+2. **The job queues on Forgejo.** The repository's **Actions** tab lists the `gate` run for the pull request as waiting
+   until a runner takes it. The run's page shows its number.
+3. **The controller starts a `runner-once` Job.** Within one 20-second tick the controller's log records the queued run
+   and a launch:
+
+   ```bash
+   kubectl --context <context> -n <application-namespace> logs deployment/navigator-forgejo-runner-controller
+   ```
+
+   Expect a `forgejo.job.queued` line naming `<owner>/<repository>` and the run number, then a `forgejo.controller.tick`
+   line whose `launched` count is 1. The new Job appears in the runner namespace:
+
+   ```bash
+   kubectl --context <context> -n <runner-namespace> get jobs
+   ```
+
+   Expect one `forgejo-job-<id>` Job, running.
+4. **The runner runs the gate and exits, and Forgejo removes its registration.** The controller logs
+   `forgejo.runner.finished` for the Job and `forgejo.job.finished` with the run's outcome. The Job completes, and its
+   five-minute TTL then removes it from `kubectl get jobs`. The repository's runner settings on Forgejo no longer list
+   the `forgejo-job-<id>` registration. Read the gate's log, here for the synthetic Project's run 12:
+
+   ```bash
+   hudson ops forgejo logs example-firm/sample-litigation --run 12 --url https://forge.example.test/ \
+     --context <context>
+   ```
+
+   The runner's success does not mean the gate passed. Read that result from the run itself.
+5. **`cd` runs on the merge commit through the same steps.** After Forgejo's signed squash merge, a `cd` run for the
+   merge commit queues and passes through steps 2 to 4 with its `documents`, `seeds` and `notify` jobs. `navigator jj
+   push` returns when that run concludes.
+
+When a push waits on the gate and no runner picks it up, check in this order:
+
+1. `kubectl --context <context> -n <application-namespace> get deployment navigator-forgejo-runner-controller` shows the
+   controller `READY 1/1`. A missing controller means the record lacks `NAVIGATOR_FORGEJO_RUNNER_OWNER` or
+   `NAVIGATOR_FORGEJO_RUNNER_AUDIENCE`.
+2. The controller's log shows a `forgejo.controller.tick` line with outcome `ok` every 20 seconds. A tick with outcome
+   `error` names the failure, such as an expired workload credential or an unavailable queue endpoint.
+3. The controller's `--owner` is the repository's organization. A repository outside that scope is never served.
+4. `forgejo.release.mirror_failed` defers launches for that repository until the release the run's `navigator.yaml`
+   pins is in the package registry.
+5. `forgejo.runner.launch_failed` names the Job and the error. A runner namespace without its isolation labels, or an
+   egress host that resolves to a private address, is refused at launch.
+6. `kubectl --context <context> -n <runner-namespace> get jobs` shows no more Jobs than the record's runner limit
+   (`--max-runners`, default 4). A full set of running Jobs queues the next job until one finishes.
+
+---
+
+Push a synthetic change and keep three panes open: the repository's **Actions** tab, `kubectl get jobs -w` in the runner
+namespace, and the controller's log. Watch the gate's Job appear, finish and leave, then the `cd` Job do the same on the
+merge commit.
 
 ### Scope a Firm's Forgejo token
 
@@ -1282,7 +1409,7 @@ writable export bucket, and Project Calendar membership needs a configured calen
 | `OIDC_DISABLED` | `true` or `1` bypasses bearer verification. Deployment validation rejects both values. |
 | `NAVIGATOR_SUMMARY_ENABLED` | Enables durable email summaries. |
 | `NAVIGATOR_TRIAGE_ENABLED` | Enables configured inbound triage providers. Unset leaves rules-only triage. |
-| `NAVIGATOR_GITHUB_AUTOMATION_HOME` | Grants the deployment the GitHub automation receiver and worker bindings. |
+| `NAVIGATOR_GITHUB_AUTOMATION_HOME` | GitHub automation for Navigator's own repository; not a Project forge. |
 
 Plausible follows the explicit production profile and the real-matter setting. Each supported Brand has its own compiled
 analytics site. Provider capabilities can also depend on the presence of credentials and endpoint coordinates. The
@@ -1621,12 +1748,12 @@ instead of allowing the renderer to drop Dash0 silently.
 | --- | --- |
 | Mounted Git writer | `NAVIGATOR_GIT_REPO_ROOT` |
 | Project forge | `NAVIGATOR_FORGEJO_ROOT_URL`; without it the repository surface is skipped |
-| GitHub automation coordinate | `NAVIGATOR_GIT_HOST` (default `github.com`), `NAVIGATOR_GITHUB_ORG` (no default) |
-| GitHub App identity | `NAVIGATOR_GITHUB_APP_ID` |
-| GitHub App installation | `NAVIGATOR_GITHUB_INSTALLATION_ID` |
-| GitHub App proof | `NAVIGATOR_GITHUB_APP_PRIVATE_KEY` |
-| GitHub token fallback | `NAVIGATOR_GITHUB_TOKEN` (or `GITHUB_TOKEN`) |
-| GitHub endpoint | `NAVIGATOR_GITHUB_API_BASE` |
+| GitHub fallback coordinate | `NAVIGATOR_GIT_HOST` (default `github.com`), `NAVIGATOR_GITHUB_ORG` (no default) |
+| GitHub fallback App identity | `NAVIGATOR_GITHUB_APP_ID` |
+| GitHub fallback App installation | `NAVIGATOR_GITHUB_INSTALLATION_ID` |
+| GitHub fallback App proof | `NAVIGATOR_GITHUB_APP_PRIVATE_KEY` |
+| GitHub fallback token | `NAVIGATOR_GITHUB_TOKEN` (or `GITHUB_TOKEN`) |
+| GitHub fallback endpoint | `NAVIGATOR_GITHUB_API_BASE` |
 | GitHub webhook receiver | `NAVIGATOR_GITHUB_WEBHOOK_SECRET`, `NAVIGATOR_GITHUB_CANONICAL_REPOSITORY` |
 | Receiver identity | `NAVIGATOR_GITHUB_APP_LOGIN` |
 | GitHub concurrency cap | `NAVIGATOR_GITHUB_MAX_CONCURRENT` |
@@ -1690,7 +1817,7 @@ the distinction visible when debugging: changing an admin role cannot repair a m
 | Capability | Environment variables |
 | --- | --- |
 | Operator-local DNSimple CLI | See the operator-shell list below; never store it in a deployment config |
-| GitHub release authentication | `GITHUB_TOKEN` |
+| Navigator's own GitHub release authentication | `GITHUB_TOKEN` |
 | Hourly Stripe invoice reconciliation (on unless `false`) | `NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED` |
 | Stripe sandbox invoices | `STRIPE_SANDBOX_NEVADA_SECRET_KEY`, `STRIPE_SANDBOX_OPERATING_SECRET_KEY` |
 | Engineering Slack routing | `SLACK_OPS_MENTION` |
@@ -2210,13 +2337,14 @@ otherwise empty mount.
 
 ---
 
-GitHub Actions publishes `neon-server` and `navigator-workflows-service` to `$NAVIGATOR_IMAGE_REGISTRY_HOST/navigator`.
-The repository is private, so a deployment's node identity needs `roles/artifactregistry.reader`, and images are deleted
-7 days after push. `ops ship` refuses `latest`, verifies every selected image exists, renders the embedded manifests
-with no unresolved placeholders, diffs before applying, preflights the runtime Secret, waits for all rollouts, and
-registers the worker. The `--dry-run` form prints an offline local plan. It does not verify cloud authentication, image
-availability, signatures, Secret Manager state, or live cluster drift. For an actual roll, follow
-[`docs/manual-roll.md`](/docs/manual-roll) and supply `--image-digests` from the matching signed release map.
+Navigator's own GitHub Actions release publishes `neon-server` and `navigator-workflows-service` to
+`$NAVIGATOR_IMAGE_REGISTRY_HOST/navigator`. The repository is private, so a deployment's node identity needs
+`roles/artifactregistry.reader`, and images are deleted 7 days after push. `ops ship` refuses `latest`, verifies every
+selected image exists, renders the embedded manifests with no unresolved placeholders, diffs before applying, preflights
+the runtime Secret, waits for all rollouts, and registers the worker. The `--dry-run` form prints an offline local plan.
+It does not verify cloud authentication, image availability, signatures, Secret Manager state, or live cluster drift.
+For an actual roll, follow [`docs/manual-roll.md`](/docs/manual-roll) and supply `--image-digests` from the matching
+signed release map.
 
 Then confirm the service is live — and you can do it **from the page itself**. The site footer renders the deployed
 release as "Neon Law Navigator YY.M.D", so the moment your new image is serving traffic the footer changes: that is your
