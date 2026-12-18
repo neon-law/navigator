@@ -176,6 +176,9 @@ pub struct SetupConfig {
     /// Reserved global static-IP name attached to the Gateway.
     /// Default: `navigator-gateway-ip`.
     pub gateway_ip_name: String,
+    /// Reserved regional address the Cloud NAT sends all egress from, so an
+    /// allowlist can name the cluster's source. `None` auto-allocates.
+    pub nat_ip_name: Option<String>,
     /// HTTPS URL of the GitHub (or other Git host) repo that `Config
     /// Sync` should reconcile from. `None` skips the `RootSync` step —
     /// the right default for OSS forks that don't run `GitOps` yet.
@@ -274,6 +277,7 @@ impl Default for SetupConfig {
             vpc_name: network::DEFAULT_NETWORK_NAME.to_string(),
             subnetwork_name: network::DEFAULT_SUBNETWORK_NAME.to_string(),
             gateway_ip_name: gke::DEFAULT_GATEWAY_IP_NAME.to_string(),
+            nat_ip_name: None,
             config_sync_repo: None,
             config_sync_dir: "examples/deploy/k8s/gke".to_string(),
             public_base_url: None,
