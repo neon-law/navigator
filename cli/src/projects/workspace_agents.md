@@ -46,10 +46,12 @@ commands. Project sync records the provider and reply domain in the ignored `mai
 local snapshot. Resolve the live route again before reading or drafting.
 
 Use the Gmail MCP connector for Gmail reads, filing research, and drafting, including read-only questions and work
-delegated to workflows or subagents. For a pasted Gmail web link, search with `search_threads` using the known sender,
-subject keywords, or a date window such as `newer_than:3d`. Read the verified match with `get_thread`. If there is no
-reliable match, ask the lawyer for the sender or subject. Keep Gmail links out of the browser. Email stays an unsent
-draft for the lawyer to review and send.
+delegated to workflows or subagents. For a pasted Gmail web link, including a browser `#inbox/FMfcgz…` link, run
+`navigator mail id '<link>'`. It decodes the link offline and prints the Gmail API id, which `get_thread` reads
+directly. When the lawyer only describes a message, search with `search_threads` using the known sender, subject
+keywords, or a date window such as `newer_than:3d`, then read the verified match with `get_thread`. If neither finds the
+message, ask the lawyer for the sender or subject. Keep Gmail links out of the browser. Email stays an unsent draft for
+the lawyer to review and send.
 
 ## MCP connectors
 
