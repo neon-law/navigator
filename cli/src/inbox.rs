@@ -49,6 +49,9 @@ pub enum InboxAction {
         /// Preview the configured mailbox and report only IDs and decisions.
         #[arg(long)]
         scheduled: bool,
+        /// Print each decision-tree step that ran for every thread.
+        #[arg(long)]
+        explain: bool,
         /// Navigator host. Defaults to host in navigator.yaml.
         #[arg(long)]
         host: Option<String>,
@@ -165,8 +168,11 @@ async fn run_inner(action: InboxAction) -> Result<()> {
             .await
         }
         InboxAction::AssignMatches {
-            host, scheduled, ..
-        } => assign_matches(host.as_deref(), scheduled).await,
+            host,
+            scheduled,
+            explain,
+            ..
+        } => assign_matches(host.as_deref(), scheduled, explain).await,
         InboxAction::List { host } => list(host.as_deref()).await,
         InboxAction::PlanFollowUp { host } => plan_follow_up(host.as_deref()).await,
         InboxAction::Process {
@@ -273,7 +279,65 @@ struct AssignMatchView {
     from: String,
     subject: Option<String>,
     decision: MatchDecisionView,
+    /// Absent from servers that predate the step log.
+    #[serde(default)]
+    steps: Vec<TriageStepView>,
     applied: bool,
+}
+
+/// One decision-tree step the door ran for a thread (LAW-748).
+#[derive(Debug, Deserialize)]
+struct TriageStepView {
+    step: String,
+    outcome: String,
+    reason: Option<String>,
+    project_id: Option<Uuid>,
+    jurisdiction: Option<String>,
+    court: Option<String>,
+    sender_rule: Option<String>,
+}
+
+/// The `--explain` lines for one thread: one per step, in order.
+fn explain_lines(steps: &[TriageStepView]) -> Vec<String> {
+    use std::fmt::Write as _;
+    if steps.is_empty() {
+        return vec!["Steps        none reported by this server".to_owned()];
+    }
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let mut line = format!(
+                "{}{} {} -> {}",
+                if index == 0 {
+                    "Steps        "
+                } else {
+                    "             "
+                },
+                index + 1,
+                step.step,
+                step.outcome
+            );
+            if let Some(reason) = &step.reason {
+                let _ = write!(line, " ({reason})");
+            }
+            if let Some(project) = step.project_id {
+                let _ = write!(line, " matter {project}");
+            }
+            let tags: Vec<String> = [
+                ("jurisdiction", &step.jurisdiction),
+                ("court", &step.court),
+                ("rule", &step.sender_rule),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| value.as_ref().map(|v| format!("{name}={v}")))
+            .collect();
+            if !tags.is_empty() {
+                let _ = write!(line, " [{}]", tags.join(" "));
+            }
+            line
+        })
+        .collect()
 }
 
 /// The decision the address-match made for one thread.
@@ -375,7 +439,7 @@ async fn list(host: Option<&str>) -> Result<()> {
 }
 
 /// Preview the address and model matches for unattributed Inbox mail.
-async fn assign_matches(host: Option<&str>, scheduled: bool) -> Result<()> {
+async fn assign_matches(host: Option<&str>, scheduled: bool, explain: bool) -> Result<()> {
     let (base, token) = crate::remote::resolve(host)?;
     let (method, url) = assign_matches_request(&base);
     let client = reqwest::Client::new();
@@ -410,7 +474,7 @@ async fn assign_matches(host: Option<&str>, scheduled: bool) -> Result<()> {
         let views: Vec<AssignMatchView> =
             serde_json::from_str(&text).context("parse the assign-matches response")?;
         printed |= !views.is_empty();
-        print_assignment_matches(&views, scheduled);
+        print_assignment_matches(&views, scheduled, explain);
         let Some(next) = next else { break };
         anyhow::ensure!(
             body.get("after") != Some(&next),
@@ -427,7 +491,7 @@ async fn assign_matches(host: Option<&str>, scheduled: bool) -> Result<()> {
     Ok(())
 }
 
-fn print_assignment_matches(views: &[AssignMatchView], scheduled: bool) {
+fn print_assignment_matches(views: &[AssignMatchView], scheduled: bool, explain: bool) {
     for view in views {
         println!("Message      {}", view.message);
         if !scheduled {
@@ -459,6 +523,11 @@ fn print_assignment_matches(views: &[AssignMatchView], scheduled: bool) {
         }
         let verb = if view.applied { "assigned" } else { "proposed" };
         println!("Applied      {verb}");
+        if explain {
+            for line in explain_lines(&view.steps) {
+                println!("{line}");
+            }
+        }
         println!();
     }
 }
@@ -1278,6 +1347,33 @@ mod tests {
         assert!(!views[1].applied);
     }
 
+    #[test]
+    fn explain_prints_each_step_in_order() {
+        let steps: Vec<super::TriageStepView> = serde_json::from_str(
+            r#"[
+                {"step": "address_match", "outcome": "continue", "reason": "no_sender_person",
+                 "project_id": null, "jurisdiction": null, "court": null, "sender_rule": null},
+                {"step": "jev_full", "outcome": "proposed", "reason": null,
+                 "project_id": "00000000-0000-0000-0000-000000000003",
+                 "jurisdiction": "NV", "court": "second_judicial_district_court",
+                 "sender_rule": "washoe_eflex"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            super::explain_lines(&steps),
+            [
+                "Steps        1 address_match -> continue (no_sender_person)",
+                "             2 jev_full -> proposed matter 00000000-0000-0000-0000-000000000003 \
+                 [jurisdiction=NV court=second_judicial_district_court rule=washoe_eflex]",
+            ]
+        );
+        assert_eq!(
+            super::explain_lines(&[]),
+            ["Steps        none reported by this server"]
+        );
+    }
+
     #[tokio::test]
     async fn assign_matches_follows_the_continuation_cursor() {
         use wiremock::matchers::{body_json, method, path};
@@ -1310,7 +1406,7 @@ mod tests {
         let base = server.uri();
         let _credentials = stored_login(&base);
 
-        let result = super::assign_matches(Some(&base), true).await;
+        let result = super::assign_matches(Some(&base), true, false).await;
 
         result.unwrap();
         server.verify().await;
@@ -1349,6 +1445,7 @@ mod tests {
         let exit = run(InboxAction::AssignMatches {
             dry_run: true,
             scheduled: false,
+            explain: true,
             host: Some(base),
         })
         .await;
@@ -1525,13 +1622,17 @@ mod tests {
         ]);
         let base = serve_once("200 OK", views.to_string()).await;
         let _credentials = stored_login(&base);
-        super::assign_matches(Some(&base), false).await.unwrap();
+        super::assign_matches(Some(&base), false, false)
+            .await
+            .unwrap();
         let empty = serve_once("200 OK", "[]".into()).await;
         let _credentials = stored_login(&empty);
-        super::assign_matches(Some(&empty), false).await.unwrap();
+        super::assign_matches(Some(&empty), false, false)
+            .await
+            .unwrap();
         let refused = serve_once("500 Internal Server Error", "{}".into()).await;
         let _credentials = stored_login(&refused);
-        let error = super::assign_matches(Some(&refused), false)
+        let error = super::assign_matches(Some(&refused), false, false)
             .await
             .unwrap_err()
             .to_string();

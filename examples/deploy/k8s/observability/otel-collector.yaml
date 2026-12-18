@@ -252,6 +252,17 @@ data:
           - confirmed
           - confirmation_required
           - routed_via_llm
+          # --- inbox triage step logs (LAW-748) ---
+          # One log per decision-tree step. `message_id` is an opaque Navigator
+          # UUID; the rest are bounded enums and registry keys. Sender
+          # addresses, subjects and case numbers never reach these fields.
+          # `triage_method` rather than `method`: HTTP `method` on the audit
+          # sites stays out of the export on purpose.
+          - message_id
+          - triage_method
+          - jurisdiction
+          - court
+          - sender_rule
           # --- bounded public-visit dimensions (no identifiers) ---
           - status_class
           - locale

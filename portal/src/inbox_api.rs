@@ -15,6 +15,7 @@ use futures::{stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Instant;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::api::{ApiError, ApiState, LawyerSession};
@@ -551,6 +552,9 @@ pub(crate) struct AssignMatchView {
     pub from: String,
     pub subject: Option<String>,
     pub decision: store::inbox::assign_match::MatchOutcome,
+    /// The decision-tree steps that ran, in order: what
+    /// `navigator inbox assign-matches --explain` prints.
+    pub steps: Vec<store::inbox::assign_match::StepLog>,
     /// Always false. Retained for clients that display the proposal status.
     pub applied: bool,
 }
@@ -792,6 +796,76 @@ fn log_assign_decision(
     );
 }
 
+/// One `inbox triage step` log per decision-tree step (LAW-748), emitted
+/// inside the message's `inbox triage` span so the trace id joins a
+/// message's steps. Flat attributes, not one JSON string, so OpenObserve can
+/// group and count by `jurisdiction`, `court`, `step` and `outcome`.
+///
+/// Identifiers and bounded enums only. A sender address, subject, case
+/// number or party name never reaches a field: each identifies a client.
+/// `telemetry::INBOX_TRIAGE_STEP_ATTRIBUTE_KEYS` names these fields, and
+/// `cli/tests/audit_fields_exported.rs` holds this call site, that list, and
+/// the collector allow-list to one another.
+fn log_triage_step(message: Uuid, step: &store::inbox::assign_match::StepLog) {
+    let project_id = step
+        .project_id
+        .map_or_else(|| "none".to_owned(), |id| id.to_string());
+    tracing::info!(
+        message_id = %message,
+        step = step.step.as_str(),
+        triage_method = step.step.method(),
+        outcome = step.outcome.as_str(),
+        reason = step.reason.map_or("none", store::inbox::assign_match::LeftReason::as_str),
+        project_id = %project_id,
+        jurisdiction = step.jurisdiction.unwrap_or("unknown"),
+        court = step.court.unwrap_or("unknown"),
+        sender_rule = step.sender_rule.unwrap_or("none"),
+        "inbox triage step"
+    );
+}
+
+/// The steps one message's triage ran, in order: the address match, then
+/// the classifier when the address match left the thread and the run is not
+/// a scheduled preview.
+fn triage_steps_for(
+    address: &store::inbox::assign_match::MatchOutcome,
+    last: &store::inbox::assign_match::MatchOutcome,
+    scheduled: bool,
+    gate_open: bool,
+) -> Vec<store::inbox::assign_match::StepLog> {
+    use store::inbox::assign_match::{triage_steps, JevRun, MatchOutcome};
+    let jev = if scheduled || !matches!(address, MatchOutcome::LeftInInbox { .. }) {
+        JevRun::NotRun
+    } else if gate_open {
+        JevRun::Ran
+    } else {
+        JevRun::GateClosed
+    };
+    triage_steps(address, last, jev)
+}
+
+/// Log one message's triage, inside its span: a step log per decision-tree
+/// step, then the combined decision log the existing dashboards read.
+/// `outcomes` is the address-match outcome and the outcome the tree ended on.
+fn record_triage(
+    message: Uuid,
+    outcomes: (
+        &store::inbox::assign_match::MatchOutcome,
+        &store::inbox::assign_match::MatchOutcome,
+    ),
+    jev: Option<&JevFill>,
+    scheduled: bool,
+    gate_open: bool,
+) -> Vec<store::inbox::assign_match::StepLog> {
+    let (address, last) = outcomes;
+    let steps = triage_steps_for(address, last, scheduled, gate_open);
+    for step in &steps {
+        log_triage_step(message, step);
+    }
+    log_assign_decision(message, last, jev);
+    steps
+}
+
 const MAX_ASSIGN_MATCH_THREADS: u16 = 50;
 
 // Fetch archived envelopes in parallel without opening a request per row at once.
@@ -852,6 +926,9 @@ async fn assignment_matches_for_page(
 /// Every unprocessed, unattributed email thread proposes a Project. An
 /// assignment can create Communications, so this batch door only previews.
 /// Applying a proposed filing requires per-Message lawyer confirmation.
+// One loop per thread shares the per-Firm Project cache; splitting it would
+// thread that borrow through a helper for no gain in clarity.
+#[allow(clippy::too_many_lines)]
 pub(crate) async fn assign_matches(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
@@ -898,6 +975,8 @@ pub(crate) async fn assign_matches(
     let mut choices_by_firm = HashMap::new();
     let mut views = Vec::with_capacity(rows.len());
     for (row, (candidates, mut outcome)) in rows.into_iter().zip(matches) {
+        let triage_span = tracing::info_span!("inbox triage", message_id = %row.id);
+        let address_outcome = outcome.clone();
         let jev_fill = if request.scheduled {
             if let store::inbox::assign_match::MatchOutcome::Assigned { project_id } = outcome {
                 outcome = store::inbox::assign_match::MatchOutcome::Proposed { project_id };
@@ -923,6 +1002,7 @@ pub(crate) async fn assign_matches(
                 &candidates,
                 &mut outcome,
             )
+            .instrument(triage_span.clone())
             .await?;
             jev_ms += jev_started.elapsed().as_secs_f64() * 1000.0;
             fill
@@ -934,8 +1014,16 @@ pub(crate) async fn assign_matches(
         ) {
             first_suggestion_ms.get_or_insert_with(|| started.elapsed().as_secs_f64() * 1000.0);
         }
-        log_assign_decision(row.id, &outcome, jev_fill.as_ref());
-        views.push(assignment_view(row, outcome, request.scheduled));
+        let steps = triage_span.in_scope(|| {
+            record_triage(
+                row.id,
+                (&address_outcome, &outcome),
+                jev_fill.as_ref(),
+                request.scheduled,
+                state.jev.is_some(),
+            )
+        });
+        views.push(assignment_view(row, outcome, steps, request.scheduled));
     }
     tracing::info!(
         scheduled = request.scheduled,
@@ -964,6 +1052,7 @@ fn assignment_next_cursor(
 fn assignment_view(
     row: store::inbox::UnprocessedRow,
     decision: store::inbox::assign_match::MatchOutcome,
+    steps: Vec<store::inbox::assign_match::StepLog>,
     scheduled: bool,
 ) -> AssignMatchView {
     AssignMatchView {
@@ -976,6 +1065,7 @@ fn assignment_view(
         },
         subject: row.subject.filter(|_| !scheduled),
         decision,
+        steps,
         applied: false,
     }
 }

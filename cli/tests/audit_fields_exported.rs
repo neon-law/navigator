@@ -235,6 +235,10 @@ fn every_telemetry_recorder_field_survives_the_export_boundary() {
             "record_archives_run_with_meter",
             telemetry::ARCHIVES_ATTRIBUTE_KEYS,
         ),
+        (
+            "log_triage_step",
+            telemetry::INBOX_TRIAGE_STEP_ATTRIBUTE_KEYS,
+        ),
     ];
     let missing: Vec<(&str, &str)> = contracts
         .iter()
@@ -250,6 +254,70 @@ fn every_telemetry_recorder_field_survives_the_export_boundary() {
         "the collector's fail-closed allow-list deletes telemetry recorder fields before export: \
          {missing:?}; add each key to `allowed_keys` in {COLLECTOR}"
     );
+}
+
+/// The module holding the inbox triage step log (LAW-748).
+const TRIAGE_SOURCE: &str = "portal/src/inbox_api.rs";
+
+/// The fields the `inbox triage step` call site emits: the `tracing::info!`
+/// invocation inside `fn log_triage_step`.
+fn emitted_triage_step_fields(source: &str) -> BTreeSet<String> {
+    let body = source
+        .split_once("fn log_triage_step(")
+        .expect("portal/src/inbox_api.rs defines log_triage_step")
+        .1;
+    let invocation = body
+        .split_once("tracing::info!(")
+        .expect("log_triage_step emits through tracing::info!")
+        .1;
+    let invocation = invocation
+        .split_once("\n    );")
+        .expect("the step log invocation closes")
+        .0;
+    invocation
+        .lines()
+        .filter_map(|line| field_name(line.trim()))
+        .collect()
+}
+
+/// LAW-748: every triage step field is pinned in the telemetry key list and
+/// survives the collector, the list names nothing the call site does not
+/// emit, and no field can carry what identifies a client.
+#[test]
+fn every_inbox_triage_step_field_survives_the_export_boundary() {
+    let root = workspace_root();
+    let source = fs::read_to_string(root.join(TRIAGE_SOURCE)).expect("read the inbox API");
+    let collector = fs::read_to_string(root.join(COLLECTOR)).expect("read the collector config");
+    let emitted = emitted_triage_step_fields(&source);
+    let contract: BTreeSet<String> = telemetry::INBOX_TRIAGE_STEP_ATTRIBUTE_KEYS
+        .iter()
+        .map(|key| (*key).to_string())
+        .collect();
+
+    assert_eq!(
+        emitted, contract,
+        "log_triage_step's fields and telemetry::INBOX_TRIAGE_STEP_ATTRIBUTE_KEYS disagree"
+    );
+    let allowed = allowed_keys(&collector);
+    let deleted: Vec<&String> = emitted.iter().filter(|f| !allowed.contains(*f)).collect();
+    assert!(
+        deleted.is_empty(),
+        "the collector deletes these triage step fields before export: {deleted:?}; add each to \
+         `allowed_keys` in {COLLECTOR}"
+    );
+    for identifying in [
+        "from",
+        "to",
+        "subject",
+        "address",
+        "case_number",
+        "docket_number",
+    ] {
+        assert!(
+            !emitted.contains(identifying),
+            "a triage step log must not carry `{identifying}`: it identifies a client"
+        );
+    }
 }
 
 #[test]

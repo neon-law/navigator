@@ -796,13 +796,24 @@ fn add_assign_matches_operation(document: &mut Value) {
                                    "description": "no_sender_person: the From address resolves to no Person row; no_match: identifying addresses named no open Project; ambiguous: more than one open Project matched."}}}
     ]});
     let thread = json!({
-        "type": "object", "required": ["message", "conversation_id", "from", "decision", "applied"],
+        "type": "object", "required": ["message", "conversation_id", "from", "decision", "steps", "applied"],
         "properties": {
             "message": {"type": "string", "format": "uuid"},
             "conversation_id": {"type": "string", "format": "uuid"},
             "from": {"type": "string", "description": "The stored sender address. Empty for scheduled previews."},
             "subject": {"type": ["string", "null"]},
             "decision": decision,
+            "steps": {"type": "array", "description": "The decision-tree steps that ran, in order. Each also writes one `inbox triage step` log.",
+                      "items": {"type": "object",
+                                "required": ["step", "outcome", "reason", "project_id", "jurisdiction", "court", "sender_rule"],
+                                "properties": {
+                                    "step": {"enum": ["address_match", "jev_full"]},
+                                    "outcome": {"enum": ["assigned", "proposed", "left_in_inbox", "continue"]},
+                                    "reason": {"type": ["string", "null"]},
+                                    "project_id": {"type": ["string", "null"], "format": "uuid"},
+                                    "jurisdiction": {"type": ["string", "null"], "description": "Null until a court rule tags it."},
+                                    "court": {"type": ["string", "null"]},
+                                    "sender_rule": {"type": ["string", "null"]}}}},
             "applied": {"const": false, "description": "The preview does not apply the proposal."}
         }
     });

@@ -1154,6 +1154,24 @@ pub const ARCHIVES_TABLE_WRITTEN: &str = "navigator.archives.table_written";
 /// Attribute keys emitted by the Archives counters.
 pub const ARCHIVES_ATTRIBUTE_KEYS: &[&str] = &["outcome"];
 
+/// Attribute keys on each `inbox triage step` log (LAW-748): one log per
+/// step of the inbox decision tree, inside the per-message `inbox triage`
+/// span so the trace id ties a message's steps together. Identifiers and
+/// bounded enums only: no sender address, subject, case number, or party
+/// name. `cli/tests/audit_fields_exported.rs` holds the emitting call site,
+/// this list, and the collector's allow-list to one another.
+pub const INBOX_TRIAGE_STEP_ATTRIBUTE_KEYS: &[&str] = &[
+    "message_id",
+    "step",
+    "triage_method",
+    "outcome",
+    "reason",
+    "project_id",
+    "jurisdiction",
+    "court",
+    "sender_rule",
+];
+
 /// Outcome values for [`ARCHIVES_RUN`].
 pub mod archives_outcome {
     /// Every table with rows was written.

@@ -259,6 +259,155 @@ pub mod assign_match {
         }
     }
 
+    impl LeftReason {
+        /// The wire spelling, as the decision log and the step log write it.
+        #[must_use]
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::NoSenderPerson => "no_sender_person",
+                Self::NoMatch => "no_match",
+                Self::Ambiguous => "ambiguous",
+                Self::JevGateClosed => "jev_gate_closed",
+                Self::JevUnavailable => "jev_unavailable",
+                Self::JevTooManyProjects => "jev_too_many_projects",
+                Self::JevNoProbabilities => "jev_no_probabilities",
+                Self::JevBelowThreshold => "jev_below_threshold",
+                Self::JevNotMatter => "jev_not_matter",
+                Self::JevTied => "jev_tied",
+            }
+        }
+    }
+
+    /// One step of the triage decision tree (LAW-747). Each step that runs
+    /// for a message writes one step log (LAW-748), so a trace reads as the
+    /// path the message took. Court and sender-rule steps join this list as
+    /// their rules land.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TriageStep {
+        /// Participant addresses against Persons on open Projects.
+        AddressMatch,
+        /// The classifier over every open Project in the Firm.
+        JevFull,
+    }
+
+    impl TriageStep {
+        /// The `step` attribute value.
+        #[must_use]
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::AddressMatch => "address_match",
+                Self::JevFull => "jev_full",
+            }
+        }
+
+        /// The `triage_method` attribute value: who decided at this step.
+        #[must_use]
+        pub fn method(self) -> &'static str {
+            match self {
+                Self::AddressMatch => "address-match",
+                Self::JevFull => "jev",
+            }
+        }
+    }
+
+    /// What one step concluded. `Continue` hands the message to the next
+    /// step; the other three end the tree.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum StepOutcome {
+        Assigned,
+        Proposed,
+        LeftInInbox,
+        Continue,
+    }
+
+    impl StepOutcome {
+        /// The `outcome` attribute value.
+        #[must_use]
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Assigned => "assigned",
+                Self::Proposed => "proposed",
+                Self::LeftInInbox => "left_in_inbox",
+                Self::Continue => "continue",
+            }
+        }
+    }
+
+    /// One step log. Every field is an identifier or a bounded enum: no
+    /// sender address, subject, case number, or party name, because a step
+    /// log leaves the Firm as telemetry. `jurisdiction`, `court` and
+    /// `sender_rule` stay `None` until a rule step tags them.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    pub struct StepLog {
+        pub step: TriageStep,
+        pub outcome: StepOutcome,
+        pub reason: Option<LeftReason>,
+        pub project_id: Option<Uuid>,
+        pub jurisdiction: Option<&'static str>,
+        pub court: Option<&'static str>,
+        pub sender_rule: Option<&'static str>,
+    }
+
+    impl StepLog {
+        fn concluding(step: TriageStep, outcome: &MatchOutcome) -> Self {
+            let (outcome, project_id, reason) = match outcome {
+                MatchOutcome::Assigned { project_id } => {
+                    (StepOutcome::Assigned, Some(*project_id), None)
+                }
+                MatchOutcome::Proposed { project_id } => {
+                    (StepOutcome::Proposed, Some(*project_id), None)
+                }
+                MatchOutcome::LeftInInbox { reason } => {
+                    (StepOutcome::LeftInInbox, None, Some(*reason))
+                }
+            };
+            Self {
+                step,
+                outcome,
+                reason,
+                project_id,
+                jurisdiction: None,
+                court: None,
+                sender_rule: None,
+            }
+        }
+    }
+
+    /// How far the classifier step got for one message.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum JevRun {
+        /// The tree ended before the classifier: the address match decided,
+        /// or a scheduled preview never calls the model.
+        NotRun,
+        /// The LAW-346 gate is closed, so the step ran and declined.
+        GateClosed,
+        /// The classifier step ran; the final outcome is its answer.
+        Ran,
+    }
+
+    /// The step logs one message's triage produced, in order. `address` is
+    /// the address-match outcome and `last` the outcome the tree ended on.
+    #[must_use]
+    pub fn triage_steps(address: &MatchOutcome, last: &MatchOutcome, jev: JevRun) -> Vec<StepLog> {
+        let address_step = StepLog::concluding(TriageStep::AddressMatch, address);
+        if jev == JevRun::NotRun {
+            return vec![address_step];
+        }
+        let mut jev_step = StepLog::concluding(TriageStep::JevFull, last);
+        if jev == JevRun::GateClosed {
+            jev_step.reason = Some(LeftReason::JevGateClosed);
+        }
+        vec![
+            StepLog {
+                outcome: StepOutcome::Continue,
+                ..address_step
+            },
+            jev_step,
+        ]
+    }
+
     /// Decide one thread. The From address is the sender: it must resolve
     /// to a Person row or the thread stays. Every non-shared address then
     /// contributes its open Projects, and exactly one distinct Project
@@ -512,6 +661,83 @@ pub mod assign_match {
                 assert_eq!(
                     serde_json::to_value(reason).unwrap(),
                     serde_json::json!(spelling)
+                );
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod step_tests {
+        use super::{triage_steps, JevRun, LeftReason, MatchOutcome, StepOutcome, TriageStep};
+        use uuid::Uuid;
+
+        const LEFT: MatchOutcome = MatchOutcome::LeftInInbox {
+            reason: LeftReason::NoSenderPerson,
+        };
+
+        #[test]
+        fn an_address_match_ends_the_tree_in_one_step() {
+            let assigned = MatchOutcome::Assigned {
+                project_id: Uuid::from_u128(3),
+            };
+            let steps = triage_steps(&assigned, &assigned, JevRun::NotRun);
+            assert_eq!(steps.len(), 1);
+            assert_eq!(steps[0].step, TriageStep::AddressMatch);
+            assert_eq!(steps[0].outcome, StepOutcome::Assigned);
+            assert_eq!(steps[0].project_id, Some(Uuid::from_u128(3)));
+            assert_eq!(steps[0].reason, None);
+        }
+
+        #[test]
+        fn an_unmatched_thread_continues_to_the_classifier() {
+            let proposed = MatchOutcome::Proposed {
+                project_id: Uuid::from_u128(5),
+            };
+            let steps = triage_steps(&LEFT, &proposed, JevRun::Ran);
+            let shape: Vec<_> = steps.iter().map(|s| (s.step, s.outcome)).collect();
+            assert_eq!(
+                shape,
+                [
+                    (TriageStep::AddressMatch, StepOutcome::Continue),
+                    (TriageStep::JevFull, StepOutcome::Proposed),
+                ]
+            );
+            assert_eq!(steps[0].reason, Some(LeftReason::NoSenderPerson));
+            assert_eq!(steps[1].project_id, Some(Uuid::from_u128(5)));
+        }
+
+        #[test]
+        fn a_closed_gate_is_the_classifier_steps_reason() {
+            let steps = triage_steps(&LEFT, &LEFT, JevRun::GateClosed);
+            assert_eq!(steps[1].outcome, StepOutcome::LeftInInbox);
+            assert_eq!(steps[1].reason, Some(LeftReason::JevGateClosed));
+        }
+
+        #[test]
+        fn no_step_tags_a_jurisdiction_before_a_rule_exists() {
+            let steps = triage_steps(&LEFT, &LEFT, JevRun::Ran);
+            assert!(steps
+                .iter()
+                .all(|s| s.jurisdiction.is_none() && s.court.is_none() && s.sender_rule.is_none()));
+        }
+
+        #[test]
+        fn the_reason_spelling_matches_the_wire() {
+            for reason in [
+                LeftReason::NoSenderPerson,
+                LeftReason::NoMatch,
+                LeftReason::Ambiguous,
+                LeftReason::JevGateClosed,
+                LeftReason::JevUnavailable,
+                LeftReason::JevTooManyProjects,
+                LeftReason::JevNoProbabilities,
+                LeftReason::JevBelowThreshold,
+                LeftReason::JevNotMatter,
+                LeftReason::JevTied,
+            ] {
+                assert_eq!(
+                    serde_json::to_value(reason).unwrap(),
+                    serde_json::json!(reason.as_str())
                 );
             }
         }
