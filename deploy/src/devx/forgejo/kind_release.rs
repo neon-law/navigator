@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
@@ -6,7 +8,7 @@ use uuid::Uuid;
 
 use super::{
     apply_secrets, ensure_rauthy, ensure_seed, ensure_signing_key, finish_forgejo, kustomize,
-    secret_manifest, Kube,
+    secret_manifest, Kube, Seed,
 };
 use crate::devx::{
     self,
@@ -49,24 +51,89 @@ pub(in crate::devx) fn run(
         ])?
         .parse()
         .context("read disposable namespace identity")?;
-    let operation = namespace_uid;
-    let database = native_origin::database_name(operation)?;
+    let database = native_origin::database_name(namespace_uid)?;
     let binding = TierBinding {
         tier_id: namespace_uid,
         namespace_uid,
         cluster_name: cfg.cluster.clone(),
     };
 
+    let manifests = render_manifests(&root, cfg, web_image, operator_image, &database, failure)?;
+    eprintln!("PASS: CUE validated final KIND release manifests");
+
+    let control_plane = devx::orchestrate::verify_fixture_port(cfg)?;
+    devx::orchestrate::apply_postgres_host_ingress(cfg, &kube, &control_plane)?;
+    ensure_rauthy(&root, cfg, &kube)?;
+    let seed = ensure_seed(&kube)?;
+    ensure_signing_key(&kube)?;
+    apply_secrets(cfg, &kube, &seed)?;
+    let tls = kube
+        .secret("navigator-postgres-tls")?
+        .context("KIND PostgreSQL TLS missing")?;
+    let ca = devx::postgres_fixture::trust_anchor(&tls)?;
+    let dbos = "navigator-postgres-dbos";
+    if kube.secret(dbos)?.is_none() {
+        kube.apply(&secret_manifest(
+            dbos,
+            &cfg.namespace,
+            "Opaque",
+            &std::collections::BTreeMap::from([
+                ("password".into(), devx::seaweedfs::random_hex()),
+                ("ca.crt".into(), ca.to_owned()),
+                ("ingress-token".into(), devx::seaweedfs::random_hex()),
+            ]),
+        )?)?;
+    }
+    let temp = tempfile::tempdir()?;
+    let trust_anchor = temp.path().join("ca.crt");
+    std::fs::write(&trust_anchor, ca)?;
+    let admin = PgConnectOptions::new()
+        .host("127.0.0.1")
+        .port(cfg.postgres_port)
+        .database("postgres")
+        .username("postgres")
+        .password(&seed.postgres_password)
+        .ssl_mode(PgSslMode::VerifyFull)
+        .ssl_root_cert(&trust_anchor);
+    run_stages(
+        &root,
+        cfg,
+        &kube,
+        &seed,
+        &manifests,
+        &FixtureDatabase {
+            name: &database,
+            admin: &admin,
+            binding: &binding,
+        },
+    )
+}
+
+struct ReleaseManifests {
+    services: Vec<Value>,
+    migrations: Vec<Value>,
+    admission: Vec<Value>,
+    app: Vec<Value>,
+}
+
+fn render_manifests(
+    root: &Path,
+    cfg: &KindConfig,
+    web_image: &str,
+    operator_image: &str,
+    database: &str,
+    failure: Option<KindReleaseFailure>,
+) -> Result<ReleaseManifests> {
     let mut services = policy::documents(&super::super::align_issuer(
-        &kustomize(&root, "k8s/overlays/kind/forgejo")?,
+        &kustomize(root, "k8s/overlays/kind/forgejo")?,
         cfg.rauthy_port,
     ))?;
-    let mut migrations = policy::documents(&kustomize(&root, "k8s/postgres/migrate")?)?;
-    let mut admission = policy::documents(&kustomize(&root, "k8s/postgres/admission")?)?;
+    let mut migrations = policy::documents(&kustomize(root, "k8s/postgres/migrate")?)?;
+    let mut admission = policy::documents(&kustomize(root, "k8s/postgres/admission")?)?;
     migrations.retain(|doc| is(doc, "Job", MIGRATION));
     admission.retain(|doc| is(doc, "Job", ADMISSION));
     let mut app = policy::documents(&super::super::align_issuer(
-        &kustomize(&root, "k8s/overlays/kind")?,
+        &kustomize(root, "k8s/overlays/kind")?,
         cfg.rauthy_port,
     ))?;
     app.retain(|doc| {
@@ -83,7 +150,7 @@ pub(in crate::devx) fn run(
         MIGRATION,
         "migrate",
         web_image,
-        &database,
+        database,
     )?;
     set_workload(
         &mut admission,
@@ -91,9 +158,9 @@ pub(in crate::devx) fn run(
         ADMISSION,
         "admission",
         operator_image,
-        &database,
+        database,
     )?;
-    configure_dbos(&mut app, &database)?;
+    configure_dbos(&mut app, database)?;
     let web_deploy = app
         .iter_mut()
         .find(|doc| is(doc, "Deployment", WEB))
@@ -101,7 +168,7 @@ pub(in crate::devx) fn run(
     web_deploy["spec"]["replicas"] = json!(1);
     web_deploy["spec"]["strategy"] = json!({"type": "Recreate"});
     web_deploy["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] = json!(5);
-    let web = set_workload(&mut app, "Deployment", WEB, "web", web_image, &database)?;
+    let web = set_workload(&mut app, "Deployment", WEB, "web", web_image, database)?;
     set_env(
         web,
         "NAVIGATOR_KIND_FIXTURE_READY",
@@ -140,42 +207,34 @@ pub(in crate::devx) fn run(
         },
         false,
     )?;
-    eprintln!("PASS: CUE validated final KIND release manifests");
+    Ok(ReleaseManifests {
+        services,
+        migrations,
+        admission,
+        app,
+    })
+}
 
-    let control_plane = devx::orchestrate::verify_fixture_port(cfg)?;
-    devx::orchestrate::apply_postgres_host_ingress(cfg, &kube, &control_plane)?;
-    ensure_rauthy(&root, cfg, &kube)?;
-    let seed = ensure_seed(&kube)?;
-    ensure_signing_key(&kube)?;
-    apply_secrets(cfg, &kube, &seed)?;
-    let tls = kube
-        .secret("navigator-postgres-tls")?
-        .context("KIND PostgreSQL TLS missing")?;
-    let ca = devx::postgres_fixture::trust_anchor(&tls)?;
-    let dbos = "navigator-postgres-dbos";
-    if kube.secret(dbos)?.is_none() {
-        kube.apply(&secret_manifest(
-            dbos,
-            &cfg.namespace,
-            "Opaque",
-            &std::collections::BTreeMap::from([
-                ("password".into(), devx::seaweedfs::random_hex()),
-                ("ca.crt".into(), ca.to_owned()),
-                ("ingress-token".into(), devx::seaweedfs::random_hex()),
-            ]),
-        )?)?;
-    }
-    let temp = tempfile::tempdir()?;
-    let trust_anchor = temp.path().join("ca.crt");
-    std::fs::write(&trust_anchor, ca)?;
-    let admin = PgConnectOptions::new()
-        .host("127.0.0.1")
-        .port(cfg.postgres_port)
-        .database("postgres")
-        .username("postgres")
-        .password(&seed.postgres_password)
-        .ssl_mode(PgSslMode::VerifyFull)
-        .ssl_root_cert(&trust_anchor);
+struct FixtureDatabase<'a> {
+    name: &'a str,
+    admin: &'a PgConnectOptions,
+    binding: &'a TierBinding,
+}
+
+fn run_stages(
+    root: &Path,
+    cfg: &KindConfig,
+    kube: &Kube,
+    seed: &Seed,
+    manifests: &ReleaseManifests,
+    database: &FixtureDatabase<'_>,
+) -> Result<()> {
+    let ReleaseManifests {
+        services,
+        migrations,
+        admission,
+        app,
+    } = manifests;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -185,60 +244,69 @@ pub(in crate::devx) fn run(
         match step {
             ReleaseStep::Postgres => {
                 apply(
-                    &kube,
+                    kube,
                     services.iter().filter(|doc| {
                         name(doc).starts_with("navigator-postgres") && !is(doc, "Job", ROLES)
                     }),
                 )?;
                 kube.wait_rollout("statefulset/navigator-postgres", "300s")?;
                 runtime.block_on(async {
-                    devx::orchestrate::wait_for_native_postgres(&admin).await?;
-                    let pg = store::postgres::PostgresDb::connect(admin.clone()).await?;
+                    devx::orchestrate::wait_for_native_postgres(database.admin).await?;
+                    let pg = store::postgres::PostgresDb::connect(database.admin.clone()).await?;
                     let exists: bool = sqlx::query_scalar(
                         "SELECT EXISTS (SELECT FROM pg_database WHERE datname = $1)",
                     )
-                    .bind(&database)
+                    .bind(database.name)
                     .fetch_one(pg.pool())
                     .await?;
                     pg.pool().close().await;
                     if exists {
-                        native_origin::resume(admin.clone(), operation, binding.clone()).await?;
+                        native_origin::resume(
+                            database.admin.clone(),
+                            database.binding.namespace_uid,
+                            database.binding.clone(),
+                        )
+                        .await?;
                     } else {
-                        native_origin::create(admin.clone(), operation, binding.clone())
-                            .await?
-                            .initialize()
-                            .await?;
+                        native_origin::create(
+                            database.admin.clone(),
+                            database.binding.namespace_uid,
+                            database.binding.clone(),
+                        )
+                        .await?
+                        .initialize()
+                        .await?;
                     }
                     Ok::<(), anyhow::Error>(())
                 })
             }
-            ReleaseStep::PostgresRoles => job(&kube, ROLES, &services),
-            ReleaseStep::NavigatorMigrations => job(&kube, MIGRATION, &migrations),
+            ReleaseStep::PostgresRoles => job(kube, ROLES, services),
+            ReleaseStep::NavigatorMigrations => job(kube, MIGRATION, migrations),
             ReleaseStep::ForgejoDatabase => {
                 apply(
-                    &kube,
+                    kube,
                     services
                         .iter()
                         .filter(|doc| is(doc, "ConfigMap", FORGEJO_DATABASE)),
                 )?;
-                job(&kube, FORGEJO_DATABASE, &services)
+                job(kube, FORGEJO_DATABASE, services)
             }
             ReleaseStep::Forgejo => {
                 apply(
-                    &kube,
+                    kube,
                     services.iter().filter(|doc| {
                         !name(doc).starts_with("navigator-postgres")
                             && name(doc) != FORGEJO_DATABASE
                     }),
                 )?;
                 kube.wait_rollout("statefulset/navigator-forgejo", "600s")?;
-                finish_forgejo(&root, cfg, &kube, &seed)
+                finish_forgejo(root, cfg, kube, seed)
             }
-            ReleaseStep::ApplicationReadiness => job(&kube, ADMISSION, &admission),
+            ReleaseStep::ApplicationReadiness => job(kube, ADMISSION, admission),
             ReleaseStep::RetireAutomaticMirrorRecovery => Ok(()),
             ReleaseStep::Application => {
                 devx::seaweedfs::prepare(&cfg.namespace)?;
-                apply(&kube, app.iter())?;
+                apply(kube, app.iter())?;
                 kube.wait_rollout("statefulset/seaweedfs", "300s")?;
                 devx::seaweedfs::bootstrap(cfg)?;
                 kube.wait_rollout("deployment/navigator-web", "600s")

@@ -1,6 +1,15 @@
-use super::*;
+use std::time::{Duration, Instant};
+
+use anyhow::{ensure, Context, Result};
 use reqwest::StatusCode;
+use sqlx::postgres::PgConnectOptions;
 use uuid::Uuid;
+
+use super::{
+    api, oidc, replace_pod, uid, verify_repository_row, verify_retained, CookieJar, Forward,
+    KindConfig, Kube, Outcome, Seed, ALLOWED_IDENTITY, DATA_CLAIM, OWNER, POD, POSTGRES_POD,
+    REPOSITORY,
+};
 
 const ATTACHMENT: &[u8] = b"Navigator KIND release attachment\n";
 const OWNER_EMAIL: &str = "owner@neonlaw.com";
@@ -61,18 +70,30 @@ pub(super) fn verify_application(
     })
 }
 
+pub(super) struct RetentionCheck<'a> {
+    pub(super) token: &'a str,
+    pub(super) sha: &'a str,
+    pub(super) proof: &'a ApplicationProof,
+    pub(super) attachment: u64,
+    pub(super) web_image: &'a str,
+    pub(super) operator_image: &'a str,
+}
+
 pub(super) fn verify(
     cfg: &KindConfig,
     kube: &Kube,
     runtime: &tokio::runtime::Runtime,
     http: &reqwest::Client,
-    token: &str,
-    sha: &str,
-    proof: ApplicationProof,
-    attachment: u64,
-    web_image: &str,
-    operator_image: &str,
+    check: &RetentionCheck<'_>,
 ) -> Result<()> {
+    let &RetentionCheck {
+        token,
+        sha,
+        proof,
+        attachment,
+        web_image,
+        operator_image,
+    } = check;
     let postgres_pod = uid(kube, "pod", POSTGRES_POD)?;
     let forgejo_pod = uid(kube, "pod", POD)?;
     let postgres_claim = uid(kube, "pvc", "data-navigator-postgres-0")?;

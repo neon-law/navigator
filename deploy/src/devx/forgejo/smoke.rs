@@ -403,7 +403,18 @@ pub(in crate::devx) fn smoke(
     drop(forward);
     if let Some((web, operator, proof, attachment)) = release {
         release_proof::verify(
-            cfg, &kube, &runtime, &http, &token, &sha, proof, attachment, &web, &operator,
+            cfg,
+            &kube,
+            &runtime,
+            &http,
+            &release_proof::RetentionCheck {
+                token: &token,
+                sha: &sha,
+                proof: &proof,
+                attachment,
+                web_image: &web,
+                operator_image: &operator,
+            },
         )?;
     }
 
