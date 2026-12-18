@@ -285,6 +285,12 @@ pub mod assign_match {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
     #[serde(rename_all = "snake_case")]
     pub enum TriageStep {
+        /// A filing receipt from a recorded court sender.
+        SenderRule,
+        /// Match the receipt's docket number to a Case in the receiving Firm.
+        CaseLookup,
+        /// The classifier over open Projects in the tagged jurisdiction.
+        JevScoped,
         /// Participant addresses against Persons on open Projects.
         AddressMatch,
         /// The classifier over every open Project in the Firm.
@@ -296,6 +302,9 @@ pub mod assign_match {
         #[must_use]
         pub fn as_str(self) -> &'static str {
             match self {
+                Self::SenderRule => "sender_rule",
+                Self::CaseLookup => "case_lookup",
+                Self::JevScoped => "jev_scoped",
                 Self::AddressMatch => "address_match",
                 Self::JevFull => "jev_full",
             }
@@ -305,8 +314,10 @@ pub mod assign_match {
         #[must_use]
         pub fn method(self) -> &'static str {
             match self {
+                Self::SenderRule => "court-rule",
+                Self::CaseLookup => "case-number",
                 Self::AddressMatch => "address-match",
-                Self::JevFull => "jev",
+                Self::JevScoped | Self::JevFull => "jev",
             }
         }
     }
@@ -351,7 +362,9 @@ pub mod assign_match {
     }
 
     impl StepLog {
-        fn concluding(step: TriageStep, outcome: &MatchOutcome) -> Self {
+        /// Describe the result of one assignment step.
+        #[must_use]
+        pub fn concluding(step: TriageStep, outcome: &MatchOutcome) -> Self {
             let (outcome, project_id, reason) = match outcome {
                 MatchOutcome::Assigned { project_id } => {
                     (StepOutcome::Assigned, Some(*project_id), None)
@@ -2981,6 +2994,32 @@ pub async fn projects_in_firm(
     crate::postgres::inbox::projects_in_firm_on(&pg, firm_id).await
 }
 
+/// Open Projects in the receipt's jurisdiction and, when the exact Case is
+/// unique, the Project it identifies. The receiving Firm and scheduled Brand
+/// scope come from the admitted Inbox page.
+pub async fn court_assignment_projects(
+    firm_id: Uuid,
+    scope: Option<&MailboxPreviewScope>,
+    jurisdiction: &str,
+    forums: &[String],
+    docket: Option<&str>,
+) -> Result<(Vec<ProjectChoice>, Option<Uuid>), InboxError> {
+    if scope.is_some_and(|scope| scope.firm_id != firm_id) {
+        return Err(InboxError::Denied);
+    }
+    let pg = inbox_authority().await?;
+    let brand = scope.map(|scope| scope.brand_key.as_str());
+    crate::postgres::inbox::court_assignment_projects_on(
+        &pg,
+        firm_id,
+        brand,
+        jurisdiction,
+        forums,
+        docket,
+    )
+    .await
+}
+
 /// Shared transport handle for callers that dispatch after a request returns.
 pub type SharedTransport = Arc<dyn OutboundTransport>;
 
@@ -4572,6 +4611,64 @@ let world = world(&db).await;
                 && call.to == "+15555550123"
         }));
 
+        });
+    }
+
+    #[tokio::test]
+    async fn court_assignment_projects_limit_matches_and_choices_to_the_receiving_firm() {
+        with_native_inbox_fixture!(db, pg, {
+            let world = world(&db).await;
+            let docket = "00-3-00001-02";
+            for (project_id, forum) in [
+                (world.project, "Clark County Superior Court"),
+                (world.other_project, "Another County Superior Court"),
+                (world.foreign_project, "Clark County Superior Court"),
+            ] {
+                crate::cases::open_case(
+                    &db,
+                    &crate::cases::NewCase {
+                        project_id,
+                        caption: "Synthetic Case",
+                        forum: Some(forum),
+                        jurisdiction: Some("WA"),
+                        docket_number: Some(docket),
+                        judge: None,
+                        posture: "unknown",
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            let forums = ["clark county superior court".to_owned()];
+            let (choices, matched) =
+                court_assignment_projects(world.firm, None, "WA", &forums, Some(docket))
+                    .await
+                    .unwrap();
+            assert_eq!(matched, Some(world.project));
+            assert_eq!(
+                choices
+                    .into_iter()
+                    .map(|choice| choice.id)
+                    .collect::<Vec<_>>(),
+                [world.project, world.other_project]
+            );
+            let wrong_firm = MailboxPreviewScope::new(
+                world.other_firm,
+                "neon".into(),
+                "mailbox@example.test".into(),
+                None,
+            );
+            assert!(matches!(
+                court_assignment_projects(
+                    world.firm,
+                    Some(&wrong_firm),
+                    "WA",
+                    &forums,
+                    Some(docket)
+                )
+                .await,
+                Err(InboxError::Denied)
+            ));
         });
     }
 
