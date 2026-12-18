@@ -40,11 +40,11 @@ ID. Keep at most three original reads in flight and serialize writes to each Pro
    --host <host>`. Read back the Communication and exact internal pointers under `blobs/mail/`, including filed
    attachment results. Follow the Project's review procedure and verify the pointers are on its main branch. Keep raw
    mail and attachments out of Git.
-5. **Archive the filed message.** Once filing is verified, use the Gmail message-ID batch modify action to remove only
-   `INBOX` from the verified message IDs. Recheck the enrolled account and route before the archive. Read back each
-   message's labels before recording it as archived. Never use thread archive for this sweep. A failed or deferred
-   filing remains in Gmail, including when another message in its conversation is filed. Leave any reply as an unsent
-   draft for the lawyer.
+5. **Archive the filed message.** Once filing is verified, including a message found already on file, use the Gmail
+   connector's `unlabel_message` to remove only `INBOX` from each verified message ID. Archiving needs no separate
+   request. Recheck the enrolled account and route before the archive. Read back each message's labels before recording
+   it as archived. Never use thread archive for this sweep. A failed or deferred filing remains in Gmail, including when
+   another message in its conversation is filed. Leave any reply as an unsent draft for the lawyer.
 
 Search Gmail again after the sweep. Process newly arrived message IDs while the run continues and report any previously
 encountered messages still in the inbox with the reason and next action. Say the inbox is clear only after Gmail

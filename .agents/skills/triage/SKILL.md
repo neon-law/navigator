@@ -29,8 +29,9 @@ Page through every inbox the workspace uses, including read messages. The Gmail 
 touch a Gmail mailbox. When a Brand's mailbox is not Gmail, follow that Firm's own mailbox skill. Match case numbers,
 participants, and content before filing. Complete unambiguous matches without asking; queue ambiguous ones for the
 lawyer. Save each original in the git-ignored `mail/`, file it with the Navigator CLI, and verify the internal document,
-Communication, thread evidence, and dated pointer. Commit only reviewed pointers to the private matter review. Leave
-inbox labels intact unless the attorney requests archiving.
+Communication, thread evidence, and dated pointer. Commit only reviewed pointers to the private matter review. Archive
+each filed message as the `message-processing` skill's **Archive the message** section describes. Leave a message in the
+inbox only while its match waits for the lawyer, and list each one in the handoff with its reason.
 
 ## Dates and deadlines
 

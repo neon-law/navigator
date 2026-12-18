@@ -2,7 +2,7 @@
 name: legal-plan-acceptance
 description: >-
   Reconcile LegalEASE acceptance notices with the provider portal, live Navigator Projects and workspace checkouts. File
-  the originals and verify Gmail archive status when requested.
+  the originals and archive them from the Gmail inbox.
 ---
 
 # Reconcile LegalEASE acceptances
@@ -45,7 +45,7 @@ facts, contact details, provider credentials and raw mail out of shared skills a
 document pointer in the private Project repository. Omit client names, case numbers and portal links from branch names,
 commit messages and pull requests.
 
-When the lawyer requests archiving, remove only the Inbox label on verified acceptance notices through the Gmail
-connector. For a mixed thread, target only the matching message. Read the labels back, including for notices that were
-already archived. Report portal cases, live Projects, local checkouts, filed originals and mailbox status separately.
-Identify any notice held for review by case number and reason.
+Once a notice's filing reads back, remove only the Inbox label from it through the Gmail connector. For a mixed thread,
+target only the matching message. Read the labels back, including for notices that were already archived. Report portal
+cases, live Projects, local checkouts, filed originals and mailbox status separately. Identify any notice held for
+review by case number and reason.
