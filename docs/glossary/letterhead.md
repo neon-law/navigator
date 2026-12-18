@@ -17,6 +17,9 @@ Guieb & Shook letters use the navy wordmark, Instrument Sans and the address for
 California, Nevada, New York and Washington offices each have a letterhead. Reno is the default. The visible e-signature
 fields follow the letterhead's colors and retain their provider anchors.
 
+Daybridge Divorce defaults to its published logo. An uploaded Daybridge logo takes precedence, and a saved wordmark
+choice still controls the letterhead.
+
 [`store::brand_letterheads`](../../store/src/brand_letterheads.rs) resolves one runtime row per Brand.
 
 The table is `brand_letterhead`.

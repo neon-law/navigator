@@ -896,11 +896,11 @@ pub fn render_document_with_options(
     // A letterhead carrying its Brand's own mark registers those bytes
     // with the engine under [`crate::BRAND_LOGO_PATH`], which the block
     // above references; every other mark resolves nothing extra.
-    let assets: &[(&str, &[u8])] = match &letterhead.mark {
-        LetterheadMark::Png(bytes) => &[(crate::BRAND_LOGO_PATH, bytes.as_slice())],
-        LetterheadMark::Compiled | LetterheadMark::Wordmark | LetterheadMark::GuiebShook => &[],
+    let logo_png = match &letterhead.mark {
+        LetterheadMark::Png(bytes) => Some(bytes.as_slice()),
+        LetterheadMark::Compiled | LetterheadMark::Wordmark | LetterheadMark::GuiebShook => None,
     };
-    crate::render_with_options_and_assets(&source, options, assets)
+    crate::render_with_letterhead_logo(&source, options, logo_png)
 }
 
 /// The words every page of a privileged render carries.

@@ -303,6 +303,7 @@ pub fn letterhead(key: BrandKey) -> Result<pdf::Letterhead, pdf::format::Invalid
     letterhead.entity = branding.firm.legal_entity.to_string();
     letterhead.mark = match key {
         BrandKey::Neon => pdf::LetterheadMark::Compiled,
+        BrandKey::Daybridge => daybridge_letterhead_mark(),
         BrandKey::GuiebShook => {
             letterhead.email = branding.firm_email.into();
             letterhead.font_family = "Instrument Sans".into();
@@ -325,12 +326,27 @@ pub fn letterhead_brand_key(project_brand: &str) -> &str {
     }
 }
 
-/// Whether a Brand's runtime letterhead row draws its uploaded mark, so the
-/// renderer fetches the logo bytes before framing the letter.
+fn daybridge_letterhead_mark() -> pdf::LetterheadMark {
+    pdf::LetterheadMark::Png(
+        include_bytes!("../../server/public/brand/daybridge/logo.png").to_vec(),
+    )
+}
+
+/// Whether the renderer must fetch the Brand's uploaded logo before framing the letter.
 #[must_use]
 pub fn letterhead_wants_logo(row: &model::brand_letterheads::BrandLetterhead) -> bool {
     row.brand_key != BrandKey::GuiebShook.as_str()
-        && row.mark == model::brand_letterheads::LetterheadMark::Logo
+        && runtime_mark(row) == model::brand_letterheads::LetterheadMark::Logo
+        && (row.brand_key != BrandKey::Daybridge.as_str() || row.logo_object_key.is_some())
+}
+
+fn runtime_mark(
+    row: &model::brand_letterheads::BrandLetterhead,
+) -> model::brand_letterheads::LetterheadMark {
+    if row.brand_key == BrandKey::Daybridge.as_str() && row.updated_at.is_none() {
+        return model::brand_letterheads::LetterheadMark::Logo;
+    }
+    row.mark
 }
 
 /// The frame a Brand's resolved runtime letterhead row prints: the row's own
@@ -348,9 +364,14 @@ pub fn runtime_letterhead(
 ) -> (pdf::Letterhead, Option<String>) {
     use model::brand_letterheads::LetterheadMark as Stored;
     let guieb_shook = row.brand_key == BrandKey::GuiebShook.as_str();
-    let (mark, warning) = match (guieb_shook, row.mark, logo) {
+    let (mark, warning) = match (guieb_shook, runtime_mark(row), logo) {
         (true, _, _) => (pdf::LetterheadMark::GuiebShook, None),
         (false, Stored::Logo, Some(Ok(bytes))) => (pdf::LetterheadMark::Png(bytes), None),
+        (false, Stored::Logo, None)
+            if row.brand_key == BrandKey::Daybridge.as_str() && row.logo_object_key.is_none() =>
+        {
+            (daybridge_letterhead_mark(), None)
+        }
         (false, Stored::Logo, failed) => {
             let reason = match failed {
                 Some(Err(reason)) => reason,
@@ -3559,6 +3580,57 @@ mod tests {
         })
         .await;
         assert_eq!(scoped.as_deref(), Some("support@neonlaw.com"));
+    }
+}
+
+#[cfg(test)]
+mod daybridge_letterhead_tests {
+    use model::brand_letterheads::{BrandLetterhead, LetterheadMark};
+
+    use super::{letterhead, letterhead_wants_logo, runtime_letterhead, BrandKey};
+
+    #[test]
+    fn daybridge_defaults_to_its_published_logo_and_honors_saved_mark_choices() {
+        let mut row = BrandLetterhead {
+            brand_key: BrandKey::Daybridge.as_str().into(),
+            wordmark: "Daybridge Divorce".into(),
+            mark: LetterheadMark::Wordmark,
+            logo_object_key: None,
+            firm_legal_name: None,
+            phone: None,
+            email: None,
+            web: None,
+            postal_address: None,
+            font_family: None,
+            font_object_key: None,
+            updated_at: None,
+        };
+        let published = letterhead(BrandKey::Daybridge).expect("compiled Brand");
+        assert!(matches!(published.mark, pdf::LetterheadMark::Png(_)));
+        assert!(!letterhead_wants_logo(&row));
+        let (runtime, warning) = runtime_letterhead(&row, None, "");
+        assert_eq!(runtime.mark, published.mark);
+        assert!(warning.is_none());
+        let document = pdf::format::render_document(
+            "Synthetic engagement letter.",
+            pdf::OutputFormat::Letter(pdf::format::LetterBlocks::default()),
+            &runtime,
+        )
+        .expect("render a letter with the published logo");
+        assert!(document.starts_with(b"%PDF"));
+
+        row.logo_object_key = Some("example.png".into());
+        assert!(letterhead_wants_logo(&row));
+        let uploaded = vec![1, 2, 3];
+        let (runtime, warning) = runtime_letterhead(&row, Some(Ok(uploaded.clone())), "");
+        assert_eq!(runtime.mark, pdf::LetterheadMark::Png(uploaded));
+        assert!(warning.is_none());
+
+        row.updated_at = Some("2026-01-01T00:00:00Z".into());
+        assert!(!letterhead_wants_logo(&row));
+        let (runtime, warning) = runtime_letterhead(&row, None, "");
+        assert_eq!(runtime.mark, pdf::LetterheadMark::Wordmark);
+        assert!(warning.is_none());
     }
 }
 

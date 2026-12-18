@@ -40,6 +40,9 @@ pub enum DocumentPayload {
     Typst {
         storage_key: String,
         typst_source: String,
+        /// The reviewed letterhead logo, pinned as PNG bytes for replay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        letterhead_logo_base64: Option<String>,
     },
     /// Fetch the blank form at `blank_form_key`, fill its AcroForm
     /// `/Fields` from `fields` (name → value), **flatten** the result to
@@ -60,7 +63,25 @@ pub enum DocumentPayload {
         /// renders the body and the packet carries it. `None` keeps the
         /// artifact exactly the filled form.
         addendum_typst: Option<String>,
+        /// The reviewed letterhead logo for the addendum.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        letterhead_logo_base64: Option<String>,
     },
+}
+
+fn render_typst(
+    source: &str,
+    letterhead_logo_base64: Option<&str>,
+) -> Result<Vec<u8>, DocumentError> {
+    use base64::Engine as _;
+    let logo = letterhead_logo_base64
+        .map(|encoded| base64::engine::general_purpose::STANDARD.decode(encoded))
+        .transpose()?;
+    Ok(pdf::render_with_letterhead_logo(
+        source,
+        &pdf::RenderOptions::default(),
+        logo.as_deref(),
+    )?)
 }
 
 /// Errors from rendering / filling or persisting a document step.
@@ -68,6 +89,8 @@ pub enum DocumentPayload {
 pub enum DocumentError {
     #[error("pdf: {0}")]
     Pdf(#[from] pdf::PdfError),
+    #[error("decode the reviewed letterhead logo: {0}")]
+    LetterheadLogo(#[from] base64::DecodeError),
     #[error("storage: {0}")]
     Storage(#[from] cloud::StorageError),
     #[error("database: {0}")]
@@ -147,12 +170,17 @@ pub async fn dispatch_generate_pdf(
         DocumentPayload::Typst {
             storage_key,
             typst_source,
-        } => (pdf::render(typst_source)?, storage_key.as_str()),
+            letterhead_logo_base64,
+        } => (
+            render_typst(typst_source, letterhead_logo_base64.as_deref())?,
+            storage_key.as_str(),
+        ),
         DocumentPayload::Acroform {
             storage_key,
             blank_form_key,
             fields,
             addendum_typst,
+            letterhead_logo_base64,
         } => {
             let blank = storage.get(blank_form_key).await?.bytes;
             let filled = pdf::fill_acroform(&blank, fields)?;
@@ -166,7 +194,7 @@ pub async fn dispatch_generate_pdf(
                     // blocks — follows the state's own form, so the
                     // packet sent for signature carries what the client
                     // actually signs.
-                    let addendum = pdf::render(source)?;
+                    let addendum = render_typst(source, letterhead_logo_base64.as_deref())?;
                     pdf::append_document(&flattened, &addendum)?
                 }
                 None => flattened,
@@ -322,6 +350,7 @@ mod tests {
         let payload = DocumentPayload::Typst {
             storage_key: "notations/doc-test/retainer.pdf".into(),
             typst_source: "Hello, retainer.".into(),
+            letterhead_logo_base64: None,
         };
         // No store handles here: the render-only path persists the
         // object-storage PDF and skips the `asset` file (returns `None`).
@@ -360,6 +389,7 @@ mod tests {
             blank_form_key: "forms/nv_articles.pdf".into(),
             fields,
             addendum_typst: None,
+            letterhead_logo_base64: None,
         };
         dispatch_generate_pdf(&storage, None, uuid::Uuid::from_u128(2), &payload)
             .await
@@ -384,11 +414,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn typst_dispatch_reuses_the_letterhead_logo_in_the_reviewed_payload() {
+        use base64::Engine as _;
+
+        let storage = fs_storage().await;
+        let storage_key = "notations/doc-test/branded-letter.pdf";
+        let logo = include_bytes!("../../server/public/brand/daybridge/logo.png");
+        let payload: DocumentPayload = serde_json::from_value(serde_json::json!({
+            "kind": "typst",
+            "storage_key": storage_key,
+            "typst_source": "#image(\"logo-brand-mark.png\", width: 0.34in)",
+            "letterhead_logo_base64": base64::engine::general_purpose::STANDARD.encode(logo),
+        }))
+        .expect("read the durable approval payload");
+        dispatch_generate_pdf(&storage, None, uuid::Uuid::from_u128(1), &payload)
+            .await
+            .expect("render the same mark after dispatch");
+        let stored = storage.get(storage_key).await.expect("PDF persisted");
+        assert!(stored.bytes.starts_with(b"%PDF"));
+    }
+
+    #[tokio::test]
     async fn payload_is_internally_tagged_on_kind() {
         // Pin the wire shape so web and the worker stay in sync.
         let typst = serde_json::to_value(DocumentPayload::Typst {
             storage_key: "k".into(),
             typst_source: "s".into(),
+            letterhead_logo_base64: None,
         })
         .unwrap();
         assert_eq!(typst["kind"], "typst");
@@ -397,6 +449,7 @@ mod tests {
             blank_form_key: "b".into(),
             fields: BTreeMap::new(),
             addendum_typst: None,
+            letterhead_logo_base64: None,
         })
         .unwrap();
         assert_eq!(acro["kind"], "acroform");

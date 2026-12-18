@@ -302,6 +302,21 @@ pub fn render_with_options(source: &str, options: &RenderOptions) -> Result<Vec<
     render_with_options_and_assets(source, options, &[])
 }
 
+/// Render the reviewed Typst source with its optional Brand logo pinned to the render.
+///
+/// # Errors
+/// Returns [`PdfError::Compile`] or [`PdfError::Export`] if the document cannot render.
+pub fn render_with_letterhead_logo(
+    source: &str,
+    options: &RenderOptions,
+    logo_png: Option<&[u8]>,
+) -> Result<Vec<u8>, PdfError> {
+    match logo_png {
+        Some(bytes) => render_with_options_and_assets(source, options, &[(BRAND_LOGO_PATH, bytes)]),
+        None => render_with_options(source, options),
+    }
+}
+
 /// [`render_with_options`], with additional virtual files the source's
 /// `#image(..)` calls resolve — a letterhead's Brand mark rides in here
 /// under [`BRAND_LOGO_PATH`].

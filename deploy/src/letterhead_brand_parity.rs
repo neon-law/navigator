@@ -40,7 +40,7 @@ fn the_default_letterhead_is_the_default_brands() {
 
 /// Every registered host frames its letter with the Brand it serves: the
 /// Brand's display name, its Firm's legal name, its voice line, its
-/// production host, and the published correspondence mailbox.
+/// production host, published correspondence mailbox, and letterhead mark.
 #[test]
 fn every_registered_host_wears_its_brands_letterhead() {
     for key in BrandKey::ALL.iter().copied() {
@@ -68,12 +68,19 @@ fn every_registered_host_wears_its_brands_letterhead() {
                 assert!(letterhead.postal_address.contains("Reno"), "{host}");
             } else {
                 assert_eq!(letterhead.email, format!("contact@{domain}"), "{host}");
-                let expected_mark = if key == BrandKey::Neon {
-                    pdf::LetterheadMark::Compiled
-                } else {
-                    pdf::LetterheadMark::Wordmark
+                let mark_matches = match key {
+                    BrandKey::Neon => letterhead.mark == pdf::LetterheadMark::Compiled,
+                    BrandKey::Daybridge => {
+                        let published_logo =
+                            include_bytes!("../../server/public/brand/daybridge/logo.png");
+                        matches!(
+                            &letterhead.mark,
+                            pdf::LetterheadMark::Png(bytes) if bytes.as_slice() == published_logo
+                        )
+                    }
+                    _ => letterhead.mark == pdf::LetterheadMark::Wordmark,
                 };
-                assert_eq!(letterhead.mark, expected_mark, "{host}");
+                assert!(mark_matches, "{host}: unexpected letterhead mark");
                 assert!(letterhead.postal_address.is_empty(), "{host}");
                 assert!(letterhead.font_family.is_empty(), "{host}");
             }

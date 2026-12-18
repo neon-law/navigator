@@ -1055,6 +1055,7 @@ async fn dbos_approval_accepts_a_retry_and_publishes_the_rendered_state_once() {
         let payload = serde_json::to_string(&workflows::DocumentPayload::Typst {
             storage_key: storage_key.clone(),
             typst_source: "Reviewed synthetic document".into(),
+            letterhead_logo_base64: None,
         })
         .unwrap();
         let review_revision = notation.updated_at.timestamp_micros();
@@ -1152,6 +1153,7 @@ async fn dbos_approval_that_cannot_render_fails_at_lawyer_review_without_parking
         let payload = serde_json::to_string(&workflows::DocumentPayload::Typst {
             storage_key: storage_key.clone(),
             typst_source: "#let broken = (".into(),
+            letterhead_logo_base64: None,
         })
         .unwrap();
         let review_revision = notation.updated_at.timestamp_micros();
