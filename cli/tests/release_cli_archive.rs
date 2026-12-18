@@ -278,6 +278,7 @@ fn releases_build_and_attach_a_macos_cli_archive() {
     .and_then(|run| run.as_str())
     .expect("the macOS archive proves Navigator command discovery");
     for required in [
+        "test \"$(env -u NAVIGATOR_RELEASE_TAG \"${bin}\" --version)\" = \"navigator ${TAG}\"",
         "github setup --help",
         "forgejo release mirror --help",
         "release default-tag --help",
@@ -506,15 +507,17 @@ fn releases_build_and_attach_a_linux_cli_archive() {
         );
     }
 
-    // `--version` falls back to the Cargo version, so only the published
-    // release proves build.rs saw NAVIGATOR_RELEASE_TAG. The Navigator
-    // command used by a Project operator carries that baked release default.
+    // `--version` prints the published release only when build.rs saw
+    // NAVIGATOR_RELEASE_TAG, and `<version>-dev` otherwise.
     let deploy = deploy_job("release-deploy-cli-build-linux");
     let baked = job_step(&deploy, "prove the release tag was baked in")
         .and_then(|step| step.get("run"))
         .and_then(|run| run.as_str())
         .expect("release-deploy-cli-build-linux must prove the release tag was baked in");
-    for required in ["github setup --help", "grep -qF \"[default: ${TAG}]\""] {
+    for required in [
+        "env -u NAVIGATOR_RELEASE_TAG target/x86_64-unknown-linux-musl/release/hudson --version",
+        "test \"${got}\" = \"hudson ${TAG}\"",
+    ] {
         assert!(
             baked.contains(required),
             "the baked-tag proof must retain `{required}`"
@@ -531,6 +534,7 @@ fn release_archive_proves_the_complete_project_workflow_lives_in_navigator() {
         .expect("the Linux release archive proves Navigator command discovery");
 
     for required in [
+        "test \"$(env -u NAVIGATOR_RELEASE_TAG \"${bin}\" --version)\" = \"navigator ${TAG}\"",
         "github setup --help",
         "forgejo release mirror --help",
         "release default-tag --help",

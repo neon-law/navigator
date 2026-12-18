@@ -1938,7 +1938,10 @@ jobs:
         run: |
           set -euo pipefail
           bin=target/x86_64-unknown-linux-musl/release/navigator
-          "${bin}" github setup --help | grep -qF "[default: ${TAG}]"
+          # `--version` names the release only when build.rs saw
+          # NAVIGATOR_RELEASE_TAG; an unreleased build reports `<version>-dev`.
+          test "$(env -u NAVIGATOR_RELEASE_TAG "${bin}" --version)" = "navigator ${TAG}"
+          "${bin}" github setup --help >/dev/null
           "${bin}" forgejo release mirror --help >/dev/null
           "${bin}" release default-tag --help >/dev/null
           "${bin}" release check --help >/dev/null
@@ -2072,7 +2075,10 @@ jobs:
         run: |
           set -euo pipefail
           bin=target/release/navigator
-          "${bin}" github setup --help | grep -qF "[default: ${TAG}]"
+          # `--version` names the release only when build.rs saw
+          # NAVIGATOR_RELEASE_TAG; an unreleased build reports `<version>-dev`.
+          test "$(env -u NAVIGATOR_RELEASE_TAG "${bin}" --version)" = "navigator ${TAG}"
+          "${bin}" github setup --help >/dev/null
           "${bin}" forgejo release mirror --help >/dev/null
           "${bin}" release default-tag --help >/dev/null
           "${bin}" release check --help >/dev/null
@@ -2509,15 +2515,13 @@ jobs:
           TAG: ${{ needs.release-version.outputs.tag }}
         run: |
           set -euo pipefail
-          # `--version` falls back to the Cargo version, which a release
-          # commit stamps to the tag, so it cannot prove the tag was baked.
           # Pinned Project gates compare against the published release, empty
-          # unless build.rs saw NAVIGATOR_RELEASE_TAG; `--action-version`
-          # defaults to that value. The `cli` library both binaries link is
-          # built with the same variable, so this proves it for `navigator`.
-          target/x86_64-unknown-linux-musl/release/hudson ops github setup --help \
-            | grep -qF "[default: ${TAG}]" \
-            || { echo "::error::hudson was built without NAVIGATOR_RELEASE_TAG; its published release is empty"; exit 1; }
+          # unless build.rs saw NAVIGATOR_RELEASE_TAG. `--version` prints that
+          # release, or `<version>-dev` without it. The `cli` library both
+          # binaries link is built with the same variable.
+          got="$(env -u NAVIGATOR_RELEASE_TAG target/x86_64-unknown-linux-musl/release/hudson --version)"
+          test "${got}" = "hudson ${TAG}" \
+            || { echo "::error::hudson was built without NAVIGATOR_RELEASE_TAG; it reports ${got}"; exit 1; }
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
