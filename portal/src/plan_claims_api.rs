@@ -601,7 +601,7 @@ pub(super) async fn match_payments(
         Ok(pg) => pg,
         Err(unavailable) => return Ok(unavailable),
     };
-    let mut matched = Vec::with_capacity(body.payments.len());
+    let mut matched = Vec::new();
     for payment in body.payments {
         let mut matching =
             match plan_claims::remittance::plan(&pg, firm, &projects, &payment.notice).await {

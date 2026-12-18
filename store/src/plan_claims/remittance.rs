@@ -286,7 +286,7 @@ pub async fn plan(
     projects: &[Uuid],
     remittance: &Remittance,
 ) -> Result<Matching, ClaimError> {
-    let mut lines = Vec::with_capacity(remittance.lines.len());
+    let mut lines = Vec::new();
     for line in &remittance.lines {
         let mut found = candidates(pg, firm, projects, &line.claim_reference).await?;
         let mut matched = Matched {
