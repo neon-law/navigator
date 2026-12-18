@@ -1,0 +1,382 @@
+form_code = "nv__clark_family_court_cover_sheet"
+# Eighth Judicial District Court (Clark County), Family Division — Family
+# Court Cover Sheet (NRS 3.275; Nevada AOC form, revised 03/2019). The
+# official blank carries 107 AcroForm fields on one page. Every question
+# below reuses the Nevada divorce intake's state codes, so one set of
+# client answers fills both notations.
+#
+# Mapped:
+# - Party 1 is the client (`person__client`): name parts, street, phone,
+#   email, and `custom_datetime__client_birth_date`. Party 2 is the
+#   spouse (`person__spouse` and `custom_datetime__spouse_birth_date`).
+#   For a joint petition both spouses are petitioners and the client
+#   still prints first.
+# - `City State Zip` is one box. A person answer carries `city`, `state`,
+#   `zip`, and `country` separately, so the form's answer normalizer
+#   (`forms/src/nevada.rs`) joins them into `<person>.city_state_zip`
+#   ("City, ST 89101", with a foreign country appended) unless the
+#   answers supply that key directly.
+# - The four divorce and joint-petition boxes merge into one radio,
+#   `custom_single_choice__case_type`.
+# - The eight children rows read `people__children`. A people row
+#   carries `name` and `title` but no structured name parts or birth
+#   date, so the normalizer fills `.given` / `.middle` / `.family` from
+#   the row's own parts when present and otherwise splits the row's
+#   `name` (first word, middle words, last word); the lawyer checks
+#   compound surnames at review. A child's birth date fills from an
+#   exact `people__children.<n>.birth_date` answer (or a row's own
+#   `birth_date`), since the intake does not collect one. Relationship
+#   is the row's `title`, defaulting to "Child".
+# - The prior-case question is already a radio on the blank, exporting
+#   `YES` / `NO`; it renames to `custom_yes_no__prior_family_case` and
+#   the normalizer turns the yes/no answer into the court's export.
+#
+# Deliberately left unmapped (decision recorded, lawyer or clerk
+# completes):
+# - The attorney blocks (`Name`, `Bar No`, `Address`, `City State Zip_3`,
+#   `Phone_3`, and their `_2` / `_4` twins) and both `not applicable`
+#   boxes. The forms layer has no access to the Firm's counsel data
+#   (`navigator counsel block --state NV` is a signed-in CLI read), and
+#   whether the other spouse has counsel is a review-time fact.
+# - Every other case-type box (annulment, foreign decree, separate
+#   maintenance, adoption, custody, support, guardianship, TPO,
+#   termination, District Attorney, emancipation, and both `Other`
+#   boxes with their text). The divorce questionnaire never selects
+#   them.
+# - `Your Printed Name` and `Date` — the signer prints and dates the
+#   sheet at the review appointment (a literal would freeze the date).
+# - The blank has no clerk-assigned case-number box.
+# - `Last Name6` carries the tooltip "Last Name1" on the official blank;
+#   the `/T` name is distinct and maps to row 5 like its siblings.
+
+[[field]]
+name = "Last Name"
+question = "person__client.family"
+
+[[field]]
+name = "First Name"
+question = "person__client.given"
+
+[[field]]
+name = "Middle Name"
+question = "person__client.middle"
+
+[[field]]
+name = "Mailing Address"
+question = "person__client.street"
+
+[[field]]
+name = "City State Zip"
+question = "person__client.city_state_zip"
+
+[[field]]
+name = "Phone"
+question = "person__client.phone"
+
+[[field]]
+name = "Date of Birth"
+question = "custom_datetime__client_birth_date"
+
+[[field]]
+name = "Email Address"
+question = "person__client.email"
+
+[[field]]
+name = "Last Name_2"
+question = "person__spouse.family"
+
+[[field]]
+name = "First Name_2"
+question = "person__spouse.given"
+
+[[field]]
+name = "Middle Name_2"
+question = "person__spouse.middle"
+
+[[field]]
+name = "Mailing Address_2"
+question = "person__spouse.street"
+
+[[field]]
+name = "City State Zip_2"
+question = "person__spouse.city_state_zip"
+
+[[field]]
+name = "Phone_2"
+question = "person__spouse.phone"
+
+[[field]]
+name = "Date of Birth_2"
+question = "custom_datetime__spouse_birth_date"
+
+[[field]]
+name = "Email Address_2"
+question = "person__spouse.email"
+
+[[field]]
+name = "Divorce No minor children"
+question = "custom_single_choice__case_type"
+checked_when = "divorce_no_children"
+on_state = "On"
+
+[[field]]
+name = "Divorce With minor children"
+question = "custom_single_choice__case_type"
+checked_when = "divorce_with_children"
+on_state = "On"
+
+[[field]]
+name = "Joint Petition No minor children"
+question = "custom_single_choice__case_type"
+checked_when = "joint_petition_no_children"
+on_state = "On"
+
+[[field]]
+name = "Joint Petition  With minor children"
+question = "custom_single_choice__case_type"
+checked_when = "joint_petition_with_children"
+on_state = "On"
+
+[[field]]
+name = "Last Name1"
+question = "people__children"
+row = 0
+part = "family"
+
+[[field]]
+name = "First Name1"
+question = "people__children"
+row = 0
+part = "given"
+
+[[field]]
+name = "Middle Name1"
+question = "people__children"
+row = 0
+part = "middle"
+
+[[field]]
+name = "Date of Birth1"
+question = "people__children"
+row = 0
+part = "birth_date"
+
+[[field]]
+name = "Relationship1"
+question = "people__children"
+row = 0
+part = "title"
+
+[[field]]
+name = "Last Name2"
+question = "people__children"
+row = 1
+part = "family"
+
+[[field]]
+name = "First Name2"
+question = "people__children"
+row = 1
+part = "given"
+
+[[field]]
+name = "Middle Name2"
+question = "people__children"
+row = 1
+part = "middle"
+
+[[field]]
+name = "Date of Birth2"
+question = "people__children"
+row = 1
+part = "birth_date"
+
+[[field]]
+name = "Relationship2"
+question = "people__children"
+row = 1
+part = "title"
+
+[[field]]
+name = "Last Name3"
+question = "people__children"
+row = 2
+part = "family"
+
+[[field]]
+name = "First Name3"
+question = "people__children"
+row = 2
+part = "given"
+
+[[field]]
+name = "Middle Name3"
+question = "people__children"
+row = 2
+part = "middle"
+
+[[field]]
+name = "Date of Birth3"
+question = "people__children"
+row = 2
+part = "birth_date"
+
+[[field]]
+name = "Relationship3"
+question = "people__children"
+row = 2
+part = "title"
+
+[[field]]
+name = "Last Name4"
+question = "people__children"
+row = 3
+part = "family"
+
+[[field]]
+name = "First Name4"
+question = "people__children"
+row = 3
+part = "given"
+
+[[field]]
+name = "Middle Name4"
+question = "people__children"
+row = 3
+part = "middle"
+
+[[field]]
+name = "Date of Birth4"
+question = "people__children"
+row = 3
+part = "birth_date"
+
+[[field]]
+name = "Relationship4"
+question = "people__children"
+row = 3
+part = "title"
+
+[[field]]
+name = "Last Name5"
+question = "people__children"
+row = 4
+part = "family"
+
+[[field]]
+name = "First Name5"
+question = "people__children"
+row = 4
+part = "given"
+
+[[field]]
+name = "Middle Name5"
+question = "people__children"
+row = 4
+part = "middle"
+
+[[field]]
+name = "Date of Birth5"
+question = "people__children"
+row = 4
+part = "birth_date"
+
+[[field]]
+name = "Relationship5"
+question = "people__children"
+row = 4
+part = "title"
+
+[[field]]
+name = "Last Name6"
+question = "people__children"
+row = 5
+part = "family"
+
+[[field]]
+name = "First Name6"
+question = "people__children"
+row = 5
+part = "given"
+
+[[field]]
+name = "Middle Name6"
+question = "people__children"
+row = 5
+part = "middle"
+
+[[field]]
+name = "Date of Birth6"
+question = "people__children"
+row = 5
+part = "birth_date"
+
+[[field]]
+name = "Relationship6"
+question = "people__children"
+row = 5
+part = "title"
+
+[[field]]
+name = "Last Name7"
+question = "people__children"
+row = 6
+part = "family"
+
+[[field]]
+name = "First Name7"
+question = "people__children"
+row = 6
+part = "given"
+
+[[field]]
+name = "Middle Name7"
+question = "people__children"
+row = 6
+part = "middle"
+
+[[field]]
+name = "Date of Birth7"
+question = "people__children"
+row = 6
+part = "birth_date"
+
+[[field]]
+name = "Relationship7"
+question = "people__children"
+row = 6
+part = "title"
+
+[[field]]
+name = "Last Name8"
+question = "people__children"
+row = 7
+part = "family"
+
+[[field]]
+name = "First Name8"
+question = "people__children"
+row = 7
+part = "given"
+
+[[field]]
+name = "Middle Name8"
+question = "people__children"
+row = 7
+part = "middle"
+
+[[field]]
+name = "Date of Birth8"
+question = "people__children"
+row = 7
+part = "birth_date"
+
+[[field]]
+name = "Relationship8"
+question = "people__children"
+row = 7
+part = "title"
+
+[[field]]
+name = "Does this family have any other current or past cases in the Clark County Family Court or Juvenile Court"
+question = "custom_yes_no__prior_family_case"

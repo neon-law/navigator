@@ -336,6 +336,10 @@ update this skill — do not hard-code a department practice into a renderer.
   <http://www.clarkcountycourts.us/res/discovery/Discovery_Forms/MotionProc.PDF>).
 - **EDCR 7.20 cover sheets** — the DV protection-order packet and probate filings carry the EDCR 7.20 cover sheet
   the Clerk publishes (<https://www.clarkcountycourts.us/departments/clerk/civil-criminal-library/>).
+- **Family Court Cover Sheet** — a new Family Division case, such as a divorce complaint or a joint petition, opens with
+  the NRS 3.275 cover sheet. Fill it from the `nv__clark_family_court_cover_sheet` notation, which reuses the divorce
+  intake's answers. Complete the attorney blocks, any missing child birth date, the printed name, and the date at
+  review.
 
 ## Service and proof of service
 

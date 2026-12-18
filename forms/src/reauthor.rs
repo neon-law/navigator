@@ -227,6 +227,12 @@ const BUNDLED_MANIFESTS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "nv__clark_family_court_cover_sheet",
+        include_str!(
+            "../../templates/notations/forms/united_states/nevada/eighth_judicial_district_court/nv__clark_family_court_cover_sheet.fields"
+        ),
+    ),
+    (
         "nv__las_vegas_small_claims_complaint",
         include_str!(
             "../../templates/notations/forms/united_states/nevada/las_vegas_justice_court/nv__las_vegas_small_claims_complaint.fields"
