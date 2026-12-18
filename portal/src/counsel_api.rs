@@ -176,6 +176,7 @@ async fn resolve_identity(
         person_id,
         name: person.name,
         email: person.email,
+        attorney_email: person.attorney_email,
         firm: name,
         booking_url: store::persons::booking_url(person_id).await?,
         brand: views::brand::brand_key().as_str().to_owned(),

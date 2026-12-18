@@ -47,6 +47,7 @@ pub(super) const CLAUDE_SKILLS: &str = ".claude/skills";
 /// link, `AGENTS.md`, into `.firm/<that checkout's Firm slug>/AGENTS.md`.
 const CLAUDE_RULES: &str = ".claude/rules";
 pub(super) const CODEX_OVERRIDE: &str = "AGENTS.override.md";
+const CODEX_CONFIG: &str = ".codex/config.toml";
 const CODEX_OWNER_PREFIX: &str = "<!-- navigator: Firm ";
 /// Relative link prefixes sync writes, and so recognizes as its own. The
 /// rules prefix reaches a checkout's `.claude/rules/AGENTS.md` into the Firm
@@ -112,9 +113,20 @@ pub struct Report {
     pub moves: Vec<String>,
     /// Something a Firm or host needs before its layer is complete.
     pub missing: Vec<String>,
+    /// A path a release sync left unwritten because only the release's own
+    /// canonical `.gitignore`, which the bump delivers, ignores it.
+    pub pending: Vec<String>,
 }
 
 impl Report {
+    fn absorb(&mut self, mut other: Self) {
+        self.changes.append(&mut other.changes);
+        self.notes.append(&mut other.notes);
+        self.moves.append(&mut other.moves);
+        self.missing.append(&mut other.missing);
+        self.pending.append(&mut other.pending);
+    }
+
     pub(super) fn print_moves(&self, dry_run: bool) {
         let verb = if dry_run { "would " } else { "" };
         for entry in &self.moves {
@@ -166,6 +178,7 @@ fn materialize_selected(
     let mut report = Report::default();
     let mut io = Writer {
         dry_run,
+        release: selected.is_some(),
         report: &mut report,
     };
     let _lock = Ledger::lock_for_sync(root, dry_run)?;
@@ -389,6 +402,16 @@ fn link_checkout(
         rules.extend(existing_firm_links(&checkout.dir.join(CLAUDE_RULES)));
     }
     if !ignores_synced_agent_state(&checkout.dir) {
+        if io.release
+            && covered_once_bumped(&checkout.dir, &format!("{CLAUDE_SKILLS}/"))?
+            && covered_once_bumped(&checkout.dir, &format!("{CLAUDE_RULES}/"))?
+        {
+            io.report.pending.push(format!(
+                "{}: `{CLAUDE_SKILLS}/` and `{CLAUDE_RULES}/` are covered once the bump lands",
+                checkout.code
+            ));
+            return Ok(());
+        }
         io.report.missing.push(format!(
             "{}: `.gitignore` lacks `{CLAUDE_SKILLS}/` and `{CLAUDE_RULES}/`; \
              run `navigator project repository sync-skills` there",
@@ -474,6 +497,12 @@ fn sync_codex_override(
         .status
         .success()
     {
+        if io.release && covered_once_bumped(&checkout.dir, CODEX_OVERRIDE)? {
+            io.report
+                .pending
+                .push(format!("{label} is covered once the bump lands"));
+            return Ok(());
+        }
         io.report.missing.push(format!(
             "{label} must be untracked and ignored; run navigator project repository sync-skills there"
         ));
@@ -622,8 +651,29 @@ fn ignores_synced_agent_state(checkout: &Path) -> bool {
     hides(&format!("{CLAUDE_SKILLS}/")) && hides(&format!("{CLAUDE_RULES}/"))
 }
 
+/// Whether `path` is untracked in `checkout` and this release's canonical
+/// `.gitignore` ignores it there. The bump delivers that file, so such a path
+/// waits for the bump rather than holding it; a tracked path is exposed.
+fn covered_once_bumped(checkout: &Path, path: &str) -> Result<bool> {
+    let tracked = super::lifecycle::git(checkout, &["ls-files", "--", path])?;
+    if !tracked.status.success() || !tracked.stdout.is_empty() {
+        return Ok(false);
+    }
+    let mut canonical = tempfile::NamedTempFile::new()?;
+    canonical.write_all(project_scaffold::ROOT_GITIGNORE.as_bytes())?;
+    let excludes = format!("core.excludesFile={}", canonical.path().display());
+    Ok(super::lifecycle::git(
+        checkout,
+        &["-c", &excludes, "check-ignore", "-q", "--", path],
+    )?
+    .status
+    .success())
+}
+
 struct Writer<'a> {
     dry_run: bool,
+    /// A release's selected sync, whose bump delivers the canonical `.gitignore`.
+    release: bool,
     report: &'a mut Report,
 }
 
@@ -932,15 +982,12 @@ pub(super) async fn sync_selected(
                 .is_some_and(|s| uuid::Uuid::try_parse(s).is_ok())
     });
     if selected.is_none() && every_host_read && !unresolved_id {
-        remove_unused_libraries(&firm_root, &libraries, &named_firms, dry_run, &mut report).await;
-        remove_unused_libraries(
-            &library_root,
-            &separate_libraries,
-            &named_firms,
-            dry_run,
-            &mut report,
-        )
-        .await;
+        for (dir, wanted) in [
+            (&firm_root, &libraries),
+            (&library_root, &separate_libraries),
+        ] {
+            remove_unused_libraries(dir, wanted, &named_firms, dry_run, &mut report).await;
+        }
     }
 
     project_firms.retain(|code, slug| {
@@ -952,19 +999,22 @@ pub(super) async fn sync_selected(
                     .is_some_and(|binding| libraries.get(slug) == Some(&binding.source()))
             })
     });
-    sync_firm_connectors(&all, &project_firms, &project_hosts, dry_run, &mut report)?;
-    let mut materialized = materialize_selected(
+    sync_firm_connectors(
+        &all,
+        &project_firms,
+        &project_hosts,
+        dry_run,
+        selected.is_some(),
+        &mut report,
+    )?;
+    report.absorb(materialize_selected(
         root,
         project_scaffold::WORKSPACE_SKILLS,
         &project_firms,
         &unresolved,
         dry_run,
         selected,
-    )?;
-    report.changes.append(&mut materialized.changes);
-    report.notes.append(&mut materialized.notes);
-    report.moves.append(&mut materialized.moves);
-    report.missing.append(&mut materialized.missing);
+    )?);
     Ok(report)
 }
 
@@ -973,6 +1023,7 @@ fn sync_firm_connectors(
     project_firms: &BTreeMap<String, String>,
     project_hosts: &BTreeMap<String, &str>,
     dry_run: bool,
+    release: bool,
     report: &mut Report,
 ) -> Result<()> {
     for checkout in checkouts
@@ -980,7 +1031,7 @@ fn sync_firm_connectors(
         .filter(|checkout| project_firms.contains_key(&checkout.code))
     {
         if let Some(host) = project_hosts.get(&checkout.code) {
-            sync_firm_connector(&checkout.dir, host, dry_run, report)?;
+            sync_firm_connector(&checkout.dir, host, dry_run, release, report)?;
         }
     }
     Ok(())
@@ -992,6 +1043,7 @@ fn sync_firm_connector(
     checkout: &Path,
     host: &str,
     dry_run: bool,
+    release: bool,
     report: &mut Report,
 ) -> Result<()> {
     let Some(url) = url::Url::parse(host).ok().filter(|url| {
@@ -1006,13 +1058,17 @@ fn sync_firm_connector(
     let config_dir = checkout.join(".codex");
     let config = config_dir.join("config.toml");
     if checkout.join(".git").exists()
-        && !super::lifecycle::git(
-            checkout,
-            &["check-ignore", "-q", "--", ".codex/config.toml"],
-        )?
-        .status
-        .success()
+        && !super::lifecycle::git(checkout, &["check-ignore", "-q", "--", CODEX_CONFIG])?
+            .status
+            .success()
     {
+        if release && covered_once_bumped(checkout, CODEX_CONFIG)? {
+            report.pending.push(format!(
+                "{}: `/{CODEX_CONFIG}` is covered once the bump lands",
+                checkout.display()
+            ));
+            return Ok(());
+        }
         report.missing.push(format!(
             "{}: ignore the local Codex config before registering a Firm connector",
             checkout.display()
@@ -1099,9 +1155,23 @@ mod firm_connector_tests {
         let original = "[mcp_servers.other]\nurl = \"https://tools.example.test/mcp\"\n";
         std::fs::write(&config, original).unwrap();
         let mut report = Report::default();
-        sync_firm_connector(root.path(), "https://firm.example.test", true, &mut report).unwrap();
+        sync_firm_connector(
+            root.path(),
+            "https://firm.example.test",
+            true,
+            false,
+            &mut report,
+        )
+        .unwrap();
         assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
-        sync_firm_connector(root.path(), "https://firm.example.test", false, &mut report).unwrap();
+        sync_firm_connector(
+            root.path(),
+            "https://firm.example.test",
+            false,
+            false,
+            &mut report,
+        )
+        .unwrap();
         let written = std::fs::read_to_string(&config).unwrap();
         assert!(written.contains(original));
         assert!(written.contains("https://firm.example.test/mcp"));
@@ -1110,11 +1180,64 @@ mod firm_connector_tests {
             root.path(),
             "https://different.example.test",
             false,
+            false,
             &mut report,
         )
         .unwrap();
         assert_eq!(std::fs::read_to_string(&config).unwrap(), written);
         assert_eq!(report.missing.len(), 1);
+    }
+
+    /// A release whose canonical `.gitignore` adds `/.codex/config.toml`
+    /// does not hold checkouts whose committed `.gitignore` predates it.
+    #[test]
+    fn a_path_the_release_gitignore_adds_waits_for_the_bump_unless_tracked() {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            super::super::lifecycle::git(dir, args)
+                .unwrap()
+                .status
+                .success()
+        };
+        let older = project_scaffold::ROOT_GITIGNORE.replace("/.codex/config.toml\n", "");
+        assert_ne!(older, project_scaffold::ROOT_GITIGNORE);
+        let root = tempfile::tempdir().unwrap();
+        let mut report = Report::default();
+        for code in ["alpha", "beta", "gamma"] {
+            let dir = root.path().join(code);
+            std::fs::create_dir(&dir).unwrap();
+            assert!(git(&dir, &["init", "--quiet"]));
+            std::fs::write(dir.join(".gitignore"), &older).unwrap();
+            if code != "beta" {
+                std::fs::create_dir(dir.join(".codex")).unwrap();
+                std::fs::write(dir.join(".codex/config.toml"), "# local\n").unwrap();
+            }
+            if code == "gamma" {
+                assert!(git(&dir, &["add", "--", ".codex/config.toml"]));
+            }
+            sync_firm_connector(&dir, "https://firm.example.test", true, true, &mut report)
+                .unwrap();
+        }
+        assert_eq!(report.missing.len(), 1, "{:?}", report.missing);
+        assert!(report.missing[0].contains("gamma"));
+        assert_eq!(report.pending.len(), 2, "{:?}", report.pending);
+        assert!(report
+            .pending
+            .iter()
+            .all(|row| row.contains("`/.codex/config.toml` is covered once the bump lands")));
+        for code in ["alpha", "beta"] {
+            let dir = root.path().join(code);
+            std::fs::write(dir.join(".gitignore"), project_scaffold::ROOT_GITIGNORE).unwrap();
+            assert!(git(
+                &dir,
+                &["check-ignore", "-q", "--", ".codex/config.toml"]
+            ));
+            assert!(
+                !dir.join(".git/info/exclude").exists()
+                    || !std::fs::read_to_string(dir.join(".git/info/exclude"))
+                        .unwrap()
+                        .contains(".codex")
+            );
+        }
     }
 }
 

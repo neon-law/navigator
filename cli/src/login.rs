@@ -283,6 +283,11 @@ pub fn run_whoami(host: Option<&str>) -> ExitCode {
         match crate::counsel::run_lookup(crate::counsel::identity(&base, &cred.token)) {
             Ok(identity) => {
                 println!("{} · {} · {}", identity.name, identity.firm, identity.brand);
+                println!("Sign-in email: {}", identity.email);
+                println!(
+                    "Attorney email: {}",
+                    identity.attorney_email.as_deref().unwrap_or("(none)")
+                );
                 println!(
                     "Booking Link: {}",
                     identity.booking_url.as_deref().unwrap_or("(none)")

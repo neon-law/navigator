@@ -174,11 +174,11 @@ impl Command {
                 .header("Content-Type", "application/octet-stream")
                 .body(value)
         } else {
-            site.http
-                .request(Method::DELETE, path)
-                .header("Content-Length", "0")
+            site.http.request(Method::DELETE, path)
         };
-        let status = request.bearer_auth(&site.token).send().await?.status();
+        let status = crate::remote::send(request.bearer_auth(&site.token))
+            .await?
+            .status();
         if status != reqwest::StatusCode::NO_CONTENT {
             bail!("Firm secret operation refused ({status})");
         }
@@ -214,9 +214,11 @@ impl Command {
                     .header("Content-Type", "application/octet-stream")
                     .body(value)
             }
-            Self::Delete(_) => site.http.delete(path).header("Content-Length", "0"),
+            Self::Delete(_) => site.http.delete(path),
         };
-        let status = request.bearer_auth(&site.token).send().await?.status();
+        let status = crate::remote::send(request.bearer_auth(&site.token))
+            .await?
+            .status();
         if status != reqwest::StatusCode::NO_CONTENT {
             bail!("Firm {name} credential operation refused ({status})");
         }

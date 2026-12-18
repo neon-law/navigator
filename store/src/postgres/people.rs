@@ -13,7 +13,7 @@ use crate::postgres::PostgresDb;
 const COLUMNS: &str = "id, name, given_name, family_name, middle_name, email, \
     oidc_subject, microsoft_subject, apple_subject, role, title, phone, \
     accounting_contact_id, profile_image_url, linkedin_url, email_confirmed, \
-    is_admitted, inserted_at, updated_at";
+    attorney_email, is_admitted, inserted_at, updated_at";
 
 fn person(row: &sqlx::postgres::PgRow) -> Result<Person, sqlx::Error> {
     let role: String = row.try_get("role")?;
@@ -38,6 +38,7 @@ fn person(row: &sqlx::postgres::PgRow) -> Result<Person, sqlx::Error> {
         profile_image_url: row.try_get("profile_image_url")?,
         linkedin_url: row.try_get("linkedin_url")?,
         email_confirmed: row.try_get("email_confirmed")?,
+        attorney_email: row.try_get("attorney_email")?,
         inserted_at: row.try_get("inserted_at")?,
         updated_at: row.try_get("updated_at")?,
     })
@@ -630,6 +631,11 @@ pub(crate) async fn edit(
     }
     if let Some(value) = input.linkedin_url.as_ref() {
         builder.push(", linkedin_url=").push_bind(value.as_deref());
+    }
+    if let Some(value) = input.attorney_email.as_ref() {
+        builder
+            .push(", attorney_email=")
+            .push_bind(value.as_deref());
     }
     builder
         .push(" WHERE id=")

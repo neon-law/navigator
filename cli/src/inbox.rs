@@ -619,9 +619,7 @@ async fn door_text(
     verb: &str,
     [send, read]: [&'static str; 2],
 ) -> Result<String> {
-    let response = request
-        .timeout(std::time::Duration::from_secs(30))
-        .send()
+    let response = crate::remote::send(request.timeout(std::time::Duration::from_secs(30)))
         .await
         .context(send)?;
     let status = response.status();

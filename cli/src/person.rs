@@ -42,6 +42,15 @@ pub enum PersonCmd {
         #[command(flatten)]
         host: crate::HostOpt,
     },
+    /// Set the email a lawyer practices under, printed in counsel blocks and used for the Firm signer, and verify it.
+    /// Pass an empty address to clear it. Sign-in keeps the primary email.
+    SetAttorneyEmail {
+        person_id: uuid::Uuid,
+        #[arg(long)]
+        email: String,
+        #[command(flatten)]
+        host: crate::HostOpt,
+    },
     /// Set a Person's system-wide role and verify the saved role.
     SetRole {
         person_id: uuid::Uuid,
@@ -145,6 +154,11 @@ pub async fn run(action: PersonCmd) -> ExitCode {
             email,
             host,
         } => set_email(host.host.as_deref(), person_id, &email).await,
+        PersonCmd::SetAttorneyEmail {
+            person_id,
+            email,
+            host,
+        } => print_result(set_attorney_email(host.host.as_deref(), person_id, &email).await),
         PersonCmd::SetRole {
             person_id,
             role,
@@ -195,6 +209,35 @@ async fn set_email(host: Option<&str>, person_id: uuid::Uuid, email: &str) -> Ex
             ExitCode::FAILURE
         }
     }
+}
+
+async fn set_attorney_email(
+    host: Option<&str>,
+    person_id: uuid::Uuid,
+    email: &str,
+) -> Result<serde_json::Value> {
+    let session = crate::remote::resolve(host)?;
+    let email = email.trim();
+    let person = patch_person(
+        &session,
+        person_id,
+        serde_json::json!({"attorney_email": email}),
+    )
+    .await
+    .context("update attorney email")?;
+    anyhow::ensure!(
+        person["id"] == person_id.to_string()
+            && person["attorney_email"]
+                .as_str()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case(email),
+        "the server did not confirm that Person's attorney email"
+    );
+    Ok(serde_json::json!({
+        "id": person["id"],
+        "email": person["email"],
+        "attorney_email": person["attorney_email"],
+    }))
 }
 
 async fn set_role(
@@ -563,6 +606,57 @@ mod tests {
         assert_eq!(run(set(person)).await, ExitCode::SUCCESS);
         assert_eq!(run(set(other)).await, ExitCode::FAILURE);
         assert_eq!(run(set(missing)).await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn set_attorney_email_sends_the_address_and_requires_it_on_readback() {
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let person = uuid::Uuid::new_v4();
+        let stale = uuid::Uuid::new_v4();
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/people/{person}")))
+            .and(body_json(
+                json!({ "attorney_email": "counsel@firm.example.test" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": person, "email": "sign-in@example.test",
+                "attorney_email": "counsel@firm.example.test",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/people/{person}")))
+            .and(body_json(json!({ "attorney_email": "" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": person, "email": "sign-in@example.test", "attorney_email": null,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        answer(
+            &server,
+            "PATCH",
+            &format!("/app/api/people/{stale}"),
+            200,
+            json!({ "id": stale, "email": "sign-in@example.test", "attorney_email": null }),
+        )
+        .await;
+        let set = |person_id, email: &str| PersonCmd::SetAttorneyEmail {
+            person_id,
+            email: email.into(),
+            host: host(&server),
+        };
+        assert_eq!(
+            run(set(person, " counsel@firm.example.test ")).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(run(set(person, "")).await, ExitCode::SUCCESS);
+        assert_eq!(
+            run(set(stale, "counsel@firm.example.test")).await,
+            ExitCode::FAILURE
+        );
     }
 
     #[tokio::test]

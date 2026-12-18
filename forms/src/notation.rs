@@ -85,6 +85,8 @@ const ELSE: &str = "{{else}}";
 /// copies together.
 pub const SIGNER_BOX: &str = "<!-- signer-box -->";
 
+const USD_STATE: &str = "custom_usd__";
+
 #[must_use]
 pub fn fill(body: &str, context: &BTreeMap<String, String>) -> String {
     fill_with_display(body, context, context)
@@ -155,9 +157,54 @@ pub fn fill_with_display_transform(
     let expanded = expand_loops(&conditional, context, &format_value);
     let mut filled = expanded;
     for (key, value) in display {
-        filled = filled.replace(&format!("{{{{{key}}}}}"), &format_value(value));
+        let placeholder = format!("{{{{{key}}}}}");
+        let shown = usd_display(key, value).unwrap_or_else(|| value.clone());
+        let formatted = format_value(&shown);
+        if key.starts_with(USD_STATE) && shown.contains('$') {
+            // A body that already writes `$` before the amount keeps one sign.
+            filled = filled.replace(&format!("${placeholder}"), &formatted);
+        }
+        filled = filled.replace(&placeholder, &formatted);
     }
     filled
+}
+
+/// A `custom_usd` answer as a document prints it: `$2,000`, or
+/// `$1,250.50` when it carries cents. `None` for any other state, and for
+/// an answer that is not a plain dollar amount, which prints as written.
+#[must_use]
+pub fn usd_display(state: &str, answer: &str) -> Option<String> {
+    if !state.starts_with(USD_STATE) {
+        return None;
+    }
+    let cleaned: String = answer
+        .trim()
+        .trim_start_matches('$')
+        .chars()
+        .filter(|ch| *ch != ',')
+        .collect();
+    let (whole, cents) = cleaned.split_once('.').unwrap_or((&cleaned, ""));
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty() || cents.len() > 2 || !digits(whole) || !digits(cents) {
+        return None;
+    }
+    let whole = whole.trim_start_matches('0');
+    let whole = if whole.is_empty() { "0" } else { whole };
+    let mut grouped = String::from("$");
+    for (index, digit) in whole.chars().enumerate() {
+        if index > 0 && (whole.len() - index) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    if cents.bytes().any(|byte| byte != b'0') {
+        grouped.push('.');
+        grouped.push_str(cents);
+        if cents.len() == 1 {
+            grouped.push('0');
+        }
+    }
+    Some(grouped)
 }
 
 fn expand_conditionals(body: &str, context: &BTreeMap<String, String>) -> String {
@@ -348,7 +395,26 @@ fn json_scalar(value: &serde_json::Value) -> String {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{fill_signer_boxes, with_signer_boxes, SIGNER_BOX};
+    use super::{fill, fill_signer_boxes, with_signer_boxes, SIGNER_BOX};
+
+    #[test]
+    fn a_usd_answer_prints_once_as_currency() {
+        let body = "Fee {{custom_usd__fee}}; retainer ${{custom_usd__retainer}}; \
+                    deposit {{custom_usd__deposit}}; note {{custom_text__note}}.";
+        let filled = fill(
+            body,
+            &ctx(&[
+                ("custom_usd__fee", "2000"),
+                ("custom_usd__retainer", "$1,250.5"),
+                ("custom_usd__deposit", "about 70"),
+                ("custom_text__note", "1000"),
+            ]),
+        );
+        assert_eq!(
+            filled,
+            "Fee $2,000; retainer $1,250.50; deposit about 70; note 1000."
+        );
+    }
 
     fn ctx(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs

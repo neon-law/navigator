@@ -120,7 +120,8 @@ Every type is one of three kinds:
   `jurisdiction_type = 'country'` subset, rendered as a country picker), `entity_type`, `project`.
 - **Custom** — a primitive value living in the answer JSON, no SQL grounding: `custom_text`, `custom_phone`,
   `custom_yes_no`, `custom_single_choice`, `custom_multiple_choice`, `custom_usd`, `custom_datetime`. A custom state
-  reads `custom_<type>__<prompt_key>` and needs a matching `prompts:` entry (`N104`).
+  reads `custom_<type>__<prompt_key>` and needs a matching `prompts:` entry (`N104`). A `custom_usd` answer prints as
+  currency (`$2,000`, `$1,250.50`) wherever a body interpolates it, so write `{{custom_usd__fee}}` without a `$`.
 - **Schedule** — `schedule__<role>` collects repeating rows. Each column has `name`, `label`, and a `type` of `text`,
   `number`, or `date`. The answer is those rows. It is not a document body, and `N117` still refuses an unlisted
   `custom_text__*` role, including one that would hold agreement prose.

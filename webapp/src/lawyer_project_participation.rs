@@ -369,6 +369,7 @@ mod tests {
             profile_image_url: Some("https://example.test/avatar.png".to_string()),
             linkedin_url: None,
             email_confirmed: false,
+            attorney_email: None,
             inserted_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         };

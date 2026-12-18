@@ -560,7 +560,13 @@ fn choose_firm_recipient(
     routing_order: u32,
 ) -> Result<SignatureRecipient, SignatureError> {
     let (name, email) = match dri {
-        Some(person) if person.role.is_lawyer_tier() => (person.name.clone(), person.email.clone()),
+        Some(person) if person.role.is_lawyer_tier() => (
+            person.name.clone(),
+            person
+                .attorney_email
+                .clone()
+                .unwrap_or_else(|| person.email.clone()),
+        ),
         Some(_) => return Err(SignatureError::FirmSigner),
         None => configured.ok_or(SignatureError::FirmSigner)?,
     };
@@ -915,9 +921,24 @@ mod tests {
             profile_image_url: None,
             linkedin_url: None,
             email_confirmed: false,
+            attorney_email: None,
             inserted_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         }
+    }
+
+    #[test]
+    fn the_firm_signer_is_named_at_the_lawyers_attorney_email_when_set() {
+        let mut lawyer = person_named("Example Counsel", "sign-in@example.test");
+        lawyer.role = store::persons::Role::Lawyer;
+        let signer = |lawyer: &store::persons::Person| {
+            choose_firm_recipient(Some(lawyer), None, &[], 2)
+                .unwrap()
+                .email
+        };
+        assert_eq!(signer(&lawyer), "sign-in@example.test");
+        lawyer.attorney_email = Some("counsel@firm.example.test".into());
+        assert_eq!(signer(&lawyer), "counsel@firm.example.test");
     }
 
     fn client_signature_field() -> crate::signature::SignatureField {

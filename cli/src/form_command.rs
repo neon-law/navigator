@@ -246,7 +246,7 @@ fn required_answers(
         ),
         (
             "person__firm.email",
-            required(&counsel.identity.email, "counsel.email")?,
+            required(counsel.identity.counsel_email(), "counsel.email")?,
         ),
         ("person__client.name", required(&party.name, "party.name")?),
         (
@@ -390,6 +390,7 @@ mod tests {
                 person_id: Uuid::nil(),
                 name: name.into(),
                 email: "pat@example.test".into(),
+                attorney_email: None,
                 firm: "Sample Firm".into(),
                 brand: "Neon Law".into(),
             },

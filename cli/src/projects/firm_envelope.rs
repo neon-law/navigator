@@ -121,7 +121,7 @@ async fn request(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request.send().await?;
+    let response = remote::send(request).await?;
     let status = response.status();
     let value: serde_json::Value = response.json().await.unwrap_or_default();
     anyhow::ensure!(

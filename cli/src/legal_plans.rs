@@ -229,9 +229,7 @@ async fn call_within(
     action: &str,
     timeout: Duration,
 ) -> Result<Value> {
-    let response = request
-        .timeout(timeout)
-        .send()
+    let response = crate::remote::send(request.timeout(timeout))
         .await
         .with_context(|| format!("{action} legal plan"))?;
     let status = response.status();
@@ -1152,13 +1150,10 @@ async fn packet(
     out: &Path,
 ) -> Result<Value> {
     use base64::Engine as _;
-    // An ingress refuses a bodiless POST without an explicit length (HTTP 411).
     let mut filed = call_within(
         client
             .post(format!("{route}/{claim}/packet"))
-            .bearer_auth(token)
-            .header(reqwest::header::CONTENT_LENGTH, "0")
-            .body(Vec::<u8>::new()),
+            .bearer_auth(token),
         "claim packet",
         Duration::from_secs(120),
     )

@@ -53,9 +53,7 @@ fn project_context(host: Option<&str>, project: Option<&str>) -> Result<(String,
 }
 
 pub(super) async fn call(request: reqwest::RequestBuilder, action: &str) -> Result<Value> {
-    let response = request
-        .timeout(Duration::from_secs(30))
-        .send()
+    let response = crate::remote::send(request.timeout(Duration::from_secs(30)))
         .await
         .with_context(|| format!("{action} deadline"))?;
     deadline_response(response, action).await
@@ -1408,9 +1406,7 @@ async fn post_transition(
             .post(format!(
                 "{base}/app/api/projects/{project_id}/deadlines/{id}/{verb}"
             ))
-            .bearer_auth(token)
-            .header(reqwest::header::CONTENT_LENGTH, "0")
-            .body(Vec::<u8>::new()),
+            .bearer_auth(token),
         verb,
     )
     .await

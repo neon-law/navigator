@@ -63,7 +63,7 @@ async fn call(
         if let Some(body) = body {
             request = request.json(body);
         }
-        match request.send().await {
+        match crate::remote::send(request).await {
             Ok(response) if response.status().is_success() => {
                 return response.json().await.context("decode assumptions response");
             }

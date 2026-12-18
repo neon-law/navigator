@@ -102,7 +102,9 @@ async fn call(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request.send().await.context("contact the Navigator site")?;
+    let response = remote::send(request)
+        .await
+        .context("contact the Navigator site")?;
     let status = response.status();
     let text = response
         .text()

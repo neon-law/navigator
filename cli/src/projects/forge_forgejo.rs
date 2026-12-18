@@ -282,6 +282,28 @@ impl ForgejoForge {
         .await
     }
 
+    /// The head a closed review merged. While its topic branch lives, Forgejo
+    /// reports the branch tip as the review's head, so a topic pushed again
+    /// after the merge would otherwise read as already merged.
+    async fn retained_head(&self, number: u64) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Reference {
+            #[serde(rename = "ref")]
+            name: String,
+            object: Object,
+        }
+        #[derive(Deserialize)]
+        struct Object {
+            sha: String,
+        }
+        let name = format!("refs/pull/{number}/head");
+        let references: Vec<Reference> = self.get(&format!("git/{name}")).await?;
+        Ok(references
+            .into_iter()
+            .find(|reference| reference.name == name)
+            .map(|reference| reference.object.sha))
+    }
+
     async fn pull(&self, review: &ReviewRef) -> Result<Pull> {
         let pull: Pull = self.get(&format!("pulls/{}", review.number)).await?;
         ensure!(
@@ -741,6 +763,8 @@ impl Forge for ForgejoForge {
                         .repo
                         .as_ref()
                         .is_some_and(|repo| repo.full_name == self.repository)
+                    && (pull.head.name != branch
+                        || self.retained_head(pull.number).await?.as_deref() == Some(sha))
                 {
                     return pull.review(false).map(|(review, _)| Some(review));
                 }
@@ -1344,6 +1368,69 @@ mod tests {
                     .map_err(|error| error.to_string()),
                 expected.map_err(str::to_owned)
             );
+        }
+    }
+
+    /// A topic branch pushed again after its review merged: Forgejo reports
+    /// the merged review's head as the branch tip, so only the review's
+    /// retained ref names the head that merged.
+    #[tokio::test]
+    async fn a_reused_topic_after_its_review_merged_opens_a_new_review() {
+        for (branch_tip, retained, resumed) in [("new-head", "head", false), ("head", "head", true)]
+        {
+            let server = MockServer::start().await;
+            let pulls = format!("/api/v1/repos/{REPOSITORY}/pulls");
+            Mock::given(method("GET"))
+                .and(path(&pulls))
+                .and(query_param("state", "closed"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([pull_with(
+                    &json!({
+                        "head": {"sha": branch_tip, "ref": "change", "repo": {"full_name": REPOSITORY}},
+                        "merged": true, "merge_commit_sha": "old-merge", "mergeable": false
+                    })
+                )])))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(&pulls))
+                .and(query_param("state", "open"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&server)
+                .await;
+            answer(
+                &server,
+                "GET",
+                &format!("repos/{REPOSITORY}/git/refs/pull/7/head"),
+                json!([{"ref": "refs/pull/7/head", "object": {"type": "commit", "sha": retained}}]),
+            )
+            .await;
+            Mock::given(method("POST"))
+                .and(path(&pulls))
+                .respond_with(ResponseTemplate::new(201).set_body_json(pull_with(&json!({
+                    "number": 8,
+                    "head": {"sha": "new-head", "ref": "change", "repo": {"full_name": REPOSITORY}},
+                    "html_url": "https://forge.example/pulls/8"
+                }))))
+                .mount(&server)
+                .await;
+            let forge = ForgejoForge::new(&server.uri(), REPOSITORY, "t".into()).unwrap();
+            let found = forge
+                .find_merged_review("change", "main", branch_tip)
+                .await
+                .unwrap();
+            assert_eq!(found.map(|review| review.number), resumed.then_some(7));
+            if !resumed {
+                let opened = forge
+                    .open_review(ReviewRequest {
+                        head_branch: "change".into(),
+                        base_branch: "main".into(),
+                        title: "A change".into(),
+                        body: String::new(),
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!((opened.number, opened.head_sha.as_str()), (8, "new-head"));
+            }
         }
     }
 

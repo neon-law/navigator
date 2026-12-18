@@ -64,6 +64,10 @@ pub struct Person {
     /// `/team` page shows only confirmed, non-client people. See
     /// [`set_email_confirmed`].
     pub email_confirmed: bool,
+    /// The address a lawyer practices under, printed in counsel blocks and
+    /// used for the Firm signer. `None` means [`email`](Self::email) serves.
+    /// It is not a sign-in identity and claims no mailbox.
+    pub attorney_email: Option<String>,
     pub inserted_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -216,6 +220,9 @@ pub struct PersonEdit {
     /// clear-vs-leave-alone semantics as
     /// [`profile_image_url`](Self::profile_image_url).
     pub linkedin_url: Option<Option<String>>,
+    /// The lawyer's [attorney email](Person::attorney_email), same
+    /// clear-vs-leave-alone semantics.
+    pub attorney_email: Option<Option<String>>,
 }
 
 /// The contact facts a directory import owns: the display name and the

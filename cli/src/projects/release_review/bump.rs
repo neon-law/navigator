@@ -826,6 +826,7 @@ async fn readiness(
     }
     let archives = pre_rollout_archives(fleet, tag, rollout_id, sessions).await;
     let mut workspace_holds = Vec::new();
+    let mut workspace_pending = Vec::new();
     if let Some(host) = fleet.hosts.keys().next() {
         let selected = fleet.hosts.values().flatten().cloned().collect();
         match Box::pin(workspace_skills::sync_selected(
@@ -836,14 +837,14 @@ async fn readiness(
         ))
         .await
         {
-            Ok(report) => workspace_holds = report.missing,
+            Ok(report) => (workspace_holds, workspace_pending) = (report.missing, report.pending),
             Err(error) => workspace_holds.push(format!("{error:#}")),
         }
     }
     let release_matches = crate::cli_version() == tag;
     let mut plan = json!({"release":tag,"installed_release":crate::cli_version(),
         "rollout_id":rollout_id,"projects":projects,"archive_receipts":archives,"registries":registries,
-        "workspace_holds":workspace_holds,
+        "workspace_holds":workspace_holds,"workspace_pending":workspace_pending,
         "ready":workspace_holds.is_empty() && release_matches && sessions.values().all(|row| row.get("login").is_none())
             && forgejo_sessions.values().all(|row| row.get("fix").is_none())
             && projects.values().all(|row| row["status"] == "ready")

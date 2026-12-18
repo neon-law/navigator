@@ -198,7 +198,7 @@ mod tests {
             source,
             &BTreeMap::from([("custom_usd__fee".into(), "250".into())]),
         );
-        assert_eq!(terms[0].detail.trim(), "The flat fee is 250.");
+        assert_eq!(terms[0].detail.trim(), "The flat fee is $250.");
     }
 
     #[cfg(feature = "server")]

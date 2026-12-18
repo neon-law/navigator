@@ -98,7 +98,7 @@ pub(super) async fn project_team(
     id: Uuid,
     apply: bool,
 ) -> Result<Option<ProjectTeam>> {
-    let response = crate::remote::authenticated_client_builder(site)?
+    let request = crate::remote::authenticated_client_builder(site)?
         .timeout(std::time::Duration::from_secs(60))
         .build()?
         .request(
@@ -109,10 +109,8 @@ pub(super) async fn project_team(
             },
             format!("{site}/app/api/project-forgejo-team/{id}"),
         )
-        .bearer_auth(token)
-        .header(reqwest::header::CONTENT_LENGTH, "0")
-        .send()
-        .await?;
+        .bearer_auth(token);
+    let response = crate::remote::send(request).await?;
     let status = response.status();
     if matches!(
         status,
@@ -165,12 +163,7 @@ pub async fn post_reconcile_classified(
     project_id: Uuid,
 ) -> Result<ProjectSurfaces, ReconcileDoorError> {
     let url = format!("{base}/app/api/project-surfaces/{project_id}");
-    let response = reqwest::Client::new()
-        .post(&url)
-        .bearer_auth(token)
-        .header(reqwest::header::CONTENT_LENGTH, "0")
-        .body(Vec::<u8>::new())
-        .send()
+    let response = crate::remote::send(reqwest::Client::new().post(&url).bearer_auth(token))
         .await
         .map_err(|error| ReconcileDoorError::Failed(format!("POST {url}: {error:#}")))?;
     let status = response.status();

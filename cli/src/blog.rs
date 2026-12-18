@@ -100,8 +100,7 @@ async fn send(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request
-        .send()
+    let response = crate::remote::send(request)
         .await
         .with_context(|| format!("contact Navigator blog API: {route}"))?;
     let status = response.status();

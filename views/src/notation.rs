@@ -72,6 +72,7 @@ pub fn display_answers<'a>(
         .into_iter()
         .map(|(code, value)| {
             let display = model::question_registry::choice_label(&choices, code, value)
+                .or_else(|| forms::notation::usd_display(code, value))
                 .unwrap_or_else(|| value.clone());
             let rendered = if display.contains('\n') {
                 display
@@ -191,6 +192,19 @@ mod tests {
         assert!(!html.contains("questionnaire"));
         assert!(!html.contains("onboarding"));
         assert!(!html.contains("---"));
+    }
+
+    #[test]
+    fn a_usd_answer_displays_as_bold_currency() {
+        let answers = ctx(&[("custom_usd__cap", "2000")]);
+        let display = super::display_answers("The cap is {{custom_usd__cap}}.", &answers);
+        assert_eq!(display["custom_usd__cap"], "**$2,000**");
+        let html = super::render_filled_in_with_display(
+            "The cap is ${{custom_usd__cap}}.",
+            &answers,
+            &display,
+        );
+        assert!(html.contains("The cap is **$2,000**."), "{html}");
     }
 
     fn ctx(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {

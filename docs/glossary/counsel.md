@@ -11,4 +11,5 @@ the agent that carries the Legal Council tool — it is neither a counsel nor th
 
 `navigator site whoami --host <host>` resolves the signed-in lawyer's Person, Firm, and Brand. With the same session,
 use `navigator counsel block --state <code> --host <host>` to print the lawyer's name, bar number from their
-[Credential](credential.md), and the Firm's office and contact details. The command reports the office it selected.
+[Credential](credential.md), the Firm's office and contact details, and the lawyer's [Attorney
+Email](attorney-email.md), or their sign-in email when none is set. The command reports the office it selected.

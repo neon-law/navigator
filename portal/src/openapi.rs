@@ -8313,6 +8313,8 @@ fn canonical_document(base: &str) -> Value {
               "phone":              { "type": ["string", "null"] },
               "accounting_contact_id":    { "type": ["string", "null"] },
               "profile_image_url":  { "type": ["string", "null"] },
+              "attorney_email":     { "type": ["string", "null"],
+                                      "description": "The address a lawyer practices under, or null when the sign-in `email` serves." },
               "inserted_at":        { "type": "string" },
               "updated_at":         { "type": "string" }
             }
@@ -8406,7 +8408,9 @@ fn canonical_document(base: &str) -> Value {
               "middle_name": { "type": ["string", "null"],
                                "description": "Omit to leave unchanged; send null or a blank string to clear." },
               "notion_user_id": { "type": ["string", "null"],
-                               "description": "Omit to leave unchanged; send null or a blank string to clear the stable Notion external identity." }
+                               "description": "Omit to leave unchanged; send null or a blank string to clear the stable Notion external identity." },
+              "attorney_email": { "type": ["string", "null"],
+                               "description": "A lawyer's attorney email. Omit to leave unchanged; send null or a blank string to clear. Below Admin, only the lawyer may change their own. Sign-in keeps `email`." }
             },
             "example": {
               "name": "Libra Example",
