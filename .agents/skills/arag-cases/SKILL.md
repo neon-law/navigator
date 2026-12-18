@@ -66,9 +66,11 @@ For closure, use the shared [disengagement steps](../legal-plan-workflows/SKILL.
 2. For a notice covering one matched Project, retain the raw message privately through Gmail MCP and the approved
    local EML handoff. Use `navigator mail parse --host "$host" --project "$project" --visibility internal "$eml"`.
    Verify the original internal document and its Communication, including any attachments authorized for that Project.
-   Reuse an existing filing on a retry.
+   Reuse an existing filing on a retry. Then archive the notice as the `message-processing` skill's **Archive the
+   message** section describes.
 3. Keep unmatched and multi-Project originals in the Firm's approved private records. Any Project receives only
-   its authorized line evidence after the lawyer confirms the match. Report the unresolved items privately.
+   its authorized line evidence after the lawyer confirms the match. Report the unresolved items privately. Archive the
+   notice once every line is filed; until then it stays in the inbox.
 4. Record a payment only after the lawyer confirms the actual received amount, date, claim UUID and remittance
    reference. Reconcile against existing payment entries first, then verify the updated claim status.
 

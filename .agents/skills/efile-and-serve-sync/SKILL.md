@@ -60,7 +60,8 @@ repository; this file names no matter. A matter's own skill supplies its court, 
 ## Evidence back into the matter
 
 - The portal can report submission, acceptance, or rejection. For a Gmail notice, save the original privately through
-  the [triage email skill](../triage-email/SKILL.md) and file the local copy with Navigator.
+  the [triage email skill](../triage-email/SKILL.md), file the local copy with Navigator, and archive the notice once
+  the filing reads back.
 - Upload any stamped copy with `navigator site document upload --kind filing` as an internal Document. Use the
   [case timeline skill](../case-timeline/SKILL.md) to record the court's docket entry and link the conformed copy.
 

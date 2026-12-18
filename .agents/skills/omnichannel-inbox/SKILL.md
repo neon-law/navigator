@@ -46,8 +46,9 @@ definitions.
    from the service list. Use [case-timeline](../case-timeline/SKILL.md) for filings and
    [deadline](../deadline/SKILL.md) for deadlines.
 2. File the email or a source-linked review in the approved matter record. Verify the save and report review limits.
-3. With authorization, archive the thread in Gmail and verify it leaves the inbox. If the matter or filing is
-   unverified, leave the thread in the inbox. Link the record or explain the blocker.
+3. Archive the filed message in Gmail and verify it leaves the inbox. Archiving is the default and needs no separate
+   request. If the matter or filing is unverified, leave the message in the inbox. Link the record or explain the
+   blocker.
 
 ## Further reading
 

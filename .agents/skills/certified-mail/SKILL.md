@@ -33,10 +33,10 @@ single-sided, no staples.
    and sends the draft. Coordinate any same-day email service with the lawyer.
 3. **File the mailing evidence.** Use the Gmail MCP connector for search, reads, attachments, labels, archive, and
    unsent drafts. Agents never send email. Follow the [triage email skill](../triage-email/SKILL.md) to save the raw
-   message privately and file the local copy with Navigator. Upload the deposit receipt and any return receipt with
-   `navigator site document upload --kind receipt`. Link the evidence of deposit, mailing receipt, and any delivery or
-   unclaimed return to the same mailing in the private Project record. Record the article number and track delivery or
-   return. Record the date the carrier reports for either outcome.
+   message privately, file the local copy with Navigator, and archive it once the filing reads back. Upload the deposit
+   receipt and any return receipt with `navigator site document upload --kind receipt`. Link the evidence of deposit,
+   mailing receipt, and any delivery or unclaimed return to the same mailing in the private Project record. Record the
+   article number and track delivery or return. Record the date the carrier reports for either outcome.
 
 ## Request the actual mailer's signature
 

@@ -1,6 +1,6 @@
 ---
 name: message-processing
-description: File an original email and verify its Project document pointer.
+description: File an original email, verify its Project document pointer, and archive it from the inbox.
 ---
 
 # File a message
@@ -15,7 +15,23 @@ description: File an original email and verify its Project document pointer.
 4. Run `navigator project gate` and include the pointer in the Project pull request. Keep the raw message under the
    ignored `mail/` directory. Other authorized checkouts retrieve the bytes with `navigator project sync` under
    `documents/Mail (Correspondence)/`.
+5. Archive the message. Follow **Archive the message** below. Processing is unfinished while the message is still in
+   the inbox.
 
 Prepare any outgoing email as a draft for lawyer review.
+
+## Archive the message
+
+Archiving is the last step of every message an agent files or finds already on file. It needs no separate request.
+
+1. Archive once the filing reads back: the Communication, the internal document, and its dated pointer on the
+   Project's `main`. `navigator mail parse --land` reports when a Gmail thread is ready. For a message already on file,
+   read back the existing filing first.
+2. Use the Gmail connector. Remove only the `INBOX` label from the filed message with `unlabel_message`. Use
+   `unlabel_thread` only when every non-draft message in the thread is filed. Never trash, delete, or mark as spam.
+3. Read the labels back. Record the message as archived only after the readback shows `INBOX` gone.
+4. Leave a message in the inbox only for a stated reason: its Project or filing is unverified, the filing failed, it
+   awaits the lawyer's routing decision, or the lawyer asked to keep it there. Report each one with its reason and next
+   action.
 
 For Project terms, follow the **Find the term first** section of `AGENTS.md`.

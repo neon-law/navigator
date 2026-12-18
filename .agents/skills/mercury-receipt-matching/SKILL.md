@@ -13,7 +13,9 @@ Identify the owning Firm and Project before using the receipt. If the source arr
 through the Gmail MCP connector. Leave every composed email as an unsent draft for the lawyer.
 
 Preserve the original in the Project as an internal Receipt Document. Use the saved file and a private receipt YAML
-block with the verified amount in cents, currency, payee, and expense category. Record the returned Document UUID.
+block with the verified amount in cents, currency, payee, and expense category. Record the returned Document UUID. For a
+Gmail receipt, archive the message once the Document reads back, as the `message-processing` skill's **Archive the
+message** section describes.
 
 ```bash
 navigator site document upload --project "$project" --host "$host" \

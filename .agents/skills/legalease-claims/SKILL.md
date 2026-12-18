@@ -52,9 +52,10 @@ Use the shared [claim review](../legal-plan-workflows/SKILL.md#review-before-sub
 
 After the attorney submits, check the matched case for the claim identifier or receipt, submission date, amount, and
 current status. File the original confirmation with `navigator project billing receipt` as the ARAG skill shows; it
-accepts an emailed, downloaded, or browser-only receipt. Report the portal's exact status and confirm payment separately
-from approval. After an ambiguous error or timeout, check claim history and receipts before the attorney retries to
-avoid duplicate billing.
+accepts an emailed, downloaded, or browser-only receipt. Archive an emailed confirmation once its receipt reads back, as
+the `message-processing` skill's **Archive the message** section describes. Report the portal's exact status and confirm
+payment separately from approval. After an ambiguous error or timeout, check claim history and receipts before the
+attorney retries to avoid duplicate billing.
 
 For closure, use the shared [disengagement steps](../legal-plan-workflows/SKILL.md#disengagement).
 
