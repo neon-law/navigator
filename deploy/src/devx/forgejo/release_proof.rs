@@ -103,8 +103,8 @@ pub(super) fn verify(
         uid(kube, "pvc", DATA_CLAIM)? == forgejo_claim,
         "Forgejo claim UID changed"
     );
-    eprintln!("PASS: PostgreSQL pod {postgres_pod}, Forgejo pod {forgejo_pod} replaced");
-    eprintln!("PASS: retained PostgreSQL PVC {postgres_claim} and Forgejo PVC {forgejo_claim}");
+    eprintln!("PASS: PostgreSQL and Forgejo pod UIDs changed");
+    eprintln!("PASS: PostgreSQL and Forgejo retained both PVC UIDs");
 
     let forge = Forward::open(kube)?;
     runtime.block_on(async {
