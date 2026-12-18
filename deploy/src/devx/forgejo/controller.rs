@@ -547,9 +547,17 @@ impl Controller {
         let mut unowned = BTreeSet::new();
         for repository in &lists {
             let repository = repository.as_deref();
-            let registrations = self
+            // One unreadable repository must not stop recovery for the rest.
+            let registrations = match self
                 .runtime
-                .block_on(self.forgejo.runner_registrations(repository))?;
+                .block_on(self.forgejo.runner_registrations(repository))
+            {
+                Ok(registrations) => registrations,
+                Err(error) => {
+                    tracing::warn!(target: "forgejo", event = "forgejo.runner.recovery_failed", forgejo.repository = repository.unwrap_or("*"), error = %error, "runner recovery skipped a repository this tick");
+                    continue;
+                }
+            };
             removed += self.recover_registrations(
                 repository,
                 registrations,
@@ -706,6 +714,11 @@ impl Controller {
         } else {
             5
         };
+        // A complete listing replaces the watched set, so a repository renamed,
+        // transferred or deleted since the last refresh stops being read under
+        // a name Forgejo now redirects or refuses.
+        let mut discovered = BTreeSet::new();
+        let mut complete = false;
         for page in 1..=discovery_pages {
             let listing = match &self.owner {
                 Some(owner) => format!("/orgs/{owner}/repos?limit=50&page={page}"),
@@ -725,10 +738,23 @@ impl Controller {
                 .filter(|name| runner::repository_scope(name).is_ok() && self.in_scope(name))
                 .collect();
             let done = names.len() < 50;
-            self.observer.watched.extend(names);
+            discovered.extend(names);
             if done {
+                complete = true;
                 break;
             }
+        }
+        if complete {
+            if let Some((_, name)) = &self.repository_scope {
+                discovered.insert(name.clone());
+            }
+            self.observer.watched = discovered;
+            let watched = &self.observer.watched;
+            self.observer
+                .with_cd
+                .retain(|repository, _| watched.contains(repository));
+        } else {
+            self.observer.watched.extend(discovered);
         }
         let watched: Vec<String> = self.observer.watched.iter().cloned().collect();
         for repository in watched {
@@ -1779,6 +1805,67 @@ mod tests {
             }
         );
         assert!(controller.unowned_registrations.is_empty());
+    }
+
+    /// A repository renamed or transferred after the controller first saw it
+    /// answers its old name with a redirect. Recovery still cleans the rest
+    /// of the fleet, and the next complete listing drops the old name.
+    #[test]
+    fn a_moved_repository_never_stops_recovery_and_leaves_the_watched_set() {
+        use serde_json::json;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            for (url, body) in [
+                ("/api/v1/orgs/fleet/actions/runners/jobs", json!([])),
+                ("/api/v1/orgs/fleet/repos", json!([
+                    {"full_name": "fleet/sample-estate", "private": true}
+                ])),
+                ("/api/v1/repos/fleet/sample-estate/actions/runners", json!([
+                    {"id": 21, "name": "forgejo-job-0123456789abcdef0123456789abcdef", "repo_id": 7}
+                ])),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(url))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(path("/api/v1/repos/fleet/renamed/actions/runners"))
+                .respond_with(ResponseTemplate::new(301).insert_header(
+                    "location",
+                    "/api/v1/repos/fleet/sample-renamed/actions/runners",
+                ))
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/api/v1/repos/fleet/sample-estate/actions/runners/21"))
+                .respond_with(ResponseTemplate::new(204))
+                .expect(1)
+                .mount(&server)
+                .await;
+            server
+        });
+        let mut controller = idle_controller(&server.uri());
+        controller.owner = Some("fleet".into());
+        controller.max_runners = 0;
+        controller.observer.watched =
+            BTreeSet::from(["fleet/renamed".into(), "fleet/sample-estate".into()]);
+        controller.observer.last_refresh = Some(Instant::now());
+
+        assert_eq!(controller.tick().unwrap().orphans_cleaned, 0);
+        assert_eq!(controller.unowned_registrations, BTreeSet::from([21]));
+        assert_eq!(controller.tick().unwrap().orphans_cleaned, 1);
+
+        controller.observer.last_refresh = None;
+        controller.tick().unwrap();
+        assert_eq!(
+            controller.observer.watched,
+            BTreeSet::from(["fleet/sample-estate".into()])
+        );
     }
 
     /// `--owner` covers every repository of one organization — a Firm's
