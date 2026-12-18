@@ -46,7 +46,7 @@ mod sendgrid_openapi;
 mod ssh_keys;
 
 use cli::commands::{
-    cli_version, concise_help, fix_directory, parse_answer, print_license,
+    cli_version, concise_help, display_version, fix_directory, parse_answer, print_license,
     print_third_party_notices, print_violation, run_projects, run_validate, HostOpt,
     ProjectGateMarkdownFilter, ProjectsCmd, CLI_STACK_BYTES,
 };
@@ -62,7 +62,7 @@ use devx::{CertificatesCmd, DnsCmd, GcpCmd, HostCmd, StagingAction, WorktreeEnvC
 #[derive(Parser)]
 #[command(
     name = "hudson",
-    version = cli_version(),
+    version = display_version(),
     about = "Hudson, the Navigator operator CLI, not legal advice.",
     long_about = "Hudson, the Navigator operator CLI, not legal advice."
 )]
