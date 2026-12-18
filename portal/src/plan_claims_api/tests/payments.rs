@@ -298,3 +298,77 @@ async fn payments_match_their_claims_by_claim_number_once() {
     }))
     .await;
 }
+
+#[tokio::test]
+async fn a_backfill_records_one_payment_adds_one_reference_and_leaves_the_orphan() {
+    with_postgres(Box::pin(async {
+        let firm = fixture("backfill").await;
+        let [first, second] = firm.projects;
+        let unpaid = firm.submitted(first, "SYN-BACKFILL-1", 7_000).await;
+        let by_hand = firm.submitted(second, "SYN-BACKFILL-2", 5_000).await;
+        let (status, paid) = firm.post(
+            &format!("/app/api/projects/{second}/legal-plan-claims"),
+            &json!({
+                "claim_id": by_hand, "event_id": Uuid::new_v4(), "occurred_on": "2026-12-04",
+                "event": {"type": "payment", "reference": "entered by hand", "cents": 5_000},
+            }),
+        ).await;
+        assert_eq!(status, StatusCode::OK, "{paid}");
+        let notices = [
+            notice("SYN-BACKFILL-PAY-1", &[("SYN-BACKFILL-1", 7_000)], 7_000),
+            notice("SYN-BACKFILL-PAY-2", &[("SYN-BACKFILL-2", 5_000)], 5_000),
+            notice("SYN-BACKFILL-PAY-3", &[("SYN-BACKFILL-404", 1_000)], 1_000),
+        ];
+
+        let (status, dry) = firm.payments(false, &notices).await;
+        assert_eq!(status, StatusCode::OK, "{dry}");
+        let action = |report: &Value, payment: usize| report["payments"][payment]["lines"][0].clone();
+        assert_eq!(action(&dry, 0)["action"], "record_payment");
+        assert_eq!(action(&dry, 0)["claim_id"], json!(unpaid));
+        assert_eq!(action(&dry, 1)["action"], "add_reference");
+        assert_eq!(action(&dry, 1)["payment_reference"], "entered by hand");
+        assert_eq!(action(&dry, 2)["action"], "review");
+        assert_eq!(dry["review"].as_array().unwrap().len(), 1);
+        assert_eq!(dry["review"][0]["payment_number"], "SYN-BACKFILL-PAY-3");
+        assert_eq!(firm.payment_events().await, 1);
+
+        let (status, wrote) = firm.payments(true, &notices).await;
+        assert_eq!(status, StatusCode::OK, "{wrote}");
+        assert_eq!(action(&wrote, 0)["written"], true);
+        assert_eq!(action(&wrote, 1)["written"], true);
+        assert_eq!(action(&wrote, 2)["written"], false);
+        assert_eq!(firm.net_cents(unpaid).await, 7_000);
+        assert_eq!(firm.net_cents(by_hand).await, 5_000, "the reference adds no cash");
+        assert_eq!(firm.payment_events().await, 2);
+        let referenced: Value = sqlx::query_scalar(
+            "SELECT event FROM legal_plan_claim_event WHERE claim_id=$1 AND event->>'type'='payment_referenced'",
+        ).bind(by_hand).fetch_one(&firm.pool).await.unwrap();
+        assert_eq!(referenced["payment_number"], "SYN-BACKFILL-PAY-2");
+        assert_eq!(referenced["reference"], "entered by hand");
+
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM legal_plan_claim_event WHERE claim_id = ANY($1)",
+        ).bind([unpaid, by_hand]).fetch_one(&firm.pool).await.unwrap();
+        let (status, again) = firm.payments(true, &notices).await;
+        assert_eq!(status, StatusCode::OK, "{again}");
+        assert_eq!(action(&again, 0)["action"], "already_recorded");
+        assert_eq!(action(&again, 1)["action"], "already_recorded");
+        assert_eq!(again["review"].as_array().unwrap().len(), 1);
+        let after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM legal_plan_claim_event WHERE claim_id = ANY($1)",
+        ).bind([unpaid, by_hand]).fetch_one(&firm.pool).await.unwrap();
+        assert_eq!(after, events);
+        assert_eq!(firm.explanations(first).await, 1);
+        assert_eq!(firm.explanations(second).await, 1);
+
+        let forged = json!({
+            "claim_id": by_hand, "event_id": Uuid::new_v4(), "occurred_on": "2026-12-05",
+            "event": {"type": "payment_referenced", "reference": "entered by hand", "cents": 5_000,
+                      "payment_number": "SYN-BACKFILL-PAY-9",
+                      "remittance": {"claim_reference": "SYN-BACKFILL-2", "explanation_asset_id": Uuid::new_v4()}},
+        });
+        let (status, _) = firm.post(&format!("/app/api/projects/{second}/legal-plan-claims"), &forged).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }))
+    .await;
+}

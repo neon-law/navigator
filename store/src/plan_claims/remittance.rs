@@ -60,6 +60,9 @@ pub struct Deposit {
 pub enum Action {
     /// Record the payment on the claim.
     RecordPayment,
+    /// Attach the payment number to the payment entered by hand under
+    /// `payment_reference`, without recording a second payment (LAW-757).
+    AddReference { payment_reference: String },
     /// The claim already carries this payment.
     AlreadyRecorded,
     /// Nothing is recorded; the lawyer reviews the line.
@@ -118,7 +121,12 @@ impl Matching {
     /// The Projects with a line still to record.
     #[must_use]
     pub fn projects_to_write(&self) -> Vec<Uuid> {
-        self.projects_where(|line| line.action == Action::RecordPayment)
+        self.projects_where(|line| {
+            matches!(
+                line.action,
+                Action::RecordPayment | Action::AddReference { .. }
+            )
+        })
     }
 
     fn projects_where(&self, keep: impl Fn(&Matched) -> bool) -> Vec<Uuid> {
@@ -200,7 +208,8 @@ async fn candidates(
     for (project_id, project, claim_id, state) in rows {
         let payments: Vec<Json<Event>> = sqlx::query_scalar(
             "SELECT event FROM legal_plan_claim_event
-             WHERE claim_id = $1 AND event->>'type' = 'payment' ORDER BY recorded_at, id",
+             WHERE claim_id = $1 AND event->>'type' IN ('payment', 'payment_referenced')
+             ORDER BY recorded_at, id",
         )
         .bind(claim_id)
         .fetch_all(pg.pool())
@@ -216,15 +225,35 @@ async fn candidates(
     Ok(found)
 }
 
-fn decide(remittance: &Remittance, claim: &Candidate) -> (Action, Option<i64>) {
+fn decide(remittance: &Remittance, line: &Line, claim: &Candidate) -> (Action, Option<i64>) {
     let state = &claim.state;
-    let recorded = claim.payments.iter().any(|event| {
-        matches!(event, Event::Payment { reference, .. } if same(reference, &remittance.payment_number))
+    let number = &remittance.payment_number;
+    let recorded = claim.payments.iter().any(|event| match event {
+        Event::Payment { reference, .. } => same(reference, number),
+        Event::PaymentReferenced { payment_number, .. } => same(payment_number, number),
+        _ => false,
+    });
+    // A payment entered by hand for this amount, not yet tied to a payment number.
+    let by_hand = claim.payments.iter().find_map(|event| match event {
+        Event::Payment {
+            reference,
+            cents,
+            remittance: None,
+        } if *cents == line.cents
+            && !claim.payments.iter().any(|linked| {
+                matches!(linked, Event::PaymentReferenced { reference: earlier, .. } if same(earlier, reference))
+            }) =>
+        {
+            Some(reference.clone())
+        }
+        _ => None,
     });
     let expected = state.approved_cents.or(state.claimed_cents).map(i64::from);
     let outstanding = expected.map(|cents| (cents - state.net_cents).max(0));
     let action = if recorded {
         Action::AlreadyRecorded
+    } else if let Some(payment_reference) = by_hand {
+        Action::AddReference { payment_reference }
     } else if state.submitted_on.is_none() {
         Action::Review {
             reason: "the claim has no recorded submission",
@@ -278,7 +307,7 @@ pub async fn plan(
                 reason: "more than one claim carries this claim number",
             };
         } else if let Some(claim) = found.pop() {
-            let (action, outstanding) = decide(remittance, &claim);
+            let (action, outstanding) = decide(remittance, line, &claim);
             matched.short_by_cents = outstanding
                 .map(|owed| owed - i64::from(line.cents))
                 .filter(|short| *short > 0 && action == Action::RecordPayment);
@@ -305,10 +334,46 @@ pub async fn plan(
     })
 }
 
-/// One event id per (payment, claim), so a rerun replays it.
-fn event_id(payment: &str, claim: Uuid) -> Uuid {
+/// A paid line left for the lawyer, with its payment.
+#[derive(Debug, Serialize)]
+pub struct ReviewLine<'a> {
+    pub payment_number: &'a str,
+    pub paid_on: NaiveDate,
+    pub notice_message_id: Option<&'a str>,
+    pub claim_reference: &'a str,
+    pub cents: i32,
+    pub reason: &'static str,
+}
+
+/// Every line, across all `payments`, that matching left for the lawyer:
+/// the orphans a backfill reports (LAW-757).
+#[must_use]
+pub fn review(payments: &[Matching]) -> Vec<ReviewLine<'_>> {
+    payments
+        .iter()
+        .flat_map(|payment| {
+            payment
+                .lines
+                .iter()
+                .filter_map(move |line| match line.action {
+                    Action::Review { reason } => Some(ReviewLine {
+                        payment_number: &payment.payment_number,
+                        paid_on: payment.paid_on,
+                        notice_message_id: payment.notice_message_id.as_deref(),
+                        claim_reference: &line.claim_reference,
+                        cents: line.cents,
+                        reason,
+                    }),
+                    _ => None,
+                })
+        })
+        .collect()
+}
+
+/// One event id per (step, payment, claim), so a rerun replays it.
+fn event_id(step: &str, payment: &str, claim: Uuid) -> Uuid {
     super::receipt::event_key(&format!(
-        "remittance:payment:{claim}:{}",
+        "remittance:{step}:{claim}:{}",
         payment.trim().to_ascii_lowercase()
     ))
 }
@@ -339,17 +404,33 @@ pub async fn write(
     for line in matching
         .lines
         .iter_mut()
-        .filter(|line| line.action == Action::RecordPayment && line.project_id == Some(project))
+        .filter(|line| line.project_id == Some(project))
     {
         let Some(claim) = line.claim_id else { continue };
-        let event = Event::Payment {
-            reference: payment.clone(),
-            cents: line.cents,
-            remittance: Some(RemittanceLine {
-                claim_reference: line.claim_reference.clone(),
-                explanation_asset_id,
-                notice_message_id: notice.clone(),
-            }),
+        let remittance = RemittanceLine {
+            claim_reference: line.claim_reference.clone(),
+            explanation_asset_id,
+            notice_message_id: notice.clone(),
+        };
+        let (step, event) = match &line.action {
+            Action::RecordPayment => (
+                "payment",
+                Event::Payment {
+                    reference: payment.clone(),
+                    cents: line.cents,
+                    remittance: Some(remittance),
+                },
+            ),
+            Action::AddReference { payment_reference } => (
+                "reference",
+                Event::PaymentReferenced {
+                    reference: payment_reference.clone(),
+                    cents: line.cents,
+                    payment_number: payment.clone(),
+                    remittance,
+                },
+            ),
+            Action::AlreadyRecorded | Action::Review { .. } => continue,
         };
         record_change(
             pg,
@@ -359,7 +440,7 @@ pub async fn write(
             timezone,
             Change {
                 claim_id: claim,
-                event_id: event_id(&payment, claim),
+                event_id: event_id(step, &payment, claim),
                 occurred_on: paid_on,
                 event,
             },

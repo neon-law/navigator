@@ -354,6 +354,14 @@ navigator project billing pay --claim <claim-uuid> --on 2026-11-10 \
 navigator project billing
 ```
 
+To backfill claims paid before matching existed, list the Firm's Projects, open or closed, with
+`navigator project list --json`. For each submitted or approved claim, find its provider payment notices and Explanation
+of Payment documents through the Gmail connector, and put every payment in one remittance file. The dry run reports, per
+line, the proposed payment number, amount, date, and evidence, and its `review` list names every line, across all
+payments, that matches no claim. A claim that already shows a payment entered by hand for the line's amount gets
+`add_reference`: with `--write`, a `payment_referenced` event ties the payment number to that payment without adding
+cash. A second `--write` changes nothing.
+
 ### File a claim packet
 
 An ARAG initial consultation can use the Firm's active [Legal Plan Claim Form](glossary/legal-plan-claim-form.md). Use

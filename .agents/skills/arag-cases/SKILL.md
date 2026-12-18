@@ -69,7 +69,8 @@ For closure, use the shared [disengagement steps](../legal-plan-workflows/SKILL.
 3. After the lawyer confirms, run the same command with `--write`. A payment that covers one Project files the
    Explanation of Payment there. For one that spans Projects, give each Project its own extract under
    `project_explanations`; the original stays in the Firm's approved private records. Rerunning records only what is
-   missing.
+   missing. A claim that already shows the amount entered by hand reports `add_reference`; writing it ties the payment
+   number to that payment without recording a second one.
 4. Report unmatched lines privately and keep the notice in the inbox until every line is resolved. Then archive it as
    the `message-processing` skill's **Archive the message** section describes.
 5. A payment the matcher cannot take, such as one with no Explanation of Payment, is recorded by hand only after the

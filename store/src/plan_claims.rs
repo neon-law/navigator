@@ -280,6 +280,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         remittance: Option<RemittanceLine>,
     },
+    /// The provider's payment number, matched to a payment entered by hand
+    /// under another `reference`. Changes no cash. Recorded by payment
+    /// matching, never from the wire.
+    PaymentReferenced {
+        reference: String,
+        cents: i32,
+        payment_number: String,
+        remittance: RemittanceLine,
+    },
     Reversal {
         reference: String,
         cents: i32,
@@ -338,6 +347,18 @@ impl Event {
                 ..
             } if label(reference) => {
                 message = format!("{} {}", reference.trim(), line.claim_reference.trim());
+                ("payment", &message)
+            }
+            Self::PaymentReferenced {
+                payment_number,
+                remittance,
+                ..
+            } if label(payment_number) => {
+                message = format!(
+                    "{} {}",
+                    payment_number.trim(),
+                    remittance.claim_reference.trim()
+                );
                 ("payment", &message)
             }
             Self::Payment { reference, .. } | Self::Reversal { reference, .. } => {
@@ -545,6 +566,8 @@ impl ClaimState {
                     .checked_add(i64::from(*cents))
                     .ok_or(ClaimError::Invalid("payment total is too large"))?;
             }
+            Event::PaymentReferenced { cents, .. }
+                if *cents > 0 && self.net_cents >= i64::from(*cents) => {}
             Event::Reversal { cents, .. } if *cents > 0 && self.net_cents >= i64::from(*cents) => {
                 self.net_cents -= i64::from(*cents);
             }
@@ -964,7 +987,7 @@ pub async fn record(
         Event::Payment {
             remittance: Some(_),
             ..
-        }
+        } | Event::PaymentReferenced { .. }
     ) {
         return Err(ClaimError::Invalid(
             "match a provider payment with `navigator legal-plans payments match`",

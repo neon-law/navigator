@@ -575,7 +575,8 @@ const EXPLANATION_TYPES: [&str; 4] = [
 /// `POST /app/api/firms/{id}/legal-plan-payments` — match each payment
 /// notice's paid lines to the Firm's claims by claim number and check the
 /// deposit (LAW-756). With `write`, file the Explanation of Payment on each
-/// Project with a line to record and record one payment per claim. A rerun
+/// Project with a line to record and record one payment per claim, or tie
+/// the payment number to a payment entered by hand (LAW-757). A rerun
 /// records only what is still missing.
 pub(super) async fn match_payments(
     State(state): State<ApiState>,
@@ -670,7 +671,11 @@ pub(super) async fn match_payments(
         }
         matched.push(matching);
     }
-    Ok(Json(serde_json::json!({ "written": body.write, "payments": matched })).into_response())
+    let review = plan_claims::remittance::review(&matched);
+    Ok(
+        Json(serde_json::json!({ "written": body.write, "payments": matched, "review": review }))
+            .into_response(),
+    )
 }
 
 /// `GET .../legal-plan-disengagement` — the sent letter, delivery evidence,
