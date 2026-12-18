@@ -1327,7 +1327,20 @@ form_number: None,
         county: Some("Clark".into()),
         city: None,
         level: CourtLevel::District,
-        forms: Vec::new(),
+        forms: vec![
+            CourtForm {
+            code: "nv__clark_family_court_cover_sheet".into(),
+            title: "Family Court Cover Sheet (Clark County)".into(),
+form_number: None,
+            source_url: "https://www.clarkcountycourts.us/res/clerk/civil-criminal-library/Legal_Forms2/PDF/District%20Court%20Family%20Cover%20Sheet.pdf".into(),
+            sha256: "7345c2aa6383f23bb6bdf8dd29d3eef200c03b81be576cdc01d165c8c4f34709".into(),
+            filing_office: "Family Division Clerk's Office, Eighth Judicial District Court".into(),
+            filing_fee: None,
+            fee_note: Some("No fee of its own; NRS 3.275 requires the cover sheet with the opening complaint or joint petition, which carries the filing fee.".into()),
+            fee_waiver_code: None,
+
+            },
+        ],
         surveyed_forms: vec![
             SurveyedForm {
             key: "SETTINGSLIP".into(),
@@ -2961,7 +2974,7 @@ mod tests {
             .map(|court| court.surveyed_forms.len())
             .sum();
         assert_eq!(COURT_SEEDS.len(), 22, "court records");
-        assert_eq!(forms, 40, "template-backed form entries");
+        assert_eq!(forms, 41, "template-backed form entries");
         assert_eq!(surveyed, 166, "surveyed-only entries");
         let source = COURT_SEEDS
             .iter()

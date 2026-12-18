@@ -195,6 +195,7 @@ fn court_form_answers(form_code: &str) -> Vec<(&'static str, String)> {
         "nv__adult_name_change_petition" | "nv__dv_protection_order_application" => {
             nv_answers(form_code)
         }
+        "nv__clark_family_court_cover_sheet" => nv_clark_family_answers(),
         "nv__las_vegas_small_claims_complaint"
         | "nv__las_vegas_small_claims_counterclaim"
         | "nv__washoe_adult_name_change_petition"
@@ -362,6 +363,48 @@ fn nv_answers(form_code: &str) -> Vec<(&'static str, String)> {
         ],
         other => panic!("no sample answers for `{other}`"),
     }
+}
+
+/// Clark County Family Court Cover Sheet: the divorce intake's own
+/// answers (client, spouse abroad, children) fill the sheet unchanged.
+fn nv_clark_family_answers() -> Vec<(&'static str, String)> {
+    vec![
+        ("person__client.name", "Jordan Kim Blake".to_string()),
+        ("person__client.given", "Jordan".to_string()),
+        ("person__client.middle", "Kim".to_string()),
+        ("person__client.family", "Blake".to_string()),
+        ("person__client.street", "1 Main St".to_string()),
+        ("person__client.city", "Las Vegas".to_string()),
+        ("person__client.state", "NV".to_string()),
+        ("person__client.zip", "89101".to_string()),
+        ("person__client.phone", "702-555-0100".to_string()),
+        ("person__client.email", "jordan@example.com".to_string()),
+        (
+            "custom_datetime__client_birth_date",
+            "1990-04-12".to_string(),
+        ),
+        ("person__spouse.given", "Dana".to_string()),
+        ("person__spouse.family", "Harper".to_string()),
+        ("person__spouse.street", "2 Side St".to_string()),
+        ("person__spouse.city", "Toronto".to_string()),
+        ("person__spouse.state", "ON".to_string()),
+        ("person__spouse.zip", "M5V 2T6".to_string()),
+        ("person__spouse.country", "Canada".to_string()),
+        (
+            "custom_datetime__spouse_birth_date",
+            "1988-09-30".to_string(),
+        ),
+        (
+            "custom_single_choice__case_type",
+            "divorce_with_children".to_string(),
+        ),
+        (
+            "people__children",
+            r#"[{"name": "Jules Kit Blake"}, {"name": "Sam Blake"}]"#.to_string(),
+        ),
+        ("people__children.0.birth_date", "2015-06-01".to_string()),
+        ("custom_yes_no__prior_family_case", "no".to_string()),
+    ]
 }
 
 /// One provider-neutral store, every vendored form, the whole pipeline: stage the
@@ -1532,6 +1575,14 @@ fn flattened_text_smoke_values(form_code: &str) -> &'static [&'static str] {
         "nv__dv_protection_order_application" => {
             &["Cora Blair Stubbs", "Odile Quill Prine", "October 12, 2026"]
         }
+        "nv__clark_family_court_cover_sheet" => &[
+            "Blake",
+            "Toronto, ON M5V 2T6, Canada",
+            "04/12/1990",
+            "Jules",
+            "06/01/2015",
+            "Child",
+        ],
         "nv__las_vegas_small_claims_complaint" => &["Sample entry for defendant_caption"],
         "nv__las_vegas_small_claims_counterclaim" => &["Sample entry for counterdefendant_caption"],
         "nv__washoe_adult_name_change_petition" => &["Reno"],

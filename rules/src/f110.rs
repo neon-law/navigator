@@ -263,6 +263,9 @@ const OFFICIAL_COURT_DOMAINS: &[&str] = &[
     // Legal Aid Center of Southern Nevada; the Clark County Justice and
     // District Courts approve the forms it publishes.
     "civillawselfhelpcenter.org",
+    // The Eighth Judicial District Court (Clark County, Las Vegas) and its
+    // Clerk publish their forms on the court's own `.us` website.
+    "clarkcountycourts.us",
     // The State Bar of Nevada, which regulates lawyers under the Supreme
     // Court of Nevada, publishes its RPC 7.5A and SCR 78/217 forms here.
     "nvbar.org",
@@ -407,6 +410,15 @@ mod tests {
         let v = F110JurisdictionPath.lint(&at(
             "templates/notations/forms/united_states/nevada/second_judicial_district_court/nv__washoe_fee_waiver_application.md",
             "title: T\ncode: nv__washoe_fee_waiver_application\njurisdiction: NV\norigin_url: https://www.washoecourts.com/Forms/F-6.pdf",
+        ));
+        assert!(!v.iter().any(|v| v.message.contains("origin_url")));
+    }
+
+    #[test]
+    fn accepts_the_eighth_judicial_district_court_forms_host() {
+        let v = F110JurisdictionPath.lint(&at(
+            "templates/notations/forms/united_states/nevada/eighth_judicial_district_court/nv__clark_family_court_cover_sheet.md",
+            "title: T\ncode: nv__clark_family_court_cover_sheet\njurisdiction: NV\norigin_url: https://www.clarkcountycourts.us/res/clerk/cover.pdf",
         ));
         assert!(!v.iter().any(|v| v.message.contains("origin_url")));
     }

@@ -16,6 +16,7 @@
 pub mod conditions;
 pub mod fieldmap;
 mod irs;
+mod nevada;
 pub mod notation;
 pub mod reauthor;
 pub mod washington;
@@ -38,6 +39,8 @@ pub fn fill_values(
         Some(names) => {
             let normalized = if washington::is_family_form(form_code) {
                 washington::form_answers(form_code, &names, answers)?
+            } else if let Some(normalized) = nevada::form_answers(form_code, answers)? {
+                Some(normalized)
             } else {
                 irs::form_answers(form_code, answers)?
             };
@@ -56,6 +59,7 @@ pub fn fill_values(
 fn title_defaults(form_code: &str) -> &'static [(&'static str, &'static str)] {
     match form_code {
         "nv__business_trust_formation" => &[("people__trustees", "Trustee")],
+        nevada::CLARK_FAMILY_COVER_SHEET => &[("people__children", "Child")],
         _ => &[],
     }
 }
@@ -603,6 +607,20 @@ const BUNDLED: &[FormMeta] = &[
         fee_waiver_code: None,
     },
 
+    FormMeta {
+        code: "nv__clark_family_court_cover_sheet",
+        jurisdiction: "NV",
+        title: "Family Court Cover Sheet (Clark County)",
+        origin_url: "https://www.clarkcountycourts.us/res/clerk/civil-criminal-library/Legal_Forms2/PDF/District%20Court%20Family%20Cover%20Sheet.pdf",
+        object_path: "forms/united_states/nevada/eighth_judicial_district_court/nv__clark_family_court_cover_sheet.pdf",
+        sha256_pin: include_str!(
+            "../../templates/notations/forms/united_states/nevada/eighth_judicial_district_court/nv__clark_family_court_cover_sheet.sha256"
+        ),
+        // The cover sheet carries no fee of its own; the opening complaint
+        // or joint petition it accompanies does.
+        filing_fee: None,
+        fee_waiver_code: None,
+    },
     FormMeta {
         code: "nv__las_vegas_small_claims_complaint",
         jurisdiction: "NV",

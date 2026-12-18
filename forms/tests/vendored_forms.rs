@@ -78,7 +78,13 @@ fn vendored_forms_pin_their_bucket_objects() {
 /// Clark County small-claims forms on civillawselfhelpcenter.org — both
 /// verified as the official sources in the project's court-form surveys
 /// (October 2026) and SHA-256-pin-matched against the downloaded blanks.
-const OFFICIAL_NON_GOV_DOMAINS: [&str; 2] = ["washoecourts.com", "civillawselfhelpcenter.org"];
+/// The Eighth Judicial District Court and its Clerk publish the Family
+/// Court Cover Sheet on the court's own clarkcountycourts.us site.
+const OFFICIAL_NON_GOV_DOMAINS: [&str; 3] = [
+    "washoecourts.com",
+    "civillawselfhelpcenter.org",
+    "clarkcountycourts.us",
+];
 
 /// Whether an origin URL points at a verified official government source:
 /// any HTTPS host under `.gov`, or an allowlisted official court domain.

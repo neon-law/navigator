@@ -312,6 +312,7 @@ provenance.
 | `ca__name_change_order_to_show_cause` | live | `www.courts.ca.gov/documents/NC120.pdf` |
 | `ca__name_change_petition` | live | `www.courts.ca.gov/documents/NC100.pdf` |
 | `nv__adult_name_change_petition` | archive | `web.archive.org/web/20250305031837id_/selfhelp.nvcourts...` |
+| `nv__clark_family_court_cover_sheet` | live | `www.clarkcountycourts.us/res/clerk/civil-criminal-libra...` |
 | `nv__dv_protection_order_application` | archive | `web.archive.org/web/20250305031837id_/selfhelp.nvcourts...` |
 | `nv__las_vegas_small_claims_complaint` | live | `www.civillawselfhelpcenter.org/images/small-claims/comp...` |
 | `nv__las_vegas_small_claims_counterclaim` | live | `www.civillawselfhelpcenter.org/images/small-claims/coun...` |

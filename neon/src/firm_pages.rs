@@ -373,6 +373,9 @@ fn preview_doc(slug: &str, source_path: &str, src: &str) -> webapp::notation_pre
     )
 }
 
+const FORM_NV_CLARK_FAMILY_COURT_COVER_SHEET: &str = include_str!(
+    "../../templates/notations/forms/united_states/nevada/eighth_judicial_district_court/nv__clark_family_court_cover_sheet.md"
+);
 const FORM_NV_LAS_VEGAS_SMALL_CLAIMS_COMPLAINT: &str = include_str!(
     "../../templates/notations/forms/united_states/nevada/las_vegas_justice_court/nv__las_vegas_small_claims_complaint.md"
 );
@@ -745,6 +748,11 @@ fn notation_preview_docs() -> Vec<webapp::notation_preview::PreviewDoc> {
             "nevada-dv-protection-order-application",
             "notations/forms/united_states/nevada/nevada_supreme_court/nv__dv_protection_order_application.md",
             NV_DV_PROTECTION_ORDER_APPLICATION,
+        ),
+        preview_doc(
+            "nv-clark-family-court-cover-sheet",
+            "notations/forms/united_states/nevada/eighth_judicial_district_court/nv__clark_family_court_cover_sheet.md",
+            FORM_NV_CLARK_FAMILY_COURT_COVER_SHEET,
         ),
         preview_doc(
             "nv-las-vegas-small-claims-complaint",
@@ -1261,6 +1269,13 @@ fn notations_index_content() -> webapp::catalog_index::CatalogIndexContent {
         include_testimonials: false,
         brand_key: String::new(),
     };
+    content.materials.push(notation_card(
+        "Nevada",
+        "Family Court Cover Sheet (Clark County)",
+        "nv-clark-family-court-cover-sheet",
+        "Bundled court-form notation.",
+        FORM_NV_CLARK_FAMILY_COURT_COVER_SHEET,
+    ));
     content.materials.push(notation_card(
         "Nevada",
         "Small Claims Complaint (Las Vegas)",
