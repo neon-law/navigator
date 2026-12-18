@@ -871,6 +871,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_project_retry_archives_its_forgejo_primary_at_the_filed_commit() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_closed_project_retry_archives_its_forgejo_primary_at_the_filed_commit"
+        )) {
+            return;
+        }
         let (dir, site, forgejo, _login, _credential) = bound("closed", filed_at, 1).await;
         let root = dir.path();
         let host = site.uri();
@@ -887,6 +893,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_open_project_dry_run_reads_both_states_and_refuses_a_second_filing() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_open_project_dry_run_reads_both_states_and_refuses_a_second_filing"
+        )) {
+            return;
+        }
         let (dir, site, forgejo, _login, _credential) = bound("open", filed_at, 0).await;
         let root = dir.path();
         let host = site.uri();

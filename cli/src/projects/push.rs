@@ -1553,14 +1553,8 @@ mod tests {
         let stale = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
         assert_ne!(stale, merged);
         std::fs::create_dir(dir.join(".jj")).unwrap();
-        let previous = std::env::var_os("PATH");
         let _jj = super::super::test_login::jj_stand_in();
-        let restored = super::rest_on_merged_main(dir, &merged);
-        match previous {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
-        restored.unwrap();
+        super::rest_on_merged_main(dir, &merged).unwrap();
         assert_eq!(
             super::git_text(dir, &["rev-parse", "HEAD"]).unwrap(),
             merged

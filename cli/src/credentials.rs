@@ -148,6 +148,10 @@ fn is_loopback_host(authority: &str) -> bool {
 /// legacy `~/.config/navigator` convention).
 #[must_use]
 pub fn default_credentials_path() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = crate::test_paths::CREDENTIALS.with(|slot| slot.borrow().clone()) {
+        return path;
+    }
     resolve_credentials_path(
         std::env::var("NAVIGATOR_CREDENTIALS_FILE").ok(),
         std::env::var("NAVIGATOR_CONFIG_DIR").ok(),

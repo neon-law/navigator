@@ -1917,6 +1917,13 @@ mod tests {
         use crate::projects::lifecycle::git_text;
         use crate::projects::test_login::{jj_stand_in, site};
         use wiremock::matchers::{method, path};
+
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::bound_rules_repositories_refresh_independently_and_keep_local_edits"
+        )) {
+            return;
+        }
         let (server, _login) = site(serde_json::json!([])).await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir().unwrap();

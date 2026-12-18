@@ -6107,7 +6107,9 @@ fn mutable_tag_pass(dir: &Path, ignored: &HashSet<PathBuf>) -> std::io::Result<V
 /// mutable tags. Every finding any of them reports fails the gate, so the four
 /// lists concatenate into one.
 pub fn standalone_tree_passes(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
-    standalone_tree_passes_with_ignores(dir, &HashSet::new())
+    let mut errors = standalone_tree_passes_with_ignores(dir, &HashSet::new())?;
+    errors.append(&mut document_filename_pass(dir)?);
+    Ok(errors)
 }
 
 fn standalone_tree_passes_with_ignores(
@@ -6118,7 +6120,6 @@ fn standalone_tree_passes_with_ignores(
     errors.append(&mut seed_document_pass(dir, ignored)?);
     errors.append(&mut locale_document_pass(dir, ignored)?);
     errors.append(&mut document_pointer_pass(dir, ignored)?);
-    errors.append(&mut document_filename_pass(dir)?);
     errors.extend(project_manifest_pass(dir));
     errors.append(&mut trademark_pass(dir, ignored)?);
     errors.append(&mut mutable_tag_pass(dir, ignored)?);
@@ -6202,7 +6203,8 @@ fn project_form_blanks(
 /// Folder is then held to `C005`–`C012` ([`projects::court_paper`]); their
 /// warnings print without failing the run. A present, ignored Project form
 /// blank is checked against its Draft's pin instead of the filename convention.
-/// A checkout without local bytes still has nothing to check here.
+/// The standalone validator opts into these local checks. The Project gate
+/// checks committed Pointers and rejects tracked raw bytes in its layout pass.
 pub fn document_filename_pass(dir: &std::path::Path) -> std::io::Result<Vec<GateError>> {
     let mut errors = Vec::new();
     let mut files_scanned = 0usize;

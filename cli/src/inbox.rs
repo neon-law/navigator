@@ -913,17 +913,6 @@ mod tests {
         .unwrap()
     }
 
-    /// Env mutation for the credentials file is process-global; serialize the
-    /// mocked-door tests so parallel runs cannot race the override. A tokio
-    /// mutex guards across the awaits the verbs perform.
-    static CREDENTIALS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-    fn credentials_previous() -> String {
-        std::env::var("NAVIGATOR_CREDENTIALS_FILE")
-            .ok()
-            .unwrap_or_default()
-    }
-
     /// Serve one canned HTTP response on a loopback port and return the base
     /// URL the verb should be pointed at. The verb opens exactly one request
     /// against it, so a single accept is the whole server.
@@ -970,8 +959,6 @@ mod tests {
 
     #[tokio::test]
     async fn attachments_writes_each_listed_file_and_a_rerun_leaves_it_alone() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let out = tempfile::tempdir().unwrap();
         let plan = plan_with_attachment(&model::documents::sha256_hex(ATTACHMENT_BYTES));
         for _ in 0..2 {
@@ -980,7 +967,7 @@ mod tests {
                 ("200 OK".into(), ATTACHMENT_BYTES.to_vec()),
             ])
             .await;
-            stored_login(&base);
+            let _credentials = stored_login(&base);
             let exit = run(InboxAction::Attachments {
                 message: Uuid::from_u128(7),
                 dir: out.path().to_path_buf(),
@@ -994,13 +981,10 @@ mod tests {
             std::fs::read(out.path().join("engagement letter.pdf")).unwrap(),
             ATTACHMENT_BYTES
         );
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn bytes_that_miss_the_listed_digest_write_nothing() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let out = tempfile::tempdir().unwrap();
         let base = serve_each(vec![
             (
@@ -1010,7 +994,7 @@ mod tests {
             ("200 OK".into(), ATTACHMENT_BYTES.to_vec()),
         ])
         .await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
 
         let error = super::process(
             Uuid::from_u128(7),
@@ -1026,13 +1010,10 @@ mod tests {
 
         assert!(error.contains("does not match the digest"), "{error}");
         assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn only_skips_unmatched_attachments_without_fetching_them() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let out = tempfile::tempdir().unwrap();
         // One response only: a fetch of the unmatched attachment would hang.
         let base = serve_once(
@@ -1040,7 +1021,7 @@ mod tests {
             plan_with_attachment(&model::documents::sha256_hex(ATTACHMENT_BYTES)),
         )
         .await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
 
         let exit = run(InboxAction::Attachments {
             message: Uuid::from_u128(7),
@@ -1052,7 +1033,6 @@ mod tests {
 
         assert_eq!(exit, std::process::ExitCode::SUCCESS);
         assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
-        restore_credentials(previous);
     }
 
     #[test]
@@ -1074,12 +1054,9 @@ mod tests {
         assert!(attributed[0].ends_with("--apply --kind <kind>"));
     }
 
-    /// Store a current login for the base and point the credentials path at
-    /// the file, restoring whatever the environment carried before.
-    fn stored_login(base: &str) {
-        // The directory must outlive the test's reads; leak it deliberately
-        // (a handful of synthetic-credential files in /tmp per test run).
-        let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
+    /// Store a login that only the current fixture can read.
+    fn stored_login(base: &str) -> (crate::test_paths::Override, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("navigator.json");
         let mut creds = Credentials::default();
         creds.set(
@@ -1092,15 +1069,10 @@ mod tests {
             },
         );
         crate::credentials::save(&path, &creds).unwrap();
-        std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", path);
-    }
-
-    fn restore_credentials(previous: String) {
-        if previous.is_empty() {
-            std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE");
-        } else {
-            std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", previous);
-        }
+        (
+            crate::test_paths::Override::new(&crate::test_paths::CREDENTIALS, path),
+            dir,
+        )
     }
 
     const BACKLOG_JSON: &str = r#"[{
@@ -1140,23 +1112,18 @@ mod tests {
 
     #[tokio::test]
     async fn list_prints_the_backlog_from_a_mocked_door() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let base = serve_once("200 OK", BACKLOG_JSON.to_owned()).await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
 
         let exit = run(InboxAction::List { host: Some(base) }).await;
 
         assert_eq!(exit, std::process::ExitCode::SUCCESS);
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn a_plan_against_a_mocked_door_stops_dry() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let base = serve_once("200 OK", PLAN_JSON.to_owned()).await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
 
         let exit = run(InboxAction::Process {
             message: Uuid::from_u128(7),
@@ -1170,16 +1137,13 @@ mod tests {
         .await;
 
         assert_eq!(exit, std::process::ExitCode::SUCCESS);
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn an_apply_against_a_mocked_door_records_and_leaves_gmail_alone() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let apply_json = applied_response().to_string();
         let base = serve_once("200 OK", apply_json.clone()).await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
 
         let exit = run(InboxAction::Process {
             message: Uuid::from_u128(7),
@@ -1193,13 +1157,10 @@ mod tests {
         .await;
 
         assert_eq!(exit, std::process::ExitCode::SUCCESS);
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn triage_and_unconfirmed_filings_fail_before_archiving_gmail() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         for outcome in [
             Some("no_project"),
             Some("not_a_notice"),
@@ -1213,7 +1174,7 @@ mod tests {
                 |outcome| serde_json::json!({"outcome": outcome}),
             );
             let base = serve_once("200 OK", response.to_string()).await;
-            stored_login(&base);
+            let _credentials = stored_login(&base);
             let error = super::process(
                 Uuid::from_u128(7),
                 true,
@@ -1231,15 +1192,12 @@ mod tests {
             );
             assert!(error.contains("mailbox copy left in the inbox"));
         }
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn gmail_archive_explains_the_connector_action_after_recording() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let base = serve_once("200 OK", applied_response().to_string()).await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
         let error = super::process(
             Uuid::from_u128(7),
             true,
@@ -1253,15 +1211,12 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("Recording succeeded"));
         assert!(message.contains("remove INBOX with the Gmail connector"));
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn a_refusing_door_fails_the_verb() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let base = serve_once("403 Forbidden", r#"{"error":"denied"}"#.to_owned()).await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
 
         let exit = run(InboxAction::Process {
             message: Uuid::from_u128(7),
@@ -1275,7 +1230,6 @@ mod tests {
         .await;
 
         assert_eq!(exit, std::process::ExitCode::FAILURE);
-        restore_credentials(previous);
     }
 
     #[test]
@@ -1329,8 +1283,6 @@ mod tests {
         use wiremock::matchers::{body_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let server = MockServer::start().await;
         let cursor = serde_json::json!(["2026-01-01T00:00:00Z", Uuid::nil()]);
         Mock::given(method("POST"))
@@ -1356,19 +1308,16 @@ mod tests {
             .mount(&server)
             .await;
         let base = server.uri();
-        stored_login(&base);
+        let _credentials = stored_login(&base);
 
         let result = super::assign_matches(Some(&base), true).await;
 
-        restore_credentials(previous);
         result.unwrap();
         server.verify().await;
     }
 
     #[tokio::test]
     async fn assign_matches_prints_proposals_from_a_mocked_door() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let base = serve_once(
             "200 OK",
             r#"[
@@ -1395,7 +1344,7 @@ mod tests {
             .to_owned(),
         )
         .await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
 
         let exit = run(InboxAction::AssignMatches {
             dry_run: true,
@@ -1405,7 +1354,6 @@ mod tests {
         .await;
 
         assert_eq!(exit, std::process::ExitCode::SUCCESS);
-        restore_credentials(previous);
     }
 
     /// A recorded, filed NEF apply response with `overrides` merged in.
@@ -1426,7 +1374,7 @@ mod tests {
 
     async fn apply_outlook(response: String) -> anyhow::Result<()> {
         let base = serve_once("200 OK", response).await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
         super::process(
             Uuid::from_u128(7),
             true,
@@ -1440,8 +1388,6 @@ mod tests {
 
     #[tokio::test]
     async fn outlook_archive_waits_for_filed_attachments_and_an_attributed_matter() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let unfiled = apply_outlook(applied_with(&serde_json::json!({
             "already_recorded": true,
             "attachments": {"filed": 1, "unfiled": 2}
@@ -1471,13 +1417,10 @@ mod tests {
             no_message_id.contains("Internet Message ID"),
             "{no_message_id}"
         );
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn first_contact_review_keeps_the_message_in_triage_and_a_saved_draft_finishes() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let review = applied_with(&serde_json::json!({
             "route": "first_contact",
             "first_contact": {
@@ -1487,7 +1430,7 @@ mod tests {
             }
         }));
         let base = serve_once("200 OK", review).await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
         let error = super::process(Uuid::from_u128(7), true, None, None, None, Some(&base))
             .await
             .unwrap_err()
@@ -1508,17 +1451,14 @@ mod tests {
             }
         }));
         let base = serve_once("200 OK", drafted).await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
         super::process(Uuid::from_u128(7), true, None, None, None, Some(&base))
             .await
             .unwrap();
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn plan_follow_up_requires_a_checked_calendar() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         for (checked, expected) in [
             (true, std::process::ExitCode::SUCCESS),
             (false, std::process::ExitCode::FAILURE),
@@ -1528,17 +1468,14 @@ mod tests {
                 serde_json::json!({"calendar_checked": checked, "due": []}).to_string(),
             )
             .await;
-            stored_login(&base);
+            let _credentials = stored_login(&base);
             let exit = run(InboxAction::PlanFollowUp { host: Some(base) }).await;
             assert_eq!(exit, expected);
         }
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn a_dry_run_with_a_directory_writes_the_listed_attachments() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let out = tempfile::tempdir().unwrap();
         let mut plan: serde_json::Value = serde_json::from_str(&plan_with_attachment(
             &model::documents::sha256_hex(ATTACHMENT_BYTES),
@@ -1553,7 +1490,7 @@ mod tests {
             ("200 OK".into(), ATTACHMENT_BYTES.to_vec()),
         ])
         .await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
         let exit = run(InboxAction::Process {
             message: Uuid::from_u128(7),
             apply: false,
@@ -1569,13 +1506,10 @@ mod tests {
             std::fs::read(out.path().join("engagement letter.pdf")).unwrap(),
             ATTACHMENT_BYTES
         );
-        restore_credentials(previous);
     }
 
     #[tokio::test]
     async fn every_match_decision_is_reported_unscheduled() {
-        let _lock = CREDENTIALS_LOCK.lock().await;
-        let previous = credentials_previous();
         let project = Uuid::from_u128(3);
         let views = serde_json::json!([
             {"message": Uuid::from_u128(1), "from": "a@example.test", "subject": null,
@@ -1590,18 +1524,17 @@ mod tests {
              "decision": {"decision": "deferred"}, "applied": false}
         ]);
         let base = serve_once("200 OK", views.to_string()).await;
-        stored_login(&base);
+        let _credentials = stored_login(&base);
         super::assign_matches(Some(&base), false).await.unwrap();
         let empty = serve_once("200 OK", "[]".into()).await;
-        stored_login(&empty);
+        let _credentials = stored_login(&empty);
         super::assign_matches(Some(&empty), false).await.unwrap();
         let refused = serve_once("500 Internal Server Error", "{}".into()).await;
-        stored_login(&refused);
+        let _credentials = stored_login(&refused);
         let error = super::assign_matches(Some(&refused), false)
             .await
             .unwrap_err()
             .to_string();
         assert!(error.contains("assign-matches refused: 500"), "{error}");
-        restore_credentials(previous);
     }
 }

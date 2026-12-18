@@ -13,6 +13,7 @@
 //! are derived from the checkout's Git config, so jj commits carry the same
 //! author and the same signature the forge's merge rules already require.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
@@ -114,7 +115,7 @@ fn setup(dir: &Path) -> Result<()> {
     }
     let settings = jj_settings(&GitIdentity::read(dir)?)?;
 
-    if Command::new("jj").arg("--version").output().is_ok() {
+    if Command::new(program()).arg("--version").output().is_ok() {
         println!("jj: already installed");
     } else {
         crate::host::require_homebrew()?;
@@ -153,6 +154,16 @@ fn toml_string(value: &str) -> String {
 
 /// Use the same full change ID even if the checkout config has another template.
 pub(super) fn push_revision(dir: &Path, commit: &str, dry_run: bool) -> Result<()> {
+    let git_config = std::env::var_os("GIT_CONFIG_PARAMETERS").unwrap_or_default();
+    push_revision_with_config(dir, commit, dry_run, git_config)
+}
+
+fn push_revision_with_config(
+    dir: &Path,
+    commit: &str,
+    dry_run: bool,
+    mut git_config: OsString,
+) -> Result<()> {
     let setting = format!(
         "templates.git_push_bookmark={}",
         toml_string(PUSH_BOOKMARK_TEMPLATE)
@@ -173,19 +184,26 @@ pub(super) fn push_revision(dir: &Path, commit: &str, dry_run: bool) -> Result<(
     }
     // Git's automatic tag following can publish additional refs even for
     // Jujutsu's explicit topic refspec. Append the same override as git -c.
-    let mut git_config = std::env::var_os("GIT_CONFIG_PARAMETERS").unwrap_or_default();
     if !git_config.is_empty() {
         git_config.push(" ");
     }
     git_config.push("'push.followTags=false'");
-    let mut command = Command::new("jj");
+    let mut command = Command::new(program());
     command.env("GIT_CONFIG_PARAMETERS", git_config);
     command_output(command, dir, &args)?;
     Ok(())
 }
 
+pub(super) fn program() -> std::path::PathBuf {
+    #[cfg(test)]
+    if let Some(path) = crate::test_paths::JJ.with(|slot| slot.borrow().clone()) {
+        return path;
+    }
+    "jj".into()
+}
+
 pub(super) fn output(dir: &Path, args: &[&str]) -> Result<String> {
-    command_output(Command::new("jj"), dir, args)
+    command_output(Command::new(program()), dir, args)
 }
 
 fn command_output(mut command: Command, dir: &Path, args: &[&str]) -> Result<String> {
@@ -309,10 +327,8 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let dir = fixture.path();
         std::fs::create_dir(dir.join(".jj")).unwrap();
-        std::env::remove_var("GIT_CONFIG_PARAMETERS");
-        push_revision(dir, "commit-one", true).unwrap();
-        std::env::set_var("GIT_CONFIG_PARAMETERS", "'user.name=Ada'");
-        push_revision(dir, "commit-one", false).unwrap();
+        push_revision_with_config(dir, "commit-one", true, OsString::new()).unwrap();
+        push_revision_with_config(dir, "commit-one", false, "'user.name=Ada'".into()).unwrap();
         assert_eq!(
             calls(dir),
             [

@@ -4,9 +4,8 @@
 //! Only `Motions (Work Product)`, `Pleadings (Work Product)`, and
 //! `Stipulations (Work Product)` hold Court Paper Folders, so a Project with no
 //! court papers finds nothing. The walk reads the Git-ignored bytes under
-//! `documents/`, so it runs where they are: a local `project gate`, and the
-//! standalone `navigator validate` over a Project checkout. A CI checkout holds
-//! no bytes and finds nothing.
+//! `documents/`, so it runs when `navigator validate` explicitly checks a
+//! Project checkout.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;

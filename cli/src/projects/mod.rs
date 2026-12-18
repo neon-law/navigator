@@ -124,14 +124,13 @@ pub(crate) fn project_target(
 /// command against a mock site.
 #[cfg(test)]
 pub(crate) mod test_login {
-    use std::sync::LazyLock;
-
     use crate::credentials::{self, Credentials, HostCredential};
+    use crate::test_paths::{Override, CREDENTIALS, JJ};
 
-    // `NAVIGATOR_CREDENTIALS_FILE` is process-global, so holders run one at a time.
-    static LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     pub(crate) struct Login {
+        _path: Override,
         _dir: tempfile::TempDir,
         _lock: tokio::sync::MutexGuard<'static, ()>,
     }
@@ -152,8 +151,8 @@ pub(crate) mod test_login {
             },
         );
         credentials::save(&path, &creds).unwrap();
-        std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", path);
         Login {
+            _path: Override::new(&CREDENTIALS, path),
             _dir: dir,
             _lock: lock,
         }
@@ -235,19 +234,28 @@ case "${1:-} ${2:-}" in
 esac
 "#;
 
-    /// Put a stand-in `jj` first on `PATH`, so the checkout verbs run where
-    /// Jujutsu is not installed. `PATH` is process-global, like the login.
-    pub(crate) fn jj_stand_in() -> tempfile::TempDir {
+    pub(crate) struct JjStandIn {
+        _path: Override,
+        bin: tempfile::TempDir,
+    }
+
+    impl JjStandIn {
+        pub(crate) fn path(&self) -> &std::path::Path {
+            self.bin.path()
+        }
+    }
+
+    /// Use a stand-in `jj` on this test thread.
+    pub(crate) fn jj_stand_in() -> JjStandIn {
         use std::os::unix::fs::PermissionsExt as _;
         let bin = tempfile::tempdir().unwrap();
         let jj = bin.path().join("jj");
         std::fs::write(&jj, JJ_STAND_IN).unwrap();
         std::fs::set_permissions(&jj, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
-        let path =
-            std::iter::once(bin.path().to_path_buf()).chain(std::env::split_paths(&inherited));
-        std::env::set_var("PATH", std::env::join_paths(path).unwrap());
-        bin
+        JjStandIn {
+            _path: Override::new(&JJ, jj),
+            bin,
+        }
     }
 
     /// A Git checkout holding `navigator.yaml` and, when given, an `origin`.

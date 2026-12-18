@@ -866,7 +866,12 @@ async fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
 }
 
 pub(super) async fn command(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
-    let output = tokio::process::Command::new(program)
+    let executable = if program == "jj" {
+        super::jj::program()
+    } else {
+        program.into()
+    };
+    let output = tokio::process::Command::new(executable)
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -963,14 +968,13 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    /// Serializes the tests that put a stand-in `jj` first on the process-wide
-    /// `PATH` against the ones that need the real Jujutsu.
-    static PATH_JJ: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
-
     /// The shared Jujutsu stand-in, extended with the rebase and bookmark
     /// reads a sync performs, so these tests run where Jujutsu is absent.
-    fn jj_stand_in() -> (tempfile::TempDir, tempfile::TempDir) {
+    fn jj_stand_in() -> (
+        crate::test_paths::Override,
+        crate::projects::test_login::JjStandIn,
+        tempfile::TempDir,
+    ) {
         use std::os::unix::fs::PermissionsExt as _;
         let shared = crate::projects::test_login::jj_stand_in();
         let next = shared.path().join("jj");
@@ -998,17 +1002,13 @@ exec '{}' "$@"
         )
         .unwrap();
         std::fs::set_permissions(&jj, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
-        let path =
-            std::iter::once(bin.path().to_path_buf()).chain(std::env::split_paths(&inherited));
-        std::env::set_var("PATH", std::env::join_paths(path).unwrap());
-        (shared, bin)
+        let path = crate::test_paths::Override::new(&crate::test_paths::JJ, jj);
+        (path, shared, bin)
     }
 
     #[tokio::test]
     async fn sync_clones_colocated_jj_refuses_a_foreign_push_url_and_preserves_dirty_work(
     ) -> Result<()> {
-        let _path = PATH_JJ.lock().await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
@@ -1094,7 +1094,6 @@ exec '{}' "$@"
 
     #[tokio::test]
     async fn sync_colocates_an_existing_git_checkout() -> Result<()> {
-        let _path = PATH_JJ.lock().await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
@@ -1195,7 +1194,6 @@ exec '{}' "$@"
 
     #[tokio::test]
     async fn source_sync_clones_refreshes_and_preserves_local_work() -> Result<()> {
-        let _path = PATH_JJ.lock().await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let fixture = temp.path().canonicalize()?;
@@ -1516,7 +1514,12 @@ exec '{}' "$@"
 
     #[tokio::test]
     async fn sync_clones_an_active_project_then_leaves_its_local_work_alone() -> Result<()> {
-        let _path = PATH_JJ.lock().await;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::sync_clones_an_active_project_then_leaves_its_local_work_alone"
+        )) {
+            return Ok(());
+        }
         let _jj = jj_stand_in();
         let url = "https://forge.example.test/sample-firm/matter";
         let id = Uuid::new_v4();
@@ -1866,7 +1869,6 @@ exec '{}' "$@"
 
     #[tokio::test]
     async fn a_cloned_manifest_for_another_host_or_project_is_not_published() -> Result<()> {
-        let _path = PATH_JJ.lock().await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let host_case = temp.path().join("host");
@@ -1909,7 +1911,6 @@ exec '{}' "$@"
 
     #[tokio::test]
     async fn a_stand_in_jj_clone_fetches_origin_and_keeps_local_work() -> Result<()> {
-        let _path = PATH_JJ.lock().await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
@@ -1938,7 +1939,6 @@ exec '{}' "$@"
 
     #[tokio::test]
     async fn a_stand_in_jj_colocates_a_clean_git_checkout_and_fetches_origin_only() -> Result<()> {
-        let _path = PATH_JJ.lock().await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;
@@ -1963,7 +1963,6 @@ exec '{}' "$@"
 
     #[tokio::test]
     async fn a_release_checkout_refreshes_only_from_its_verified_source() -> Result<()> {
-        let _path = PATH_JJ.lock().await;
         let _jj = jj_stand_in();
         let temp = tempfile::tempdir()?;
         let dir = temp.path().canonicalize()?;

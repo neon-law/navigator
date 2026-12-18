@@ -305,8 +305,9 @@ diagnostic-only.
 
 `C005`–`C012` hold each [Court Paper Folder](glossary/court-paper-folder.md): a directory directly below `Motions (Work
 Product)`, `Pleadings (Work Product)`, or `Stipulations (Work Product)`. No other Matter Folder is read, so a Project
-with no court papers finds nothing. Like `C004`, they read the Git-ignored bytes under `documents/`, so a local gate
-applies them and a CI checkout, which holds none, finds nothing. They make no legal judgment:
+with no court papers finds nothing. Run `navigator validate` in the Project checkout to apply these checks and `C004` to
+local bytes under `documents/`. The Project gate checks the committed Pointers and refuses tracked raw document bytes.
+These checks make no legal judgment:
 
 - **Layout (`C005`).** Any other subfolder warns. Loose files, such as a memo, are fine.
 - **Names (`C006`, `C007`).** A draft is `YYYY.MM.DD_<kebab-title>-draft-v.N.docx`, an [Exhibit
