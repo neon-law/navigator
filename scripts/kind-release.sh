@@ -88,12 +88,16 @@ else
         ' bash "$target"
 fi
 receiver_format=$(file -b "$receiver")
-[[ "$receiver_format" == *ELF* && "$receiver_format" == *'statically linked'* ]]
+printf 'Receiver %s\n' "$receiver_format"
+if [[ "$receiver_format" != *ELF* ||
+      ( "$receiver_format" != *'statically linked'* && "$receiver_format" != *'static-pie linked'* ) ]]; then
+    echo 'Receiver must be a statically linked ELF executable' >&2
+    exit 1
+fi
 case "$arch/$receiver_format" in
     arm64/*'ARM aarch64'*|amd64/*x86-64*) ;;
     *) echo "Receiver architecture does not match Docker $arch" >&2; exit 1 ;;
 esac
-printf 'Receiver %s\n' "$receiver_format"
 export NAVIGATOR_SMOKE_RECEIVER_BINARY="$receiver"
 
 postgres=$(awk '/newName:/ {name=$2} /digest: sha256:/ {print name "@" $2; exit}' k8s/postgres/kustomization.yaml)
