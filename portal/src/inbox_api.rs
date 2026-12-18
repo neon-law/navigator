@@ -7,6 +7,8 @@
 //! route. The message body never leaves the server: plans carry
 //! classification metadata and the attachment list only.
 
+mod court_receipts;
+
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -555,6 +557,9 @@ pub(crate) struct AssignMatchView {
     /// The decision-tree steps that ran, in order: what
     /// `navigator inbox assign-matches --explain` prints.
     pub steps: Vec<store::inbox::assign_match::StepLog>,
+    /// The court receipt category, when the sender matched a court rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_kind: Option<court_receipts::ReceiptKind>,
     /// Always false. Retained for clients that display the proposal status.
     pub applied: bool,
 }
@@ -856,9 +861,13 @@ fn record_triage(
     jev: Option<&JevFill>,
     scheduled: bool,
     gate_open: bool,
+    court: Option<&court_receipts::ClarkDecision>,
 ) -> Vec<store::inbox::assign_match::StepLog> {
     let (address, last) = outcomes;
-    let steps = triage_steps_for(address, last, scheduled, gate_open);
+    let steps = court.map_or_else(
+        || triage_steps_for(address, last, scheduled, gate_open),
+        |court| court.steps(address, last, scheduled, gate_open),
+    );
     for step in &steps {
         log_triage_step(message, step);
     }
@@ -977,6 +986,17 @@ pub(crate) async fn assign_matches(
     for (row, (candidates, mut outcome)) in rows.into_iter().zip(matches) {
         let triage_span = tracing::info_span!("inbox triage", message_id = %row.id);
         let address_outcome = outcome.clone();
+        let court = if matches!(
+            outcome,
+            store::inbox::assign_match::MatchOutcome::LeftInInbox { .. }
+        ) {
+            court_receipts::lookup(&state, &row, scope.as_ref()).await?
+        } else {
+            None
+        };
+        if let Some(project_id) = court.as_ref().and_then(|decision| decision.project) {
+            outcome = store::inbox::assign_match::MatchOutcome::Assigned { project_id };
+        }
         let jev_fill = if request.scheduled {
             if let store::inbox::assign_match::MatchOutcome::Assigned { project_id } = outcome {
                 outcome = store::inbox::assign_match::MatchOutcome::Proposed { project_id };
@@ -984,6 +1004,9 @@ pub(crate) async fn assign_matches(
             None
         } else {
             let projects = async {
+                if let Some(court) = &court {
+                    return Ok(court.choices.clone());
+                }
                 let choices = match choices_by_firm.entry(row.firm_id) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
@@ -1021,9 +1044,16 @@ pub(crate) async fn assign_matches(
                 jev_fill.as_ref(),
                 request.scheduled,
                 state.jev.is_some(),
+                court.as_ref(),
             )
         });
-        views.push(assignment_view(row, outcome, steps, request.scheduled));
+        views.push(assignment_view(
+            row,
+            outcome,
+            steps,
+            request.scheduled,
+            court.map(|decision| decision.kind),
+        ));
     }
     tracing::info!(
         scheduled = request.scheduled,
@@ -1054,6 +1084,7 @@ fn assignment_view(
     decision: store::inbox::assign_match::MatchOutcome,
     steps: Vec<store::inbox::assign_match::StepLog>,
     scheduled: bool,
+    receipt_kind: Option<court_receipts::ReceiptKind>,
 ) -> AssignMatchView {
     AssignMatchView {
         message: row.id,
@@ -1066,6 +1097,7 @@ fn assignment_view(
         subject: row.subject.filter(|_| !scheduled),
         decision,
         steps,
+        receipt_kind,
         applied: false,
     }
 }

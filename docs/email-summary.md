@@ -44,12 +44,16 @@ The weekday pilot previews pending Navigator Inbox messages from that mailbox an
 same Firm and Brand. Its report contains message IDs, proposed Project IDs, and reasons when there is no unique match.
 It leaves mail and Projects untouched. Review each proposal in Navigator and confirm each filing individually.
 
-Add `--explain` to print the decision-tree steps that ran for each message: the address match, then the classifier when
-the address match left it. Each step also writes one `inbox triage step` log inside the message's `inbox triage` span.
-The log carries `message_id`, `step`, `triage_method`, `outcome`, `reason`, `project_id`, `jurisdiction`, `court`, and
-`sender_rule`, so OpenObserve can count outcomes by jurisdiction and court and join a message's steps by trace ID.
-`jurisdiction` and `court` read `unknown` until a court rule tags them. No step log carries a sender address, subject,
-or case number.
+Set `NAVIGATOR_INBOX_CLARK_WA_RECEIPT_SENDER` to the verified Clark County Superior Court receipt sender on the web
+service to recognize its e-filing receipts. Navigator reads the docket number from the attachment filenames and looks
+for one open Project with the matching Case. An interactive preview with no unique Case match limits the classifier to
+Washington Projects.
+
+Add `--explain` to print the decision-tree steps that ran for each message. Each step also writes one `inbox triage
+step` log inside the message's `inbox triage` span. The log carries `message_id`, `step`, `triage_method`, `outcome`,
+`reason`, `project_id`, `jurisdiction`, `court`, and `sender_rule`, so OpenObserve can count outcomes by jurisdiction
+and court and join a message's steps by trace ID. `jurisdiction` and `court` read `unknown` until a court rule tags
+them. No step log carries a sender address, subject, or case number.
 
 ## Testing
 

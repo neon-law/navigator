@@ -3045,6 +3045,59 @@ pub(crate) async fn unprocessed_inbox_scoped_on(
         .map_err(db_error)
 }
 
+/// Receiving-Firm court lookup and classifier menu in one scoped query.
+pub(crate) async fn court_assignment_projects_on(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+    brand: Option<&str>,
+    jurisdiction: &str,
+    forums: &[String],
+    docket: Option<&str>,
+) -> Result<(Vec<inbox::ProjectChoice>, Option<Uuid>), InboxError> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        r#"SELECT p.id, p.code, p.name, p.description, EXISTS (
+               SELECT 1 FROM "case" c
+               WHERE c.project_id = p.id AND lower(btrim(c.forum)) = ANY($4)
+                 AND btrim(c.docket_number) = $5
+                 AND COALESCE(NULLIF(btrim(c.jurisdiction), ''), j.code) = $3
+           ) AS matched
+           FROM project p LEFT JOIN jurisdiction j ON j.id = p.jurisdiction_id
+           WHERE p.firm_id = $1 AND ($2::text IS NULL OR p.brand = $2) AND lower(p.status) = 'open'
+             AND (j.code = $3 OR EXISTS (
+                 SELECT 1 FROM "case" c WHERE c.project_id = p.id AND btrim(c.jurisdiction) = $3
+             ))
+           ORDER BY p.name, p.id"#,
+    )
+    .bind(firm_id)
+    .bind(brand)
+    .bind(jurisdiction)
+    .bind(forums)
+    .bind(docket)
+    .fetch_all(pg.pool())
+    .await
+    .map_err(db_error)?;
+    let mut matches = Vec::new();
+    let mut choices = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = row.try_get("id").map_err(db_error)?;
+        if row.try_get("matched").map_err(db_error)? {
+            matches.push(id);
+        }
+        choices.push(inbox::ProjectChoice {
+            id,
+            code: row.try_get("code").map_err(db_error)?,
+            name: row.try_get("name").map_err(db_error)?,
+            description: row.try_get("description").map_err(db_error)?,
+        });
+    }
+    let project = match matches.as_slice() {
+        [id] => Some(*id),
+        _ => None,
+    };
+    Ok((choices, project))
+}
+
 /// Resolve a page's mailboxes and read live Project participation once per
 /// resolved Person and receiving Firm. Keep the primary address precedence
 /// of the People directory when a mailbox claim also exists.
