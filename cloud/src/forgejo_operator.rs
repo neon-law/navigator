@@ -249,9 +249,27 @@ impl ForgejoOperator {
     /// [`OperatorMintError::AmbiguousAccount`] when more than one account
     /// matches; transport, API, and paging errors otherwise.
     pub async fn find_login_by_email(&self, email: &str) -> Result<String, OperatorMintError> {
-        let action = "listing Forgejo accounts";
         let wanted = email.trim();
         let mut found: Option<String> = None;
+        for (login, account_email) in self.accounts().await? {
+            if account_email.trim().eq_ignore_ascii_case(wanted) {
+                if found.is_some() || !is_valid_login(&login) {
+                    return Err(OperatorMintError::AmbiguousAccount);
+                }
+                found = Some(login);
+            }
+        }
+        found.ok_or(OperatorMintError::NoAccount)
+    }
+
+    /// Every Forgejo account as `(login, email)`, read through site
+    /// administration so each email is the account's own.
+    ///
+    /// # Errors
+    /// Transport, API, and paging errors.
+    pub async fn accounts(&self) -> Result<Vec<(String, String)>, OperatorMintError> {
+        let action = "listing Forgejo accounts";
+        let mut accounts = Vec::new();
         for page in 1..=MAX_PAGES {
             let url = format!(
                 "{}/admin/users?page={page}&limit={PAGE_LIMIT}",
@@ -260,16 +278,10 @@ impl ForgejoOperator {
             let response =
                 Self::checked(self.request(self.http.get(url)).await?.send().await, action)?;
             let users: Vec<UserBody> = Self::json(response, action).await?;
-            for user in &users {
-                if user.email.trim().eq_ignore_ascii_case(wanted) {
-                    if found.is_some() || !is_valid_login(&user.login) {
-                        return Err(OperatorMintError::AmbiguousAccount);
-                    }
-                    found = Some(user.login.clone());
-                }
-            }
-            if users.len() < PAGE_LIMIT {
-                return found.ok_or(OperatorMintError::NoAccount);
+            let last = users.len() < PAGE_LIMIT;
+            accounts.extend(users.into_iter().map(|user| (user.login, user.email)));
+            if last {
+                return Ok(accounts);
             }
         }
         Err(OperatorMintError::TooManyPages { action })

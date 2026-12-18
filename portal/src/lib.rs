@@ -186,6 +186,7 @@ pub mod expunge;
 pub mod expunge_request_route;
 pub mod expunge_route;
 mod firm_docusign;
+mod forgejo_membership;
 pub mod forgejo_oidc;
 mod forgejo_operator_api;
 pub mod forgejo_push_pipeline;

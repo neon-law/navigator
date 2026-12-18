@@ -124,6 +124,15 @@ daily run, inventory gaps or a verified capture older than 26 hours. After a sch
 new capture with its actual observation time. Git LFS payloads, attachments and database state use their corresponding
 recovery mechanisms.
 
+## Forgejo owners
+
+When `NAVIGATOR_DBOS_FORGEJO_MEMBERSHIP_ENABLED=true`, `ForgejoMembership` runs at 09:00 UTC with one step per Firm that
+has a recorded Forgejo organization. It adds each active Admin's account, matched by email, to the organization's owners
+team. It removes an owner whose account email belongs to a Person who is no longer an active Admin. Owners that are no
+Person, such as the Firm's own account and service identities, stay. An Admin whose email matches no single account is
+counted as unmatched. Project-team access for Lawyers and Clerks stays with Project-team reconciliation. The journal
+carries Firm ids, logins, and counts.
+
 ## ProjectRecovery
 
 The DBOS schedule uses the verified [Project recovery archive](project-recovery-archives.md) accessors. Durable

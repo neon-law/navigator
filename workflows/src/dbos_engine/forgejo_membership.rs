@@ -1,0 +1,190 @@
+//! Nightly sync of each Firm's Forgejo owners team with its active Admins.
+use std::sync::Arc;
+
+use chrono::{NaiveTime, Utc};
+use dbos::DBOS;
+use serde::{Deserialize, Serialize};
+use store::firms::forgejo_membership::OwnersSync;
+use uuid::Uuid;
+
+const WORKFLOW: &str = "ForgejoMembership";
+pub const ENABLED_ENV: &str = "NAVIGATOR_DBOS_FORGEJO_MEMBERSHIP_ENABLED";
+
+#[async_trait::async_trait]
+pub trait Source: Send + Sync {
+    async fn firms(&self) -> anyhow::Result<Vec<Uuid>>;
+    async fn sync(&self, firm: Uuid) -> anyhow::Result<OwnersSync>;
+}
+
+/// Whether this schedule is enabled. Only literal `true` opts in.
+///
+/// # Errors
+/// [`super::SettingsError::Invalid`] for any other value.
+pub fn enabled(lookup: impl Fn(&str) -> Option<String>) -> Result<bool, super::SettingsError> {
+    super::flag_enabled(ENABLED_ENV, lookup(ENABLED_ENV).as_deref())
+}
+
+#[derive(Debug, thiserror::Error, Serialize, Deserialize)]
+#[error("Forgejo owners sync failed")]
+struct Failure;
+
+type Report = Vec<(Uuid, OwnersSync)>;
+type Workflow = dbos::WorkflowRef<(), Report, Failure>;
+
+fn register_workflow(dbos: &DBOS, source: Arc<dyn Source>) -> dbos::Result<Workflow> {
+    dbos.register_workflow(WORKFLOW, move |()| {
+        let source = source.clone();
+        async move {
+            let inventory = source.clone();
+            let firms = dbos::step("firms", move || {
+                let inventory = inventory.clone();
+                async move {
+                    inventory
+                        .firms()
+                        .await
+                        .map_err(|_| dbos::Error::Application(Failure))
+                }
+            })
+            .await?;
+            let mut report = Vec::new();
+            let mut failed = false;
+            for firm in firms {
+                let source = source.clone();
+                let synced = dbos::step(&format!("sync-{firm}"), move || {
+                    let source = source.clone();
+                    async move {
+                        source.sync(firm).await.map_err(|error| {
+                            tracing::warn!(%firm, error = %error, "Forgejo owners sync failed");
+                            dbos::Error::Application(Failure)
+                        })
+                    }
+                })
+                .await;
+                if let Ok(synced) = synced {
+                    tracing::info!(
+                        %firm,
+                        added = synced.added.len(),
+                        removed = synced.removed.len(),
+                        unmatched = synced.unmatched,
+                        "Forgejo owners synced"
+                    );
+                    report.push((firm, synced));
+                } else {
+                    failed = true;
+                }
+            }
+            if failed {
+                return Err(dbos::Error::Application(Failure));
+            }
+            Ok(report)
+        }
+    })
+}
+
+pub(super) fn register(
+    dbos: &DBOS,
+    source: Arc<dyn Source>,
+) -> dbos::Result<super::ScheduleStarter> {
+    let workflow = register_workflow(dbos, source)?;
+    Ok(Box::new(move |stop| {
+        tokio::spawn(super::daily::run(
+            WORKFLOW,
+            NaiveTime::from_hms_opt(9, 0, 0).unwrap_or(NaiveTime::MIN),
+            super::daily::LateStart::CatchUp,
+            Utc::now,
+            stop,
+            move |slot| {
+                let workflow = workflow.clone();
+                async move {
+                    let id = format!("{WORKFLOW}-{}", slot.date_naive());
+                    workflow
+                        .start_with(
+                            (),
+                            dbos::StartOptions {
+                                workflow_id: Some(&id),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map(|_| ())
+                }
+            },
+        ))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{enabled, register_workflow, OwnersSync, Source};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use uuid::Uuid;
+
+    struct SyntheticSource {
+        firm: Uuid,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Source for SyntheticSource {
+        async fn firms(&self) -> anyhow::Result<Vec<Uuid>> {
+            Ok(vec![self.firm])
+        }
+
+        async fn sync(&self, firm: Uuid) -> anyhow::Result<OwnersSync> {
+            assert_eq!(firm, self.firm);
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(OwnersSync {
+                added: vec!["ada".into()],
+                ..OwnersSync::default()
+            })
+        }
+    }
+
+    #[test]
+    fn only_literal_true_enables_the_sync() {
+        let with = |value: &'static str| move |_: &str| Some(value.to_string());
+        assert!(!enabled(|_| None).unwrap());
+        assert!(!enabled(with("false")).unwrap());
+        assert!(enabled(with("true")).unwrap());
+        assert!(enabled(with("yes")).is_err());
+    }
+
+    #[tokio::test]
+    async fn retrying_a_night_does_not_sync_a_firm_twice() {
+        use sqlx::ConnectOptions;
+
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "forgejo-owners-test"));
+            let firm = Uuid::new_v4();
+            let source = Arc::new(SyntheticSource {
+                firm,
+                calls: AtomicUsize::new(0),
+            });
+            let workflow = register_workflow(&dbos, source.clone()).unwrap();
+            dbos.launch().await.unwrap();
+            let id = format!("test-forgejo-owners-{firm}");
+            for _ in 0..2 {
+                let report = workflow
+                    .run_with(
+                        (),
+                        dbos::RunOptions {
+                            workflow_id: Some(&id),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(report.len(), 1);
+                assert_eq!(report[0].1.added, ["ada"]);
+            }
+            dbos.shutdown().await;
+            assert_eq!(source.calls.load(Ordering::SeqCst), 1);
+        })
+        .await;
+    }
+}

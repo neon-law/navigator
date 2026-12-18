@@ -1044,6 +1044,13 @@ async fn dbos_schedules(
         None
     };
 
+    let forgejo_membership = dbos_engine::forgejo_membership::enabled(lookup)
+        .context("read NAVIGATOR_DBOS_FORGEJO_MEMBERSHIP_ENABLED")?
+        .then(|| {
+            Arc::new(crate::forgejo_membership::ForgejoMembership(pg.clone()))
+                as Arc<dyn dbos_engine::forgejo_membership::Source>
+        });
+
     Ok(dbos_engine::Schedules {
         forge_parity: true,
         daily_cost_export,
@@ -1058,6 +1065,7 @@ async fn dbos_schedules(
             Arc::new(crate::plan_retainers::PlanRetainers(rt.state.clone()))
                 as Arc<dyn dbos_engine::plan_retainers::Source>
         }),
+        forgejo_membership,
         project_calendar: Some({
             Arc::new(crate::calendar_mirror::MembershipSource {
                 application_store: rt.state.application_store.clone(),
