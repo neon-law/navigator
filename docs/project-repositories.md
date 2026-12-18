@@ -1020,8 +1020,8 @@ runs `navigator site import --ci` without `--overwrite`, and its `notify` job po
 Project's private channel (see [CD on Forgejo](forgejo-deployment.md#cd-on-forgejo)).
 
 Use `navigator project gate --check --since <ref>` for a read-only comparison of tracked Pointers changed since the
-merge base with the reference. A removed Pointer whose live document is still open is reported as a pending deletion.
-CI and deep verification use the full inventory.
+merge base with the reference. A removed Pointer whose live document is still open is reported as a pending deletion. CI
+and deep verification use the full inventory.
 
 `--check` (LAW-62) runs only the live document check — comparing committed pointers with the live record — and none of
 the offline passes. The host and Project code come from `navigator.yaml`, and the session is minted at `POST
