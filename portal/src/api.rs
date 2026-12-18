@@ -2721,6 +2721,7 @@ async fn person_mailboxes(
 ) -> Result<serde_json::Value, ApiError> {
     let mut body = directory_person(person);
     body["secondary_emails"] = serde_json::json!(store::persons::aliases(db, person.id).await?);
+    body["attorney_email"] = serde_json::json!(person.attorney_email);
     Ok(body)
 }
 

@@ -308,3 +308,48 @@ async fn counsel_booking_link_writes_and_reads_back_for_the_signed_in_person() {
     let whoami = site.navigator(&["site", "whoami"]).await;
     assert!(whoami.succeeded().contains(&format!("Booking Link: {url}")));
 }
+
+#[tokio::test]
+async fn counsel_block_and_whoami_name_the_attorney_email_apart_from_sign_in() {
+    let site = Site::start().await;
+    let identity = |attorney_email: Option<&str>| {
+        json!({
+            "person_id": SURVIVOR, "name": "Example Lawyer", "email": "sign-in@example.test",
+            "attorney_email": attorney_email, "firm": "Example Firm", "brand": "example",
+            "booking_url": null
+        })
+    };
+    site.answer(
+        "GET",
+        "/app/api/counsel/NV",
+        200,
+        json!({
+            "identity": identity(Some("counsel@firm.example.test")),
+            "jurisdiction": "Nevada",
+            "admission": { "number": "00042", "status": "active", "license_url": null },
+            "office": { "state": "NV", "address": ["1 Example Way"], "phone": "555-0100", "fallback": false }
+        }),
+    )
+    .await;
+    site.answer(
+        "GET",
+        "/app/api/counsel",
+        200,
+        identity(Some("counsel@firm.example.test")),
+    )
+    .await;
+    let block = site.navigator(&["counsel", "block", "--state", "nv"]).await;
+    let block = block.succeeded();
+    assert!(block.ends_with("counsel@firm.example.test\n"), "{block}");
+    assert!(!block.contains("sign-in@example.test"), "{block}");
+    let whoami = site.navigator(&["site", "whoami"]).await;
+    let whoami = whoami.succeeded();
+    assert!(
+        whoami.contains("Sign-in email: sign-in@example.test"),
+        "{whoami}"
+    );
+    assert!(
+        whoami.contains("Attorney email: counsel@firm.example.test"),
+        "{whoami}"
+    );
+}

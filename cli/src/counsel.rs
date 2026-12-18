@@ -80,7 +80,7 @@ async fn execute(action: CounselCmd) -> Result<String> {
                 lawyer.firm,
                 office.address.join("\n"),
                 office.phone,
-                lawyer.email,
+                lawyer.counsel_email(),
             ))
         }
         CounselCmd::SetBooking { url, host } => {

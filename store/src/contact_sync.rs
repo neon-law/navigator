@@ -175,6 +175,7 @@ fn person_from_projection(id: Uuid, name: String, email: String, role: &str) -> 
         profile_image_url: None,
         linkedin_url: None,
         email_confirmed: false,
+        attorney_email: None,
         inserted_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     }

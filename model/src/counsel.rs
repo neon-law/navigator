@@ -7,10 +7,22 @@ use uuid::Uuid;
 pub struct CounselIdentity {
     pub person_id: Uuid,
     pub name: String,
+    /// The sign-in email.
     pub email: String,
+    /// The address the lawyer practices under, when it differs from sign-in.
+    #[serde(default)]
+    pub attorney_email: Option<String>,
     pub firm: String,
     pub brand: String,
     pub booking_url: Option<String>,
+}
+
+impl CounselIdentity {
+    /// The address counsel and signature blocks print: the attorney email when set, the sign-in email otherwise.
+    #[must_use]
+    pub fn counsel_email(&self) -> &str {
+        self.attorney_email.as_deref().unwrap_or(&self.email)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]

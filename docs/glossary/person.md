@@ -39,7 +39,8 @@ history stay, and reactivating undoes it. Each change is a [Person Deactivation 
 
 A lawyer can use `navigator site person add-email <person-id> --email <address>` to assert a secondary address on a
 Person visible in the Firm directory. `navigator site person show --email <address>` resolves either address to the same
-Person. The primary email stays in place for invitations and signature requests.
+Person. The primary email stays in place for invitations and signature requests. A lawyer's [Attorney
+Email](attorney-email.md) is the address counsel blocks print and the Firm signer uses; it does not change sign-in.
 
 Each successful browser sign-in stamps the Person's last sign-in, one row per Person, so a Firm's member list shows who
 still uses Navigator (see [Person–Firm Role](personfirm-role.md)). It starts empty at the 2026-12-06 release.

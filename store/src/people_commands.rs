@@ -236,6 +236,10 @@ pub struct UpdatePersonCommand {
     /// it; send null or blank to clear it.
     #[serde(default, deserialize_with = "double_option")]
     pub linkedin_url: Option<Option<String>>,
+    /// The lawyer's attorney email. Omit to preserve it; send null or blank
+    /// to clear it. Sign-in keeps using `email`.
+    #[serde(default, deserialize_with = "double_option")]
+    pub attorney_email: Option<Option<String>>,
     /// The browser form's CSRF token, present on every native
     /// `/app/admin/people/{id}` submission alongside the fields above —
     /// this command boundary serves that form directly, with no separate
@@ -548,6 +552,42 @@ async fn require_reach_below_admin(
     Ok(())
 }
 
+/// The attorney email an update writes: a lawyer-tier Person's one deliverable address, changed below Admin only by
+/// that lawyer, so no colleague can redirect where the Firm signer's envelopes go.
+#[allow(clippy::option_option)] // Outer `None` leaves the column alone; inner `None` clears it.
+fn attorney_email_edit(
+    input: &UpdatePersonCommand,
+    existing: &Person,
+    role: Role,
+    ctx: &UpdateContext<'_>,
+    id: Uuid,
+) -> Result<Option<Option<String>>, PeopleCommandError> {
+    let edit = input
+        .attorney_email
+        .as_ref()
+        .map(|address| none_if_blank(address.as_deref()));
+    if let Some(address) = edit
+        .as_ref()
+        .filter(|address| **address != existing.attorney_email)
+    {
+        if address.as_deref().is_some_and(|address| {
+            !role.is_lawyer_tier() || !crate::deployment::is_signer_mailbox(address)
+        }) {
+            return Err(PeopleCommandError::Invalid(
+                "An attorney email is one address on a lawyer's Person.",
+            ));
+        }
+        if ctx.actor_role.authority_rank() < Role::Admin.authority_rank()
+            && ctx.actor_person_id != Some(id)
+        {
+            return Err(PeopleCommandError::Blocked(
+                "Only the lawyer or an Admin can change an attorney email.",
+            ));
+        }
+    }
+    Ok(edit)
+}
+
 /// Update one Person by id. Every field is a partial update: an absent
 /// `name` or `email` leaves the column unchanged, and a present-but-blank
 /// one is refused (a person cannot go nameless, and an email must contain
@@ -624,6 +664,7 @@ pub async fn update_person(
         }
         requested
     };
+    let attorney_email = attorney_email_edit(input, &existing, new_role, ctx, id)?;
 
     let updated = persons::edit(
         db,
@@ -654,6 +695,7 @@ pub async fn update_person(
                 .linkedin_url
                 .as_ref()
                 .map(|part| none_if_blank(part.as_deref())),
+            attorney_email,
         },
     )
     .await
@@ -1044,6 +1086,112 @@ mod tests {
             update_person(&db, stranger.id, &new_email, &admin)
                 .await
                 .expect("an Admin may change an email");
+        })
+        .await;
+    }
+
+    /// A lawyer records the address they practice under on their own Person; sign-in keeps the primary email, a
+    /// colleague on the same matter cannot redirect it, a client holds none, and a blank clears it.
+    #[tokio::test]
+    async fn a_lawyer_sets_their_own_attorney_email_without_moving_sign_in() {
+        use super::{update_person, PeopleCommandError, UpdateContext};
+        use crate::persons::{NewPerson, Role};
+        use uuid::Uuid;
+
+        crate::test_support::with_native_application_fixture(|db, _pg| async move {
+            let person = |name: &str, role| {
+                let db = db.clone();
+                let email = format!("{name}-{}@sign-in.test", Uuid::now_v7());
+                let name = name.to_owned();
+                async move {
+                    crate::persons::create(&db, &NewPerson::with_role(name, email, role))
+                        .await
+                        .unwrap()
+                }
+            };
+            let lawyer = person("lawyer", Role::Lawyer).await;
+            let colleague = person("colleague", Role::Lawyer).await;
+            let client = person("client", Role::Client).await;
+            let matter = crate::test_support::seed_project(&db, "attorney email matter").await;
+            for (who, role) in [
+                (&lawyer, "lawyer"),
+                (&colleague, "lawyer"),
+                (&client, "client"),
+            ] {
+                crate::projects::add_participation(&db, matter.id, who.id, role)
+                    .await
+                    .unwrap();
+            }
+            let as_actor = |actor: Uuid| UpdateContext {
+                bootstrap_owner_email: None,
+                actor_role: Role::Lawyer,
+                may_change_roles: false,
+                actor_person_id: Some(actor),
+                target_on_scoped_matter: false,
+            };
+            let set = |address: Option<&str>| UpdatePersonCommand {
+                attorney_email: Some(address.map(str::to_owned)),
+                ..UpdatePersonCommand::default()
+            };
+
+            let saved = update_person(
+                &db,
+                lawyer.id,
+                &set(Some(" counsel@firm.example.test ")),
+                &as_actor(lawyer.id),
+            )
+            .await
+            .expect("a lawyer sets their own attorney email");
+            assert_eq!(
+                saved.attorney_email.as_deref(),
+                Some("counsel@firm.example.test")
+            );
+            assert_eq!(saved.email, lawyer.email, "sign-in keeps the primary email");
+            assert!(
+                crate::persons::find_by_any_email(&db, "counsel@firm.example.test")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            let redirected = update_person(
+                &db,
+                lawyer.id,
+                &set(Some("other@firm.example.test")),
+                &as_actor(colleague.id),
+            )
+            .await;
+            assert!(
+                matches!(redirected, Err(PeopleCommandError::Blocked(_))),
+                "{redirected:?}"
+            );
+            let on_client = update_person(
+                &db,
+                client.id,
+                &set(Some("client@firm.example.test")),
+                &as_actor(lawyer.id),
+            )
+            .await;
+            assert!(
+                matches!(on_client, Err(PeopleCommandError::Invalid(_))),
+                "{on_client:?}"
+            );
+            let malformed = update_person(
+                &db,
+                lawyer.id,
+                &set(Some("not an address")),
+                &as_actor(lawyer.id),
+            )
+            .await;
+            assert!(
+                matches!(malformed, Err(PeopleCommandError::Invalid(_))),
+                "{malformed:?}"
+            );
+
+            let cleared = update_person(&db, lawyer.id, &set(Some(" ")), &as_actor(lawyer.id))
+                .await
+                .unwrap();
+            assert_eq!(cleared.attorney_email, None);
         })
         .await;
     }
