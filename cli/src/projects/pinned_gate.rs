@@ -20,20 +20,24 @@ pub enum GateMode {
         check: bool,
         deep: bool,
         offline: bool,
+        all: bool,
     },
 }
 
 /// Select the manifest's release for every gate mode before any content pass.
 pub async fn dispatch(mode: GateMode) -> ExitCode {
-    let (ci, check, deep, offline, tracked_files, since) = match &mode {
-        GateMode::TrackedFiles => (false, false, false, false, true, None),
-        GateMode::ChangedPointers(reference) => (false, true, false, false, false, Some(reference)),
+    let (ci, check, deep, offline, all, tracked_files, since) = match &mode {
+        GateMode::TrackedFiles => (false, false, false, false, false, true, None),
+        GateMode::ChangedPointers(reference) => {
+            (false, true, false, false, false, false, Some(reference))
+        }
         GateMode::Content {
             ci,
             check,
             deep,
             offline,
-        } => (*ci, *check, *deep, *offline, false, None),
+            all,
+        } => (*ci, *check, *deep, *offline, *all, false, None),
     };
     let root = match crate::gate_root() {
         Ok(root) => root,
@@ -59,6 +63,7 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
         (check, "--check"),
         (deep, "--deep"),
         (offline, "--offline"),
+        (all, "--all"),
         (tracked_files, "--tracked-files"),
     ]
     .into_iter()
@@ -72,7 +77,7 @@ pub async fn dispatch(mode: GateMode) -> ExitCode {
         Ok(None) if tracked_files => crate::run_tracked_files_gate(),
         Ok(None) => match since {
             Some(reference) => crate::commands::run_changed_pointer_gate(&root, reference).await,
-            None => crate::run_gate(ci, check, deep, offline).await,
+            None => crate::commands::run_gate_with_visibility(ci, check, deep, offline, all).await,
         },
         Err(error) => {
             eprintln!("navigator: pinned Project gate is unavailable: {error:#}");

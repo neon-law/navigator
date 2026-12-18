@@ -134,6 +134,10 @@ survived its own fixes. It is the same fix the `navigator-lsp` `source.fixAll` e
 **`--offline`** runs only the offline passes: no ownership preflight and no live Project check. A synthetic Project, or
 one whose host cannot be reached, exits on what the checkout itself proves.
 
+**`--all`** reports Y025 for every client-visible Pointer. The default Project gate warns when a Pointer first becomes
+client-visible compared with the merge base of the checkout and local `origin/main`. A checkout without that base
+reports every client-visible Pointer.
+
 **`--ci`** holds the run to what CI can prove, and it is what every CI job passes.
 
 - **Nothing is written.** A file the gate would have fixed becomes an `F001` finding instead. A CI checkout is discarded

@@ -1905,6 +1905,9 @@ pub enum ProjectsCmd {
         /// the checkout itself proves.
         #[arg(long, conflicts_with = "check")]
         offline: bool,
+        /// Warn for every client-visible Pointer, including ones already on the base branch.
+        #[arg(long, conflicts_with_all = ["check", "tracked_files"])]
+        all: bool,
     },
     /// Report this push to `main` to the Project's private Slack channel.
     ///
@@ -5256,6 +5259,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             check,
             deep,
             offline,
+            all,
             ..
         } => {
             projects::pinned_gate::dispatch(GateMode::Content {
@@ -5263,6 +5267,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 check,
                 deep,
                 offline,
+                all,
             })
             .await
         }
@@ -6652,6 +6657,17 @@ pub fn run_validate_scan(dir: &std::path::Path, errors_only: bool) -> ExitCode {
 /// is both redundant and, for the origin pass specifically, impossible.
 #[allow(clippy::fn_params_excessive_bools)] // One independent switch per CLI flag.
 pub async fn run_gate(ci: bool, check: bool, deep: bool, offline: bool) -> ExitCode {
+    run_gate_with_visibility(ci, check, deep, offline, false).await
+}
+
+#[allow(clippy::fn_params_excessive_bools)] // One independent switch per CLI flag.
+pub(crate) async fn run_gate_with_visibility(
+    ci: bool,
+    check: bool,
+    deep: bool,
+    offline: bool,
+    all_client_visibility: bool,
+) -> ExitCode {
     // ENG-951: refuse first, before any manifest, layout, or live check runs.
     if let Some(refusal) = projects::gate::ci_flag_refusal(ci, std::env::var("CI").ok().as_deref())
     {
@@ -6678,7 +6694,7 @@ pub async fn run_gate(ci: bool, check: bool, deep: bool, offline: bool) -> ExitC
         }
     }
 
-    let outcome = run_repository_gate(dir, ci, ci);
+    let outcome = run_repository_gate_with_visibility(dir, ci, ci, all_client_visibility);
     if offline || outcome != ExitCode::SUCCESS || !is_project_repository(dir) {
         return outcome;
     }
@@ -6687,6 +6703,15 @@ pub async fn run_gate(ci: bool, check: bool, deep: bool, offline: bool) -> ExitC
 }
 
 pub(crate) fn run_repository_gate(dir: &Path, ci: bool, check_trailer: bool) -> ExitCode {
+    run_repository_gate_with_visibility(dir, ci, check_trailer, false)
+}
+
+fn run_repository_gate_with_visibility(
+    dir: &Path,
+    ci: bool,
+    check_trailer: bool,
+    all_client_visibility: bool,
+) -> ExitCode {
     eprintln!("navigator project gate: markdown content");
     let project = is_project_repository(dir);
     // The Project's documents directory holds committed YAML pointers and
@@ -6783,7 +6808,8 @@ pub(crate) fn run_repository_gate(dir: &Path, ci: bool, check_trailer: bool) -> 
     if project {
         eprintln!("navigator project gate: repository layout");
     }
-    let layout = project.then(|| projects::repository::validate_gate(dir, None, !ci));
+    let layout = project
+        .then(|| projects::repository::validate_gate_for_review(dir, !ci, all_client_visibility));
     let layout_errors = layout.map_or(0, |outcome| outcome.errors);
 
     if !gate_errors.is_empty() || layout_errors > 0 {
