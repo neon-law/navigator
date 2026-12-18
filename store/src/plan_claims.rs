@@ -17,6 +17,7 @@ use crate::{
 };
 
 pub mod receipt;
+pub mod remittance;
 pub mod review;
 
 #[derive(Debug, thiserror::Error)]
@@ -269,14 +270,31 @@ pub enum Event {
         provider_reference: String,
         claimed_cents: Option<i32>,
     },
+    /// Cash received. `reference` is the provider's payment number or other
+    /// remittance evidence.
     Payment {
         reference: String,
         cents: i32,
+        /// The Explanation of Payment line this payment was matched from.
+        /// Recorded by payment matching, never from the wire.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remittance: Option<RemittanceLine>,
     },
     Reversal {
         reference: String,
         cents: i32,
     },
+}
+
+/// Where a matched payment came from: the claim's line on the provider's
+/// Explanation of Payment, filed on the Project, and the payment notice.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RemittanceLine {
+    pub claim_reference: String,
+    pub explanation_asset_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_message_id: Option<String>,
 }
 
 impl Event {
@@ -311,6 +329,16 @@ impl Event {
                     return Err(ClaimError::Invalid("enter the sent message id as sent"));
                 }
                 ("claim", &message)
+            }
+            // One payment may pay several claims of the same plan: each
+            // claim's line reserves the payment number with its claim number.
+            Self::Payment {
+                reference,
+                remittance: Some(line),
+                ..
+            } if label(reference) => {
+                message = format!("{} {}", reference.trim(), line.claim_reference.trim());
+                ("payment", &message)
             }
             Self::Payment { reference, .. } | Self::Reversal { reference, .. } => {
                 ("payment", reference)
@@ -929,6 +957,17 @@ pub async fn record(
     if matches!(change.event, Event::PacketFiled { .. }) {
         return Err(ClaimError::Invalid(
             "file a claim packet with `navigator project billing packet`",
+        ));
+    }
+    if matches!(
+        change.event,
+        Event::Payment {
+            remittance: Some(_),
+            ..
+        }
+    ) {
+        return Err(ClaimError::Invalid(
+            "match a provider payment with `navigator legal-plans payments match`",
         ));
     }
     if matches!(change.event, Event::ReceiptFiled { .. }) {

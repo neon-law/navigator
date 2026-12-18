@@ -138,7 +138,7 @@ fn mismatch(state: &ClaimState, receipt: &Receipt) -> Option<&'static str> {
 }
 
 /// One event id per (step, claim, provider reference), so a retry replays it.
-fn event_key(key: &str) -> Uuid {
+pub(super) fn event_key(key: &str) -> Uuid {
     let digest = <sha2::Sha256 as sha2::Digest>::digest(key);
     let mut bytes = [0; 16];
     bytes.copy_from_slice(&digest[..16]);

@@ -483,6 +483,12 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             get(plan_claims_api::worklist),
         ),
         (
+            "POST",
+            "/app/api/firms/{id}/legal-plan-payments",
+            post(plan_claims_api::match_payments)
+                .layer(DefaultBodyLimit::max(plan_claims_api::MAX_FILED_COPY_REQUEST_BYTES)),
+        ),
+        (
             "GET",
             "/app/api/firms/{id}/practice-economics",
             get(plan_claims_api::practice_economics),

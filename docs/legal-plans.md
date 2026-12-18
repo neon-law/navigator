@@ -305,6 +305,40 @@ filing Deadline. A retry with the same provider reference or `--message-id` retu
 document or claim event. Approval and payment remain separate events. The receipt never adds a Time Entry or reopens a
 completed Deadline.
 
+### Match a payment to its claims
+
+A provider's payment notice names only a payment number. Its Explanation of Payment lists each claim paid, by the
+provider's claim number, and the amount paid on it. Read the notice and the Explanation of Payment through the Gmail
+connector, and the deposit from the bank, and write them to a private remittance file outside Git:
+
+```json
+{"payments": [{
+  "notice": {"payment_number": "SAMPLE-PAYMENT", "paid_on": "2026-12-01", "total_cents": 13000,
+             "notice_message_id": "<gmail-message-id>",
+             "lines": [{"claim_reference": "sample-claim", "cents": 8000},
+                       {"claim_reference": "sample-claim-2", "cents": 5000}],
+             "deposit": {"cents": 13000, "deposited_on": "2026-12-03"}},
+  "explanation": "explanation-of-payment.pdf"
+}]}
+```
+
+```bash
+navigator legal-plans --firm <firm> payments match --input remittance.json
+navigator legal-plans --firm <firm> payments match --input remittance.json --write
+```
+
+Each paid line is matched to the one claim, across the Firm's Projects you can see, whose recorded provider reference is
+that claim number. The deposit must equal the payment total and arrive on or within 14 days after the payment date;
+otherwise nothing from that payment is written. Without `--write` the command records nothing and reports, per line, the
+matched Project and claim and its action: `record_payment`, `already_recorded`, or `review` with the reason. A line
+below what the claim still awaits carries `short_by_cents`. A line that matches no claim, or more than one, is left for
+the lawyer's review.
+
+With `--write`, the Explanation of Payment is filed as an internal document on each Project with a line to record, and
+each claim gets one `payment` event with the payment number as its reference. A payment whose lines span Projects names
+other matters, so it is never filed whole: give `project_explanations`, each Project's own extract keyed by the Project
+code the dry run reports, in place of `explanation`. Running the same payment again records only what is still missing.
+
 Run these commands from the Project checkout or pass `--project <code-or-uuid>` before the action. Pass `--host <host>`
 before the action if needed. The amounts in this example are synthetic.
 
@@ -406,7 +440,7 @@ Reuse the outer fields with a fresh event UUID and the date of each action.
 | `approval` | `reference`, `cents` | The provider confirms the amount approved. |
 | `denial` | `reference` | The provider denies the claim or the remaining balance. |
 | `correction` | `provider_reference`, optional `claimed_cents` | The lawyer confirms a corrected filing. |
-| `payment` | `reference`, `cents` | Confirm one payment per remittance line. |
+| `payment` | `reference`, `cents` | Confirm one payment per remittance line. Matching adds its own `remittance`. |
 | `reversal` | `reference`, `cents` | A refund or reversal is confirmed. Use its own evidence reference. |
 
 Use the personal worklist to review eligible completed work awaiting filing, missing terms, outstanding approvals, and
