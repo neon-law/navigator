@@ -317,6 +317,28 @@ pub struct LayoutOutcome {
 /// is not part of that.
 #[must_use]
 pub fn validate_gate(root: &Path, repository: Option<&str>, write_fixes: bool) -> LayoutOutcome {
+    validate_gate_with_base(root, repository, write_fixes, None)
+}
+
+pub(crate) fn validate_gate_for_review(
+    root: &Path,
+    write_fixes: bool,
+    all_client_visibility: bool,
+) -> LayoutOutcome {
+    let base = if all_client_visibility {
+        None
+    } else {
+        client_visibility_base(root)
+    };
+    validate_gate_with_base(root, None, write_fixes, base.as_deref())
+}
+
+fn validate_gate_with_base(
+    root: &Path,
+    repository: Option<&str>,
+    write_fixes: bool,
+    client_visibility_base: Option<&str>,
+) -> LayoutOutcome {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
@@ -357,7 +379,7 @@ pub fn validate_gate(root: &Path, repository: Option<&str>, write_fixes: bool) -
     validate_documents_gitignore(root, write_fixes, &mut errors, &mut warnings);
     let manifest_valid = validate_layout(root, &mut errors, &mut warnings);
     validate_tracked_files(root, write_fixes, &mut errors, &mut warnings);
-    validate_client_visibility(root, &mut warnings);
+    validate_client_visibility(root, client_visibility_base, &mut warnings);
     validate_firm_role_prose(root, write_fixes, &mut warnings);
     validate_skills(root, &mut errors);
     validate_documented_cli(root, &mut errors);
@@ -1739,12 +1761,8 @@ pub fn validate_tracked_files_only(root: &Path) -> usize {
 
 /// `Y025` — a pointer a checkout proposes carries `visibility: client`.
 ///
-/// Ask #3 of LAW-144: the reviewer sees exactly what newly reaches the
-/// client. The gate runs inside one repository's CI with no live row, so it
-/// cannot know whether the matter has onboarded — it reports every
-/// client-visible pointer the tracked tree proposes, which is precisely what
-/// a pull request's merge would add or change. A warning, never an error:
-/// client visibility is a deliberate choice to make, not a thing to forbid.
+/// The reviewer sees what becomes client-visible in the proposed change.
+/// Without a review base, the warning covers every client-visible pointer.
 pub const CLIENT_VISIBILITY_CODE: &str = "Y025";
 
 /// Whether a tracked relative path is a committed document pointer.
@@ -1756,11 +1774,16 @@ fn is_pointer_path(relative: &str) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml"))
 }
 
-/// The [`CLIENT_VISIBILITY_CODE`] check: one warning per `visibility: client`
-/// pointer under `blobs/`. Unparseable pointers stay silent here — the
+fn client_visibility_base(root: &Path) -> Option<String> {
+    super::lifecycle::git_text(root, &["merge-base", "HEAD", "refs/remotes/origin/main"]).ok()
+}
+
+/// The [`CLIENT_VISIBILITY_CODE`] check warns for newly client-visible Pointers
+/// under `blobs/` or all client-visible Pointers when no base is available.
+/// Unparseable Pointers stay silent here — the
 /// layout pass already judges pointer validity, and a warning built from a
 /// pointer this one cannot read would invent its fields.
-fn validate_client_visibility(root: &Path, warnings: &mut Vec<Finding>) {
+fn validate_client_visibility(root: &Path, base: Option<&str>, warnings: &mut Vec<Finding>) {
     let Ok(files) = git_tracked_and_stageable_files(root) else {
         // The enumeration failure is already an error in the tracked-file
         // pass; reporting it twice adds noise, not information.
@@ -1787,6 +1810,9 @@ fn validate_client_visibility(root: &Path, warnings: &mut Vec<Finding>) {
         if pointer.visibility != "client" {
             continue;
         }
+        if base.is_some_and(|base| client_visible_at_base(root, base, &relative)) {
+            continue;
+        }
         warnings.push(Finding::at(
             path,
             format!(
@@ -1798,6 +1824,15 @@ fn validate_client_visibility(root: &Path, warnings: &mut Vec<Finding>) {
             ),
         ));
     }
+}
+
+fn client_visible_at_base(root: &Path, base: &str, relative: &str) -> bool {
+    super::lifecycle::git(root, &["show", &format!("{base}:{relative}")])
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|yaml| model::document_pointers::DocumentPointer::from_yaml(&yaml).ok())
+        .is_some_and(|pointer| pointer.visibility == "client")
 }
 
 /// `Y010` — a Project template names `Neon Law` with a corporate suffix that is
@@ -4259,7 +4294,8 @@ mod tests {
 
     fn client_visibility_warnings(root: &Path) -> Vec<String> {
         let mut warnings: Vec<Finding> = Vec::new();
-        validate_client_visibility(root, &mut warnings);
+        let base = super::client_visibility_base(root);
+        validate_client_visibility(root, base.as_deref(), &mut warnings);
         warnings
             .into_iter()
             .map(|finding| finding.message)
@@ -4287,6 +4323,60 @@ mod tests {
             "{warnings:#?}"
         );
         assert!(warnings[0].contains("visibility: client"), "{warnings:#?}");
+    }
+
+    #[test]
+    fn only_new_client_visibility_warns_against_the_review_base() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        scaffold_minimal(root);
+        let unchanged = "blobs/existing.pdf.yaml";
+        let edited = "blobs/edited.pdf.yaml";
+        let promoted = "blobs/promoted.pdf.yaml";
+        let new = "blobs/new.pdf.yaml";
+        write_files(root, &[unchanged, edited, promoted]);
+        fs::write(root.join(unchanged), pointer_yaml("client")).unwrap();
+        fs::write(root.join(edited), pointer_yaml("client")).unwrap();
+        fs::write(root.join(promoted), pointer_yaml("internal")).unwrap();
+        for args in [
+            &["add", "blobs"][..],
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                "fixture",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            assert!(super::super::lifecycle::git(root, args)
+                .unwrap()
+                .status
+                .success());
+        }
+
+        fs::write(root.join(edited), format!("{}\n", pointer_yaml("client"))).unwrap();
+        fs::write(
+            root.join("blobs/internal.pdf.yaml"),
+            pointer_yaml("internal"),
+        )
+        .unwrap();
+        assert!(client_visibility_warnings(root).is_empty());
+
+        fs::write(root.join(new), pointer_yaml("client")).unwrap();
+        fs::write(root.join(promoted), pointer_yaml("client")).unwrap();
+        let warnings = client_visibility_warnings(root);
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        for path in [new, promoted] {
+            assert!(warnings.iter().any(|warning| warning.contains(path)));
+        }
+
+        let mut all = Vec::new();
+        validate_client_visibility(root, None, &mut all);
+        assert_eq!(all.len(), 4, "{all:#?}");
     }
 
     /// The default posture is internal: an all-internal checkout — a matter
