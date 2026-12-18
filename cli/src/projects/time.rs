@@ -428,7 +428,9 @@ async fn request(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request.send().await.context("send the time request")?;
+    let response = remote::send(request)
+        .await
+        .context("send the time request")?;
     let status = response.status();
     let text = response.text().await.context("read the time response")?;
     if !status.is_success() {

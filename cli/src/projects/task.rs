@@ -463,9 +463,7 @@ pub(super) async fn execute(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request
-        .bearer_auth(token)
-        .send()
+    let response = remote::send(request.bearer_auth(token))
         .await
         .context("send the Project Task request")?;
     let status = response.status();

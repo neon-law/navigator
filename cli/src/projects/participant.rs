@@ -137,15 +137,25 @@ async fn change(
     suffix: &str,
 ) -> Result<()> {
     let (base, token, id) = coordinates(host, project).await?;
+    change_at(&base, &token, id, row, method, suffix).await
+}
+
+async fn change_at(
+    base: &str,
+    token: &str,
+    id: Uuid,
+    row: Uuid,
+    method: reqwest::Method,
+    suffix: &str,
+) -> Result<()> {
     let request = reqwest::Client::new()
         .request(
-            method.clone(),
+            method,
             format!("{base}/app/api/projects/{id}/participants/{row}{suffix}"),
         )
         .timeout(Duration::from_secs(30))
         .bearer_auth(token);
-    let response = remote::empty_write_request(&method, request)
-        .send()
+    let response = remote::send(request)
         .await
         .context("change Project participation")?;
     if response.status() != reqwest::StatusCode::NO_CONTENT {
@@ -163,4 +173,36 @@ async fn change(
         return Err(anyhow!("participant change refused: {status}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn dri_designation_and_clearing_declare_a_zero_length_body() {
+        let server = MockServer::start().await;
+        let (id, row) = (Uuid::now_v7(), Uuid::now_v7());
+        let route = format!("/app/api/projects/{id}/participants/{row}/dri");
+        for verb in [reqwest::Method::PUT, reqwest::Method::DELETE] {
+            Mock::given(method(verb.as_str()))
+                .and(path(&route))
+                .and(header("content-length", "0"))
+                .respond_with(ResponseTemplate::new(204))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method(verb.as_str()))
+                .and(path(&route))
+                .respond_with(ResponseTemplate::new(411))
+                .with_priority(10)
+                .mount(&server)
+                .await;
+            change_at(&server.uri(), "a-token", id, row, verb, "/dri")
+                .await
+                .unwrap();
+        }
+    }
 }

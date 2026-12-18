@@ -70,14 +70,11 @@ async fn provision_at(base: &str, token: &str, slug: &str, library: bool) -> Res
             "{base}/app/api/firms/{}/forgejo-organization",
             firm.id
         ))
-        .bearer_auth(token)
-        // An empty JSON object supplies the Content-Length required by the ingress.
-        .json(&serde_json::json!({}));
+        .bearer_auth(token);
     if library {
         request = request.query(&[("library", true)]);
     }
-    let response = request
-        .send()
+    let response = crate::remote::send(request)
         .await
         .context("POST /app/api/firms/{id}/forgejo-organization")?;
     let status = response.status();
@@ -139,7 +136,7 @@ pub async fn provision(host: Option<&str>, slug: &str, library: bool) -> ExitCod
 mod tests {
     use super::provision_at;
     use serde_json::json;
-    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     const FIRM: &str = "0192f0a0-0000-7000-8000-000000000001";
@@ -187,7 +184,6 @@ mod tests {
         Mock::given(method("POST"))
             .and(path(format!("/app/api/firms/{FIRM}/forgejo-organization")))
             .and(wiremock::matchers::query_param("library", "true"))
-            .and(body_json(json!({})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "organization": "example-law-pc", "owner_login": "firm-account",
                 "created": false, "made_private": false, "owner_added": false,
@@ -202,17 +198,15 @@ mod tests {
         assert!(report.ends_with(&format!("; Firm Library main verified at {main}")));
     }
 
-    /// ENG-1226: GKE's ingress answers a bodiless POST (no `Content-Length`)
-    /// with 411 Length Required, so the write must carry an explicit body.
+    /// GKE's ingress answers a bodiless POST with no `Content-Length` with
+    /// 411 Length Required.
     #[tokio::test]
     async fn the_provisioning_post_carries_a_content_length() {
         let server = MockServer::start().await;
         directory(&server).await;
         Mock::given(method("POST"))
             .and(path(format!("/app/api/firms/{FIRM}/forgejo-organization")))
-            .and(header("content-length", "2"))
-            .and(header("content-type", "application/json"))
-            .and(body_json(json!({})))
+            .and(header("content-length", "0"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "firm_id": FIRM, "organization": "example-law-pc", "forgejo_id": 7,
                 "owner_login": "firm-account", "created": false, "made_private": false,

@@ -1432,19 +1432,30 @@ pub fn authenticated_client_builder(base: &str) -> Result<reqwest::ClientBuilder
         .redirect(reqwest::redirect::Policy::none()))
 }
 
-/// A write ingress requires an explicit length even when the caller sends no body.
-pub(crate) fn empty_write_request(
-    method: &reqwest::Method,
-    request: reqwest::RequestBuilder,
-) -> reqwest::RequestBuilder {
-    if matches!(
-        *method,
-        reqwest::Method::POST | reqwest::Method::PATCH | reqwest::Method::PUT
-    ) {
-        request.header(reqwest::header::CONTENT_LENGTH, "0")
-    } else {
-        request
+/// Send `request`. A write ingress requires an explicit length even when the
+/// caller sends no body, so every bodiless or empty-bodied write declares
+/// `Content-Length: 0`.
+pub(crate) async fn send(request: reqwest::RequestBuilder) -> reqwest::Result<reqwest::Response> {
+    let (client, request) = request.build_split();
+    let mut request = request?;
+    let empty = request
+        .body()
+        .is_none_or(|body| body.as_bytes().is_some_and(<[u8]>::is_empty));
+    if empty
+        && matches!(
+            *request.method(),
+            reqwest::Method::POST
+                | reqwest::Method::PATCH
+                | reqwest::Method::PUT
+                | reqwest::Method::DELETE
+        )
+    {
+        request.headers_mut().insert(
+            reqwest::header::CONTENT_LENGTH,
+            reqwest::header::HeaderValue::from_static("0"),
+        );
     }
+    client.execute(request).await
 }
 
 /// The chain-head triple a conditional append expects (LAW-284): the
@@ -1782,11 +1793,8 @@ impl DocumentClient {
             .bearer_auth(&self.token);
         if let Some(body) = body {
             request = request.json(&body);
-        } else {
-            request = empty_write_request(&method, request);
         }
-        let response = request
-            .send()
+        let response = send(request)
             .await
             .with_context(|| format!("{method} {url}"))?;
         let status = response.status();
@@ -4632,9 +4640,7 @@ async fn send_as(
     token: &str,
     call: &str,
 ) -> Result<(reqwest::StatusCode, String)> {
-    let response = request
-        .bearer_auth(token)
-        .send()
+    let response = send(request.bearer_auth(token))
         .await
         .with_context(|| call.to_string())?;
     let status = response.status();
@@ -5314,14 +5320,11 @@ pub async fn notation_create_on_project(
 pub async fn notation_retire(host: Option<&str>, notation_id: Uuid) -> ExitCode {
     run(async {
         let (base, token) = resolve(host)?;
-        let response = authenticated_client_builder(&base)?
+        let request = authenticated_client_builder(&base)?
             .build()?
             .post(format!("{base}/app/api/notations/{notation_id}/retirement"))
-            .bearer_auth(token)
-            .header(reqwest::header::CONTENT_LENGTH, 0)
-            .send()
-            .await
-            .context("retire notation")?;
+            .bearer_auth(token);
+        let response = send(request).await.context("retire notation")?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
@@ -5344,14 +5347,11 @@ pub async fn notation_retire(host: Option<&str>, notation_id: Uuid) -> ExitCode 
 pub async fn notation_supersede(host: Option<&str>, notation_id: Uuid) -> ExitCode {
     run(async {
         let (base, token) = resolve(host)?;
-        let response = authenticated_client_builder(&base)?
+        let request = authenticated_client_builder(&base)?
             .build()?
             .post(format!("{base}/app/api/notations/{notation_id}/supersession"))
-            .bearer_auth(token)
-            .header(reqwest::header::CONTENT_LENGTH, 0)
-            .send()
-            .await
-            .context("supersede notation")?;
+            .bearer_auth(token);
+        let response = send(request).await.context("supersede notation")?;
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
@@ -6894,14 +6894,9 @@ pub async fn notation_answers(
 pub async fn notation_approve(host: Option<&str>, notation_id: Uuid) -> ExitCode {
     run(async {
         let (base, token) = resolve(host)?;
-        let request = reqwest::Client::new()
-            .post(format!(
-                "{base}/app/lawyer/notations/{notation_id}/approve-send"
-            ))
-            // `Content-Length: 0` — the LB rejects an empty body without an
-            // explicit length.
-            .header(reqwest::header::CONTENT_LENGTH, "0")
-            .body(Vec::<u8>::new());
+        let request = reqwest::Client::new().post(format!(
+            "{base}/app/lawyer/notations/{notation_id}/approve-send"
+        ));
         send_notation(request, &token, "POST approve-send", "approve", false).await?;
         let st = fetch_status(&base, &token, notation_id).await?;
         println!(
@@ -14092,6 +14087,7 @@ mod tests {
             reqwest::Method::POST,
             reqwest::Method::PATCH,
             reqwest::Method::PUT,
+            reqwest::Method::DELETE,
         ] {
             Mock::given(method(verb.as_str()))
                 .and(path(&route))

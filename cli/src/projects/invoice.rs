@@ -346,11 +346,10 @@ fn cost_link_body(invoice: Uuid, line: Option<usize>, reason: Option<&str>) -> V
 }
 
 fn invoice_action(id: Uuid, action: &str) -> (reqwest::Method, String, Option<Value>) {
-    // GKE's ingress answers a POST without `Content-Length` with 411.
     (
         reqwest::Method::POST,
         format!("invoices/{id}/{action}"),
-        Some(json!({})),
+        None,
     )
 }
 
@@ -496,7 +495,9 @@ async fn send(route: &str, token: &str, action: &InvoiceCmd) -> Result<Value> {
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request.send().await.context("send the invoice request")?;
+    let response = remote::send(request)
+        .await
+        .context("send the invoice request")?;
     let status = response.status();
     let text = response.text().await.context("read the invoice response")?;
     if !status.is_success() {
@@ -635,15 +636,6 @@ mod tests {
         .unwrap();
         assert!(output.contains(&id.to_string()));
         assert!(output.contains("$25.00"));
-    }
-
-    #[test]
-    fn send_posts_a_body_so_the_ingress_sees_a_content_length() {
-        let id = Uuid::nil();
-        let (method, path, body) = (InvoiceCmd::Send { id }).request().unwrap();
-        assert_eq!(method, reqwest::Method::POST);
-        assert_eq!(path, format!("invoices/{id}/send"));
-        assert_eq!(body, Some(json!({})));
     }
 
     #[test]
@@ -893,11 +885,11 @@ mod tests {
         let (method, path, body) = (InvoiceCmd::Send { id }).request().unwrap();
         assert_eq!(method, reqwest::Method::POST);
         assert_eq!(path, format!("invoices/{id}/send"));
-        assert_eq!(body, Some(json!({})));
+        assert_eq!(body, None);
         let (method, path, body) = (InvoiceCmd::DeleteDraft { id }).request().unwrap();
         assert_eq!(method, reqwest::Method::POST);
         assert_eq!(path, format!("invoices/{id}/delete-draft"));
-        assert_eq!(body, Some(json!({})));
+        assert_eq!(body, None);
         let (_method, path, body) = (InvoiceCmd::Void {
             id,
             reason: "Duplicate".into(),

@@ -46,15 +46,11 @@ pub async fn run(host: Option<&str>, project: Option<&str>) -> ExitCode {
 
 async fn start(host: Option<&str>, project: Option<&str>) -> Result<String> {
     let (base, token, id) = resolve(host, project).await?;
-    // The run takes no body, and Google's load balancer answers a POST without
-    // a length with 411, so the zero is sent explicitly.
-    let response = reqwest::Client::new()
+    let request = reqwest::Client::new()
         .post(format!("{base}/app/api/projects/{id}/finance/run"))
         .timeout(Duration::from_secs(30))
-        .bearer_auth(token)
-        .header(reqwest::header::CONTENT_LENGTH, "0")
-        .body(Vec::<u8>::new())
-        .send()
+        .bearer_auth(token);
+    let response = crate::remote::send(request)
         .await
         .context("start finance run")?;
     let status = response.status();
