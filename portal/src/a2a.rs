@@ -462,7 +462,7 @@ pub fn build_agent_card(authority: &str) -> AgentCard {
         protocol_version: A2A_PROTOCOL_VERSION,
         name: "Navigator MCP",
         description: "Neon Law Navigator's domain agent for legal-workflow automation: \
-            people, entities, jurisdictions, notations, projects, and legal-council review. \
+            people, entities, jurisdictions, notations, and projects. \
             Backed by the same MCP tool registry served at /mcp.",
         url,
         preferred_transport: "JSONRPC",
@@ -1815,7 +1815,7 @@ fn tool_result_to_parts(skill: &str, result: &Value) -> Vec<Part> {
 
 /// Find the tool arguments. v1 contract: arguments live in
 /// `metadata.arguments` (object) OR in the first `data` Part. The
-/// former is what `spawn_legal_council`-style explicit RPC calls use;
+/// former is what explicit RPC calls use;
 /// the latter is what an A2A client that doesn't know about our
 /// metadata convention will send. Empty object if neither is present.
 fn resolve_arguments(message: &Value, metadata: &Value) -> Value {
@@ -1909,8 +1909,8 @@ mod tests {
         assert_eq!(humanize_tool_id("create_person"), "Create Person");
         assert_eq!(humanize_tool_id("list_jurisdictions"), "List Jurisdictions");
         assert_eq!(
-            humanize_tool_id("spawn_legal_council"),
-            "Spawn Legal Council"
+            humanize_tool_id("link_person_project"),
+            "Link Person Project"
         );
     }
 
@@ -2005,11 +2005,11 @@ mod tests {
     #[test]
     fn tool_result_to_parts_falls_back_when_tool_lacks_content() {
         let result = json!({ "raw": "no envelope" });
-        let parts = tool_result_to_parts("spawn_legal_council", &result);
+        let parts = tool_result_to_parts("list_tools", &result);
         let Part::Text { text } = &parts[0] else {
             panic!("expected fallback text, got {:?}", parts[0])
         };
-        assert_eq!(text, "Navigator MCP ran spawn_legal_council.");
+        assert_eq!(text, "Navigator MCP ran list_tools.");
         // No structuredContent → emit the whole result as data.
         let Part::Data { data } = &parts[1] else {
             panic!("expected data part, got {:?}", parts[1])

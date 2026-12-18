@@ -946,7 +946,7 @@ fn images_that_copy_cli_also_copy_the_root_files_it_embeds() {
 
 /// `project-scaffold/src/workspace_skills.rs` embeds the workspace review
 /// councils with `include_str!("../../.agents/skills/council/SKILL.md")`
-/// (and its `legal-council`/`client-council` siblings) from the canonical
+/// (and its `client-council` sibling) from the canonical
 /// skill catalog, which lives outside that crate directory. Any
 /// Containerfile that actually builds the `cli` binary also compiles
 /// `project-scaffold` (a workspace dependency), and not staging

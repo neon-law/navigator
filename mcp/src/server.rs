@@ -503,7 +503,6 @@ mod tests {
                 "link_person_project",
                 "list_tools",
                 "bulk_import",
-                "spawn_legal_council",
                 "glossary_list",
                 "list_public_pages",
                 "list_templates",

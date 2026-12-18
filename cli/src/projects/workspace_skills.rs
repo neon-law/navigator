@@ -291,8 +291,10 @@ fn materialize_selected(
         .filter(|_| single_firm_workspace && active_firms.len() == 1)
     {
         for name in names {
-            if let Some(link) = root_links.get_mut(name) {
-                *link = format!("{ROOT_LINK}{slug}/{name}");
+            let link = format!("{ROOT_LINK}{slug}/{name}");
+            // A Firm-only skill answers to its own name too, as it does in
+            // every checkout, so the workspace root resolves the same names.
+            if root_links.insert(name.clone(), link).is_some() {
                 io.report.notes.push(format!(
                     "workspace: Firm `{slug}` skill {name} overrides Navigator {}",
                     crate::display_version()
@@ -2399,6 +2401,7 @@ mod tests {
             ),
             "A vendor\n"
         );
+        assert!(!root.path().join(CLAUDE_SKILLS).join("certified-mail").exists());
     }
 
     #[test]
@@ -2406,6 +2409,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         project(root.path(), "alpha-matter", "firm-a");
         firm_skill(root.path(), "firm-a", "email-draft", "A voice\n");
+        firm_skill(root.path(), "firm-a", "legal-council", "A bench\n");
         let scope = firms(&[("alpha-matter", "firm-a")]);
         let report = materialize(root.path(), GENERIC, &scope, &BTreeSet::new(), false).unwrap();
         assert!(report
@@ -2414,6 +2418,12 @@ mod tests {
             .any(|note| note.starts_with("workspace: Firm")));
         let active = root.path().join(CLAUDE_SKILLS).join("email-draft");
         assert_eq!(skill_text(&active), "A voice\n");
+        let firm_only = root.path().join(CLAUDE_SKILLS).join("legal-council");
+        assert_eq!(skill_text(&firm_only), "A bench\n");
+        assert_eq!(
+            skill_text(&root.path().join(CLAUDE_SKILLS).join("firm-a-legal-council")),
+            "A bench\n"
+        );
         assert_eq!(
             skill_text(&root.path().join(SKILLS).join("email-draft")),
             GENERIC[1].1

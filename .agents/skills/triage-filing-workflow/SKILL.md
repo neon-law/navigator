@@ -5,11 +5,10 @@ description: Trace a synthetic filing packet through Navigator and route reprodu
 
 # Triage a filing workflow
 
-Use a synthetic Project and packet to locate the first failing handoff in a filing workflow. Use
-[litigation-filing-review](../litigation-filing-review/SKILL.md) for substantive review and the applicable court skill
-for portal requirements. Keep triage read-only on live systems. Use fixtures or confirmed staging for trial runs and
-simulate filing, signature, and service events. Follow [public contributor safety][safety] before searching or writing
-in Linear.
+Use a synthetic Project and packet to locate the first failing handoff in a filing workflow. Leave substantive review to
+the Firm's own filing-review skill, and use the applicable court skill for portal requirements. Keep triage read-only on
+live systems. Use fixtures or confirmed staging for trial runs and simulate filing, signature, and service events.
+Follow [public contributor safety][safety] before searching or writing in Linear.
 
 Trace the transitions relevant to the reported problem:
 

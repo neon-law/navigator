@@ -351,6 +351,6 @@ update this skill — do not hard-code a department practice into a renderer.
 - **Certificate of service** — compose it, never type it: declare `served_document:` on the pleading and record the
   recipients on the committed document pointer with the `service:` list; the renderer composes the certificate under the
   declarant's perjury declaration. The final-document scan (`rules/src/final_document.rs` `SERVICE_SECTIONS`) raises a
-  `Marker::Service` on any blank placeholder inside a service heading, and the Litigation Filing Review gate checks
+  `Marker::Service` on any blank placeholder inside a service heading, and the attorney of record's filing review checks
   relief parity across the application, memorandum, declaration, stipulation, proposed order, and proof of service —
   never restate those mechanics here.

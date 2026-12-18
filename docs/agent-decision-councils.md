@@ -4,27 +4,21 @@ Councils are repeatable review lenses, not products, real subagents, or personas
 [`agent-workflows.md`](agent-workflows.md) when a linear pass could miss a stakeholder, trust boundary, or maintenance
 cost. Skip councils for mechanical, trivial, or decided work.
 
-## The three councils
+## The two councils
 
 - **Engineering Council** — the people who build Neon Law Navigator. Use for architecture, refactors, abstractions, and
   doc clarity. Use Virgo plus the relevant voices; expand for a full or broad review.
-- **Legal Council** — the counsels who draft legal copy. Use before copy becomes a template, prompt, email, or
-  engagement paragraph. Default to Capricorn + Scorpio; use the full twelve for mission-level or unusual practice-area
-  copy.
 - **Client Council** — the people the firm serves. Use for client-facing product, intake, pricing, portal, and
   onboarding decisions. Default to Libra + Pisces; use the full twelve for mission-level or practice-specific client
   surfaces.
 
 Read first, then convene: every voice reacts to evidence.
 
-Litigation papers reach the Legal Council through the
-[`adversarial-review`](../.agents/skills/adversarial-review/SKILL.md) skill, which argues the other side, drafts the
-shortest denial, convenes a pleading bench, and rewrites the paper in the house style. Filing then goes through the
-separate [Litigation Filing Review](#litigation-filing-review), an attorney-of-record gate rather than a fourth council.
+Legal-copy and litigation review belong to each Firm. A Firm keeps those skills in its own rules repository.
 
 ## How to run a council
 
-The `council`, `legal-council`, and `client-council` skills supply their casts and triggers. Every council:
+The `council` and `client-council` skills supply their casts and triggers. Every council:
 
 - reads the real source first and verifies each asserted path, symbol, address, fee, entity fact, bar number, date, and
   citation against the repository or user;
@@ -53,51 +47,6 @@ with consensus and one action. The other voices contribute one concrete sentence
 - ♓ Pisces, original author/migration engineer: preserve what already works.
 
 Output shape: Virgo opens, selected voices respond, and Virgo closes with consensus and one action.
-
-## Legal Council
-
-The Legal Council is a council of counsels for the firm's legal drafting before copy becomes a template body,
-questionnaire prompt, engagement paragraph, follow-up email, or public policy. It neither advises a client nor replaces
-attorney review. Default to:
-
-- ♑ Capricorn, managing partner/senior counsel: institutional memory, ethics opinions, bar-facing commitments, and prior
-  incidents.
-- ♏ Scorpio, ethics and compliance counsel: the fiduciary duty, conflict, UPL, candor, or trust claim everything rests
-  on.
-
-Use the full bench only on request, for an unusual practice area, or for firm mission copy. Start with Capricorn, then
-Scorpio, then Aries through Pisces:
-
-- ♈ Aries, trial attorney: lead with the harm.
-- ♉ Taurus, business attorney: make the language operative.
-- ♊ Gemini, appellate attorney: find ambiguity and dual meanings.
-- ♋ Cancer, legal-aid/tenant-defense attorney: read as the stressed applicant.
-- ♌ Leo, immigration defense attorney: speak boldly for the right to remain.
-- ♍ Virgo, tax attorney: demand exact cites, dates, forms, and triggers.
-- ♎ Libra, mediator/family-law attorney: weigh protection against cost.
-- ♐ Sagittarius, public-interest/civil-rights attorney: check the access-to-justice mission.
-- ♒ Aquarius, legal-tech/knowledge-management attorney: find reusable drafting patterns.
-- ♓ Pisces, estate-planning counselor/mental-health-court lens: honor the human story.
-
-Use the firm-inspired writing lenses and minimum-scope rules in the [`legal-council`
-skill](../.agents/skills/legal-council/SKILL.md). Those lenses are chosen drafting standards, not claims about the firms
-or their participation. For pricing copy, distinguish initial review, client revisions, and negotiation without
-inventing coverage or fees. Prefer one precise sentence in the existing description.
-
-End with revised copy or a named go/no-go question.
-
-## Litigation Filing Review
-
-Litigation Filing Review is the attorney-of-record gate for papers proposed for filing. It is not a council and does not
-expand the Legal Council beyond pre-notation legal copy. Before filing, use the
-[`litigation-filing-review`](../.agents/skills/litigation-filing-review/SKILL.md) skill to identify the jurisdiction and
-procedural posture, verify current primary authority and local rules, connect each element to admissible proof, and
-check every factual proposition against declaration and exhibit pinpoints.
-
-The review also discloses and explains adverse procedural history, including prior applications and rulings; confirms
-relief parity across the application, memorandum, declaration, stipulation, proposed order, and proof of service; and
-red-teams the filing with the shortest plausible denial. After a ruling, compare the proposed order with the entered
-order and capture reusable lessons without matter facts or work product.
 
 ## Client Council
 

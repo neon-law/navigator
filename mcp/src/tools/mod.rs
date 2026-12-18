@@ -48,7 +48,6 @@ pub mod search_case_law;
 pub mod search_legal_aid;
 pub mod send_welcome_email;
 pub mod show_person;
-pub mod spawn_legal_council;
 mod time;
 pub mod validate_notation;
 
@@ -80,7 +79,6 @@ pub fn list_tools() -> Vec<Value> {
         link_person_project::descriptor(),
         list_tools::descriptor(),
         bulk_import::descriptor(),
-        spawn_legal_council::descriptor(),
         send_welcome_email::descriptor(),
         glossary_list::descriptor(),
         list_public_pages::descriptor(),
@@ -220,7 +218,6 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "list_projects",
     "project_status",
     "list_tools",
-    "spawn_legal_council",
     "glossary_list",
     "list_public_pages",
     "list_templates",
@@ -596,7 +593,6 @@ async fn dispatch_person_tool(
         }
         "bulk_import" => bulk_import::call(application_store, principal, arguments).await,
         "list_tools" => list_tools::call(arguments).await,
-        "spawn_legal_council" => spawn_legal_council::call(arguments).await,
         "send_welcome_email" => send_welcome_email::call(state, arguments).await,
         "list_public_pages" => list_public_pages::call(arguments),
         "list_templates" => list_templates::call(arguments),
@@ -1092,7 +1088,6 @@ mod tests {
         assert!(names.contains(&"link_person_project"));
         assert!(names.contains(&"bulk_import"));
         assert!(names.contains(&"list_tools"));
-        assert!(names.contains(&"spawn_legal_council"));
         assert!(names.contains(&"send_welcome_email"));
         assert!(names.contains(&"glossary_list"));
         assert!(names.contains(&"glossary_show"));
