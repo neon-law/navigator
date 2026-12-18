@@ -263,7 +263,7 @@ fn prepare_native_dependencies(
 // Docker can accept TCP on its published NodePort before it can route
 // PostgreSQL traffic to the pod. Wait for the same TLS and login handshake
 // that creation uses, before issuing any database writes.
-async fn wait_for_native_postgres(options: &PgConnectOptions) -> Result<()> {
+pub(super) async fn wait_for_native_postgres(options: &PgConnectOptions) -> Result<()> {
     use sqlx::{Connection, PgConnection};
     use tokio::time::{sleep, timeout};
 

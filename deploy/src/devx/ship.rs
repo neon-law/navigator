@@ -76,6 +76,7 @@ use tempfile::TempDir;
 mod cdn;
 mod forgejo_archive;
 mod forgejo_workloads;
+pub(super) mod policy;
 
 use portal::inbound_email::NAVIGATOR_SUMMARY_ENVELOPE_RECIPIENTS;
 use portal::twilio_sms::NAVIGATOR_SMS_NUMBER;
@@ -1774,7 +1775,7 @@ fn render_release_plan(
 /// application history, and finally the application. They remain outside the
 /// ordinary application kustomization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReleaseStep {
+pub(super) enum ReleaseStep {
     Postgres,
     PostgresRoles,
     NavigatorMigrations,
@@ -1920,7 +1921,7 @@ fn valid_admission_domains(domains: &str) -> bool {
 
 /// The pure ordering boundary used by the live release and synthetic tests.
 /// A failed step prevents every later apply/readiness check from running.
-fn run_ordered_release<F>(mut run_step: F) -> Result<()>
+pub(super) fn run_ordered_release<F>(mut run_step: F) -> Result<()>
 where
     F: FnMut(ReleaseStep) -> Result<()>,
 {
@@ -12823,6 +12824,50 @@ spec:
     /// [`shippable_deployment`], so overlays pinned to its namespace render.
     fn shippable_config() -> ShipConfig {
         ShipConfig::from_deployment(&shippable_deployment()).expect("synthetic row resolves")
+    }
+
+    #[test]
+    #[ignore = "requires pinned CUE and kubectl; run the KIND release proof"]
+    fn cue_checks_both_synthetic_gke_releases() -> Result<()> {
+        let tag = "26.12.17";
+        for host in [
+            "staging.navigator.example.invalid",
+            "navigator.example.invalid",
+        ] {
+            let mut deployment = shippable_deployment();
+            deployment
+                .coordinates
+                .insert("NAVIGATOR_PUBLIC_HOST".into(), host.into());
+            let cfg = ShipConfig::from_deployment(&deployment)?;
+            let substitutions = deployment_substitutions(&deployment, tag)?;
+            let rendered = render_release_plan(&substitutions, &cfg, &deployment)?;
+            let migrate = render_service_overlay(&rendered.application, &cfg, "postgres/migrate")?;
+            pin_service_images(&rendered.application, &migrate, &cfg, tag, None, true)?;
+            let mut docs = Vec::new();
+            for path in [
+                render_service_overlay(&rendered.application, &cfg, "postgres")?,
+                migrate,
+                render_service_overlay(&rendered.application, &cfg, "forgejo")?,
+                render_service_overlay(&rendered.application, &cfg, "postgres/admission")?,
+                rendered.application.path().join(GKE_KUSTOMIZE_SUBPATH),
+            ] {
+                docs.extend(policy::documents(&kustomize_build(&path)?)?);
+            }
+
+            let postgres =
+                policy::pinned_image(include_str!("../../../k8s/postgres/kustomization.yaml"))?;
+            let forgejo =
+                policy::pinned_image(include_str!("../../../k8s/forgejo/kustomization.yaml"))?;
+            let expected = policy::ExpectedImages {
+                postgres: &postgres,
+                forgejo: &forgejo,
+                web: &cfg.web_image(tag),
+                operator: &format!("{}/navigator-ops:{tag}", cfg.registry()),
+            };
+            policy::validate(&docs, &expected, true).with_context(|| format!("validate {host}"))?;
+            eprintln!("PASS: CUE validated synthetic release for {host}");
+        }
+        Ok(())
     }
 
     #[test]

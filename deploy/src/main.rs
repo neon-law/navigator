@@ -1452,12 +1452,20 @@ enum ForgejoCmd {
     /// port-forward at `NAVIGATOR_KIND_FORGEJO_PORT` (default 3300).
     /// Idempotent; generates synthetic credentials once per tier.
     Up,
+    /// Apply a CUE-validated ordered release to a disposable release-test KIND cluster.
+    Release {
+        #[arg(long)]
+        web_image: String,
+        #[arg(long)]
+        operator_image: String,
+        #[arg(long, hide = true, value_enum)]
+        failure: Option<KindReleaseFailure>,
+    },
     /// Prove the tier's Forgejo end to end with synthetic data: TLS and
     /// database isolation, closed registration, git clone/push, an Actions
     /// run, retention across pod replacement and scale-to-zero, and
-    /// email-domain admission through Rauthy — and, on a Linux host, a real
-    /// push landing as a journaled, analyzed receipt through an in-cluster
-    /// receiver.
+    /// email-domain admission through Rauthy, and a real push landing as a
+    /// journaled, analyzed receipt through an in-cluster Linux musl receiver.
     Smoke {
         /// Internal: serve the push receiver instead of running the proof.
         /// The smoke stages this same binary and a JSON config inside the
@@ -1465,6 +1473,12 @@ enum ForgejoCmd {
         #[arg(hide = true, long)]
         receiver_config: Option<std::path::PathBuf>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum KindReleaseFailure {
+    Manifest,
+    Migration,
 }
 
 #[derive(Subcommand)]

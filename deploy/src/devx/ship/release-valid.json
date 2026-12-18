@@ -1,0 +1,75 @@
+{
+  "gke": true,
+  "expected": {
+    "postgres": "fixture.example/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "forgejo": "fixture.example/forgejo@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "web": "fixture.example/neon-server:26.12.17",
+    "operator": "fixture.example/navigator-ops:26.12.17"
+  },
+  "storage": {
+    "postgres": {
+      "deleted": "Retain",
+      "scaled": "Retain",
+      "name": "data",
+      "class": "navigator-postgres-retain"
+    },
+    "forgejo": {
+      "deleted": "Retain",
+      "scaled": "Retain",
+      "name": "data",
+      "class": "navigator-postgres-retain"
+    },
+    "reclaim": "Retain"
+  },
+  "database": {
+    "postgres": "navigator",
+    "client": "navigator",
+    "web": "navigator",
+    "migration": "navigator",
+    "admission": "navigator"
+  },
+  "credentials": {
+    "web": {
+      "user": "navigator_app",
+      "password": [
+        "navigator-postgres-app",
+        "password"
+      ],
+      "ca": "navigator-postgres-app"
+    },
+    "admission": {
+      "user": "navigator_app",
+      "password": [
+        "navigator-postgres-app",
+        "password"
+      ],
+      "ca": "navigator-postgres-app"
+    },
+    "migration": {
+      "user": "navigator_owner",
+      "password": [
+        "navigator-postgres-migrator",
+        "password"
+      ],
+      "ca": "navigator-postgres-migrator"
+    },
+    "forgejo": {
+      "provision": "navigator-forgejo-database",
+      "config": "navigator-forgejo-config",
+      "ca": "navigator-forgejo-postgres-ca"
+    }
+  },
+  "images": {
+    "postgres": "fixture.example/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "roles": "fixture.example/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "forgejoDatabase": "fixture.example/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "forgejo": "fixture.example/forgejo@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "forgejoInit": [
+      "fixture.example/forgejo@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "fixture.example/forgejo@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "migration": "fixture.example/neon-server:26.12.17",
+    "web": "fixture.example/neon-server:26.12.17",
+    "admission": "fixture.example/navigator-ops:26.12.17"
+  }
+}

@@ -63,7 +63,7 @@ async fn get(client: &Client, url: &str, jar: &mut CookieJar) -> Result<Response
     if let Some(cookies) = jar.header() {
         request = request.header(COOKIE, cookies);
     }
-    let response = request.send().await.with_context(|| format!("GET {url}"))?;
+    let response = request.send().await.context("GET smoke endpoint")?;
     keep(jar, response.headers());
     Ok(response)
 }
@@ -89,7 +89,50 @@ pub(super) async fn sign_in(
         "Forgejo did not redirect to its OIDC source ({})",
         start.status()
     );
-    let authorize = url::Url::parse(&location(&start)?).context("parse the authorize URL")?;
+    let callback = authorize_with_rauthy(client, &start, email).await?;
+    let finished = get(client, &format!("{forge}{callback}"), jar).await?;
+    let status = finished.status();
+    if status.is_redirection() {
+        let next = location(&finished)?;
+        let path = if next.starts_with('/') {
+            next
+        } else {
+            path_and_query(&next)?
+        };
+        return Ok(match path {
+            path if path == "/" => Outcome::SignedIn,
+            path if path.starts_with("/user/link_account") => Outcome::LinkAccount,
+            path => Outcome::Refused(status.as_u16(), format!("redirect to {path}")),
+        });
+    }
+    let page = finished.text().await.unwrap_or_default();
+    Ok(Outcome::Refused(status.as_u16(), title(&page)))
+}
+
+/// Use the same synthetic Rauthy login for the Navigator application.
+pub(super) async fn navigator_session(
+    client: &Client,
+    origin: &str,
+    email: &str,
+) -> Result<CookieJar> {
+    let mut jar = CookieJar::default();
+    let start = get(client, &format!("{origin}/auth/login"), &mut jar).await?;
+    ensure!(
+        start.status().is_redirection(),
+        "Navigator did not redirect to its OIDC provider"
+    );
+    let callback = authorize_with_rauthy(client, &start, email).await?;
+    let finish = get(client, &format!("{origin}{callback}"), &mut jar).await?;
+    ensure!(
+        finish.status().is_redirection(),
+        "Navigator OIDC callback returned {}",
+        finish.status()
+    );
+    Ok(jar)
+}
+
+async fn authorize_with_rauthy(client: &Client, start: &Response, email: &str) -> Result<String> {
+    let authorize = url::Url::parse(&location(start)?).context("parse the authorize URL")?;
     let rauthy = authorize.origin().ascii_serialization();
     let params: std::collections::BTreeMap<String, String> = authorize
         .query_pairs()
@@ -142,33 +185,11 @@ pub(super) async fn sign_in(
         .json(&body)
         .send()
         .await
-        .context("submit the Rauthy login")?;
+        .context("submit the synthetic Rauthy login")?;
     if login.status() != StatusCode::ACCEPTED {
-        bail!(
-            "Rauthy refused {email}: {} {}",
-            login.status(),
-            login.text().await.unwrap_or_default()
-        );
+        bail!("Rauthy refused the synthetic login: {}", login.status());
     }
-    let callback = path_and_query(&location(&login)?)?;
-
-    let finished = get(client, &format!("{forge}{callback}"), jar).await?;
-    let status = finished.status();
-    if status.is_redirection() {
-        let next = location(&finished)?;
-        let path = if next.starts_with('/') {
-            next
-        } else {
-            path_and_query(&next)?
-        };
-        return Ok(match path {
-            path if path == "/" => Outcome::SignedIn,
-            path if path.starts_with("/user/link_account") => Outcome::LinkAccount,
-            path => Outcome::Refused(status.as_u16(), format!("redirect to {path}")),
-        });
-    }
-    let page = finished.text().await.unwrap_or_default();
-    Ok(Outcome::Refused(status.as_u16(), title(&page)))
+    path_and_query(&location(&login)?)
 }
 
 /// POST a same-origin form, as Forgejo's pages submit it.

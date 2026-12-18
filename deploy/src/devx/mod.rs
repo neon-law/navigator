@@ -919,6 +919,11 @@ fn dispatch_with_dns_provider(
         crate::Command::Dev(crate::DevCmd::Kind(crate::KindCmd::Up)) => kind_up_only(&cfg),
         crate::Command::Dev(crate::DevCmd::Kind(crate::KindCmd::Down)) => kind_down_only(&cfg),
         crate::Command::Dev(crate::DevCmd::Forgejo(crate::ForgejoCmd::Up)) => forgejo::up(&cfg),
+        crate::Command::Dev(crate::DevCmd::Forgejo(crate::ForgejoCmd::Release {
+            web_image,
+            operator_image,
+            failure,
+        })) => forgejo::cluster::kind_release::run(&cfg, &web_image, &operator_image, failure),
         crate::Command::Dev(crate::DevCmd::Forgejo(crate::ForgejoCmd::Smoke {
             receiver_config,
         })) => forgejo::smoke(&cfg, receiver_config.as_deref()),

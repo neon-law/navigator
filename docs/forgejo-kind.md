@@ -145,3 +145,36 @@ kind delete cluster --name forgejo-smoke
 
 GKE storage provisioning, a deployment's identity-provider registration, and runner isolation for Project workflows need
 their own evidence; this job does not claim them.
+
+## Ordered release proof
+
+Run this from a fresh worktree with Docker, KIND 0.33.0, kubectl 1.37, Rust from `rust-toolchain.toml`, Git, OpenSSL,
+and curl installed. Leave TCP 15432, 30080, 3300 and 38080 free on loopback. The command checksums CUE v0.14.2. It
+builds the Navigator image and a static Linux musl Hudson receiver for the Docker engine architecture. Allow time and
+disk for both Rust builds and the KIND node images.
+
+```bash
+bash scripts/kind-release.sh
+```
+
+To reuse prebuilt inputs, set `NAVIGATOR_SMOKE_RECEIVER_BINARY` to a Linux musl Hudson from this source revision and
+`NAVIGATOR_KIND_RELEASE_WEB_IMAGE` to the local Navigator image produced by `images/Containerfile.neon` from that
+revision. Both must match the Linux architecture reported by Docker. The command logs the image identities, checks the
+receiver in the PostgreSQL image before starting KIND, and the smoke also starts it in the PostgreSQL pod.
+
+Hudson renders the release stages with Kustomize and checks the selected storage, database, credential reference, and
+image fields together before applying any release manifest. The same CUE policy checks final, synthetic GKE renders for
+both rings. The ordinary `hudson ops ship --dry-run` remains an offline plan and does not require CUE or Kubernetes. The
+validator sees reference names and release coordinates only.
+
+The disposable release exercises the ordered PostgreSQL, roles, migrations, Forgejo and Navigator readiness steps. It
+first submits an invalid retention policy and checks the namespace remains empty, then runs a deliberately failing
+migration Job and verifies Forgejo and the application were withheld. After retrying, it runs the Forgejo smoke, creates
+and reads a synthetic Person through Navigator's authenticated HTTP API, and interrupts a pending DBOS workflow after
+its first checkpoint. The replacement web pod must complete the same workflow. The proof reapplies the release, replaces
+both StatefulSet pods, and checks both claim UIDs, the Person, a fresh clone, the Forgejo attachment bytes, and the DBOS
+checkpoints.
+
+The command gives the cluster its own temporary kubeconfig and removes that cluster on exit. It removes the local image
+tags it created and leaves a prebuilt image alone. On failure it lists the owned pods, Jobs and claims without printing
+Secret contents. The focused [KIND release workflow](../.github/workflows/kind-release.yml) runs the same command.
