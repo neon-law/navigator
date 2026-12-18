@@ -33,6 +33,7 @@ pub mod deadline_mirror;
 pub mod dri_digest;
 mod forge_parity;
 pub mod forgejo_backup;
+pub mod forgejo_membership;
 pub mod gcp_cost_daily;
 pub mod general_nag;
 pub mod heartbeat;
@@ -214,6 +215,7 @@ pub struct Schedules {
     pub assistant_chat_purge: Option<store::postgres::PostgresDb>,
     pub deadline_mirror: Option<deadline_mirror::Context>,
     pub plan_retainers: Option<Arc<dyn plan_retainers::Source>>,
+    pub forgejo_membership: Option<Arc<dyn forgejo_membership::Source>>,
     pub project_calendar: Option<Arc<dyn project_calendar::Source>>,
     pub member_contacts: Option<member_contacts::Context>,
     pub purchase_activation: Option<purchase_activation::Context>,
@@ -249,6 +251,7 @@ impl Schedules {
             assistant_chat_purge: application.assistant_chat_purge,
             deadline_mirror: application.deadline_mirror,
             plan_retainers: application.plan_retainers,
+            forgejo_membership: application.forgejo_membership,
             project_calendar: application.project_calendar,
             member_contacts: application.member_contacts,
             purchase_activation: application.purchase_activation,
@@ -572,6 +575,11 @@ impl Executor {
             register_optional(&dbos, schedules.deadline_mirror, deadline_mirror::register)?;
         let retainers =
             register_optional(&dbos, schedules.plan_retainers, plan_retainers::register)?;
+        let owners = register_optional(
+            &dbos,
+            schedules.forgejo_membership,
+            forgejo_membership::register,
+        )?;
         let calendar = register_optional(
             &dbos,
             schedules.project_calendar,
@@ -619,6 +627,7 @@ impl Executor {
             register_optional(&dbos, schedules.daily_cost_export, gcp_cost_daily::register)?
                 .into_iter()
                 .chain(retainers)
+                .chain(owners)
                 .chain(calendar)
                 .chain(contacts)
                 .chain(register_external(&dbos)?);

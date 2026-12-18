@@ -25,6 +25,7 @@ pub use calendar::{calendar_owner, with_google_calendar};
 pub use drive::{google_drive, set_google_drive};
 
 pub mod forgejo;
+pub mod forgejo_membership;
 pub mod forgejo_organization;
 pub mod slug;
 

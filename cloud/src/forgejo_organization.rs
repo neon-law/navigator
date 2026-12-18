@@ -85,6 +85,9 @@ pub(crate) async fn read_projection_token(
 pub const ORGANIZATION_VISIBILITY: &str = "private";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const USER_AGENT: &str = concat!("neon-law-navigator/", env!("CARGO_PKG_VERSION"));
+const PAGE_LIMIT: usize = 50;
+/// A bound on every paged read, so a misbehaving forge cannot hold a run open.
+const MAX_PAGES: usize = 200;
 
 /// Why an organization could not be reconciled.
 #[derive(Debug, thiserror::Error)]
@@ -531,22 +534,8 @@ impl ForgejoOrganizations {
         if !is_valid_login(login) {
             return Err(ForgeError::InvalidConfig("Forgejo account login").into());
         }
-        let action = "listing the organization's teams";
-        let url = format!("{}/teams", Self::org_url(name, &self.api_base)?);
-        let response = checked(
-            request(&self.credential.read().await?, self.http.get(url))
-                .send()
-                .await,
-            action,
-        )?;
-        let teams: Vec<TeamBody> = json(response, action).await?;
-        let owners = teams
-            .into_iter()
-            .find(|team| team.permission.as_deref() == Some("owner"))
-            .ok_or_else(|| OrganizationError::NoOwnersTeam {
-                name: name.to_string(),
-            })?;
-        let member = format!("{}/teams/{}/members/{login}", self.api_base, owners.id);
+        let owners = self.owners_team(name).await?;
+        let member = format!("{}/teams/{owners}/members/{login}", self.api_base);
         let action = "reading the owners team membership";
         let response = request(&self.credential.read().await?, self.http.get(&member))
             .send()
@@ -570,6 +559,77 @@ impl ForgejoOrganizations {
         )?;
         tracing::info!("Forgejo organization owner added");
         Ok(true)
+    }
+
+    async fn owners_team(&self, name: &str) -> Result<i64, OrganizationError> {
+        let action = "listing the organization's teams";
+        let url = format!("{}/teams", Self::org_url(name, &self.api_base)?);
+        let response = checked(
+            request(&self.credential.read().await?, self.http.get(url))
+                .send()
+                .await,
+            action,
+        )?;
+        let teams: Vec<TeamBody> = json(response, action).await?;
+        teams
+            .into_iter()
+            .find(|team| team.permission.as_deref() == Some("owner"))
+            .map(|team| team.id)
+            .ok_or_else(|| OrganizationError::NoOwnersTeam {
+                name: name.to_string(),
+            })
+    }
+
+    /// The logins in the owners team of organization `name`.
+    ///
+    /// # Errors
+    /// [`OrganizationError::NoOwnersTeam`] or a forge failure.
+    pub async fn owner_logins(&self, name: &str) -> Result<Vec<String>, OrganizationError> {
+        let owners = self.owners_team(name).await?;
+        let action = "listing the owners team members";
+        let mut logins = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let url = format!(
+                "{}/teams/{owners}/members?page={page}&limit={PAGE_LIMIT}",
+                self.api_base
+            );
+            let response = checked(
+                request(&self.credential.read().await?, self.http.get(url))
+                    .send()
+                    .await,
+                action,
+            )?;
+            let members: Vec<UserBody> = json(response, action).await?;
+            let last = members.len() < PAGE_LIMIT;
+            logins.extend(members.into_iter().map(|member| member.login));
+            if last {
+                break;
+            }
+        }
+        // A list cut at the read bound only misses removals; every addition
+        // is checked member by member.
+        Ok(logins)
+    }
+
+    /// Take `login` out of the owners team of organization `name`.
+    ///
+    /// # Errors
+    /// [`OrganizationError::NoOwnersTeam`], a malformed login, or a forge
+    /// failure (Forgejo refuses to remove an organization's last owner).
+    pub async fn remove_owner(&self, name: &str, login: &str) -> Result<(), OrganizationError> {
+        if !is_valid_login(login) {
+            return Err(ForgeError::InvalidConfig("Forgejo account login").into());
+        }
+        let owners = self.owners_team(name).await?;
+        let member = format!("{}/teams/{owners}/members/{login}", self.api_base);
+        checked(
+            request(&self.credential.read().await?, self.http.delete(&member))
+                .send()
+                .await,
+            "removing the owners team member",
+        )?;
+        tracing::info!("Forgejo organization owner removed");
+        Ok(())
     }
 
     /// Make sure `login` belongs to the `provisioning` team of organization
@@ -1005,6 +1065,39 @@ mod tests {
         let client = client(&server);
         assert!(client.ensure_owner(ORG, "firm-account").await.unwrap());
         assert!(!client.ensure_owner(ORG, "firm-account").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn owners_are_listed_and_one_is_removed() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/orgs/{ORG}/teams")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "id": 4, "name": "Owners", "permission": "owner" },
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/teams/4/members"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "login": "firm-account" }, { "login": "former-admin" },
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/v1/teams/4/members/former-admin"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = client(&server);
+        assert_eq!(
+            client.owner_logins(ORG).await.unwrap(),
+            ["firm-account", "former-admin"]
+        );
+        client.remove_owner(ORG, "former-admin").await.unwrap();
+        assert!(client.remove_owner(ORG, "../admin").await.is_err());
     }
 
     #[tokio::test]
