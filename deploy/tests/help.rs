@@ -239,6 +239,7 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "adverse",
             "billing",
             "calendar",
+            "catch-up",
             "close",
             "communication",
             "cost",
@@ -293,6 +294,8 @@ fn projects_help_lists_the_project_workspace_verbs() {
             "help"
         ]
     );
+    let catch_up = unwrapped(&help(&["project", "catch-up", "--help"]));
+    assert!(catch_up.contains("--workspace <DIR>"));
     let notations = unwrapped(&help(&["project", "notations", "--help"]));
     assert!(notations.contains("--stale"));
     assert!(notations.contains("--json"));

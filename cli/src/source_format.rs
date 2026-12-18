@@ -34,7 +34,15 @@ pub(crate) fn run(root: &Path, check: bool) -> ExitCode {
 }
 
 fn apply(root: &Path, check: bool) -> Result<bool> {
-    let (root, rewrites) = plan(root, |_| true)?;
+    apply_included(root, check, |_| true)
+}
+
+pub(crate) fn apply_included(
+    root: &Path,
+    check: bool,
+    include: impl Fn(&Path) -> bool,
+) -> Result<bool> {
+    let (root, rewrites) = plan(root, include)?;
     for rewrite in &rewrites {
         let path = root.join(&rewrite.path);
         if check {

@@ -1,0 +1,506 @@
+//! Bring an existing Project's editable Jujutsu change onto its verified main.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{ensure, Context, Result};
+use serde_yaml::{Mapping, Value};
+
+use super::watch::{
+    checkout_commit, command, manifest_matches, verified_project_origin, verify_release_remotes,
+    visible_projects,
+};
+
+const EDITABLE: &str = "@ & heads(@::) & ~bookmarks() & ~tags() & description(exact:\"\")";
+const CONFLICT_PATHS: &str = "json(self.conflicted_files().map(|entry| entry.path()))";
+const FORMAT_PATHS: &str = r#"json(self.diff().files().filter(|entry| entry.status() == "added" || entry.path().display() == "navigator.yaml").map(|entry| entry.path()))"#;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Moved,
+    AlreadyCurrent,
+    NothingLeft,
+    NeedsReview(Vec<String>),
+}
+
+pub(crate) async fn run(workspace: Option<&Path>, host: Option<&str>) -> ExitCode {
+    match catch_up(workspace, host).await {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("navigator project catch-up: {error:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+async fn catch_up(workspace: Option<&Path>, host: Option<&str>) -> Result<bool> {
+    let current = std::env::current_dir()?;
+    let selected = if workspace.is_none() {
+        Some(crate::document_sync::read_manifest(&current)?)
+    } else {
+        None
+    };
+    let (base, token) = crate::remote::resolve(
+        host.or_else(|| selected.as_ref().and_then(|(_, host)| host.as_deref())),
+    )?;
+    let directory = workspace.map(Path::canonicalize).transpose()?;
+    let mut projects = visible_projects(&base, &token).await?;
+    projects.sort_by(|left, right| left.code.cmp(&right.code));
+    let mut matched = false;
+    let mut clean = true;
+    for project in projects {
+        if !matches!(project.status.as_str(), "open" | "pitch")
+            || selected
+                .as_ref()
+                .is_some_and(|(code, _)| code != &project.code)
+        {
+            continue;
+        }
+        ensure!(
+            model::workspace::is_valid_slug(&project.code),
+            "invalid Project code"
+        );
+        let root = directory
+            .as_ref()
+            .map_or_else(|| current.clone(), |dir| dir.join(&project.code));
+        if directory.is_some()
+            && fs::symlink_metadata(&root)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
+        matched = true;
+        let result = async {
+            verify_checkout(&root, &base, &project.code).await?;
+            let origin = verified_project_origin(&project, &base, &token).await?;
+            verify_release_remotes(&root, origin)?;
+            let outcome = rebase_working_copy(&root).await?;
+            if !matches!(outcome, Outcome::NeedsReview(_)) {
+                verify_gates(&root, &base, &project.code).await?;
+            }
+            Ok::<_, anyhow::Error>(outcome)
+        }
+        .await;
+        match result {
+            Ok(Outcome::Moved) => println!("{}: moved", project.code),
+            Ok(Outcome::AlreadyCurrent) => println!("{}: already on main", project.code),
+            Ok(Outcome::NothingLeft) => println!("{}: nothing left", project.code),
+            Ok(Outcome::NeedsReview(paths)) => {
+                println!("{}: needs review", project.code);
+                for path in paths {
+                    println!("  {path}");
+                }
+                clean = false;
+            }
+            Err(error) => {
+                eprintln!("{}: needs review ({error:#})", project.code);
+                clean = false;
+            }
+        }
+    }
+    ensure!(
+        matched,
+        "no existing active Project checkouts match the requested scope"
+    );
+    Ok(clean)
+}
+
+async fn verify_checkout(root: &Path, host: &str, code: &str) -> Result<()> {
+    ensure!(
+        root.canonicalize()? == root,
+        "checkout path resolves outside its assigned directory"
+    );
+    ensure!(
+        manifest_matches(root, host, code),
+        "checkout manifest names another Project or host"
+    );
+    for path in [".git", ".jj"] {
+        ensure!(
+            fs::symlink_metadata(root.join(path)).is_ok_and(|metadata| metadata.is_dir()),
+            "a colocated Jujutsu checkout is required"
+        );
+    }
+    let actual = command(root, "jj", &["root"]).await?;
+    ensure!(
+        Path::new(actual.trim()).canonicalize()? == root,
+        "Project directory is not the Jujutsu root"
+    );
+    Ok(())
+}
+
+async fn rebase_working_copy(root: &Path) -> Result<Outcome> {
+    command(
+        root,
+        "jj",
+        &["log", "--no-graph", "-r", "@", "-T", "commit_id"],
+    )
+    .await?;
+    let conflicts = paths_at(root, CONFLICT_PATHS).await?;
+    if !conflicts.is_empty() {
+        return Ok(Outcome::NeedsReview(conflicts));
+    }
+    let previous = checkout_commit(root, "parents(@)").await?;
+    let local = checkout_commit(root, EDITABLE).await?;
+    ensure!(
+        !local.is_empty() && previous.lines().count() == 1,
+        "the working copy must be a single, unnamed change without bookmarks, tags, or descendants"
+    );
+    command(
+        root,
+        "jj",
+        &[
+            "--ignore-working-copy",
+            "--config",
+            "git.abandon-unreachable-commits=false",
+            "git",
+            "fetch",
+            "--remote",
+            "origin",
+        ],
+    )
+    .await?;
+    let main = checkout_commit(root, "present(main@origin)").await?;
+    ensure!(
+        !main.is_empty() && main.lines().count() == 1,
+        "origin has no unambiguous main bookmark"
+    );
+    if previous != main {
+        command(
+            root,
+            "git",
+            &["merge-base", "--is-ancestor", &previous, &main],
+        )
+        .await
+        .context("the working copy has other local history or main has diverged")?;
+        let source = format!("({EDITABLE}) & {local}");
+        command(root, "jj", &["rebase", "-r", &source, "--onto", &main]).await?;
+        ensure!(
+            checkout_commit(root, "parents(@)").await? == main,
+            "the working copy changed during catch-up; retry from its current state"
+        );
+        resolve_compatible_conflicts(root, &previous, &local, &main).await?;
+    }
+    let conflicts = paths_at(root, CONFLICT_PATHS).await?;
+    if !conflicts.is_empty() {
+        return Ok(Outcome::NeedsReview(conflicts));
+    }
+    let candidates = paths_at(root, FORMAT_PATHS).await?;
+    let format_paths: HashSet<PathBuf> = candidates
+        .into_iter()
+        .filter(|path| path == "navigator.yaml" || path.starts_with("drafts/"))
+        .map(|path| root.join(path))
+        .collect();
+    crate::source_format::apply_included(root, false, |path| format_paths.contains(path))?;
+    command(
+        root,
+        "jj",
+        &["log", "--no-graph", "-r", "@", "-T", "commit_id"],
+    )
+    .await?;
+    let empty = checkout_commit(root, &format!("({EDITABLE}) & empty()")).await?;
+    if empty.is_empty() {
+        return Ok(if previous == main {
+            Outcome::AlreadyCurrent
+        } else {
+            Outcome::Moved
+        });
+    }
+    if previous != main {
+        // A semantic conflict resolution can empty the change after rebase.
+        let empty_change = format!("({EDITABLE}) & {empty} & empty() & ~conflicts()");
+        command(root, "jj", &["abandon", &empty_change]).await?;
+    }
+    Ok(Outcome::NothingLeft)
+}
+
+async fn paths_at(root: &Path, template: &str) -> Result<Vec<String>> {
+    let paths = command(
+        root,
+        "jj",
+        &[
+            "--ignore-working-copy",
+            "--color",
+            "never",
+            "log",
+            "--no-graph",
+            "-r",
+            "@",
+            "-T",
+            template,
+        ],
+    )
+    .await?;
+    serde_json::from_str(&paths).context("read Jujutsu paths")
+}
+
+async fn resolve_compatible_conflicts(
+    root: &Path,
+    old_base: &str,
+    local: &str,
+    main: &str,
+) -> Result<()> {
+    for path in paths_at(root, CONFLICT_PATHS).await? {
+        let working = checkout_commit(root, "@ & conflicts()").await?;
+        let fileset = format!("file:{}", serde_json::to_string(&path)?);
+        let choice = if path == "navigator.yaml" {
+            manifest_resolution(root, old_base, local, main, &path).await?
+        } else if path.starts_with("blobs/")
+            && Path::new(&path)
+                .extension()
+                .is_some_and(|ext| ext == "yaml")
+        {
+            pointer_resolution(root, local, main, &path).await?
+        } else {
+            None
+        };
+        if let Some(revision) = choice {
+            let target = format!("@ & {working} & conflicts()");
+            command(
+                root,
+                "jj",
+                &[
+                    "restore", "--from", revision, "--into", &target, "--", &fileset,
+                ],
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn mapping_at(root: &Path, commit: &str, path: &str) -> Result<Option<Mapping>> {
+    let metadata = command(
+        root,
+        "git",
+        &["--literal-pathspecs", "ls-tree", commit, "--", path],
+    )
+    .await?;
+    if !metadata.starts_with("100644 blob ") {
+        return Ok(None);
+    }
+    let contents = command(root, "git", &["show", &format!("{commit}:{path}")]).await?;
+    Ok(match serde_yaml::from_str::<Value>(&contents) {
+        Ok(Value::Mapping(fields)) => Some(fields),
+        _ => None,
+    })
+}
+
+async fn manifest_resolution<'a>(
+    root: &Path,
+    old_base: &str,
+    local: &'a str,
+    main: &'a str,
+    path: &str,
+) -> Result<Option<&'a str>> {
+    let (Some(base), Some(ours), Some(theirs)) = (
+        mapping_at(root, old_base, path).await?,
+        mapping_at(root, local, path).await?,
+        mapping_at(root, main, path).await?,
+    ) else {
+        return Ok(None);
+    };
+    Ok(if ours == theirs || ours == base {
+        Some(main)
+    } else if theirs == base {
+        Some(local)
+    } else {
+        None
+    })
+}
+
+async fn pointer_resolution<'a>(
+    root: &Path,
+    local: &'a str,
+    main: &'a str,
+    path: &str,
+) -> Result<Option<&'a str>> {
+    let (Some(ours), Some(theirs)) = (
+        mapping_at(root, local, path).await?,
+        mapping_at(root, main, path).await?,
+    ) else {
+        return Ok(None);
+    };
+    let includes = |larger: &Mapping, smaller: &Mapping| {
+        smaller
+            .iter()
+            .all(|(key, value)| larger.get(key) == Some(value))
+    };
+    Ok(if includes(&theirs, &ours) {
+        Some(main)
+    } else if includes(&ours, &theirs) {
+        Some(local)
+    } else {
+        None
+    })
+}
+
+async fn verify_gates(root: &Path, host: &str, code: &str) -> Result<()> {
+    let revision = checkout_commit(root, "@").await?;
+    let base = checkout_commit(root, "main@origin").await?;
+    let temporary = tempfile::tempdir().context("create the offline gate checkout")?;
+    let source = root.to_str().context("checkout path is not valid UTF-8")?;
+    command(
+        temporary.path(),
+        "git",
+        &[
+            "clone",
+            "--quiet",
+            "--shared",
+            "--no-checkout",
+            "--",
+            source,
+            ".",
+        ],
+    )
+    .await?;
+    command(
+        temporary.path(),
+        "git",
+        &["update-ref", "refs/remotes/origin/main", &base],
+    )
+    .await?;
+    command(
+        temporary.path(),
+        "git",
+        &["checkout", "--quiet", "--detach", &revision],
+    )
+    .await?;
+    ensure!(
+        manifest_matches(temporary.path(), host, code),
+        "the rebased manifest names another Project or host"
+    );
+    ensure!(
+        crate::commands::run_repository_gate(temporary.path(), true, false) == ExitCode::SUCCESS,
+        "offline Project gate failed for the rebased revision"
+    );
+    ensure!(
+        crate::commands::run_document_check_gate(temporary.path(), false, false).await
+            == ExitCode::SUCCESS,
+        "live document check failed for the rebased revision"
+    );
+    // The document check can repair its copy. The working change stays untouched.
+    let proposed = command(temporary.path(), "git", &["status", "--porcelain"]).await?;
+    ensure!(proposed.is_empty(), "live document check proposes repairs; run `navigator project gate --check` in the checkout to review them");
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    async fn fixture_command(root: &Path, program: &str, args: &[&str]) {
+        command(root, program, args).await.unwrap();
+    }
+
+    async fn init_git(path: &Path) {
+        fixture_command(path, "git", &["init", "-q", "-b", "main"]).await;
+        for (key, value) in [
+            ("user.name", "Synthetic"),
+            ("user.email", "synthetic@example.test"),
+            ("commit.gpgsign", "false"),
+        ] {
+            fixture_command(path, "git", &["config", "--local", key, value]).await;
+        }
+    }
+
+    async fn commit(root: &Path, message: &str) {
+        fixture_command(root, "git", &["add", "."]).await;
+        fixture_command(root, "git", &["commit", "-qm", message]).await;
+    }
+
+    #[tokio::test]
+    async fn moves_work_accepts_pointer_supersets_and_keeps_genuine_conflicts() {
+        let root = tempfile::tempdir().unwrap();
+        if std::env::var_os("NAVIGATOR_TEST_JJ_BIN").is_none()
+            && command(root.path(), "jj", &["--version"]).await.is_err()
+        {
+            eprintln!("Jujutsu is unavailable; skipping the local checkout fixture");
+            return;
+        }
+        let config = root.path().join("jj-config");
+        fs::create_dir(&config).unwrap();
+        fs::write(
+            config.join("fixture.toml"),
+            "[user]\nname = \"Synthetic\"\nemail = \"synthetic@example.test\"\n[signing]\nbehavior = \"drop\"\n",
+        )
+        .unwrap();
+        let jj = root.path().join("fixture-jj");
+        fs::write(
+            &jj,
+            r#"#!/bin/sh
+fixture_config=$(dirname "$0")/jj-config
+export XDG_CONFIG_HOME="$fixture_config"
+export JJ_CONFIG="$fixture_config/fixture.toml"
+exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&jj, fs::Permissions::from_mode(0o755)).unwrap();
+        let _jj = crate::test_paths::Override::new(&crate::test_paths::JJ, jj);
+        let source = root.path().join("source");
+        fs::create_dir(&source).unwrap();
+        init_git(&source).await;
+        fs::create_dir(source.join("blobs")).unwrap();
+        let pointer = "blobs/example.pdf.yaml";
+        fs::write(source.join(pointer), "version: 1\n").unwrap();
+        commit(&source, "Base").await;
+        let clones = ["draft", "superset", "same", "conflict"];
+        let source_path = source.to_str().unwrap();
+        for name in clones {
+            fixture_command(
+                root.path(),
+                "git",
+                &["clone", "-q", "--", source_path, name],
+            )
+            .await;
+            let checkout = root.path().join(name);
+            fixture_command(&checkout, "jj", &["git", "init", "--colocate"]).await;
+        }
+        fs::write(root.path().join("draft/draft.md"), "# Synthetic draft\n").unwrap();
+        fs::write(
+            root.path().join("superset").join(pointer),
+            "receipt: synthetic\nversion: 2\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("same").join(pointer), "version: 2\n").unwrap();
+        fs::write(root.path().join("conflict").join(pointer), "version: 3\n").unwrap();
+        fs::write(source.join(pointer), "version: 2\n").unwrap();
+        commit(&source, "Bump").await;
+        let updated = command(&source, "git", &["rev-parse", "HEAD"])
+            .await
+            .unwrap();
+        for name in clones {
+            let checkout = root.path().join(name);
+            let outcome = rebase_working_copy(&checkout).await.unwrap();
+            assert_eq!(
+                checkout_commit(&checkout, "parents(@)").await.unwrap(),
+                updated.trim()
+            );
+            match name {
+                "draft" => {
+                    assert_eq!(outcome, Outcome::Moved);
+                    assert!(checkout.join("draft.md").is_file());
+                }
+                "superset" => {
+                    assert_eq!(outcome, Outcome::Moved);
+                    assert_eq!(
+                        fs::read_to_string(checkout.join(pointer)).unwrap(),
+                        "receipt: synthetic\nversion: 2\n"
+                    );
+                }
+                "same" => assert_eq!(outcome, Outcome::NothingLeft),
+                "conflict" => assert_eq!(outcome, Outcome::NeedsReview(vec![pointer.to_owned()])),
+                _ => unreachable!(),
+            }
+        }
+        assert_eq!(
+            command(&source, "git", &["rev-parse", "HEAD"])
+                .await
+                .unwrap(),
+            updated
+        );
+    }
+}

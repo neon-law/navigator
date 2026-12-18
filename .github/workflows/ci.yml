@@ -538,6 +538,20 @@ jobs:
           with open(os.environ['GITHUB_ENV'], 'a') as output:
               output.write(f'NAVIGATOR_TEST_DUCKDB_BIN={executable}\nNAVIGATOR_REQUIRE_DUCKDB=1\n')
           PYTHON
+      - name: acquire the pinned Jujutsu checkout fixture
+        if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d "${RUNNER_TEMP}/navigator-jj.XXXXXX")"
+          archive="${fixture}/jj-v0.48.0-x86_64-unknown-linux-musl.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --max-time 60 --output "${archive}" \
+            'https://github.com/jj-vcs/jj/releases/download/v0.48.0/jj-v0.48.0-x86_64-unknown-linux-musl.tar.gz'
+          printf '%s  %s\n' '8b9f6a597d9c06a6e12cc4462438ce0b19c8bf493344423f8d66a099601ffd2e' "${archive}" | sha256sum --check -
+          tar -xzf "${archive}" -C "${fixture}" ./jj
+          rm -- "${archive}"
+          "${fixture}/jj" --version
+          printf 'NAVIGATOR_TEST_JJ_BIN=%s/jj\n' "${fixture}" >> "${GITHUB_ENV}"
       - name: cargo test with coverage
         if: steps.scope.outputs.rust == 'true' && github.event.pull_request.draft == false
         env:

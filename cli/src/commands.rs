@@ -1546,6 +1546,14 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: DocumentsCmd,
     },
+    /// Fetch Project main and move local Jujutsu work onto it without pushing.
+    CatchUp {
+        /// Catch up existing checkouts across this workspace. Omit for this Project.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Watch participating open and pitch Projects, fetch bookmarks, and download document revisions.
     Watch {
         /// Directory holding one checkout per Project. Defaults to the shared workspace root.
@@ -5079,6 +5087,9 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 dry_run,
             })
             .await
+        }
+        ProjectsCmd::CatchUp { workspace, host } => {
+            projects::catch_up::run(workspace.as_deref(), host.host.as_deref()).await
         }
         ProjectsCmd::Watch {
             dir,
