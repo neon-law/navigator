@@ -527,6 +527,10 @@ pub enum GcpCmd {
         /// `NAVIGATOR_GATEWAY_IP_NAME`.
         #[arg(long, env = "NAVIGATOR_GATEWAY_IP_NAME")]
         gateway_ip_name: Option<String>,
+        /// Reserved regional address the Cloud NAT sends egress from. Falls
+        /// back to `NAVIGATOR_NAT_IP_NAME`; omit to auto-allocate.
+        #[arg(long, env = "NAVIGATOR_NAT_IP_NAME")]
+        nat_ip_name: Option<String>,
         /// HTTPS URL of the Git repo `Config Sync` should reconcile
         /// from. Falls back to `NAVIGATOR_CONFIG_SYNC_REPO`. Omit to
         /// skip the `RootSync` step entirely — sensible for forks not
@@ -1084,6 +1088,7 @@ fn dispatch_with_dns_provider(
             vpc_name,
             subnetwork_name,
             gateway_ip_name,
+            nat_ip_name,
             config_sync_repo,
             config_sync_dir,
             artifact_registry_repo,
@@ -1168,6 +1173,7 @@ fn dispatch_with_dns_provider(
             if let Some(v) = gateway_ip_name {
                 config.gateway_ip_name = v;
             }
+            config.nat_ip_name = nat_ip_name;
             if let Some(v) = config_sync_repo {
                 config.config_sync_repo = Some(v);
             }

@@ -64,6 +64,7 @@ pub async fn ensure_router_and_nat(
         &config.region,
         &config.vpc_name,
         &config.cluster_name,
+        config.nat_ip_name.as_deref(),
     )
     .await
 }
@@ -80,26 +81,39 @@ fn router_path(project_id: &str, region: &str, router_name: &str) -> String {
     format!("/compute/v1/projects/{project_id}/regions/{region}/routers/{router_name}")
 }
 
-/// The one NAT gateway this deployment owns.
-fn nat_body(nat_name: &str) -> serde_json::Value {
-    json!({
+/// The one NAT gateway this deployment owns. A reserved address pins its
+/// egress source; without one Compute auto-allocates, and the source can change.
+fn nat_body(
+    project_id: &str,
+    region: &str,
+    nat_name: &str,
+    nat_ip_name: Option<&str>,
+) -> serde_json::Value {
+    let mut nat = json!({
         "name": nat_name,
         "natIpAllocateOption": "AUTO_ONLY",
         "sourceSubnetworkIpRangesToNat": "ALL_SUBNETWORKS_ALL_IP_RANGES",
-    })
+    });
+    if let Some(ip_name) = nat_ip_name {
+        nat["natIpAllocateOption"] = json!("MANUAL_ONLY");
+        nat["natIps"] = json!([format!(
+            "projects/{project_id}/regions/{region}/addresses/{ip_name}"
+        )]);
+    }
+    nat
 }
 
 fn router_body(
     project_id: &str,
     network_name: &str,
     router_name: &str,
-    nat_name: &str,
+    nat: &serde_json::Value,
 ) -> serde_json::Value {
     json!({
         "name": router_name,
         "network": format!("projects/{project_id}/global/networks/{network_name}"),
         "bgp": { "asn": 64514 },
-        "nats": [nat_body(nat_name)],
+        "nats": [nat],
     })
 }
 
@@ -135,28 +149,36 @@ fn live_nats(router: &serde_json::Value) -> &[serde_json::Value] {
         .map_or(&[], Vec::as_slice)
 }
 
+/// The NAT addresses a gateway names, as relative resource references.
+fn nat_ips(nat: &serde_json::Value) -> Vec<&str> {
+    nat.get("natIps")
+        .and_then(serde_json::Value::as_array)
+        .map_or_else(Vec::new, |ips| {
+            ips.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(relative_resource)
+                .collect()
+        })
+}
+
 /// Whether the router already carries this deployment's gateway with the
 /// egress settings private nodes need.
-fn has_expected_nat(router: &serde_json::Value, nat_name: &str) -> bool {
+fn has_expected_nat(router: &serde_json::Value, expected: &serde_json::Value) -> bool {
+    let field = |nat: &serde_json::Value, key: &str| nat.get(key).cloned();
     live_nats(router).iter().any(|nat| {
-        nat.get("name").and_then(serde_json::Value::as_str) == Some(nat_name)
-            && nat
-                .get("natIpAllocateOption")
-                .and_then(serde_json::Value::as_str)
-                == Some("AUTO_ONLY")
-            && nat
-                .get("sourceSubnetworkIpRangesToNat")
-                .and_then(serde_json::Value::as_str)
-                == Some("ALL_SUBNETWORKS_ALL_IP_RANGES")
+        [
+            "name",
+            "natIpAllocateOption",
+            "sourceSubnetworkIpRangesToNat",
+        ]
+        .iter()
+        .all(|key| field(nat, key) == field(expected, key))
+            && nat_ips(nat) == nat_ips(expected)
     })
 }
 
-fn router_has_expected_nat(
-    router: &serde_json::Value,
-    expected: &serde_json::Value,
-    nat_name: &str,
-) -> bool {
-    network_matches(router, expected) && has_expected_nat(router, nat_name)
+fn router_has_expected_nat(router: &serde_json::Value, expected: &serde_json::Value) -> bool {
+    network_matches(router, expected) && has_expected_nat(router, &expected["nats"][0])
 }
 
 /// The `nats` list a drift patch is entitled to submit.
@@ -166,13 +188,13 @@ fn router_has_expected_nat(
 /// delete every other NAT on a router the project shares. Carry the live
 /// entries through untouched and rewrite only the gateway this deployment owns
 /// by name, so convergence can never remove topology setup did not create.
-fn merged_nats(existing: &serde_json::Value, nat_name: &str) -> Vec<serde_json::Value> {
+fn merged_nats(existing: &serde_json::Value, nat: &serde_json::Value) -> Vec<serde_json::Value> {
     let mut nats: Vec<serde_json::Value> = live_nats(existing)
         .iter()
-        .filter(|nat| nat.get("name").and_then(serde_json::Value::as_str) != Some(nat_name))
+        .filter(|live| live.get("name") != nat.get("name"))
         .cloned()
         .collect();
-    nats.push(nat_body(nat_name));
+    nats.push(nat.clone());
     nats
 }
 
@@ -185,11 +207,11 @@ fn merged_nats(existing: &serde_json::Value, nat_name: &str) -> Vec<serde_json::
 fn nat_patch_body(
     existing: &serde_json::Value,
     router_name: &str,
-    nat_name: &str,
+    nat: &serde_json::Value,
 ) -> serde_json::Value {
     json!({
         "name": router_name,
-        "nats": merged_nats(existing, nat_name),
+        "nats": merged_nats(existing, nat),
     })
 }
 
@@ -208,11 +230,13 @@ async fn ensure_named_router_and_nat(
     region: &str,
     network_name: &str,
     deployment_name: &str,
+    nat_ip_name: Option<&str>,
 ) -> SetupResult<()> {
     let router_name = router_name(deployment_name);
     let nat_name = nat_name(deployment_name);
     let path = router_path(project_id, region, &router_name);
-    let body = router_body(project_id, network_name, &router_name, &nat_name);
+    let nat = nat_body(project_id, region, &nat_name, nat_ip_name);
+    let body = router_body(project_id, network_name, &router_name, &nat);
 
     // A dry run cannot learn whether a router already exists. Record the
     // create that a fresh deployment requires, matching the rest of setup's
@@ -241,10 +265,10 @@ async fn ensure_named_router_and_nat(
                     ),
                 });
             }
-            if has_expected_nat(&existing, &nat_name) {
+            if has_expected_nat(&existing, &nat) {
                 return Ok(());
             }
-            let converged = nat_patch_body(&existing, &router_name, &nat_name);
+            let converged = nat_patch_body(&existing, &router_name, &nat);
             patch_router(client, project_id, region, &path, &router_name, &converged).await
         }
         status => Err(SetupError::BadStatus {
@@ -303,7 +327,7 @@ async fn verify_router_after_conflict(
                     what: "Cloud Router lookup after create conflict",
                     source,
                 })?;
-            if router_has_expected_nat(&existing, expected, nat_name) {
+            if router_has_expected_nat(&existing, expected) {
                 return Ok(());
             }
             Err(SetupError::AmbiguousLiveState {
@@ -781,6 +805,97 @@ mod tests {
                 "nats": [{
                     "name": nat,
                     "natIpAllocateOption": "AUTO_ONLY",
+                    "sourceSubnetworkIpRangesToNat": "ALL_SUBNETWORKS_ALL_IP_RANGES",
+                }],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        ensure_router_and_nat(&client_for(&server), "p", &config)
+            .await
+            .unwrap();
+    }
+
+    /// A reserved NAT address gives the cluster a fixed source an allowlist
+    /// can name. Setup pins a drifted gateway to it rather than returning the
+    /// gateway to auto-allocation, which would change the source address.
+    #[tokio::test]
+    async fn pins_a_drifted_nat_to_the_reserved_address() {
+        let server = MockServer::start().await;
+        let config = SetupConfig {
+            nat_ip_name: Some("stg-nat-ip".into()),
+            ..SetupConfig::default()
+        };
+        let router = router_name(&config.cluster_name);
+        let nat = nat_name(&config.cluster_name);
+        let router_path = format!(
+            "/compute/v1/projects/p/regions/{}/routers/{router}",
+            config.region
+        );
+        Mock::given(method("GET"))
+            .and(path(&router_path))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "network": "projects/p/global/networks/navigator-vpc",
+                "nats": [{
+                    "name": nat,
+                    "natIpAllocateOption": "AUTO_ONLY",
+                    "sourceSubnetworkIpRangesToNat": "ALL_SUBNETWORKS_ALL_IP_RANGES",
+                }],
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(router_path))
+            .and(body_partial_json(json!({
+                "nats": [{
+                    "name": nat,
+                    "natIpAllocateOption": "MANUAL_ONLY",
+                    "natIps": [format!("projects/p/regions/{}/addresses/stg-nat-ip", config.region)],
+                    "sourceSubnetworkIpRangesToNat": "ALL_SUBNETWORKS_ALL_IP_RANGES",
+                }],
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "name": "router-patch",
+                "status": "DONE"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        ensure_router_and_nat(&client_for(&server), "p", &config)
+            .await
+            .unwrap();
+    }
+
+    /// Compute returns the reserved address as a full selfLink. A gateway
+    /// already pinned to it is converged.
+    #[tokio::test]
+    async fn a_nat_pinned_to_the_reserved_address_is_left_alone() {
+        let server = MockServer::start().await;
+        let config = SetupConfig {
+            nat_ip_name: Some("stg-nat-ip".into()),
+            ..SetupConfig::default()
+        };
+        let router = router_name(&config.cluster_name);
+        let nat = nat_name(&config.cluster_name);
+        // No PATCH mock: wiremock 404s an unmatched request, so a patch here
+        // fails the test.
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/compute/v1/projects/p/regions/{}/routers/{router}",
+                config.region
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "network": "projects/p/global/networks/navigator-vpc",
+                "nats": [{
+                    "name": nat,
+                    "natIpAllocateOption": "MANUAL_ONLY",
+                    "natIps": [format!(
+                        "https://www.googleapis.com/compute/v1/projects/p/regions/{}/addresses/stg-nat-ip",
+                        config.region
+                    )],
                     "sourceSubnetworkIpRangesToNat": "ALL_SUBNETWORKS_ALL_IP_RANGES",
                 }],
             })))

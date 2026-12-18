@@ -10,6 +10,8 @@
 //!    role (created when absent). The custom role is bound on the project
 //!    because a deny policy blocks `setIamPolicy` on the web service account
 //!    for everyone but its admin, so a resource-level binding cannot be written.
+//!    The custom [`ARMOR_POLICY_READER_ROLE_ID`] role lets ship verify a
+//!    configured Cloud Armor policy before it attaches it.
 //!    A production row also gets the custom [`CDN_INVALIDATOR_ROLE_ID`] role,
 //!    which clears Cloud CDN after a roll; staging runs no CDN.
 //! 2. `artifactregistry.reader` on the image repository — the hub's when
@@ -51,6 +53,9 @@ pub const RELEASE_WIF_PROVIDER_ID: &str = "github";
 /// Custom role for `ops ship --assert-signing-iam`.
 pub const SIGNING_IAM_READER_ROLE_ID: &str = "navigatorSigningIamReader";
 const SIGNING_IAM_READER_PERMISSION: &str = "iam.serviceAccounts.getIamPolicy";
+/// Custom role for reading the Cloud Armor policies `ops ship` verifies.
+pub const ARMOR_POLICY_READER_ROLE_ID: &str = "navigatorArmorPolicyReader";
+const ARMOR_POLICY_READER_PERMISSION: &str = "compute.securityPolicies.get";
 /// Custom role for clearing Cloud CDN after a production `ops ship`.
 pub const CDN_INVALIDATOR_ROLE_ID: &str = "navigatorCdnInvalidator";
 const CDN_INVALIDATOR_PERMISSION: &str = "compute.urlMaps.invalidateCache";
@@ -68,6 +73,13 @@ const SIGNING_IAM_READER: CustomRole = CustomRole {
     title: "Navigator signing IAM reader",
     description: "Read service-account IAM policy for ops ship --assert-signing-iam",
     permission: SIGNING_IAM_READER_PERMISSION,
+};
+
+const ARMOR_POLICY_READER: CustomRole = CustomRole {
+    id: ARMOR_POLICY_READER_ROLE_ID,
+    title: "Navigator Cloud Armor policy reader",
+    description: "Read the Cloud Armor policies ops ship verifies before attaching them",
+    permission: ARMOR_POLICY_READER_PERMISSION,
 };
 
 const CDN_INVALIDATOR: CustomRole = CustomRole {
@@ -211,7 +223,10 @@ pub async fn ensure(
     ship.validate()?;
     let member = format!("serviceAccount:{}", service_account_email(project_id));
 
-    let mut custom_roles = vec![ensure_custom_role(client, project_id, &SIGNING_IAM_READER).await?];
+    let mut custom_roles = vec![
+        ensure_custom_role(client, project_id, &SIGNING_IAM_READER).await?,
+        ensure_custom_role(client, project_id, &ARMOR_POLICY_READER).await?,
+    ];
     if serves_cdn(config.public_base_url.as_deref()) {
         custom_roles.push(ensure_custom_role(client, project_id, &CDN_INVALIDATOR).await?);
     }
@@ -679,6 +694,7 @@ mod tests {
     const MEMBER: &str =
         "serviceAccount:navigator-release-ship@example-staging.iam.gserviceaccount.com";
     const CUSTOM_ROLE: &str = "projects/example-staging/roles/navigatorSigningIamReader";
+    const ARMOR_ROLE: &str = "projects/example-staging/roles/navigatorArmorPolicyReader";
     const SA_POLICY_PATH: &str = "/v1/projects/example-staging/serviceAccounts/\
          navigator-release-ship@example-staging.iam.gserviceaccount.com:getIamPolicy";
     const PROVIDERS_PATH: &str = "/v1/projects/example-staging/locations/global/\
@@ -860,16 +876,31 @@ mod tests {
             ok(),
         )
         .await;
+        mount_once(
+            &server,
+            "POST",
+            "/v1/projects/example-staging/roles",
+            json!({
+                "roleId": ARMOR_POLICY_READER_ROLE_ID,
+                "role": { "includedPermissions": [ARMOR_POLICY_READER_PERMISSION], "stage": "GA" }
+            }),
+            ok(),
+        )
+        .await;
         Mock::given(method("POST"))
             .and(path("/v1/projects/example-staging:getIamPolicy"))
             .and(body_partial_json(
                 json!({ "options": { "requestedPolicyVersion": 3 } }),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "etag": "e1" })))
-            .expect(4)
+            .expect(5)
             .mount(&server)
             .await;
-        for role in PROJECT_ROLES.iter().copied().chain([CUSTOM_ROLE]) {
+        for role in PROJECT_ROLES
+            .iter()
+            .copied()
+            .chain([CUSTOM_ROLE, ARMOR_ROLE])
+        {
             mount_once(
                 &server,
                 "POST",
@@ -984,20 +1015,18 @@ mod tests {
             conflict(),
         )
         .await;
-        mount(
-            &server,
-            "GET",
-            "/v1/projects/example-staging/roles/navigatorSigningIamReader",
-            ResponseTemplate::new(200).set_body_json(json!({
-                "includedPermissions": [SIGNING_IAM_READER_PERMISSION],
-                "etag": "r1"
-            })),
-        )
-        .await;
+        for (role, permission) in [
+            (CUSTOM_ROLE, SIGNING_IAM_READER_PERMISSION),
+            (ARMOR_ROLE, ARMOR_POLICY_READER_PERMISSION),
+        ] {
+            let body = json!({ "includedPermissions": [permission], "etag": "r1" });
+            let ok = ResponseTemplate::new(200).set_body_json(body);
+            mount(&server, "GET", &format!("/v1/{role}"), ok).await;
+        }
         let project_bindings: Vec<Value> = PROJECT_ROLES
             .iter()
             .copied()
-            .chain([CUSTOM_ROLE])
+            .chain([CUSTOM_ROLE, ARMOR_ROLE])
             .map(|role| binding(role, MEMBER))
             .collect();
         mount(
@@ -1231,11 +1260,11 @@ mod tests {
             .position(|call| call.url.ends_with("/v1/projects/example-staging/roles"))
             .expect("the ship stage creates the custom role");
         let stage = &calls[start..calls.len() - 2];
-        // 2 roles (a production row adds the CDN invalidator) + 5 x project
+        // 3 roles (a production row adds the CDN invalidator) + 6 x project
         // get/set + hub reader get/set + bucket get/put + secret create +
         // secret get/set + pool + provider + impersonation get/set +
-        // get-credentials + runner RBAC apply = 25.
-        assert_eq!(stage.len(), 25, "{stage:?}");
+        // get-credentials + runner RBAC apply = 28.
+        assert_eq!(stage.len(), 28, "{stage:?}");
         let plan = stage
             .iter()
             .map(|c| {
@@ -1250,6 +1279,8 @@ mod tests {
             .join("\n");
         for needle in PROJECT_ROLES.iter().copied().chain([
             CUSTOM_ROLE,
+            ARMOR_ROLE,
+            ARMOR_POLICY_READER_PERMISSION,
             "projects/example-staging/roles/navigatorCdnInvalidator",
             CDN_INVALIDATOR_PERMISSION,
             "/projects/ghcr/locations/example-region/repositories/navigator:setIamPolicy",

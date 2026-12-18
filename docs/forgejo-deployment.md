@@ -45,9 +45,11 @@ For each installation, the Deployment Operator must:
 
 To restrict the Forgejo host, configure `NAVIGATOR_FORGEJO_ARMOR_POLICY` with a global backend Cloud Armor policy and
 `NAVIGATOR_FORGEJO_EGRESS_IPS` with its exact allowed source addresses. Use the tailnet's verified fixed egress and any
-verified fixed egress used by Navigator and Forgejo Actions runners. Ship validates the policy against this inventory
-and requires a default HTTP 403. The policy covers the entire Forgejo host, including Git over HTTPS, the API, OIDC
-metadata, and packages. The Forgejo URL and OIDC client registration stay the same.
+verified fixed egress used by Navigator and Forgejo Actions runners. Navigator, the runners, and the backup jobs reach
+the Forgejo host through the cluster's Cloud NAT: reserve a regional address, set `NAVIGATOR_NAT_IP_NAME` so `hudson ops
+gcp setup` pins the NAT to it, and list that address. Ship validates the policy against this inventory and requires a
+default HTTP 403. The policy covers the entire Forgejo host, including Git over HTTPS, the API, OIDC metadata, and
+packages. The Forgejo URL and OIDC client registration stay the same.
 
 Check staging from both an enrolled device and an off-tailnet connection. Exercise sign-in, clone and push to a
 synthetic Project, and an actual Actions run that checks out the repository, downloads its pinned package, and exchanges

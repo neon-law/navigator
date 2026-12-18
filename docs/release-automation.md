@@ -187,6 +187,8 @@ The account holds what the full `ops ship` uses:
 - **Custom role `navigatorSigningIamReader`** (`iam.serviceAccounts.getIamPolicy`) on the project, for
   `--assert-signing-iam`. It is bound at the project level because a deny policy blocks `setIamPolicy` on the web
   service account for everyone but its admin, so the resource-level binding cannot be written.
+- **Custom role `navigatorArmorPolicyReader`** (`compute.securityPolicies.get`) on the project. `ops ship` reads each
+  configured Cloud Armor policy and checks it against the row's egress inventory before it attaches the policy.
 - **Custom role `navigatorCdnInvalidator`** (`compute.urlMaps.invalidateCache`) on a production row's project only.
   After the new pods serve, `ops ship` clears Cloud CDN so no visitor gets the previous release's stylesheet beside the
   new page. Staging runs no CDN and gets no grant.
@@ -253,8 +255,8 @@ retains the ten newest versions per image.
 
    Setup is idempotent: a re-run reads every policy and writes nothing that is already in place. For
    `navigator-release-ship` it grants the project roles `container.clusterViewer`, `container.developer`, and
-   `secretmanager.viewer`, and the custom `navigatorSigningIamReader` role, which it creates when absent;
-   `artifactregistry.reader` on the image repository, the hub's when `--images-project-id` is set;
+   `secretmanager.viewer`, and the custom `navigatorSigningIamReader` and `navigatorArmorPolicyReader` roles, which it
+   creates when absent; `artifactregistry.reader` on the image repository, the hub's when `--images-project-id` is set;
    `storage.objectViewer` on the assets bucket; and `secretmanager.secretAccessor` on
    `navigator-deployment-config-<row>` alone, creating that secret's shell when absent and adding no version. It creates
    the `navigator-release` pool and its `github` OIDC provider, and binds `iam.workloadIdentityUser` for the
