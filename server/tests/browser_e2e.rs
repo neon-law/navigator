@@ -3077,18 +3077,32 @@ async fn open_questionnaire_tab(c: &Client) {
 
 /// The question the walker is showing: its step counter text, or `None` once
 /// the questionnaire has no question form (it completed).
+///
+/// Step shortcuts navigate with `location.assign`, so a read can land on the
+/// next document before its form is parsed. Only a fully loaded page answers.
 async fn current_question(c: &fantoccini::Client) -> Option<String> {
-    let value = c
-        .execute(
-            "const form = document.querySelector('form[data-nav-questionnaire]'); \
-             if (!form) { return null; } \
-             const count = document.querySelector('.nav-stepper__count'); \
-             return count ? count.textContent : '';",
-            vec![],
-        )
-        .await
-        .unwrap();
-    value.as_str().map(str::to_string)
+    let started = std::time::Instant::now();
+    loop {
+        let value = c
+            .execute(
+                "if (document.readyState !== 'complete') { return {loading: true}; } \
+                 const form = document.querySelector('form[data-nav-questionnaire]'); \
+                 if (!form) { return null; } \
+                 const count = document.querySelector('.nav-stepper__count'); \
+                 return count ? count.textContent : '';",
+                vec![],
+            )
+            .await
+            .unwrap();
+        if value.get("loading").is_none() {
+            return value.as_str().map(str::to_string);
+        }
+        assert!(
+            started.elapsed() <= Duration::from_secs(15),
+            "the questionnaire page never finished loading"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Wait for a native shortcut to leave the current step.
@@ -3182,9 +3196,12 @@ async fn walk_questionnaire_with_the_keyboard(c: &Client, correct_at: usize) -> 
                 // Leave the answer field so the back chord does not edit text.
                 press_questionnaire_key(c, tab, tab, 9, 0).await;
                 press_questionnaire_key(c, key, key, number, modifier).await;
+                let returned = wait_for_question_change(c, &following).await;
+                let page = failure_page_context(c).await;
                 assert_eq!(
-                    wait_for_question_change(c, &following).await.as_deref(),
-                    Some(count.as_str())
+                    returned.as_deref(),
+                    Some(count.as_str()),
+                    "{key} should return from {following} to {count}; {page}"
                 );
                 let field = c.active_element().await.unwrap();
                 let previous = field.prop("value").await.unwrap().unwrap();
