@@ -810,6 +810,11 @@ mounted-file Secrets; it does not deploy or restart Forgejo. Use
 [`docs/forgejo-deployment.md`](/docs/forgejo-deployment) and [`docs/deployment-secrets.md`](/docs/deployment-secrets)
 for the prerequisites and ordered application.
 
+---
+
+Review one synthetic deployment's dry-run without exposing decrypted values. Deploying the forge and changing a
+Project's repository URL are separate operations.
+
 ### Make Forgejo the Project forge
 
 `NAVIGATOR_FORGEJO_ROOT_URL` in the deployment's published record makes Forgejo the Project forge. No other switch
