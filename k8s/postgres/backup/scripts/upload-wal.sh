@@ -17,10 +17,15 @@ while true; do
     gcloud storage cp --no-clobber --quiet "$segment" "$destination/"
     rm -f -- "$segment"
   done
+  # The receiver renames a `.partial` once its segment is finished, which can
+  # happen mid-copy; the next pass uploads the finished segment instead.
   for partial in /wal/spool/*.partial; do
-    digest="$(basename "$partial") $(md5sum < "$partial")"
+    digest="$(basename "$partial") $(md5sum < "$partial" 2>/dev/null)" || continue
     if [ "$digest" != "$last_partial" ]; then
-      gcloud storage cp --quiet "$partial" "$destination/"
+      if ! gcloud storage cp --quiet "$partial" "$destination/"; then
+        [ ! -e "$partial" ] || exit 1
+        continue
+      fi
       last_partial="$digest"
     fi
   done

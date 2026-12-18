@@ -55,12 +55,40 @@ cat > "$scratch/stub/gcloud" <<'GCLOUD'
 for argument; do source="$destination"; destination="$argument"; done
 cp "$source" /archive/
 GCLOUD
-chmod +x "$scratch/stub/"*
+# The receiver renames a finished `.partial` between the uploader's glob and
+# its copy; this stub plays that race on every `.partial`.
+mkdir "$scratch/race"
+cat > "$scratch/race/gcloud" <<'GCLOUD'
+#!/bin/sh
+rm -f /wal/spool/*.partial
+exit 1
+GCLOUD
+chmod +x "$scratch/stub/"* "$scratch/race/"*
 docker run --detach --name "$container" --entrypoint sleep \
   --volume "$PWD/k8s/postgres/backup/scripts:/etc/navigator/postgres/scripts:ro" \
-  --volume "$scratch/stub:/stub:ro" "$image" infinity > /dev/null
+  --volume "$scratch/stub:/stub:ro" --volume "$scratch/race:/race:ro" "$image" infinity > /dev/null
 docker exec "$container" sh -c 'mkdir /wal /archive && chown postgres /wal /archive'
 in_container() { docker exec --user postgres --env PGHOST=/tmp --env PGUSER=postgres "$container" "$@"; }
+stop_process() {
+  in_container sh -c 'for process in /proc/[0-9]*; do
+    if tr "\0" " " < "$process/cmdline" 2>/dev/null | grep -q "$0"; then
+      kill "${process#/proc/}"
+    fi
+  done' "$1"
+}
+
+in_container sh -c 'mkdir /wal/spool && touch /wal/spool/000000010000000000000001.partial'
+docker exec --detach --user postgres --env PATH="/race:/usr/bin:/bin" --env BACKUP_BUCKET=example \
+  --env POD_NAMESPACE=example --env POSTGRES_ARCHIVE=example --env UPLOAD_INTERVAL_SECONDS=1 \
+  "$container" sh -c 'bash /etc/navigator/postgres/scripts/upload-wal.sh > /tmp/race.log 2>&1'
+for _ in $(seq 30); do in_container test -e /wal/last-upload && break; sleep 1; done
+in_container test -e /wal/last-upload || {
+  echo 'the uploader exited when a .partial segment was renamed under it' >&2
+  in_container cat /tmp/race.log >&2
+  exit 1
+}
+stop_process '^bash /etc/navigator/postgres/scripts/upload-wal.sh'
+in_container rm -rf /wal/spool /wal/last-upload
 in_container sh -c 'initdb --pgdata=/tmp/pg --wal-segsize=1 --username=postgres --auth=trust > /dev/null &&
   pg_ctl --pgdata=/tmp/pg --log=/tmp/pg.log --wait start --options="-c listen_addresses= \
     -c unix_socket_directories=/tmp -c max_slot_wal_keep_size=4MB -c wal_keep_size=0 \
@@ -96,11 +124,7 @@ generate_wal
 wait_for '[ "$(archived)" -ge 1 ]'
 
 # The pod has no pkill: stop the receiver through /proc, as an operator would.
-in_container sh -c 'for process in /proc/[0-9]*; do
-  if tr "\0" " " < "$process/cmdline" 2>/dev/null | grep -q "^[^ ]*pg_receivewal "; then
-    kill "${process#/proc/}"
-  fi
-done'
+stop_process '^[^ ]*pg_receivewal '
 wait_for '[ "$(sql "SELECT active FROM pg_replication_slots")" = f ]'
 for _ in $(seq 40); do
   [ "$(sql "SELECT wal_status FROM pg_replication_slots")" = lost ] && break
