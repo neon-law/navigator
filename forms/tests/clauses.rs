@@ -334,11 +334,11 @@ fn arag_renders_each_benefit_and_requires_its_plan_fee() {
             &body,
             &BTreeMap::from([
                 ("custom_single_choice__benefit".into(), benefit.into()),
-                ("custom_usd__plan_fee".into(), "$90.00".into()),
+                ("custom_usd__plan_fee".into(), "90".into()),
             ]),
         );
         assert!(rendered.contains(covered), "{rendered}");
-        assert!(rendered.contains("$90.00"));
+        assert!(rendered.contains("ARAG pays $90 "), "{rendered}");
         assert!(rendered.contains("ARAG pays no costs"));
         assert!(rendered.contains("in writing"));
     }
@@ -369,8 +369,11 @@ fn legalease_renders_each_cap_and_member_billing_combination() {
     let body = compile_plan_clause(&source);
     for (cap_shape, expected) in [
         ("hourly_cap", "authorized hours"),
-        ("dollar_cap", "pays up to $800.00"),
-        ("contested_uncontested", "The uncontested cap applies now."),
+        ("dollar_cap", "pays up to $1,800 for covered work, at $90 per lawyer hour"),
+        (
+            "contested_uncontested",
+            "The uncontested cap is $600. The contested cap is $2,000. The uncontested cap applies now.",
+        ),
         ("consult_only", "covers only the initial consultation"),
     ] {
         for member_billing in ["paid_in_full", "overage_at_discount"] {
@@ -384,18 +387,21 @@ fn legalease_renders_each_cap_and_member_billing_combination() {
                     "custom_single_choice__current_scope".into(),
                     "uncontested".into(),
                 ),
-                ("custom_usd__plan_cap".into(), "$800.00".into()),
-                ("custom_usd__plan_rate".into(), "$90.00".into()),
-                ("custom_usd__paralegal_rate".into(), "$45.00".into()),
-                ("custom_usd__contested_cap".into(), "$900.00".into()),
-                ("custom_usd__uncontested_cap".into(), "$600.00".into()),
+                ("custom_usd__plan_cap".into(), "1800".into()),
+                ("custom_usd__plan_rate".into(), "90".into()),
+                ("custom_usd__paralegal_rate".into(), "45.5".into()),
+                ("custom_usd__contested_cap".into(), "2000".into()),
+                ("custom_usd__uncontested_cap".into(), "600".into()),
             ]);
             if member_billing == "overage_at_discount" {
-                answers.insert("custom_usd__overage_rate".into(), "$70.00".into());
+                answers.insert("custom_usd__overage_rate".into(), "70".into());
             }
             let rendered = forms::notation::fill(&body, &answers);
             let normalized = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(normalized.contains(expected), "{normalized}");
+            if cap_shape != "consult_only" {
+                assert!(normalized.contains("$45.50 per paralegal"), "{normalized}");
+            }
             assert!(normalized.contains("LegalEASE pays no costs"));
             assert!(normalized.contains("must approve work beyond the benefit in advance"));
             if member_billing == "paid_in_full" {
@@ -403,7 +409,7 @@ fn legalease_renders_each_cap_and_member_billing_combination() {
                 assert!(!normalized.contains("discounted rate"));
                 assert!(!normalized.contains("overage_rate"));
             } else {
-                assert!(normalized.contains("beyond the benefit is $70.00 per hour"));
+                assert!(normalized.contains("beyond the benefit is $70 per hour"));
             }
         }
     }
