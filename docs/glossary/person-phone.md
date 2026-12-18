@@ -17,6 +17,9 @@ primary designation. `--overwrite` also updates the label and primary flag of a 
 Use `--dry-run` to preview the addition. The command reads the number back after saving it. To see all saved numbers in
 primary-first order, run `navigator site person show --email <email>`.
 
+Use the primary email for a Person a [Project Reference](project-reference.md) names on a Project where you participate
+as a lawyer.
+
 `label` is a closed vocabulary — `mobile`, `work`, `home`, `fax`, `other` — validated by the store. `is_primary` marks
 the one number a filing or a callback uses first: at most one row per Person carries it, enforced by store convention
 (`store::person_phones::set_phone` demotes the others in the same transaction and is the only writer). The first number

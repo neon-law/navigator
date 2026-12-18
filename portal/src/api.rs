@@ -2672,11 +2672,29 @@ async fn resolve_person_mailbox(
     let found = store::persons::find_by_any_email(&db, email)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let person = store::persons::directory_person_by_id(&db, found.id, firms.as_deref())
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    let mut body = person_mailboxes(&db, &person).await?;
-    let phones = store::person_phones::list_phones(&db, person.id)
+    let mut body = if let Some(person) =
+        store::persons::directory_person_by_id(&db, found.id, firms.as_deref()).await?
+    {
+        person_mailboxes(&db, &person).await?
+    } else {
+        // A shared Project makes the primary contact details available to its lawyer.
+        // Mailbox claims and attorney-specific fields still belong to the Firm directory.
+        if found.email.to_lowercase() != email.to_lowercase()
+            || store::project_references::shared_contact_projects(
+                &db,
+                caller.person_id,
+                caller.role,
+                found.id,
+            )
+            .await
+            .map_err(ApiError::Db)?
+            .is_empty()
+        {
+            return Err(ApiError::NotFound);
+        }
+        serde_json::json!({"id": found.id, "name": found.name, "email": found.email})
+    };
+    let phones = store::person_phones::list_phones(&db, found.id)
         .await
         .map_err(|_| ApiError::Db("could not read Person Phones".to_string()))?;
     body["phones"] = serde_json::json!(phones
@@ -14464,6 +14482,102 @@ mod tests {
 
     use std::collections::BTreeSet;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn a_project_lawyer_can_resolve_and_add_a_phone_to_a_referenced_person() {
+        use axum::extract::State;
+        use axum::Json;
+        use store::application_store::ApplicationStore;
+        use store::persons::{self, NewPerson};
+
+        store::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (project, lawyer) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Contact matter",
+                "reference-lawyer@example.com",
+            )
+            .await;
+            let (_, other_lawyer) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Other matter",
+                "other-lawyer@example.com",
+            )
+            .await;
+            let email = "referenced-contact@example.com";
+            let alias = "secondary-contact@example.com";
+            let contact = persons::create(&db, &NewPerson::new("Referenced Contact", email))
+                .await
+                .unwrap();
+            persons::add_alias(&db, contact.id, alias).await.unwrap();
+            store::project_references::reference(
+                &db,
+                project.id,
+                store::project_references::Party::person(contact.id),
+                "opposing_counsel",
+            )
+            .await
+            .unwrap();
+            let resolve = |session, address: &str| {
+                super::resolve_person_mailbox(
+                    State(db.clone()),
+                    super::LawyerSession(session),
+                    Json(super::PersonMailboxRequest {
+                        email: address.into(),
+                    }),
+                )
+            };
+            assert!(matches!(
+                resolve(other_lawyer, email).await,
+                Err(ApiError::NotFound)
+            ));
+            assert!(matches!(
+                resolve(lawyer.clone(), alias).await,
+                Err(ApiError::NotFound)
+            ));
+            assert_eq!(
+                resolve(lawyer.clone(), email).await.unwrap().status(),
+                StatusCode::OK
+            );
+
+            let number = format!("+1{}{}", 202, 5_550_101);
+            let seed = super::SeedRequest {
+                model: "person".into(),
+                yaml: format!(
+                    "lookup_fields: [email]\nrecords:\n  - email: {email}\n    phones:\n      - number: '{number}'\n        label: work\n"
+                ),
+                overwrite: false,
+                dry_run: false,
+                as_ci: false,
+                project: None,
+            };
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let result = super::reconcile_seed(
+                State(state),
+                super::LawyerSession(lawyer.clone()),
+                Json(seed),
+            )
+            .await;
+            assert_eq!(result.status(), StatusCode::OK);
+
+            let resolved = resolve(lawyer, email).await.unwrap();
+            let bytes = axum::body::to_bytes(resolved.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["id"], serde_json::json!(contact.id));
+            assert_eq!(body["phones"][0]["e164"], number);
+            assert_eq!(body["phones"][0]["label"], "work");
+            assert_eq!(body["email"], email);
+            assert!(body.get("secondary_emails").is_none());
+            assert!(
+                store::projects::participations_for_project(&db, project.id)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|participant| participant.person_id != contact.id)
+            );
+        })
+        .await;
+    }
 
     #[test]
     fn a_seed_scope_refusal_names_the_record_that_failed() {

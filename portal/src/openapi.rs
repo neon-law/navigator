@@ -452,7 +452,7 @@ fn add_person_mailbox_operations(document: &mut Value) {
         "properties": {"email": {"type": "string", "format": "email"}}
     }}}});
     let responses = json!({
-        "200": {"description": "The Person's directory row with primary email and secondary_emails"},
+        "200": {"description": "The Person's contact record"},
         "400": {"description": "Invalid email address"},
         "401": {"description": "Unauthenticated"},
         "403": {"description": "Caller cannot reach or manage this directory surface"},
@@ -460,7 +460,8 @@ fn add_person_mailbox_operations(document: &mut Value) {
     });
     document["paths"]["/app/api/people/resolve"] = json!({
         "post": {
-            "summary": "Resolve a Person and read their saved phones by primary or secondary email",
+            "summary": "Resolve a Person and read their saved phones by email",
+            "description": "The Firm directory accepts primary and secondary email. A lawyer can look up a Person referenced by a Project in their workload by primary email. This lookup returns the Person's ID, name, primary email and saved phones.",
             "requestBody": body.clone(),
             "responses": responses.clone()
         }
