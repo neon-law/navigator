@@ -72,7 +72,9 @@ hudson="$(pwd)/target/debug/hudson"
 receiver="$scratch/hudson"
 if [[ -n "${NAVIGATOR_SMOKE_RECEIVER_BINARY:-}" ]]; then
     cp "$NAVIGATOR_SMOKE_RECEIVER_BINARY" "$receiver"
+    chmod 755 "$receiver"
 else
+    # The container owns its output and installs it executable.
     docker run --rm --platform "linux/$arch" \
         --mount "type=bind,src=$PWD,dst=/source,readonly" \
         --mount "type=bind,src=$scratch,dst=/output" -w /source \
@@ -85,7 +87,6 @@ else
             install -m 755 "/build/$1/debug/hudson" /output/hudson
         ' bash "$target"
 fi
-chmod 755 "$receiver"
 receiver_format=$(file -b "$receiver")
 [[ "$receiver_format" == *ELF* && "$receiver_format" == *'statically linked'* ]]
 case "$arch/$receiver_format" in
