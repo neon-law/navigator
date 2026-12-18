@@ -1887,11 +1887,12 @@ sandbox integrations use a gitignored `.env`. The env-var interface is identical
 
 ### Secret access, encryption, and audit
 
-Who may read a deployment's secrets, which key encrypts them, and what gets logged is declared beside the row in
-`access.toml` and converged by one command. Run it with `--check` first; it reads only and exits nonzero on drift.
+Who may read a deployment's secrets, which key encrypts them, and what gets logged is declared in the project's own
+`navigator-deployment-access` secret and converged by one command. Run it with `--check` first; it reads only and exits
+nonzero on drift. `--publish <access.toml>` converges onto a new declaration and then publishes it.
 
 ```bash
-hudson ops gcp access --project-id "$PROJECT" --file "$NAVIGATOR_DEPLOYMENTS_DIR/<row>/access.toml" --check
+hudson ops gcp access --project-id "$PROJECT" --check
 ```
 
 ---

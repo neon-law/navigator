@@ -66,6 +66,7 @@ pub mod artifact_registry;
 pub mod auth;
 pub mod buckets;
 pub mod client;
+pub mod egress;
 pub mod error;
 pub mod gke;
 pub mod hub;

@@ -180,39 +180,6 @@ const REVIEW_RULESET_NAME: &str = "production-review";
 const LABEL_COLOR: &str = "6f42c1";
 const DEFAULT_CODEOWNERS: &str = "* @shicholas\n";
 
-/// Environment key naming the deploy repository — the checkout holding one
-/// deployment's `deployments/` tree — as `owner/name`, exactly the slug
-/// [`RepositoryTarget`] resolves to.
-///
-/// Read from configuration rather than hard-coded, the same reason
-/// `.github/workflows/deploy.yml` carries its own checkout as the `DEPLOY_REPO`
-/// Actions variable rather than a literal (see
-/// `devx::deployments::the_ship_handoff_takes_the_deploy_repository_from_configuration`):
-/// this repository does not name which checkout, on which host, under which
-/// organization, holds any deployment's tree. Optional, because a run that
-/// never targets a deploy repository — Navigator's own CI — has nothing to
-/// name here.
-const DEPLOY_REPOSITORY_ENV: &str = "NAVIGATOR_GITHUB_DEPLOY_REPO";
-
-/// Whether `slug` is the deploy repository named by [`DEPLOY_REPOSITORY_ENV`].
-///
-/// The deploy repository is one [`refuse_ungoverned_repository`] admits; it
-/// has no policy of its own to recognize it by, so it is matched by slug.
-fn is_deploy_repository(slug: &str) -> bool {
-    is_deploy_repository_within(slug, |key| env::var(key).ok())
-}
-
-/// [`is_deploy_repository`] with the environment read injected, on the same
-/// pattern as [`GovernedForge::from_lookup`]: a process-global `env::var` is
-/// not something a test can set without racing every other test reading it in
-/// parallel, so the lookup is a parameter instead.
-fn is_deploy_repository_within<F: Fn(&str) -> Option<String>>(slug: &str, get: F) -> bool {
-    get(DEPLOY_REPOSITORY_ENV)
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .is_some_and(|deploy_repo| deploy_repo.eq_ignore_ascii_case(slug))
-}
-
 /// GitHub's own Actions App, which produces the `ci` check run the `production`
 /// ruleset requires. The **slug** is a property of GitHub's App rather than of
 /// any one host, so it is the same word on every deployment; only the numeric id
@@ -1419,11 +1386,10 @@ async fn parse_json<T: for<'de> Deserialize<'de>>(
 /// Refuse a repository this command does not govern, before anything is read
 /// or written.
 ///
-/// Navigator's own repository, the Homebrew tap, the deploy repository, and
-/// the workflow home are governed here. Navigator and the tap are recognized by
-/// `policy` — already `policy_for`'s answer for the slug, and each policy is
-/// unique to its one repository — and the deploy repository by
-/// [`DEPLOY_REPOSITORY_ENV`].
+/// Navigator's own repository, the Homebrew tap, and the workflow home are
+/// governed here. Navigator and the tap are recognized by `policy` — already
+/// `policy_for`'s answer for the slug, and each policy is unique to its one
+/// repository.
 ///
 /// Every other repository is refused by name. A Project repository declares
 /// itself with [`project_repository::PROJECT_MANIFEST`] at its root, read over
@@ -1441,7 +1407,6 @@ async fn refuse_ungoverned_repository(
 ) -> Result<()> {
     if policy == NAVIGATOR_POLICY
         || policy == TAP_POLICY
-        || is_deploy_repository(&client.repository)
         || client.repository.eq_ignore_ascii_case(workflow_home)
     {
         return Ok(());
@@ -1459,8 +1424,8 @@ async fn refuse_ungoverned_repository(
         );
     }
     bail!(
-        "{slug} is not Navigator, the Homebrew tap, the workflow home, or the deploy repository \
-         named by {DEPLOY_REPOSITORY_ENV}, so `navigator github setup` does not govern it"
+        "{slug} is not Navigator, the Homebrew tap, or the workflow home, so \
+         `navigator github setup` does not govern it"
     );
 }
 
@@ -4792,29 +4757,6 @@ mod tests {
     fn matching_required_checks_pass_the_guard() {
         let desired = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]);
         assert!(assert_no_required_check_dropped(&desired, &desired.clone()).is_ok());
-    }
-
-    #[test]
-    fn is_deploy_repository_matches_the_configured_slug_case_insensitively() {
-        let lookup = |key: &str| {
-            (key == DEPLOY_REPOSITORY_ENV).then(|| "Neon-Law/Navigator-Deploy".to_string())
-        };
-        assert!(is_deploy_repository_within(
-            "neon-law/navigator-deploy",
-            lookup
-        ));
-        assert!(!is_deploy_repository_within(
-            "neon-law/some-project",
-            lookup
-        ));
-    }
-
-    #[test]
-    fn is_deploy_repository_is_false_when_unconfigured() {
-        assert!(!is_deploy_repository_within(
-            "neon-law/navigator-deploy",
-            |_| None
-        ));
     }
 
     /// Navigator's own repository is recognized by [`NAVIGATOR_POLICY`]

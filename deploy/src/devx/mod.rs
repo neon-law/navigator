@@ -752,19 +752,46 @@ pub enum GcpCmd {
     /// resources, and it refuses a project ID recorded as an environment.
     #[command(subcommand)]
     Hub(GcpHubCmd),
-    /// Converge the project's secret-access posture onto an `access.toml`:
-    /// Data Access audit logs, the CMEK key Secret Manager encrypts with,
-    /// and each Deployment Reader's read-only roles and per-secret access.
+    /// Converge the project's secret-access posture onto its published
+    /// declaration: Data Access audit logs, the CMEK key Secret Manager
+    /// encrypts with, and each Deployment Reader's read-only roles and
+    /// per-secret access.
     ///
-    /// The file lives beside the deployment row in the private deployments
-    /// tree. `--check` writes nothing and exits nonzero on drift.
+    /// The declaration is the `navigator-deployment-access` secret in the
+    /// project. `--publish` converges onto a new declaration and, once that
+    /// succeeds, publishes it. `--check` writes nothing and exits nonzero on
+    /// drift.
     Access {
         /// Google Cloud project ID. Falls back to `NAVIGATOR_GCP_PROJECT_ID`.
         #[arg(long, env = "NAVIGATOR_GCP_PROJECT_ID")]
         project_id: String,
-        /// The `access.toml` to converge onto.
+        /// An `access.toml` to converge onto and publish in place of the
+        /// current declaration.
         #[arg(long)]
-        file: std::path::PathBuf,
+        publish: Option<std::path::PathBuf>,
+        /// Report drift without writing; exit nonzero when any exists.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Converge the Firm's fixed egress: a VPC, firewall rules, and per site
+    /// a subnet, a reserved address, and a Tailscale VM; then each
+    /// application project's Cloud Armor policy that admits only those
+    /// addresses.
+    ///
+    /// Existing VMs, subnets, and addresses are reused as they stand. A
+    /// Firm admin enrolls each VM over IAP. `--check` writes nothing and
+    /// exits nonzero on drift.
+    Egress {
+        /// The project that holds the egress VMs.
+        #[arg(long, env = "NAVIGATOR_EGRESS_PROJECT_ID")]
+        project_id: String,
+        /// Comma-separated `name=zone:machine-type:cidr` sites.
+        #[arg(long, env = "NAVIGATOR_EGRESS_SITES")]
+        sites: String,
+        /// `project=policy` pairs, comma-separated: the application projects
+        /// whose Cloud Armor policy allows only the egress addresses.
+        #[arg(long, env = "NAVIGATOR_EGRESS_ARMOR", default_value = "")]
+        armor: String,
         /// Report drift without writing; exit nonzero when any exists.
         #[arg(long)]
         check: bool,
@@ -1245,11 +1272,17 @@ fn dispatch_with_dns_provider(
         crate::Command::Ops(crate::OpsCmd::Gcp(GcpCmd::Services { project_id })) => {
             gcp_services(&project_id)
         }
+        crate::Command::Ops(crate::OpsCmd::Gcp(GcpCmd::Egress {
+            project_id,
+            sites,
+            armor,
+            check,
+        })) => gcp_egress(&project_id, &sites, &armor, check),
         crate::Command::Ops(crate::OpsCmd::Gcp(GcpCmd::Access {
             project_id,
-            file,
+            publish,
             check,
-        })) => gcp_access(&project_id, &file, check),
+        })) => gcp_access(&project_id, publish.as_deref(), check),
         crate::Command::Ops(crate::OpsCmd::Gcp(GcpCmd::Iap(IapCmd::Audience {
             project_id,
             service,
@@ -1810,12 +1843,17 @@ fn dns_zones(domains: Vec<String>) -> Result<Vec<String>> {
 /// overlay first); a 404 surfaces as a clear error.
 /// `ops gcp services`: report which APIs `ops gcp setup` enables are disabled
 /// in `project_id`. Read-only; the fix it names is a setup re-run.
-fn gcp_access(project_id: &str, file: &std::path::Path, check: bool) -> Result<()> {
-    use gcp::access::{reconcile, AccessFile, Mode};
+fn gcp_access(project_id: &str, publish: Option<&std::path::Path>, check: bool) -> Result<()> {
+    use gcp::access::{
+        publish as publish_declaration, read_published, reconcile, AccessFile, Mode,
+    };
     use gcp::client::GcpClient;
 
-    let text = std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
-    let declared = AccessFile::parse(&text)?;
+    let text = publish
+        .map(|file| {
+            std::fs::read_to_string(file).with_context(|| format!("read {}", file.display()))
+        })
+        .transpose()?;
     let mode = if check { Mode::Check } else { Mode::Apply };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1823,9 +1861,17 @@ fn gcp_access(project_id: &str, file: &std::path::Path, check: bool) -> Result<(
         .context("build tokio runtime")?;
     runtime.block_on(async move {
         let client = GcpClient::new(gcp::auth::adc_token_provider().await?);
+        let declared = match &text {
+            Some(text) => AccessFile::parse(text)?,
+            None => read_published(&client, project_id).await?,
+        };
         let drift = reconcile(&client, project_id, &declared, mode).await?;
         for line in &drift {
             println!("{line}");
+        }
+        if let (Some(text), Mode::Apply) = (&text, mode) {
+            publish_declaration(&client, project_id, text).await?;
+            println!("{project_id}: access declaration published");
         }
         match (mode, drift.is_empty()) {
             (_, true) => {
@@ -1841,6 +1887,40 @@ fn gcp_access(project_id: &str, file: &std::path::Path, check: bool) -> Result<(
                 drift.len()
             )),
         }
+    })
+}
+
+fn gcp_egress(project_id: &str, sites: &str, armor: &str, check: bool) -> Result<()> {
+    use gcp::access::Mode;
+    let sites = gcp::egress::parse_sites(sites)?;
+    let armor = armor
+        .split(',')
+        .map(str::trim)
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            pair.split_once('=')
+                .map(|(project, policy)| (project.to_owned(), policy.to_owned()))
+                .with_context(|| format!("armor entry `{pair}` must be project=policy"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mode = if check { Mode::Check } else { Mode::Apply };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("build tokio runtime")?;
+    runtime.block_on(async move {
+        let client = gcp::client::GcpClient::new(gcp::auth::adc_token_provider().await?);
+        let drift = gcp::egress::reconcile(&client, project_id, &sites, &armor, mode).await?;
+        for line in &drift {
+            println!("{line}");
+        }
+        anyhow::ensure!(
+            mode == Mode::Apply || drift.is_empty(),
+            "{project_id}: {} egress change(s) pending",
+            drift.len()
+        );
+        println!("{project_id}: egress converged");
+        Ok(())
     })
 }
 
