@@ -978,6 +978,13 @@ rules with `navigator project repository sync-skills`. Then run `navigator proje
 checkout, review the YAML under `blobs/`, and retry. Root `/mail/` and `/notes/` rules keep private material out of Git
 without hiding a Pointer under `blobs/mail/`.
 
+`navigator jj push` checks only the Pointers the pushed revision adds, edits or removes since its merge base with the
+fetched `main`, reading each one's live chain. It prints each Pointer it verifies, refuses a Pointer whose revision the
+live document lacks, and refuses a removed Pointer whose live document is still open until `navigator project sync`
+handles the deletion. The required `gate / gate (pull_request)` check still covers the whole committed tree. Pass
+`--full-document-check` to run the whole-Project check before pushing. The whole-Project check reads integrity pages
+concurrently and prints progress as it reads asset rows and live chains.
+
 Forgejo enforces the branch and merge settings; client-visibility decisions remain part of human review.
 `hudson ops forgejo setup` reconciles each repository's `main` protection and squash-only settings (see [Forgejo beside
 Navigator](forgejo-deployment.md#repository-policy)). A local pre-commit hook that runs `navigator project gate` is a
@@ -1013,8 +1020,8 @@ runs `navigator site import --ci` without `--overwrite`, and its `notify` job po
 Project's private channel (see [CD on Forgejo](forgejo-deployment.md#cd-on-forgejo)).
 
 Use `navigator project gate --check --since <ref>` for a read-only comparison of tracked Pointers changed since the
-merge base with the reference. Use the full document check to reconcile removed Pointers. CI and deep verification use
-the full inventory.
+merge base with the reference. A removed Pointer whose live document is still open is reported as a pending deletion.
+CI and deep verification use the full inventory.
 
 `--check` (LAW-62) runs only the live document check — comparing committed pointers with the live record — and none of
 the offline passes. The host and Project code come from `navigator.yaml`, and the session is minted at `POST
