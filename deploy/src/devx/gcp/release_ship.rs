@@ -24,10 +24,11 @@
 //!    provider pinned to one repository, one environment, and `main`, and
 //!    `iam.workloadIdentityUser` for that environment's principal set.
 //! 5. In-cluster RBAC ([`RUNNER_RBAC_GRANT`], [`ensure_runner_rbac_grant`])
-//!    to apply the Forgejo runner controller's Roles and bindings. Kubernetes refuses to let a subject
-//!    grant a permission it does not hold, and `container.developer` carries
-//!    no RBAC writes, so the grant also holds every rule the runner
-//!    controller's own `Role` and `ClusterRole` hand out.
+//!    to apply the Forgejo runner controller's Roles and bindings, and the
+//!    row namespace's own Roles and bindings (the PostgreSQL backup monitor).
+//!    Kubernetes refuses to let a subject grant a permission it does not
+//!    hold, and `container.developer` carries no RBAC writes, so the grant
+//!    also holds every rule those `Role`s and the `ClusterRole` hand out.
 //!
 //! The row, repository, and environment are explicit flags. Nothing here infers
 //! them, because a wrong guess grants a deployment to the wrong workflow.
@@ -292,7 +293,10 @@ pub async fn ensure_runner_rbac_grant(
         client,
         project_id,
         config,
-        &runner_rbac_grant_manifest(&service_account_email(project_id)),
+        &runner_rbac_grant_manifest(
+            &service_account_email(project_id),
+            &config.kubernetes_namespace,
+        ),
         "apply the release ship's runner RBAC grant",
     )
     .await
@@ -556,8 +560,9 @@ async fn apply_to_cluster(
     )
 }
 
-/// The grant [`RUNNER_RBAC_GRANT`] names, bound to the ship identity `email`.
-fn runner_rbac_grant_manifest(email: &str) -> String {
+/// The grant [`RUNNER_RBAC_GRANT`] names, bound to the ship identity `email`,
+/// in the runner namespace and the row's own `namespace`.
+fn runner_rbac_grant_manifest(email: &str, namespace: &str) -> String {
     format!(
         "apiVersion: v1
 kind: Namespace
@@ -614,6 +619,36 @@ kind: RoleBinding
 metadata:
   name: {RUNNER_RBAC_GRANT}
   namespace: {RUNNER_NAMESPACE}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {RUNNER_RBAC_GRANT}
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {email}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {RUNNER_RBAC_GRANT}
+  namespace: {namespace}
+rules:
+  - apiGroups: [\"rbac.authorization.k8s.io\"]
+    resources: [\"roles\", \"rolebindings\"]
+    verbs: [\"get\", \"create\", \"patch\"]
+  - apiGroups: [\"\"]
+    resources: [\"pods\"]
+    verbs: [\"list\"]
+  - apiGroups: [\"batch\"]
+    resources: [\"jobs\"]
+    verbs: [\"list\"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {RUNNER_RBAC_GRANT}
+  namespace: {namespace}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -1309,6 +1344,10 @@ mod tests {
     const RUNNER: &str = include_str!(
         "../../../../examples/deploy/k8s/gke/forgejo/runner-controller/runner-controller.yaml"
     );
+    /// The row-namespace RBAC the ship applies; it names no namespace of its own.
+    const BACKUP_MONITOR: &str =
+        include_str!("../../../../k8s/postgres/backup/service-account.yaml");
+    const ROW: &str = "example-row";
     fn docs(yaml: &str) -> Vec<serde_yaml::Value> {
         serde_yaml::Deserializer::from_str(yaml)
             .map(|doc| serde_yaml::Value::deserialize(doc).unwrap())
@@ -1326,11 +1365,14 @@ mod tests {
             .unwrap_or_default()
     }
     // (scope, apiGroup, resource, resourceName or "*", verb)
+    fn scope(doc: &serde_yaml::Value) -> &str {
+        match doc["kind"].as_str() {
+            Some("ClusterRole" | "ClusterRoleBinding") => "cluster",
+            _ => doc["metadata"]["namespace"].as_str().unwrap_or(ROW),
+        }
+    }
     fn permissions(doc: &serde_yaml::Value) -> Vec<[String; 5]> {
-        let scope = doc["metadata"]["namespace"]
-            .as_str()
-            .unwrap_or("cluster")
-            .to_string();
+        let scope = scope(doc).to_string();
         let mut out = Vec::new();
         for rule in doc["rules"].as_sequence().into_iter().flatten() {
             let names = match strings(&rule["resourceNames"]) {
@@ -1365,11 +1407,12 @@ mod tests {
     }
 
     /// Kubernetes refuses to let the ship write a Role granting more than it
-    /// holds, so every rule the runner controller hands out must be inside the
-    /// ship's grant, along with the RBAC writes that apply it.
+    /// holds, so every rule the runner controller and the row's backup monitor
+    /// hand out must be inside the ship's grant, along with the RBAC writes
+    /// that apply them.
     #[test]
-    fn the_runner_rbac_grant_covers_every_rule_the_runner_controller_grants() {
-        let grant = runner_rbac_grant_manifest("ship@example.test");
+    fn the_rbac_grant_covers_every_rule_the_shipped_roles_grant() {
+        let grant = runner_rbac_grant_manifest("ship@example.test", ROW);
         let held = role_permissions(&grant, Some(RUNNER_RBAC_GRANT));
         let holds = |wanted: &[String; 5]| {
             held.iter().any(|have| {
@@ -1378,12 +1421,14 @@ mod tests {
                     && have[4] == wanted[4]
             })
         };
-        let runner = role_permissions(RUNNER, None);
-        assert!(!runner.is_empty(), "the runner manifest grants nothing");
-        for wanted in &runner {
-            assert!(holds(wanted), "the ship grant lacks {wanted:?}");
+        for manifest in [RUNNER, BACKUP_MONITOR] {
+            let shipped = role_permissions(manifest, None);
+            assert!(!shipped.is_empty(), "a shipped manifest grants nothing");
+            for wanted in &shipped {
+                assert!(holds(wanted), "the ship grant lacks {wanted:?}");
+            }
         }
-        for doc in docs(RUNNER) {
+        for doc in docs(RUNNER).into_iter().chain(docs(BACKUP_MONITOR)) {
             let resource = match doc["kind"].as_str() {
                 Some("Role") => "roles",
                 Some("RoleBinding") => "rolebindings",
@@ -1391,7 +1436,7 @@ mod tests {
                 Some("ClusterRoleBinding") => "clusterrolebindings",
                 _ => continue,
             };
-            let scope = doc["metadata"]["namespace"].as_str().unwrap_or("cluster");
+            let scope = scope(&doc);
             for verb in ["create", "patch"] {
                 let wanted =
                     [scope, "rbac.authorization.k8s.io", resource, "*", verb].map(str::to_string);
