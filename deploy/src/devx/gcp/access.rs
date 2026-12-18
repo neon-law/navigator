@@ -17,9 +17,10 @@
 //! file stops naming is revoked on the next run. A reader removed from the
 //! file entirely is left alone — disable its account by hand.
 //!
-//! The declaration belongs beside the deployment row in the private
-//! deployments tree; it names live accounts and secrets, which this public
-//! repository never carries.
+//! The declaration is published in the project's own Secret Manager as
+//! [`ACCESS_SECRET`], beside the row's deployment record. It names live
+//! accounts and secrets, which this public repository never carries, and it
+//! holds no credential value.
 //!
 //! [`Mode::Check`] reads everything, writes nothing, and returns the drift.
 
@@ -52,6 +53,8 @@ pub const SECRET_KEY: &str = "secret-manager";
 /// The declaration's file name beside a row's `config.toml`. Names only:
 /// it carries no key material.
 pub const ACCESS_FILE: &str = "access.toml";
+/// The Secret Manager secret holding a project's published declaration.
+pub const ACCESS_SECRET: &str = "navigator-deployment-access";
 /// Up to a minute for a new Secret Manager service agent to reach IAM.
 const AGENT_ATTEMPTS: u32 = 7;
 #[cfg(not(test))]
@@ -153,6 +156,28 @@ impl AccessFile {
         }
         Ok(file)
     }
+}
+
+/// Read the declaration published in `project_id`.
+pub async fn read_published(client: &GcpClient, project_id: &str) -> SetupResult<AccessFile> {
+    let bytes = super::secret_manager::access_version(client, project_id, ACCESS_SECRET, "latest")
+        .await?
+        .ok_or_else(|| {
+            SetupError::InvalidAccessFile(format!(
+                "{project_id} has no published access declaration; publish one with \
+                 `ops gcp access --project-id {project_id} --publish <access.toml>`"
+            ))
+        })?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| SetupError::InvalidAccessFile("published declaration is not UTF-8".into()))?;
+    AccessFile::parse(&text)
+}
+
+/// Make `text` the declaration published in `project_id`.
+pub async fn publish(client: &GcpClient, project_id: &str, text: &str) -> SetupResult<()> {
+    AccessFile::parse(text)?;
+    super::secret_manager::ensure_secret(client, project_id, ACCESS_SECRET).await?;
+    super::secret_manager::add_version(client, project_id, ACCESS_SECRET, text.as_bytes()).await
 }
 
 fn reader_member(project_id: &str, reader: &Reader) -> String {
@@ -1039,6 +1064,64 @@ secrets = ["DECLARED"]
             !drift.iter().any(|line| line.contains("UNDECLARED with")),
             "{drift:?}"
         );
+    }
+
+    fn published(text: &str) -> serde_json::Value {
+        use base64::Engine as _;
+        json!({"payload": {"data": base64::engine::general_purpose::STANDARD.encode(text)}})
+    }
+
+    #[tokio::test]
+    async fn the_published_declaration_is_read_from_secret_manager() {
+        let (server, client) = server().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1/projects/{PROJECT}/secrets/{ACCESS_SECRET}/versions/latest:access"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(published(
+                "[[reader]]\naccount_id = \"example-reader\"\ndisplay_name = \"x\"\n",
+            )))
+            .mount(&server)
+            .await;
+        let file = read_published(&client, PROJECT).await.unwrap();
+        assert_eq!(file.readers[0].account_id, "example-reader");
+    }
+
+    #[tokio::test]
+    async fn a_project_with_no_published_declaration_names_the_publish_flag() {
+        let (_server, client) = server().await;
+        let error = read_published(&client, PROJECT).await.unwrap_err();
+        assert!(error.to_string().contains("--publish"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn publishing_adds_the_declaration_as_the_latest_version() {
+        let (server, client) = server().await;
+        let text = "[secret_encryption]\nrotation_days = 90\n";
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/projects/{PROJECT}/secrets")))
+            .and(query_param("secretId", ACCESS_SECRET))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/v1/projects/{PROJECT}/secrets/{ACCESS_SECRET}:addVersion"
+            )))
+            .and(body_partial_json(published(text)))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1/projects/{PROJECT}/secrets/{ACCESS_SECRET}/versions"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"versions": []})))
+            .mount(&server)
+            .await;
+        publish(&client, PROJECT, text).await.unwrap();
     }
 
     /// The fixture row's access file parses, so the tree's own gate and the

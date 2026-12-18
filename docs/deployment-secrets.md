@@ -363,15 +363,18 @@ the next one.
 
 ## Access, encryption, and audit
 
-Who may read a project's secrets, which key encrypts them, and what gets logged are declared in an `access.toml` beside
-the deployment row and converged by one command:
+Who may read a project's secrets, which key encrypts them, and what gets logged are declared in the project's
+`navigator-deployment-access` secret, beside the row's published record, and converged by one command:
 
 ```bash
-hudson ops gcp access --project-id <project> --file "$NAVIGATOR_DEPLOYMENTS_DIR/<name>/access.toml" --check
-hudson ops gcp access --project-id <project> --file "$NAVIGATOR_DEPLOYMENTS_DIR/<name>/access.toml"
+hudson ops gcp access --project-id <project> --check
+hudson ops gcp access --project-id <project>
 ```
 
-`--check` reads everything, writes nothing, and exits nonzero on drift. The file has three parts:
+`--check` reads everything, writes nothing, and exits nonzero on drift. To change the declaration, read it with `gcloud
+secrets versions access latest --secret navigator-deployment-access --project <project>` into a file outside any
+checkout, edit it, and pass it with `--publish <file>`: the command converges onto it and, once that succeeds, publishes
+it as the new version. The declaration names accounts and secrets, never a value. It has three parts:
 
 - `[audit] data_read` turns on Data Access logs for each listed service. With Secret Manager and Cloud KMS listed, every
   secret read and every key use is logged with the principal that made it.

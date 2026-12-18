@@ -1097,6 +1097,7 @@ fn ops_gcp_help_lists_the_cloud_operations() {
         command_names(&output),
         vec![
             "access",
+            "egress",
             "forgejo-archives",
             "hub",
             "iap",

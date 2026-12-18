@@ -1,0 +1,548 @@
+//! `ops gcp egress`: the Firm's fixed egress and the Cloud Armor policy that
+//! admits only it.
+//!
+//! One custom-mode VPC in the egress project holds, per site, a subnet, a
+//! reserved Premium-tier address, and a Debian VM that installs Tailscale and
+//! forwards for the tailnet. A Firm admin enrolls each VM over IAP; nothing
+//! here carries an enrollment credential. Each application project then gets
+//! a global Cloud Armor policy that allows the sites' reserved addresses and
+//! denies every other source. `ops ship` attaches that policy when the row
+//! names it in `NAVIGATOR_APP_ARMOR_POLICY`.
+//!
+//! Every resource is read first. A missing one is created in
+//! [`Mode::Apply`] and reported in [`Mode::Check`]. An existing VM, subnet,
+//! or address is reused as it stands; only the policy's allow rule is
+//! converged, because its source list follows the addresses.
+
+use serde_json::{json, Value};
+
+use super::access::Mode;
+use super::client::{GcpClient, GcpService};
+use super::error::{SetupError, SetupResult};
+use super::lro;
+
+/// The egress VPC, its firewall rules' prefix, and the VMs' network tag.
+pub const NETWORK: &str = "firm-egress";
+/// The allow rule's priority in the application policy.
+const ALLOW_PRIORITY: u32 = 1000;
+/// IAP's TCP-forwarding source range, for SSH to the VMs.
+const IAP_RANGE: &str = "35.235.240.0/20";
+/// Tailscale's direct `WireGuard` port.
+const WIREGUARD_PORT: &str = "41641";
+const STARTUP_SCRIPT: &str = include_str!("egress-startup.sh");
+
+/// One egress site: a city name, the zone its VM runs in, the machine type,
+/// and the subnet range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Site {
+    pub name: String,
+    pub zone: String,
+    pub machine_type: String,
+    pub cidr: String,
+}
+
+impl Site {
+    fn region(&self) -> &str {
+        self.zone
+            .rsplit_once('-')
+            .map_or(&self.zone, |(region, _)| region)
+    }
+    fn resource(&self) -> String {
+        format!("{NETWORK}-{}", self.name)
+    }
+    fn address(&self) -> String {
+        format!("{NETWORK}-{}-ip", self.name)
+    }
+}
+
+/// Parse `NAVIGATOR_EGRESS_SITES`: comma-separated
+/// `name=zone:machine-type:cidr` entries.
+pub fn parse_sites(text: &str) -> anyhow::Result<Vec<Site>> {
+    let invalid =
+        |entry: &str| anyhow::anyhow!("egress site `{entry}` must be name=zone:machine-type:cidr");
+    let lower = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let sites = text
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (name, rest) = entry.split_once('=').ok_or_else(|| invalid(entry))?;
+            let mut parts = rest.split(':');
+            let (Some(zone), Some(machine_type), Some(cidr), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return Err(invalid(entry));
+            };
+            let site = Site {
+                name: name.into(),
+                zone: zone.into(),
+                machine_type: machine_type.into(),
+                cidr: cidr.into(),
+            };
+            let cidr_ok = cidr.split_once('/').is_some_and(|(ip, len)| {
+                ip.parse::<std::net::Ipv4Addr>().is_ok() && len.parse::<u8>().is_ok_and(|n| n <= 32)
+            });
+            if lower(name) && lower(zone) && zone.contains('-') && lower(machine_type) && cidr_ok {
+                Ok(site)
+            } else {
+                Err(invalid(entry))
+            }
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    anyhow::ensure!(!sites.is_empty(), "NAVIGATOR_EGRESS_SITES names no site");
+    Ok(sites)
+}
+
+/// Converge the egress project and each application project's policy.
+/// Returns one line per change made or needed; empty means converged.
+pub async fn reconcile(
+    client: &GcpClient,
+    project_id: &str,
+    sites: &[Site],
+    armor: &[(String, String)],
+    mode: Mode,
+) -> SetupResult<Vec<String>> {
+    let mut drift = Vec::new();
+    let global = format!("/compute/v1/projects/{project_id}/global");
+    ensure(
+        client,
+        &format!("{global}/networks"),
+        NETWORK,
+        &format!("{global}/operations/{{name}}"),
+        json!({"name": NETWORK, "autoCreateSubnetworks": false,
+               "routingConfig": {"routingMode": "REGIONAL"}}),
+        mode,
+        &mut drift,
+    )
+    .await?;
+    for (rule, source, protocol, port) in [
+        ("iap-ssh", IAP_RANGE, "tcp", "22"),
+        ("wireguard", "0.0.0.0/0", "udp", WIREGUARD_PORT),
+    ] {
+        let name = format!("{NETWORK}-{rule}");
+        ensure(
+            client,
+            &format!("{global}/firewalls"),
+            &name,
+            &format!("{global}/operations/{{name}}"),
+            json!({"name": name, "network": format!("projects/{project_id}/global/networks/{NETWORK}"),
+                   "direction": "INGRESS", "allowed": [{"IPProtocol": protocol, "ports": [port]}],
+                   "sourceRanges": [source], "targetTags": [NETWORK],
+                   "logConfig": {"enable": true, "metadata": "EXCLUDE_ALL_METADATA"}}),
+            mode,
+            &mut drift,
+        )
+        .await?;
+    }
+
+    let mut addresses = Vec::new();
+    for site in sites {
+        let regional = format!(
+            "/compute/v1/projects/{project_id}/regions/{}",
+            site.region()
+        );
+        let operations = format!("{regional}/operations/{{name}}");
+        ensure(
+            client,
+            &format!("{regional}/subnetworks"),
+            &site.resource(),
+            &operations,
+            json!({"name": site.resource(), "ipCidrRange": site.cidr, "region": site.region(),
+                   "network": format!("projects/{project_id}/global/networks/{NETWORK}")}),
+            mode,
+            &mut drift,
+        )
+        .await?;
+        let address = ensure(
+            client,
+            &format!("{regional}/addresses"),
+            &site.address(),
+            &operations,
+            json!({"name": site.address(), "networkTier": "PREMIUM"}),
+            mode,
+            &mut drift,
+        )
+        .await?
+        .and_then(|resource| resource["address"].as_str().map(str::to_owned));
+        let zonal = format!("/compute/v1/projects/{project_id}/zones/{}", site.zone);
+        ensure(
+            client,
+            &format!("{zonal}/instances"),
+            &site.resource(),
+            &format!("{zonal}/operations/{{name}}"),
+            instance(project_id, site, address.as_deref()),
+            mode,
+            &mut drift,
+        )
+        .await?;
+        addresses.push(address);
+    }
+
+    // A site whose address does not exist yet (check mode) has no IP to
+    // allow; the policy is converged on the run that creates it.
+    let ranges: Option<Vec<String>> = addresses
+        .into_iter()
+        .map(|address| address.map(|ip| format!("{ip}/32")))
+        .collect();
+    if let Some(ranges) = ranges {
+        for (app_project, policy) in armor {
+            converge_policy(client, app_project, policy, &ranges, mode, &mut drift).await?;
+        }
+    } else if !armor.is_empty() {
+        drift.push("converge the Cloud Armor policies once every site address exists".into());
+    }
+    Ok(drift)
+}
+
+fn instance(project_id: &str, site: &Site, address: Option<&str>) -> Value {
+    let zone = &site.zone;
+    json!({
+        "name": site.resource(),
+        "machineType": format!("zones/{zone}/machineTypes/{}", site.machine_type),
+        "canIpForward": true,
+        "tags": {"items": [NETWORK]},
+        "labels": {"purpose": "tailscale-egress"},
+        "metadata": {"items": [
+            {"key": "enable-oslogin", "value": "TRUE"},
+            {"key": "block-project-ssh-keys", "value": "TRUE"},
+            {"key": "startup-script", "value": STARTUP_SCRIPT},
+        ]},
+        "shieldedInstanceConfig": {"enableSecureBoot": true, "enableVtpm": true,
+                                   "enableIntegrityMonitoring": true},
+        "disks": [{"boot": true, "autoDelete": true, "initializeParams": {
+            "sourceImage": "projects/debian-cloud/global/images/family/debian-12",
+            "diskSizeGb": "10",
+            "diskType": format!("zones/{zone}/diskTypes/pd-standard"),
+        }}],
+        "networkInterfaces": [{
+            "subnetwork": format!("projects/{project_id}/regions/{}/subnetworks/{}", site.region(), site.resource()),
+            "accessConfigs": [{"name": "External NAT", "type": "ONE_TO_ONE_NAT",
+                               "natIP": address, "networkTier": "PREMIUM"}],
+        }],
+    })
+}
+
+/// Read `{collection}/{name}`; when absent, insert `body` (apply) or report
+/// it (check). Returns the resource as it now stands, `None` when check mode
+/// left it missing.
+async fn ensure(
+    client: &GcpClient,
+    collection: &str,
+    name: &str,
+    operation_template: &str,
+    body: Value,
+    mode: Mode,
+    drift: &mut Vec<String>,
+) -> SetupResult<Option<Value>> {
+    let path = format!("{collection}/{name}");
+    if let Some(existing) = read(client, &path).await? {
+        return Ok(Some(existing));
+    }
+    let kind = collection.rsplit('/').next().unwrap_or(collection);
+    drift.push(format!("create {kind} {name}"));
+    if mode == Mode::Check {
+        return Ok(None);
+    }
+    let response = client
+        .post_json(GcpService::Compute, collection, &body)
+        .await?;
+    let status = response.status_u16();
+    let text = response.into_text();
+    if !(200..=299).contains(&status) && status != 409 {
+        return Err(SetupError::BadStatus {
+            operation: format!("create {kind} {name}"),
+            status,
+            body: text,
+        });
+    }
+    if status != 409 {
+        let op: Value = serde_json::from_str(&text).map_err(|source| SetupError::Json {
+            what: "compute insert response",
+            source,
+        })?;
+        lro::wait(client, GcpService::Compute, &op, operation_template).await?;
+    }
+    read(client, &path).await
+}
+
+async fn read(client: &GcpClient, path: &str) -> SetupResult<Option<Value>> {
+    let response = client.get(GcpService::Compute, path).await?;
+    match response.status_u16() {
+        404 => Ok(None),
+        200..=299 => serde_json::from_str(&response.into_text())
+            .map(Some)
+            .map_err(|source| SetupError::Json {
+                what: "compute resource",
+                source,
+            }),
+        status => Err(SetupError::BadStatus {
+            operation: format!("read {path}"),
+            status,
+            body: response.into_text(),
+        }),
+    }
+}
+
+fn allow_rule(ranges: &[String]) -> Value {
+    json!({"priority": ALLOW_PRIORITY, "action": "allow", "preview": false,
+           "description": "Allow the Firm's fixed egress addresses",
+           "match": {"versionedExpr": "SRC_IPS_V1", "config": {"srcIpRanges": ranges}}})
+}
+
+async fn converge_policy(
+    client: &GcpClient,
+    project_id: &str,
+    policy: &str,
+    ranges: &[String],
+    mode: Mode,
+    drift: &mut Vec<String>,
+) -> SetupResult<()> {
+    let global = format!("/compute/v1/projects/{project_id}/global");
+    let body = json!({
+        "name": policy, "type": "CLOUD_ARMOR",
+        "description": "Navigator employee workspace and MCP via the Firm's fixed egress",
+        "rules": [allow_rule(ranges),
+                  {"priority": 2_147_483_647_u32, "action": "deny(403)", "preview": false,
+                   "description": "Deny all other source addresses",
+                   "match": {"versionedExpr": "SRC_IPS_V1", "config": {"srcIpRanges": ["*"]}}}],
+    });
+    let Some(existing) = ensure(
+        client,
+        &format!("{global}/securityPolicies"),
+        policy,
+        &format!("{global}/operations/{{name}}"),
+        body,
+        mode,
+        drift,
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let mut live: Vec<String> = existing["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|rule| rule["priority"].as_u64() == Some(ALLOW_PRIORITY.into()))
+        .and_then(|rule| rule["match"]["config"]["srcIpRanges"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|ip| ip.as_str().map(str::to_owned))
+        .collect();
+    live.sort();
+    let mut want = ranges.to_vec();
+    want.sort();
+    if live == want {
+        return Ok(());
+    }
+    drift.push(format!(
+        "set {policy} in {project_id} to allow {}",
+        want.join(", ")
+    ));
+    if mode == Mode::Check {
+        return Ok(());
+    }
+    let response = client
+        .post_json(
+            GcpService::Compute,
+            &format!("{global}/securityPolicies/{policy}/patchRule?priority={ALLOW_PRIORITY}"),
+            &allow_rule(&want),
+        )
+        .await?;
+    let status = response.status_u16();
+    let text = response.into_text();
+    if !(200..=299).contains(&status) {
+        return Err(SetupError::BadStatus {
+            operation: format!("patch the allow rule of {policy}"),
+            status,
+            body: text,
+        });
+    }
+    let op: Value = serde_json::from_str(&text).map_err(|source| SetupError::Json {
+        what: "security policy patch response",
+        source,
+    })?;
+    lro::wait(
+        client,
+        GcpService::Compute,
+        &op,
+        &format!("{global}/operations/{{name}}"),
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use wiremock::matchers::{body_partial_json, method, path, path_regex, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::super::client::StaticToken;
+    use super::*;
+
+    const PROJECT: &str = "example-egress";
+    const APP: &str = "example-app";
+
+    fn sites() -> Vec<Site> {
+        parse_sites("north=example-north1-a:e2-micro:10.0.0.0/28").unwrap()
+    }
+
+    async fn server() -> (MockServer, GcpClient) {
+        let server = MockServer::start().await;
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())))
+            .with_base_url(GcpService::Compute, server.uri());
+        (server, client)
+    }
+
+    async fn exists(server: &MockServer, resource: &str, body: Value) {
+        Mock::given(method("GET"))
+            .and(path(format!("/compute/v1/projects/{resource}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(server)
+            .await;
+    }
+
+    async fn egress_exists(server: &MockServer) {
+        for resource in [
+            format!("{PROJECT}/global/networks/{NETWORK}"),
+            format!("{PROJECT}/global/firewalls/{NETWORK}-iap-ssh"),
+            format!("{PROJECT}/global/firewalls/{NETWORK}-wireguard"),
+            format!("{PROJECT}/regions/example-north1/subnetworks/{NETWORK}-north"),
+            format!("{PROJECT}/zones/example-north1-a/instances/{NETWORK}-north"),
+        ] {
+            exists(server, &resource, json!({})).await;
+        }
+        exists(
+            server,
+            &format!("{PROJECT}/regions/example-north1/addresses/{NETWORK}-north-ip"),
+            json!({"address": "192.0.2.10"}),
+        )
+        .await;
+    }
+
+    #[test]
+    fn sites_parse_and_a_malformed_site_is_refused() {
+        let site = &sites()[0];
+        assert_eq!(site.region(), "example-north1");
+        assert_eq!(site.address(), "firm-egress-north-ip");
+        for bad in [
+            "",
+            "north",
+            "north=zone:e2-micro",
+            "north=example-north1-a:e2-micro:10.0.0.0",
+        ] {
+            assert!(parse_sites(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn check_reports_every_missing_resource_and_writes_nothing() {
+        let (server, client) = server().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let armor = [(APP.to_owned(), "example-policy".to_owned())];
+        let drift = reconcile(&client, PROJECT, &sites(), &armor, Mode::Check)
+            .await
+            .unwrap();
+        assert_eq!(drift.len(), 7, "{drift:?}");
+        assert!(drift.contains(&"create instances firm-egress-north".to_owned()));
+        assert!(drift.last().unwrap().contains("Cloud Armor"));
+    }
+
+    #[tokio::test]
+    async fn the_allow_rule_follows_the_reserved_addresses() {
+        let (server, client) = server().await;
+        egress_exists(&server).await;
+        exists(
+            &server,
+            &format!("{APP}/global/securityPolicies/example-policy"),
+            json!({"rules": [{"priority": 1000, "match": {"config": {"srcIpRanges": ["198.51.100.1/32"]}}}]}),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/compute/v1/projects/{APP}/global/securityPolicies/example-policy/patchRule"
+            )))
+            .and(query_param("priority", "1000"))
+            .and(body_partial_json(
+                json!({"match": {"config": {"srcIpRanges": ["192.0.2.10/32"]}}}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"name": "op", "status": "DONE"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let armor = [(APP.to_owned(), "example-policy".to_owned())];
+        let drift = reconcile(&client, PROJECT, &sites(), &armor, Mode::Apply)
+            .await
+            .unwrap();
+        assert_eq!(drift.len(), 1, "{drift:?}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_vm_is_created_on_its_reserved_address() {
+        let (server, client) = server().await;
+        for resource in [
+            format!("{PROJECT}/global/networks/{NETWORK}"),
+            format!("{PROJECT}/global/firewalls/{NETWORK}-iap-ssh"),
+            format!("{PROJECT}/global/firewalls/{NETWORK}-wireguard"),
+            format!("{PROJECT}/regions/example-north1/subnetworks/{NETWORK}-north"),
+        ] {
+            exists(&server, &resource, json!({})).await;
+        }
+        exists(
+            &server,
+            &format!("{PROJECT}/regions/example-north1/addresses/{NETWORK}-north-ip"),
+            json!({"address": "192.0.2.10"}),
+        )
+        .await;
+        let instance = format!("/compute/v1/projects/{PROJECT}/zones/example-north1-a/instances");
+        Mock::given(method("GET"))
+            .and(path(format!("{instance}/{NETWORK}-north")))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{instance}/{NETWORK}-north")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(instance))
+            .and(body_partial_json(
+                json!({"networkInterfaces": [{"accessConfigs": [{"natIP": "192.0.2.10"}]}]}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"name": "op", "status": "DONE"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex("/operations/op$"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"name": "op", "status": "DONE"})),
+            )
+            .mount(&server)
+            .await;
+        let drift = reconcile(&client, PROJECT, &sites(), &[], Mode::Apply)
+            .await
+            .unwrap();
+        assert_eq!(drift, vec!["create instances firm-egress-north".to_owned()]);
+    }
+}
