@@ -43,6 +43,18 @@ const POSTGRES_BACKUP_ROLES: &[&str] =
 /// name ends in `.partial`; base backups and finished segments stay out of
 /// its reach.
 const POSTGRES_PARTIAL_WAL_ROLE: &str = "roles/storage.objectUser";
+/// The Kubernetes service account `CloudNativePG` creates for the Cluster
+/// `navigator-pg`; its Barman Cloud sidecar archives under `cnpg/` with the
+/// backup account's create and read roles.
+const CNPG_KUBERNETES_ACCOUNT: &str = "navigator-pg";
+/// Barman writes a base backup's `backup.info` when the backup starts and
+/// replaces it when the backup ends, so this one name under `cnpg/` may be
+/// replaced. Nothing else is.
+const CNPG_BACKUP_INFO_ROLE: &str = "roles/storage.objectUser";
+/// Barman checks the destination by reading the bucket's own metadata
+/// (`storage.buckets.get`), which no object role holds. This legacy role adds
+/// that and listing, and no object reads or writes.
+const CNPG_BUCKET_ROLE: &str = "roles/storage.legacyBucketReader";
 /// The restore drill's own Kubernetes service account: read and list only.
 const POSTGRES_RESTORE_KUBERNETES_ACCOUNT: &str = "navigator-postgres-restore-reader";
 const POSTGRES_RESTORE_ROLE: &str = "roles/storage.objectViewer";
@@ -299,6 +311,11 @@ pub async fn ensure_postgres_backup_access(
          resource.name.endsWith('.partial'),\
          title=navigator-postgres-partial-wal,description=Replace only in-progress WAL segments"
     );
+    let backup_info = format!(
+        "expression=resource.name.startsWith('projects/_/buckets/{backups_bucket}/objects/cnpg/') && \
+         resource.name.endsWith('/backup.info'),\
+         title=navigator-pg-backup-info,description=Replace only CNPG base backup status files"
+    );
     let grants = POSTGRES_BACKUP_ROLES
         .iter()
         .map(|role| (POSTGRES_BACKUP_KUBERNETES_ACCOUNT, *role, None))
@@ -313,6 +330,19 @@ pub async fn ensure_postgres_backup_access(
                 POSTGRES_RESTORE_ROLE,
                 None,
             ),
+        ])
+        .chain(
+            POSTGRES_BACKUP_ROLES
+                .iter()
+                .map(|role| (CNPG_KUBERNETES_ACCOUNT, *role, None)),
+        )
+        .chain([
+            (
+                CNPG_KUBERNETES_ACCOUNT,
+                CNPG_BACKUP_INFO_ROLE,
+                Some(backup_info.as_str()),
+            ),
+            (CNPG_KUBERNETES_ACCOUNT, CNPG_BUCKET_ROLE, None),
         ]);
     // `gcloud ... add-iam-policy-binding` merges each binding into the current
     // bucket policy; rerunning setup therefore leaves an existing grant alone.
@@ -491,7 +521,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_backup_grants_name_only_the_two_postgres_kubernetes_accounts() {
+    async fn postgres_backup_grants_name_only_the_postgres_kubernetes_accounts() {
         let client = GcpClient::new(Arc::new(StaticToken("t".into()))).with_dry_run();
         let config = SetupConfig {
             kubernetes_namespace: "example-a".into(),
@@ -513,12 +543,13 @@ mod tests {
             .collect();
         assert_eq!(
             commands.len(),
-            4,
+            8,
             "bucket bindings only, no GSA: {commands:?}"
         );
         let backup = "serviceAccount:example-prod.svc.id.goog[example-a/navigator-postgres-backup]";
         let drill =
             "serviceAccount:example-prod.svc.id.goog[example-a/navigator-postgres-restore-reader]";
+        let cnpg = "serviceAccount:example-prod.svc.id.goog[example-a/navigator-pg]";
         for command in &commands {
             assert!(command.contains(
                 "gcloud storage buckets add-iam-policy-binding gs://example-prod-postgres-backups"
@@ -530,13 +561,18 @@ mod tests {
             (1, backup, "roles/storage.objectViewer"),
             (2, backup, "roles/storage.objectUser"),
             (3, drill, "roles/storage.objectViewer"),
+            (4, cnpg, "roles/storage.objectCreator"),
+            (5, cnpg, "roles/storage.objectViewer"),
+            (6, cnpg, "roles/storage.objectUser"),
+            (7, cnpg, "roles/storage.legacyBucketReader"),
         ] {
             let command = &commands[index];
             assert!(
                 command.contains(&format!("--member {member} --role {role}")),
                 "{command}"
             );
-            // Only the replace grant is conditioned, and only to `.partial` objects.
+            // Only the replace grants are conditioned: `.partial` WAL and
+            // CNPG's `backup.info`.
             assert_eq!(
                 command.contains("--condition"),
                 role == "roles/storage.objectUser",
@@ -546,6 +582,10 @@ mod tests {
         assert!(commands[2].contains(
             "resource.name.startsWith('projects/_/buckets/example-prod-postgres-backups/objects/') \
              && resource.name.endsWith('.partial')"
+        ));
+        assert!(commands[6].contains(
+            "resource.name.startsWith('projects/_/buckets/example-prod-postgres-backups/objects/cnpg/') \
+             && resource.name.endsWith('/backup.info')"
         ));
     }
 

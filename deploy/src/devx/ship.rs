@@ -4314,6 +4314,17 @@ fn reconcile_ordered_services(
     }
     run_ordered_release(|step| match step {
         ReleaseStep::Postgres => {
+            // After `ops postgres-cnpg switchover` the Service selects the
+            // CloudNativePG primary and the StatefulSet is fenced at zero
+            // replicas; applying this stage would point clients back at it.
+            if super::postgres_cnpg::service_moved(cfg)? {
+                eprintln!(
+                    "==> navigator-postgres serves the CloudNativePG Cluster {}; \
+                     leaving the retired StatefulSet stage alone",
+                    super::postgres_cnpg::CLUSTER
+                );
+                return Ok(());
+            }
             ensure_required_manifest(&postgres, "StatefulSet", "navigator-postgres")?;
             let recreating = grow_postgres_volume(cfg, dry_run, &postgres)?;
             if dry_run && recreating {

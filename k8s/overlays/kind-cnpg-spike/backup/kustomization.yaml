@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The S3 backup target both Cluster shapes archive to: the spike's own
+# `cluster/` and the live replica in `replica/`.
+namespace: navigator
+
+resources:
+  - backup.yaml
+
+replacements:
+  - source:
+      kind: ConfigMap
+      name: navigator-pg-backup-target
+      fieldPath: data.destinationPath
+    targets:
+      - select:
+          kind: ObjectStore
+          name: navigator-pg-backups
+        fieldPaths:
+          - spec.configuration.destinationPath
+  - source:
+      kind: ConfigMap
+      name: navigator-pg-backup-target
+      fieldPath: data.endpointURL
+    targets:
+      - select:
+          kind: ObjectStore
+          name: navigator-pg-backups
+        fieldPaths:
+          - spec.configuration.endpointURL
