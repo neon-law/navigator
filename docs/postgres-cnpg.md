@@ -79,14 +79,15 @@ The StatefulSet's retained volume holds the data as of the fence.
 
 - `hudson ops ship` sees that the Service selects `navigator-pg` and skips the StatefulSet stage. Roles, migrations,
   and application readiness run against the Service as before.
-- The StatefulSet's backup workloads (`navigator-postgres-wal-archive` and the base-backup CronJob) connect through the
-  Service, so they now reach `navigator-pg`. The KIND tier does not run them; watch their health checks after the
-  staging switchover.
+- The switchover stops the StatefulSet's backup workloads after the promotion and before the Service moves: it scales
+  `navigator-postgres-wal-archive` to zero and suspends the `navigator-postgres-base-backup` CronJob. Otherwise the WAL
+  receiver would follow the Service and create an unmanaged replication slot on `navigator-pg`. CloudNativePG archives
+  WAL and takes the daily base backup from then on; the StatefulSet's earlier backups stay in the bucket.
 
 ## Not yet shown on GKE
 
-The staging rehearsal has run every step before the switchover (see Evidence). The switchover itself, and the
-StatefulSet's backup workloads after it, have run only on KIND.
+The staging rehearsal has run every step before the switchover (see Evidence). The switchover itself has run only on
+KIND, which does not run the StatefulSet's backup workloads.
 
 ## Evidence
 
