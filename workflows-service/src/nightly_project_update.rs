@@ -20,6 +20,7 @@ use chrono::{DateTime, Utc};
 
 use serde::{Deserialize, Serialize};
 use store::application_store::ApplicationStore;
+use store::project_folder_reconcile::NightlyFolderOutcome;
 use uuid::Uuid;
 use workflows::SlackBotError;
 
@@ -137,6 +138,9 @@ pub enum TagOutcome {
 pub struct NightlyProjectUpdateReport {
     pub projects: usize,
     pub open_projects: usize,
+    /// Drive outcomes for the open Project roster. Absent on runs without a folder report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_folders: Option<DriveFolderOutcomes>,
     pub channels: usize,
     pub projects_without_channel: usize,
     pub invited: usize,
@@ -203,6 +207,30 @@ pub struct NightlyProjectUpdateReport {
     /// as one line with a count instead of only a tally.
     #[serde(default)]
     pub failure_causes: Vec<FailureCause>,
+}
+
+/// Counts from the Drive step journal, without folder names or provider details.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct DriveFolderOutcomes {
+    pub verified: usize,
+    pub skipped: usize,
+    pub blocked: usize,
+    pub failed: usize,
+}
+
+impl FromIterator<NightlyFolderOutcome> for DriveFolderOutcomes {
+    fn from_iter<T: IntoIterator<Item = NightlyFolderOutcome>>(outcomes: T) -> Self {
+        let mut counts = Self::default();
+        for outcome in outcomes {
+            match outcome {
+                NightlyFolderOutcome::Verified => counts.verified += 1,
+                NightlyFolderOutcome::Skipped => counts.skipped += 1,
+                NightlyFolderOutcome::Blocked => counts.blocked += 1,
+                NightlyFolderOutcome::Failed => counts.failed += 1,
+            }
+        }
+        counts
+    }
 }
 
 /// Failures of one tag that share a bounded cause.
@@ -761,8 +789,13 @@ mod tests {
 
     #[tokio::test]
     async fn every_project_folder_is_visited_after_a_blocked_outcome() {
-        use store::project_folder_reconcile::{visit_nightly_roster, NightlyFolderOutcome};
-        let ids = [Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7()];
+        use store::project_folder_reconcile::visit_nightly_roster;
+        let ids = [
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+            Uuid::now_v7(),
+        ];
         let visited = std::sync::Mutex::new(Vec::new());
         let outcomes = visit_nightly_roster(ids, |id| {
             visited.lock().unwrap().push(id);
@@ -770,6 +803,8 @@ mod tests {
                 NightlyFolderOutcome::Blocked
             } else if id == ids[1] {
                 NightlyFolderOutcome::Failed
+            } else if id == ids[2] {
+                NightlyFolderOutcome::Skipped
             } else {
                 NightlyFolderOutcome::Verified
             }))
@@ -777,7 +812,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(*visited.lock().unwrap(), ids);
-        assert_eq!(outcomes.len(), 3);
+        assert_eq!(
+            outcomes.into_iter().collect::<DriveFolderOutcomes>(),
+            DriveFolderOutcomes {
+                verified: 1,
+                skipped: 1,
+                blocked: 1,
+                failed: 1
+            }
+        );
     }
 
     #[tokio::test]

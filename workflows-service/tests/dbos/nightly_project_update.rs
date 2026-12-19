@@ -261,6 +261,11 @@ async fn registered_nightly_retry_adopts_one_repository_in_the_same_run() {
         .await
         .unwrap()
         .unwrap();
+    let report_json = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        report_json["drive_folders"],
+        serde_json::json!({"verified": 0, "skipped": 1, "blocked": 0, "failed": 0})
+    );
     assert_eq!(report.repositories_synced, 1);
     assert_eq!(provider.attempts.load(Ordering::SeqCst), 2);
     assert_eq!(provider.forge.repository_count(), 1);

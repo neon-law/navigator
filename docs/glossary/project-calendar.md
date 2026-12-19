@@ -105,6 +105,9 @@ navigator calendar participant-access --firm <firm-id> --person <person-id> --ho
 ```
 
 The report gives each open Project assignment, its eligibility, the managed grant, and available provider ACL evidence.
+It also shows the latest periodic membership run and any recorded outcome for the selected Person. A run's outcome
+describes that point in time. The provider ACL reports current access.
+
 Add `--project <code> --apply` to reconcile one eligible reader quietly and verify that their calendar can be read.
 
 **Changes made in Google Calendar.** The Deadline mirror opens a Google push channel on each recorded Project Calendar

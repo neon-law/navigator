@@ -799,7 +799,7 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     // moves into `bootstrap`. Production and staging bind only the primary
     // port — every brand there is reached by its own real hostname, so this
     // is empty outside local dev.
-    let extra_ports: Vec<u16> = rt.state.canonical_host.local_ports().collect();
+    let ports = bind_ports(rt.config.port, rt.state.canonical_host.local_ports());
 
     // Built before `rt.state` moves into `bootstrap`: the public pages are
     // Dioxus routers resolved from state, and a brand that passed none here
@@ -816,7 +816,14 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     let docket_service = Arc::new(std::sync::OnceLock::new());
     let registered_docket_service = docket_service.clone();
     let docket_store = application_store.clone();
+    let calendar_membership = Arc::new(std::sync::OnceLock::new());
+    let registered_calendar_membership = calendar_membership.clone();
     let register_application = move |dbos: &dbos::DBOS| {
+        let membership_history =
+            workflows::dbos_engine::project_calendar::MembershipHistory::new(dbos);
+        assert!(registered_calendar_membership
+            .set(membership_history)
+            .is_ok());
         let workflow =
             crate::matter_invoice_api::dispatch::register(dbos, invoice_store, invoice_kms)?;
         assert!(registered_dispatch.set(workflow).is_ok());
@@ -843,16 +850,7 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
         router
     };
 
-    let mut listeners = Vec::new();
-    for port in bind_ports(rt.config.port, extra_ports) {
-        let ip = if reload { [127, 0, 0, 1] } else { [0, 0, 0, 0] };
-        let addr = SocketAddr::from((ip, port));
-        let listener = tokio::net::TcpListener::bind(addr)
-            .await
-            .with_context(|| format!("binding {addr}"))?;
-        tracing::info!(%addr, brand = brand.key, "server listening");
-        listeners.push(listener);
-    }
+    let listeners = bind_listeners(brand.key, ports, reload).await?;
 
     let stop = dbos::CancellationToken::new();
     let server_stop = stop.clone();
@@ -868,10 +866,14 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
         let workflow = dispatch
             .get()
             .context("invoice dispatch was not registered")?;
+        let membership_history = calendar_membership
+            .get()
+            .context("Project Calendar membership history is unavailable")?;
         let router = router
             .layer(axum::Extension(snapshot))
             .layer(axum::Extension(workflow.clone()))
-            .layer(axum::Extension(docket_service.clone()));
+            .layer(axum::Extension(docket_service.clone()))
+            .layer(axum::Extension(membership_history.clone()));
         serve_listeners(listeners, router, server_stop).await
     };
     let served = Box::pin(cohost::run(
@@ -884,6 +886,24 @@ async fn boot(brand: Site) -> anyhow::Result<()> {
     .await;
     telemetry_guard.shutdown();
     served
+}
+
+async fn bind_listeners(
+    brand: &str,
+    ports: Vec<u16>,
+    reload: bool,
+) -> anyhow::Result<Vec<tokio::net::TcpListener>> {
+    let mut listeners = Vec::new();
+    for port in ports {
+        let ip = if reload { [127, 0, 0, 1] } else { [0, 0, 0, 0] };
+        let addr = SocketAddr::from((ip, port));
+        let listener = tokio::net::TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("binding {addr}"))?;
+        tracing::info!(%addr, brand, "server listening");
+        listeners.push(listener);
+    }
+    Ok(listeners)
 }
 
 /// One `axum::serve` task per bound listener, all serving the same

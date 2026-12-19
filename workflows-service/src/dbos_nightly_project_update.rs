@@ -149,7 +149,7 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<NightlyWorkflow> 
             .await?;
 
             // Folder convergence precedes Slack posting and cannot be starved by it.
-            store::project_folder_reconcile::visit_nightly_roster(
+            let drive_outcomes = store::project_folder_reconcile::visit_nightly_roster(
                 roster
                     .iter()
                     .filter(|project| project.open)
@@ -179,6 +179,10 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<NightlyWorkflow> 
             )
             .await?;
 
+            let drive_folders = drive_outcomes
+                .into_iter()
+                .collect::<nightly::DriveFolderOutcomes>();
+
             // Keep the retired delivery slots so in-flight runs replay their children.
             let _ = dbos::step("post-start", || async {
                 Ok::<_, dbos::Error<NightlyError>>(())
@@ -190,7 +194,7 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<NightlyWorkflow> 
             } else {
                 Tag::COMPATIBILITY
             };
-            let report = nightly::sweep_tags(&roster, tags, |tag, project_id| {
+            let mut report = nightly::sweep_tags(&roster, tags, |tag, project_id| {
                 let parent = parent.clone();
                 let ran_on = ran_on.to_owned();
                 async move {
@@ -231,8 +235,13 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<NightlyWorkflow> 
                 projects = report.projects,
                 failed_projects = report.failed_projects,
                 failures = report.failures(),
+                drive_verified = drive_folders.verified,
+                drive_skipped = drive_folders.skipped,
+                drive_blocked = drive_folders.blocked,
+                drive_failed = drive_folders.failed,
                 "DBOS Nightly Project Update complete"
             );
+            report.drive_folders = Some(drive_folders);
             dbos::Result::<_, NightlyError>::Ok(report)
         }
     })

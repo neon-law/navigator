@@ -5,7 +5,10 @@
 use std::{sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
-use dbos::{WorkflowRef, DBOS};
+use dbos::{
+    sysdb::types::{WorkflowFilter, WorkflowState},
+    WorkflowRef, DBOS,
+};
 use serde::{Deserialize, Serialize};
 use store::project_calendar::ParticipantSync;
 use uuid::Uuid;
@@ -69,6 +72,64 @@ pub struct SyncReport {
 
 pub type Workflow = WorkflowRef<Uuid, SyncReport, SyncError>;
 
+/// Read-only history of the periodic Project Calendar membership workflow.
+#[derive(Clone)]
+pub struct MembershipHistory(DBOS);
+
+#[derive(Debug, Serialize)]
+pub struct MembershipRun {
+    state: WorkflowState,
+    updated_at: Option<DateTime<Utc>>,
+    participant_access: Option<String>,
+}
+
+impl MembershipHistory {
+    #[must_use]
+    pub fn new(runtime: &DBOS) -> Self {
+        Self(runtime.clone())
+    }
+
+    /// Read the newest periodic run for an already authorized Project and
+    /// return only the requested Person's outcome from its roster.
+    ///
+    /// # Errors
+    /// Returns a journal error if the workflow history cannot be read.
+    pub async fn latest(
+        &self,
+        project_id: Uuid,
+        person_id: Uuid,
+    ) -> dbos::Result<Option<MembershipRun>> {
+        let prefix = format!("{WORKFLOW}:{project_id}:");
+        let mut rows = self
+            .0
+            .list_workflows(&WorkflowFilter {
+                workflow_id_prefixes: vec![&prefix],
+                names: vec![WORKFLOW],
+                limit: Some(1),
+                sort_desc: true,
+                load_input: false,
+                load_output: true,
+                ..Default::default()
+            })
+            .await?;
+        Ok(rows.pop().map(|row| MembershipRun {
+            state: row.status,
+            updated_at: DateTime::from_timestamp_millis(row.updated_at.as_epoch_ms()),
+            participant_access: row
+                .output
+                .as_deref()
+                .and_then(|output| serde_json::from_str::<SyncReport>(output).ok())
+                .and_then(|report| {
+                    report
+                        .participants
+                        .into_iter()
+                        .find(|result| result.person_id == person_id)
+                })
+                .map(|result| result.access),
+        }))
+    }
+}
+
 pub fn register(dbos: &DBOS, source: Arc<dyn Source>) -> dbos::Result<Workflow> {
     dbos.register_workflow(WORKFLOW, move |project_id| {
         let source = source.clone();
@@ -86,7 +147,7 @@ pub fn register(dbos: &DBOS, source: Arc<dyn Source>) -> dbos::Result<Workflow> 
                         return Ok(SyncReport {
                             participants,
                             attempts: attempt,
-                        })
+                        });
                     }
                     Err(mut error) => {
                         error.attempts = attempt;
@@ -223,6 +284,76 @@ async fn schedule<R>(
 mod tests {
     use super::{BACKUP_CADENCE, MEMBERSHIP_CADENCE};
     use chrono::{DateTime, TimeDelta};
+
+    #[tokio::test]
+    async fn membership_audit_reads_one_project_and_participant_from_the_journal() {
+        use super::*;
+        use dbos::sysdb::types::WorkflowState;
+        use sqlx::ConnectOptions;
+
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = DBOS::new(super::super::config(
+                url.as_str(),
+                "calendar-membership-test",
+            ));
+            let person = Uuid::now_v7();
+            let other_person = Uuid::now_v7();
+            let project = Uuid::now_v7();
+            let other_project = Uuid::now_v7();
+            let workflow = dbos
+                .register_workflow(WORKFLOW, move |target: Uuid| async move {
+                    let access = if target == project {
+                        "verified"
+                    } else {
+                        "excluded"
+                    };
+                    Ok::<_, dbos::Error<SyncError>>(SyncReport {
+                        participants: vec![
+                            ParticipantSync {
+                                person_id: person,
+                                access: access.into(),
+                            },
+                            ParticipantSync {
+                                person_id: other_person,
+                                access: "project_role_mismatch".into(),
+                            },
+                        ],
+                        attempts: 1,
+                    })
+                })
+                .unwrap();
+            dbos.launch().await.unwrap();
+            let history = MembershipHistory::new(&dbos);
+            assert!(history.latest(project, person).await.unwrap().is_none());
+            for target in [project, other_project] {
+                let id = format!("{WORKFLOW}:{target}:1");
+                workflow
+                    .run_with(
+                        target,
+                        dbos::RunOptions {
+                            workflow_id: Some(&id),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            let recorded = history.latest(project, person).await.unwrap().unwrap();
+            assert_eq!(recorded.state, WorkflowState::Success);
+            assert_eq!(recorded.participant_access.as_deref(), Some("verified"));
+            let absent = history
+                .latest(project, Uuid::now_v7())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(absent.state, WorkflowState::Success);
+            assert_eq!(absent.participant_access, None);
+            dbos.shutdown().await;
+        })
+        .await;
+    }
 
     #[test]
     fn membership_changes_slot_at_each_requested_utc_minute() {
