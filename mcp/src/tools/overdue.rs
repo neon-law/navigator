@@ -2,12 +2,12 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use store::application_store::ApplicationStore;
 use store::{project_deadlines as deadlines, tasks};
 use uuid::Uuid;
 
-use super::{chat_records, Identity, ToolError};
+use super::{Identity, ToolError, chat_records};
 
 pub(super) const LIST: &str = "list_overdue_work";
 pub(super) const COMPLETE: &str = "complete_verified_work";
@@ -318,4 +318,380 @@ async fn selected_task(
 
 fn response(message: &str, payload: &Value) -> Value {
     json!({"content":[{"type":"text","text":message}],"structuredContent":payload})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store::persons::{NewPerson, Role};
+
+    struct Matter {
+        db: ApplicationStore,
+        pg: store::postgres::PostgresDb,
+        firm: Uuid,
+        project: Uuid,
+        actor: Identity,
+    }
+
+    async fn matter() -> Matter {
+        let db = crate::test_fixtures::handle();
+        crate::test_fixtures::seed_brands(&db).await;
+        let brand = format!("overdue{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, &brand).await;
+        let project = store::test_support::seed_project_on_firm(&db, Some(firm), "Overdue matter")
+            .await
+            .id;
+        let lawyer = store::persons::create(
+            &db,
+            &NewPerson::with_role(
+                "Synthetic Lawyer",
+                crate::test_fixtures::email(),
+                Role::Lawyer,
+            ),
+        )
+        .await
+        .unwrap();
+        participate(&db, project, lawyer.id).await;
+        let pg = db.postgres().await.unwrap();
+        Matter {
+            db,
+            pg,
+            firm,
+            project,
+            actor: Identity {
+                person_id: lawyer.id,
+                role: Role::Lawyer,
+            },
+        }
+    }
+
+    async fn participate(db: &ApplicationStore, project_id: Uuid, person_id: Uuid) {
+        store::participation::add_participant(
+            db,
+            &store::participation::AddParticipantCommand {
+                project_id,
+                person_id,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn task(m: &Matter, title: &str, due_on: &str, state: tasks::TaskState) -> Uuid {
+        let task = tasks::create(
+            &m.pg,
+            m.project,
+            m.actor.person_id,
+            &tasks::NewProjectTask {
+                title: title.into(),
+                body: None,
+                assignee_id: None,
+                due_on: Some(due_on.parse().unwrap()),
+                filing: None,
+            },
+        )
+        .await
+        .unwrap();
+        for step in [tasks::TaskState::InProgress, tasks::TaskState::Done] {
+            if state == tasks::TaskState::Todo
+                || (state == tasks::TaskState::InProgress && step == tasks::TaskState::Done)
+            {
+                break;
+            }
+            let resolution = (step == tasks::TaskState::Done).then(|| tasks::ResolutionInput {
+                outcome: tasks::TaskOutcome::Completed,
+                explanation: "Synthetic completion".into(),
+                evidence: Vec::new(),
+            });
+            tasks::transition_with_resolution(
+                &m.pg,
+                task.id,
+                m.actor.person_id,
+                step,
+                resolution.as_ref(),
+            )
+            .await
+            .unwrap();
+        }
+        task.id
+    }
+
+    async fn deadline(m: &Matter, due_at: &str, authority_kind: &str) -> Uuid {
+        deadlines::create(
+            &m.db,
+            &deadlines::NewDeadline {
+                project_id: m.project,
+                title: Some(format!("Synthetic {authority_kind} date")),
+                description: None,
+                due_at: due_at.into(),
+                due_on: None,
+                hearing: None,
+                effort_minutes: None,
+                filing: None,
+                authority_kind: authority_kind.into(),
+                authority: "Synthetic authority § 1".into(),
+                source: "lawyer".into(),
+                source_document_id: None,
+                owner_person_id: None,
+                calendar_role: "firm".into(),
+                category: Some("internal".into()),
+                internal_lead_days: Some(14),
+                client_lead_days: Some(7),
+                replay_key: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    const PAST: &str = "2026-11-02T17:00:00-08:00";
+    const FUTURE: &str = "2099-11-02T17:00:00-08:00";
+
+    fn item(m: &Matter, id: Uuid, kind: &str) -> Value {
+        json!({"project_id": m.project, "id": id, "kind": kind,
+            "verification_note": "Filed copy confirmed on the docket"})
+    }
+
+    async fn complete_one(m: &Matter, item: Value, preview: bool) -> Value {
+        let result = complete(
+            &m.db,
+            m.actor,
+            m.firm,
+            &json!({"preview": preview, "items": [item]}),
+        )
+        .await
+        .unwrap();
+        result["structuredContent"]["items"][0].clone()
+    }
+
+    #[tokio::test]
+    async fn the_list_pages_only_overdue_open_work_on_the_firms_projects() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let todo = task(&m, "Overdue task", "2026-11-01", tasks::TaskState::Todo).await;
+            task(&m, "Finished task", "2026-11-01", tasks::TaskState::Done).await;
+            task(&m, "Later task", "2099-01-01", tasks::TaskState::Todo).await;
+            let overdue = deadline(&m, PAST, "statute").await;
+            deadline(&m, FUTURE, "statute").await;
+
+            let first = list(
+                &m.db,
+                m.actor,
+                m.firm,
+                &json!({"timezone": "America/Los_Angeles", "limit": 1, "project_id": m.project}),
+            )
+            .await
+            .unwrap();
+            let page = &first["structuredContent"];
+            assert_eq!(page["total"], 2, "{page}");
+            assert_eq!(page["projects_read"], 1);
+            assert_eq!(page["next_offset"], 1);
+            assert_eq!(page["read_failures"], json!([]));
+            assert_eq!(page["items"][0]["kind"], "task");
+            assert_eq!(page["items"][0]["record"]["id"], json!(todo));
+            assert_eq!(
+                page["items"][0]["href"],
+                format!("/app/projects/{}/tasks", m.project)
+            );
+
+            let second = list(
+                &m.db,
+                m.actor,
+                m.firm,
+                &json!({"timezone": "America/Los_Angeles", "offset": 1}),
+            )
+            .await
+            .unwrap();
+            let page = &second["structuredContent"];
+            assert!(page["next_offset"].is_null());
+            assert_eq!(page["items"][0]["kind"], "deadline");
+            assert_eq!(page["items"][0]["record"]["id"], json!(overdue));
+
+            let earlier = list(
+                &m.db,
+                m.actor,
+                m.firm,
+                &json!({"timezone": "UTC", "cutoff": "2026-10-01"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(earlier["structuredContent"]["total"], 0);
+
+            let other_firm = list(&m.db, m.actor, Uuid::new_v4(), &json!({"timezone": "UTC"}))
+                .await
+                .unwrap();
+            assert_eq!(other_firm["structuredContent"]["projects_read"], 0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_list_refuses_malformed_arguments_and_unknown_projects() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            for arguments in [
+                json!({"timezone": "Mars/Olympus"}),
+                json!({"timezone": "UTC", "limit": 0}),
+                json!({"timezone": "UTC", "limit": 101}),
+                json!({"timezone": "UTC", "extra": true}),
+                json!({"timezone": "UTC", "project_id": Uuid::new_v4()}),
+            ] {
+                let error = list(&m.db, m.actor, m.firm, &arguments).await.unwrap_err();
+                assert!(
+                    matches!(error, ToolError::InvalidArguments(_)),
+                    "{arguments}: {error}"
+                );
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_task_completes_only_from_in_progress_and_only_once() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let todo = task(&m, "Unstarted", "2026-11-01", tasks::TaskState::Todo).await;
+            let started = task(&m, "Started", "2026-11-01", tasks::TaskState::InProgress).await;
+
+            let refused = complete_one(&m, item(&m, todo, "task"), false).await;
+            assert_eq!(refused["outcome"], "refused");
+            assert_eq!(
+                refused["reason"],
+                "Move the Task to in progress before completion."
+            );
+
+            let preview = complete_one(&m, item(&m, started, "task"), true).await;
+            assert_eq!(preview["outcome"], "would_complete");
+            assert_eq!(
+                tasks::find_by_id(&m.pg, started).await.unwrap().state,
+                tasks::TaskState::InProgress
+            );
+
+            let done = complete_one(&m, item(&m, started, "task"), false).await;
+            assert_eq!(done["outcome"], "completed", "{done}");
+            assert_eq!(done["record"]["state"], "done");
+            let again = complete_one(&m, item(&m, started, "task"), false).await;
+            assert_eq!(again["outcome"], "already_complete");
+
+            let missing = complete_one(&m, item(&m, Uuid::new_v4(), "task"), false).await;
+            assert_eq!(missing["reason"], "Project Task not found.");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_task_on_another_project_is_not_found() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let other = store::test_support::seed_project_on_firm(&m.db, Some(m.firm), "Other")
+                .await
+                .id;
+            participate(&m.db, other, m.actor.person_id).await;
+            let started = task(&m, "Started", "2026-11-01", tasks::TaskState::InProgress).await;
+            let mut selection = item(&m, started, "task");
+            selection["project_id"] = json!(other);
+            let refused = complete_one(&m, selection, false).await;
+            assert_eq!(refused["reason"], "Project Task not found.");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_overdue_deadline_completes_once_and_protected_ones_are_refused() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let overdue = deadline(&m, PAST, "statute").await;
+            let preview = complete_one(&m, item(&m, overdue, "deadline"), true).await;
+            assert_eq!(preview["outcome"], "would_complete", "{preview}");
+            let done = complete_one(&m, item(&m, overdue, "deadline"), false).await;
+            assert_eq!(done["outcome"], "completed", "{done}");
+            assert_eq!(done["record"]["status"], "complete");
+            let again = complete_one(&m, item(&m, overdue, "deadline"), false).await;
+            assert_eq!(again["outcome"], "already_complete");
+
+            let later = deadline(&m, FUTURE, "statute").await;
+            let refused = complete_one(&m, item(&m, later, "deadline"), false).await;
+            assert_eq!(refused["reason"], "The Deadline is not overdue.");
+
+            let contract = deadline(&m, PAST, "contract").await;
+            let refused = complete_one(&m, item(&m, contract, "deadline"), false).await;
+            assert_eq!(
+                refused["reason"],
+                "This Deadline requires lawyer confirmation outside the connector."
+            );
+
+            let cancelled = deadline(&m, PAST, "statute").await;
+            deadlines::cancel(&m.db, m.project, cancelled)
+                .await
+                .unwrap();
+            let refused = complete_one(&m, item(&m, cancelled, "deadline"), false).await;
+            assert_eq!(refused["reason"], "Only an open Deadline can be completed.");
+
+            let missing = complete_one(&m, item(&m, Uuid::new_v4(), "deadline"), false).await;
+            assert_eq!(missing["reason"], "Project Deadline not found.");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_selection_needs_a_note_scoped_evidence_and_a_visible_project() {
+        store::test_support::with_postgres(async {
+            let m = matter().await;
+            let overdue = deadline(&m, PAST, "statute").await;
+
+            let mut blank = item(&m, overdue, "deadline");
+            blank["verification_note"] = json!("   ");
+            let refused = complete_one(&m, blank, false).await;
+            assert_eq!(
+                refused["reason"],
+                "Supply a verification note of 1–2000 bytes."
+            );
+
+            let mut foreign = item(&m, overdue, "deadline");
+            foreign["evidence_document_id"] =
+                json!(store::test_support::seed_body_asset(&m.db, b"synthetic evidence").await);
+            let refused = complete_one(&m, foreign, false).await;
+            assert_eq!(
+                refused["reason"],
+                "Evidence document not found on this Project."
+            );
+
+            let mut unscoped = item(&m, overdue, "deadline");
+            unscoped["project_id"] = json!(Uuid::new_v4());
+            let refused = complete_one(&m, unscoped, false).await;
+            assert_eq!(refused["reason"], "Project not found.");
+
+            for arguments in [
+                json!({"preview": true, "items": []}),
+                json!({"preview": true}),
+                json!({"preview": true, "items": vec![item(&m, overdue, "deadline"); 26]}),
+            ] {
+                let error = complete(&m.db, m.actor, m.firm, &arguments)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(error, ToolError::InvalidArguments(_)), "{error}");
+            }
+        })
+        .await;
+    }
+
+    #[test]
+    fn descriptors_name_both_tools() {
+        let [listed, completed] = descriptors();
+        assert_eq!(listed["name"], LIST);
+        assert_eq!(completed["name"], COMPLETE);
+    }
+
+    #[test]
+    fn a_due_instant_reads_as_the_local_calendar_date() {
+        let eastern: Tz = "America/New_York".parse().unwrap();
+        assert_eq!(
+            due_date("2026-11-03T02:00:00Z", eastern),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 2).unwrap())
+        );
+        assert_eq!(due_date("not a date", eastern), None);
+    }
 }

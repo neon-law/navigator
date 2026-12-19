@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use axum::extract::{Query, State};
 use axum::Json;
+use axum::extract::{Query, State};
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
 use model::hearing_coverage::{self, Board, Filter, Mode, Row};
@@ -751,7 +751,7 @@ pub(crate) async fn show(
         if let Some(console) = console {
             let href = format!("/app/projects/{}/{}", project.code, console.entry.slug);
             if let Some(draft) = console.entry.draft.as_deref() {
-                use webapp::sections::notations::{load_notations, NotationsSource};
+                use webapp::sections::notations::{NotationsSource, load_notations};
                 let preparation = load_notations(
                     db,
                     &state.storage,
@@ -1023,5 +1023,641 @@ mod tests {
         assert!(!is_court_event("Consultation"));
         assert!(!is_court_event("Pretrial filing"));
         assert!(!is_court_event("Hearing preparation"));
+    }
+
+    mod store_backed {
+        use super::*;
+        use model::hearing_work::{BriefInput, CoverageAction, HearingRevision, ReportInput};
+        use store::persons::{NewPerson, Role};
+        use store::project_deadlines::{Hearing, NewDeadline};
+        use webapp::hearing_coverage::{Page, Viewer};
+        use webapp::people::ViewerRole;
+
+        struct Scene {
+            state: ApiState,
+            pg: store::postgres::PostgresDb,
+            brand: String,
+            project: Project,
+            lawyer: Uuid,
+            colleague: Uuid,
+        }
+
+        async fn api_state(db: store::application_store::ApplicationStore) -> ApiState {
+            let app = crate::test_support::app_state(db).await;
+            ApiState {
+                jev: None,
+                application_store: app.application_store,
+                email: app.email,
+                bootstrap_owner_email: app.bootstrap_owner_email,
+                bootstrap_company: "Synthetic Firm".into(),
+                questionnaire_runtime: app.questionnaire_runtime,
+                storage: app.storage,
+                workflow_runtime: app.workflow_runtime,
+                assets_storage: app.assets_storage,
+                forms_registry: app.forms_registry,
+                signature_provider: app.signature_provider,
+                contract_reviewer: app.contract_reviewer,
+                integration_providers: app.integration_providers,
+                billing_provider: app.billing_provider,
+                canonical_base_url: None,
+            }
+        }
+
+        async fn person(scene_project: Option<Uuid>, name: &str, role: Role) -> Uuid {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let person = store::persons::create(
+                &db,
+                &NewPerson::with_role(
+                    name,
+                    format!("hearing-{}@example.com", Uuid::now_v7().simple()),
+                    role,
+                ),
+            )
+            .await
+            .unwrap();
+            if let Some(project_id) = scene_project {
+                store::participation::add_participant(
+                    &db,
+                    &store::participation::AddParticipantCommand {
+                        project_id,
+                        person_id: person.id,
+                        dri: store::participation::DriRequest::Unchanged,
+                        actor: store::participation::DriActor::System,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            person.id
+        }
+
+        async fn scene() -> Scene {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            store::test_support::seed_compiled_brands_postgres(&db).await;
+            let brand = format!("hearing{}", &Uuid::new_v4().simple().to_string()[..8]);
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, &brand).await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Hearing matter").await;
+            let lawyer = person(Some(project.id), "Synthetic Responsible", Role::Lawyer).await;
+            let colleague = person(Some(project.id), "Synthetic Colleague", Role::Lawyer).await;
+            Scene {
+                state: api_state(db).await,
+                pg: store::postgres::PostgresDb::application().await.unwrap(),
+                brand,
+                project,
+                lawyer,
+                colleague,
+            }
+        }
+
+        impl Scene {
+            async fn hearing(
+                &self,
+                title: &str,
+                start: DateTime<Utc>,
+                client_lead_days: Option<i64>,
+            ) -> Deadline {
+                store::project_deadlines::create(
+                    &self.state.application_store,
+                    &NewDeadline {
+                        project_id: self.project.id,
+                        title: Some(title.into()),
+                        description: None,
+                        due_at: start.to_rfc3339(),
+                        due_on: None,
+                        hearing: Some(Hearing {
+                            duration_minutes: std::num::NonZeroU32::new(30),
+                            location: Some("Example courtroom".into()),
+                            ..Hearing::default()
+                        }),
+                        effort_minutes: None,
+                        filing: None,
+                        authority_kind: "court_setting".into(),
+                        authority: "Synthetic court setting".into(),
+                        source: "lawyer".into(),
+                        source_document_id: None,
+                        owner_person_id: Some(self.lawyer),
+                        calendar_role: "hearing".into(),
+                        category: Some("hearing".into()),
+                        internal_lead_days: Some(3),
+                        client_lead_days,
+                        replay_key: None,
+                    },
+                )
+                .await
+                .unwrap()
+            }
+
+            async fn asset(&self, filename: &str, folder: Option<&str>) -> Uuid {
+                let id = Uuid::now_v7();
+                let sha = store::assets::sha256_hex(filename.as_bytes());
+                sqlx::query(
+                    "INSERT INTO asset (id,storage_key,content_type,byte_size,sha256_hex,visibility,project_id,filename,slug) \
+                     VALUES ($1,$2,'application/pdf',1,$3,'internal',$4,$5,$5)",
+                )
+                .bind(id)
+                .bind(format!("blobs/{sha}"))
+                .bind(&sha)
+                .bind(self.project.id)
+                .bind(filename)
+                .execute(self.pg.pool())
+                .await
+                .unwrap();
+                if folder.is_some() {
+                    store::assets::set_folder(
+                        &self.state.application_store,
+                        self.project.id,
+                        id,
+                        folder,
+                    )
+                    .await
+                    .unwrap();
+                }
+                id
+            }
+
+            fn viewer(&self, person: Uuid, role: ViewerRole) -> Viewer {
+                Viewer {
+                    role,
+                    person: Some(person),
+                    brand: self.project.brand.clone(),
+                }
+            }
+
+            async fn page(&self, person: Uuid, role: ViewerRole, id: Uuid) -> Option<Page> {
+                show(&self.state, self.viewer(person, role), id)
+                    .await
+                    .unwrap()
+            }
+
+            async fn board(&self, person: Uuid, role: Role, filter: Filter) -> Board {
+                load(
+                    &self.state,
+                    Some(person),
+                    role,
+                    &self.brand,
+                    filter,
+                    Utc::now(),
+                )
+                .await
+                .unwrap()
+            }
+        }
+
+        fn revision(deadline: &Deadline) -> HearingRevision {
+            HearingRevision {
+                starts_at: DateTime::parse_from_rfc3339(&deadline.due_at).unwrap(),
+                calendar_sequence: deadline.calendar_sequence,
+            }
+        }
+
+        fn section<'a>(page: &'a Page, title: &str) -> &'a webapp::hearing_coverage::Section {
+            page.sections
+                .iter()
+                .find(|section| section.title == title)
+                .unwrap_or_else(|| panic!("no {title} section"))
+        }
+
+        fn value(section: &webapp::hearing_coverage::Section, label: &str) -> Option<String> {
+            section
+                .facts
+                .iter()
+                .find(|fact| fact.label == label)
+                .and_then(|fact| fact.value.clone())
+        }
+
+        #[tokio::test]
+        async fn the_lawyer_page_assembles_brief_case_history_and_coverage() {
+            store::test_support::with_postgres(async {
+                let s = scene().await;
+                let db = &s.state.application_store;
+                let now = Utc::now();
+                let case = store::cases::open_case(
+                    db,
+                    &store::cases::NewCase {
+                        project_id: s.project.id,
+                        caption: "Synthetic v. Example",
+                        forum: Some("Example District Court"),
+                        jurisdiction: Some("NV"),
+                        docket_number: Some("A-00-000001-C"),
+                        judge: Some("Judge Example"),
+                        posture: "petitioner",
+                    },
+                )
+                .await
+                .unwrap();
+                store::cases::record_entry(
+                    db,
+                    &store::cases::NewDocketEntry {
+                        case_id: case.id,
+                        entry_number: Some("7"),
+                        kind: store::cases::EntryKind::Hearing,
+                        title: "Docketed status hearing",
+                        party: None,
+                        filed_or_served_on: None,
+                        scheduled_on: Some(now - TimeDelta::days(5)),
+                        supersedes: None,
+                        document_asset_id: None,
+                        notation_id: None,
+                    },
+                )
+                .await
+                .unwrap();
+
+                let prior = s
+                    .hearing("Earlier hearing", now - TimeDelta::days(2), None)
+                    .await;
+                store::hearing_work::report(
+                    &s.pg,
+                    s.project.id,
+                    prior.id,
+                    s.lawyer,
+                    ReportInput {
+                        mode: model::project_deadlines::HearingMode::Remote,
+                        appearances: "Counsel appeared".into(),
+                        results: Vec::new(),
+                        order: "The court took the matter under submission".into(),
+                        next_at: None,
+                    },
+                    chrono_tz::America::Los_Angeles,
+                    now,
+                    false,
+                )
+                .await
+                .unwrap();
+
+                let hearing = s
+                    .hearing("Motion hearing", now + TimeDelta::days(3), Some(1))
+                    .await;
+                let source = s.asset("hearing-notice.pdf", None).await;
+                let paper = s.asset("opposition.pdf", Some("Pretrial/File-Ready")).await;
+                let missing_paper = s.asset("exhibit.pdf", None).await;
+                store::hearing_work::brief(
+                    &s.pg,
+                    s.project.id,
+                    hearing.id,
+                    s.lawyer,
+                    revision(&hearing),
+                    BriefInput {
+                        source_document_id: source,
+                        department: Some("Department 4".into()),
+                        meeting_id: Some("000 000 0000".into()),
+                        passcode: None,
+                        dial_in: None,
+                        client_attendance: Some("In person".into()),
+                        client_confirmed: Some(true),
+                        client_phone: Some("+1 702 555 0100".into()),
+                        opposition: Some("Example counsel".into()),
+                        hearing_scope: Some("The motion".into()),
+                        outside_scope: None,
+                        what_to_bring: Some("Photo identification".into()),
+                        stipulations: Some("None offered".into()),
+                        paper_ids: vec![paper, missing_paper],
+                    },
+                    now,
+                )
+                .await
+                .unwrap();
+                store::hearing_work::objectives(
+                    &s.pg,
+                    s.project.id,
+                    hearing.id,
+                    s.lawyer,
+                    vec!["Defeat the motion".into()],
+                    now,
+                    false,
+                )
+                .await
+                .unwrap();
+                let offer = Uuid::now_v7();
+                store::hearing_work::coverage(
+                    &s.pg,
+                    s.project.id,
+                    hearing.id,
+                    s.lawyer,
+                    CoverageAction::Offer {
+                        offer_id: offer,
+                        substitute: s.colleague,
+                    },
+                    now,
+                )
+                .await
+                .unwrap();
+
+                let page = s
+                    .page(s.lawyer, ViewerRole::Lawyer, hearing.id)
+                    .await
+                    .unwrap();
+                assert_eq!(page.heading, "Motion hearing");
+                assert_eq!(page.back, webapp::app_chrome::HEARINGS_PATH);
+                let when = section(&page, "When and where");
+                assert_eq!(
+                    value(when, "Court").as_deref(),
+                    Some("Example District Court")
+                );
+                assert_eq!(value(when, "Department").as_deref(), Some("Department 4"));
+                let who = section(&page, "Who");
+                assert_eq!(
+                    value(who, "Responsible lawyer").as_deref(),
+                    Some("Synthetic Responsible")
+                );
+                assert_eq!(
+                    value(who, "Covering lawyer and acceptance").as_deref(),
+                    Some("Synthetic Colleague (Proposed)")
+                );
+                assert_eq!(
+                    value(who, "Client day-of phone").as_deref(),
+                    Some("+1 702 555 0100")
+                );
+                let objectives = section(&page, "Objectives");
+                assert_eq!(
+                    value(objectives, "Objective 1").as_deref(),
+                    Some("Defeat the motion")
+                );
+                assert!(objectives.prompt.is_none());
+                let history = section(&page, "History");
+                assert!(history.facts.iter().any(|fact| fact.value.as_deref()
+                    == Some("The court took the matter under submission")
+                    && fact.href.is_some()));
+                assert!(history.facts.iter().any(|fact| fact.value.as_deref()
+                    == Some("Docketed status hearing")
+                    && fact.source.as_deref() == Some("Docket entry 7")));
+                let bring = section(&page, "Bring and say");
+                let brief_source = bring
+                    .facts
+                    .iter()
+                    .find(|fact| fact.label == "Brief source")
+                    .unwrap();
+                assert_eq!(
+                    brief_source.href.as_deref(),
+                    Some(format!("/app/projects/{}/documents/{source}", s.project.code).as_str())
+                );
+                let papers: Vec<_> = bring
+                    .facts
+                    .iter()
+                    .filter(|fact| fact.label == "File-Ready paper or exhibit")
+                    .collect();
+                assert_eq!(papers.len(), 2);
+                assert_eq!(papers[0].value.as_deref(), Some("opposition.pdf"));
+                assert!(papers[1].value.is_none());
+                assert_eq!(
+                    value(bring, "Stipulations and offers").as_deref(),
+                    Some("None offered")
+                );
+                assert!(
+                    bring
+                        .facts
+                        .iter()
+                        .any(|fact| fact.label == "Script and Argument Exchange")
+                );
+                let after = section(&page, "After");
+                assert!(after.prompt.is_some());
+                let forms = page.forms.unwrap();
+                assert!(forms.can_edit_objectives);
+                assert!(!forms.can_report);
+                assert_eq!(
+                    forms.brief.unwrap().details.department.as_deref(),
+                    Some("Department 4")
+                );
+                let coverage = forms.coverage.unwrap();
+                assert_eq!(
+                    coverage.candidates,
+                    vec![(s.colleague, "Synthetic Colleague".into())]
+                );
+                assert!(coverage.accept_offer_id.is_none());
+
+                let substitute = s
+                    .page(s.colleague, ViewerRole::Lawyer, hearing.id)
+                    .await
+                    .unwrap();
+                let forms = substitute.forms.unwrap();
+                assert!(!forms.can_edit_objectives);
+                assert_eq!(forms.coverage.unwrap().accept_offer_id, Some(offer));
+
+                let board = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
+                let row = board
+                    .rows
+                    .iter()
+                    .find(|row| row.deadline_id == Some(hearing.id))
+                    .unwrap();
+                assert_eq!(row.court.as_deref(), Some("Example District Court"));
+                assert_eq!(row.judicial_officer.as_deref(), Some("Judge Example"));
+                assert_eq!(row.papers_ready, Some(false));
+                assert_eq!(row.client_confirmed, Some(true));
+                assert!(row.objectives_written);
+                assert_eq!(row.covering, Some(s.colleague));
+                assert_eq!(row.covering_name.as_deref(), Some("Synthetic Colleague"));
+                assert_eq!(
+                    row.responsible_name.as_deref(),
+                    Some("Synthetic Responsible")
+                );
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_reported_hearing_lists_its_outcome_and_closes_the_forms() {
+            store::test_support::with_postgres(async {
+                let s = scene().await;
+                let now = Utc::now();
+                let start = now + TimeDelta::days(1);
+                let hearing = s.hearing("Reported hearing", start, None).await;
+                store::hearing_work::objectives(
+                    &s.pg,
+                    s.project.id,
+                    hearing.id,
+                    s.lawyer,
+                    vec!["Obtain a ruling".into()],
+                    now,
+                    false,
+                )
+                .await
+                .unwrap();
+                store::hearing_work::report(
+                    &s.pg,
+                    s.project.id,
+                    hearing.id,
+                    s.lawyer,
+                    ReportInput {
+                        mode: model::project_deadlines::HearingMode::InPerson,
+                        appearances: "Counsel appeared in person".into(),
+                        results: vec![model::hearing_work::ObjectiveResult::PartlyMet],
+                        order: "Continued for further briefing".into(),
+                        next_at: Some((start + TimeDelta::days(30)).fixed_offset()),
+                    },
+                    chrono_tz::America::Los_Angeles,
+                    start + TimeDelta::hours(1),
+                    false,
+                )
+                .await
+                .unwrap();
+                let page = s
+                    .page(s.lawyer, ViewerRole::Lawyer, hearing.id)
+                    .await
+                    .unwrap();
+                let history = section(&page, "History");
+                assert_eq!(
+                    value(history, "Appearance").as_deref(),
+                    Some("Counsel appeared in person")
+                );
+                assert_eq!(value(history, "Mode").as_deref(), Some("In person"));
+                assert_eq!(
+                    value(history, "Court order").as_deref(),
+                    Some("Continued for further briefing")
+                );
+                assert!(value(history, "Obtain a ruling").is_some());
+                assert!(value(history, "Next date stated in court").is_some());
+                assert!(section(&page, "After").prompt.is_none());
+                assert!(page.forms.is_none());
+
+                let board = s
+                    .board(
+                        s.lawyer,
+                        Role::Lawyer,
+                        Filter {
+                            from: Some((start + TimeDelta::days(29)).date_naive()),
+                            through: Some((start + TimeDelta::days(31)).date_naive()),
+                            ..Filter::default()
+                        },
+                    )
+                    .await;
+                assert!(
+                    board
+                        .rows
+                        .iter()
+                        .any(|row| row.proposal_id.is_some() && row.unverified),
+                    "{:?}",
+                    board.rows
+                );
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn clients_and_clerks_see_narrower_pages_and_outsiders_none() {
+            store::test_support::with_postgres(async {
+                let s = scene().await;
+                let start = Utc::now() + TimeDelta::days(2);
+                let shared = s.hearing("Shared hearing", start, Some(1)).await;
+                let internal = s.hearing("Internal hearing", start, None).await;
+                let client = person(Some(s.project.id), "Synthetic Client", Role::Client).await;
+
+                let page = s.page(client, ViewerRole::Client, shared.id).await.unwrap();
+                assert_eq!(page.heading, "Hearing");
+                assert_eq!(page.back, format!("/app/projects/{}", s.project.code));
+                assert!(page.forms.is_none());
+                let titles: Vec<_> = page.sections.iter().map(|s| s.title.as_str()).collect();
+                assert_eq!(
+                    titles,
+                    ["When and where", "What to bring and how to attend"]
+                );
+                assert!(
+                    s.page(client, ViewerRole::Client, internal.id)
+                        .await
+                        .is_none()
+                );
+                let elsewhere = Viewer {
+                    brand: "another-brand".into(),
+                    ..s.viewer(client, ViewerRole::Client)
+                };
+                assert!(
+                    show(&s.state, elsewhere, shared.id)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+
+                let outsider = person(None, "Synthetic Outsider", Role::Lawyer).await;
+                assert!(
+                    s.page(outsider, ViewerRole::Lawyer, shared.id)
+                        .await
+                        .is_none()
+                );
+                assert!(
+                    s.page(s.lawyer, ViewerRole::Lawyer, Uuid::now_v7())
+                        .await
+                        .is_none()
+                );
+
+                let clerk = person(Some(s.project.id), "Synthetic Clerk", Role::Clerk).await;
+                if let Some(page) = s.page(clerk, ViewerRole::Clerk, shared.id).await {
+                    assert!(page.forms.is_none());
+                    assert!(page.sections.iter().all(|s| s.title != "Objectives"));
+                }
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn the_board_refuses_non_lawyers_and_names_unreadable_calendars() {
+            store::test_support::with_postgres(async {
+                let s = scene().await;
+                let start = Utc::now() + TimeDelta::days(2);
+                s.hearing("Calendar hearing", start, None).await;
+                let error = load(
+                    &s.state,
+                    Some(s.lawyer),
+                    Role::Client,
+                    &s.brand,
+                    Filter::default(),
+                    Utc::now(),
+                )
+                .await
+                .unwrap_err();
+                assert!(matches!(error, ApiError::Forbidden));
+
+                let empty = s
+                    .board(
+                        s.lawyer,
+                        Role::Lawyer,
+                        Filter {
+                            from: Some(NaiveDate::from_ymd_opt(2030, 1, 10).unwrap()),
+                            through: Some(NaiveDate::from_ymd_opt(2030, 1, 1).unwrap()),
+                            ..Filter::default()
+                        },
+                    )
+                    .await;
+                assert!(empty.rows.is_empty());
+
+                store::projects::set_calendar_id(
+                    &s.state.application_store,
+                    s.project.id,
+                    "synthetic-calendar@example.com",
+                )
+                .await
+                .unwrap();
+                let board = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
+                assert_eq!(board.unreadable_calendars, vec![s.project.code.clone()]);
+                assert_eq!(board.rows.len(), 1);
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn the_reader_serves_the_board_and_page_through_the_same_reads() {
+            store::test_support::with_postgres(async {
+                let s = scene().await;
+                let hearing = s
+                    .hearing("Read hearing", Utc::now() + TimeDelta::days(2), None)
+                    .await;
+                let reader = reader(s.state.clone());
+                let board =
+                    (reader.board)(s.viewer(s.lawyer, ViewerRole::Lawyer), Filter::default())
+                        .await
+                        .unwrap();
+                assert_eq!(board.rows.len(), 1);
+                let page = (reader.page)(s.viewer(s.lawyer, ViewerRole::Owner), hearing.id)
+                    .await
+                    .unwrap();
+                assert!(page.is_some());
+                let refused =
+                    (reader.board)(s.viewer(s.lawyer, ViewerRole::Client), Filter::default())
+                        .await
+                        .unwrap_err();
+                assert_eq!(refused, "The hearing board is unavailable.");
+                assert_eq!(store_role(ViewerRole::Admin), Role::Admin);
+            })
+            .await;
+        }
     }
 }

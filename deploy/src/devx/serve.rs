@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use tokio::process::{Child, Command};
 
 type Snapshot = BTreeMap<PathBuf, (SystemTime, u64)>;
@@ -63,6 +63,11 @@ async fn start(root: &Path, url: &str) -> Result<Child> {
     let binary = target
         .join("debug")
         .join(format!("neon{}", std::env::consts::EXE_SUFFIX));
+    launch(&binary, root, url).await
+}
+
+/// Spawn `binary` from `root` and wait until it answers `url`'s readiness probe.
+async fn launch(binary: &Path, root: &Path, url: &str) -> Result<Child> {
     let mut child = Command::new(binary)
         .current_dir(root)
         .env("NAVIGATOR_DEV_RELOAD", "1")
@@ -198,6 +203,62 @@ fn preview_url(base: Option<String>, port: Option<String>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("fake-neon");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn a_server_that_exits_during_startup_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = script(dir.path(), "exit 3");
+        let error = launch(&binary, dir.path(), "http://127.0.0.1:9")
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().starts_with("neon exited during startup"),
+            "{error:#}"
+        );
+        let error = launch(&dir.path().join("absent"), dir.path(), "http://127.0.0.1:9")
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "starting neon");
+    }
+
+    #[tokio::test]
+    async fn a_ready_server_is_kept_and_stamps_a_revision() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
+        let ready = MockServer::start().await;
+        Mock::given(matchers::path("/app/readyz"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&ready)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".devx")).unwrap();
+        let binary = script(dir.path(), "exec sleep 30");
+        let mut child = launch(&binary, dir.path(), &ready.uri()).await.unwrap();
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the server keeps running"
+        );
+        child.kill().await.unwrap();
+        assert!(dir.path().join(".devx/revision").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_build_stops_the_preview_before_it_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!build(dir.path()).await.unwrap(), "no workspace to build");
+        let error = watch(dir.path(), "http://127.0.0.1:9", false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "initial neon build failed");
+        assert!(!dir.path().join(".devx").exists(), "nothing started");
+    }
 
     #[test]
     fn the_preview_only_answers_on_a_loopback_origin() {

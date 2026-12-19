@@ -1703,7 +1703,343 @@ pub(crate) fn copy_object(
 
 #[cfg(test)]
 mod tests {
-    use super::{hex_text, normalise, parse_to_unicode, Matrix};
+    use super::{
+        Matrix, PassageError, RecordPosition, hex_text, normalise, occurrence_count, page_count,
+        page_render, parse_cid_widths, parse_to_unicode, read_text, record_passage, tokens,
+    };
+    use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+
+    /// A one-page PDF whose page tree takes `tree` on top of the minimum, with
+    /// `font` as resource `F1` on the tree and nothing but contents on the page.
+    fn fixture(content: &str, font: Dictionary, tree: &Dictionary) -> Vec<u8> {
+        let mut doc = Document::with_version("1.7");
+        let font_id = doc.add_object(font);
+        let contents = doc.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
+        let tree_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => tree_id,
+            "Contents" => contents,
+        });
+        let mut tree_dict = dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        };
+        tree_dict.extend(tree);
+        doc.objects.insert(tree_id, Object::Dictionary(tree_dict));
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree_id });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn measured_font() -> Dictionary {
+        dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "ExampleFixture",
+            "Encoding" => "WinAnsiEncoding",
+            "FirstChar" => 32,
+            "LastChar" => 126,
+            "Widths" => (32..=126).map(|_| Object::Integer(500)).collect::<Vec<_>>(),
+        }
+    }
+
+    #[test]
+    fn every_text_showing_operator_reaches_the_text_layer() {
+        let content = "BT /F1 12 Tf 14 TL 72 700 Td (Alpha) Tj T* (Beta) Tj 0 -14 TD (Gamma) Tj \
+                       (Delta) ' 1 0 (Echo) \" 5 TJ /F9 12 Tf (Ghost) Tj ET";
+        let bytes = fixture(
+            content,
+            measured_font(),
+            &dictionary! {
+                "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+                "Rotate" => 90,
+            },
+        );
+        let text = read_text(&bytes).unwrap();
+        for word in ["Alpha", "Beta", "Gamma", "Delta", "Echo"] {
+            assert!(text.contains(word), "{word} in {text}");
+        }
+        assert_eq!(page_count(&bytes).unwrap(), 1);
+        // The lifted page carries the box, resources and rotation it inherited.
+        let lifted = page_render(&bytes, 0).unwrap();
+        let doc = Document::load_mem(&lifted).unwrap();
+        let (_, page_id) = doc.get_pages().into_iter().next().unwrap();
+        let page = doc.get_dictionary(page_id).unwrap();
+        assert_eq!(page.get(b"Rotate").unwrap().as_i64().unwrap(), 90);
+        assert!(page.has(b"MediaBox") && page.has(b"Resources"));
+        assert!(read_text(&lifted).unwrap().contains("Alpha"));
+        // Text in a font the page never declared is not in the text layer.
+        assert!(!text.contains("Ghost"), "{text}");
+    }
+
+    #[test]
+    fn a_page_without_any_box_is_measured_on_letter_paper() {
+        let bytes = fixture(
+            "BT /F1 12 Tf 72 720 Td (Example) Tj ET",
+            measured_font(),
+            &dictionary! {},
+        );
+        let found = super::locate(&bytes, "Example", 1).unwrap();
+        let rect = found.rects[0].rect;
+        assert!((rect.x - 72.0 / 612.0).abs() < 1e-6, "{rect:?}");
+        assert!((rect.width - 42.0 / 612.0).abs() < 1e-6, "{rect:?}");
+    }
+
+    #[test]
+    fn a_page_box_by_reference_is_followed() {
+        let mut doc = Document::with_version("1.7");
+        let font_id = doc.add_object(measured_font());
+        let media = doc.add_object(vec![0.into(), 0.into(), 300.into(), 400.into()]);
+        let contents = doc.add_object(Stream::new(
+            dictionary! {},
+            b"BT /F1 10 Tf 30 300 Td (Boxed) Tj ET".to_vec(),
+        ));
+        let tree_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => tree_id,
+            "Contents" => contents,
+            "MediaBox" => media,
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font_id } },
+        });
+        doc.objects.insert(
+            tree_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1,
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree_id });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let rect = super::locate(&bytes, "Boxed", 1).unwrap().rects[0].rect;
+        assert!((rect.x - 0.1).abs() < 1e-6, "{rect:?}");
+    }
+
+    #[test]
+    fn a_code_outside_the_declared_widths_is_unmeasurable_under_its_resource_name() {
+        let font = dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "FirstChar" => 65,
+            "LastChar" => 90,
+            "Widths" => (65..=90).map(|_| Object::Integer(600)).collect::<Vec<_>>(),
+        };
+        let bytes = fixture("BT /F1 12 Tf 72 700 Td (A B) Tj ET", font, &dictionary! {});
+        assert_eq!(occurrence_count(&bytes, "A B").unwrap(), 1);
+        assert_eq!(
+            super::locate(&bytes, "A B", 1).unwrap_err(),
+            PassageError::UnmeasurableFont { font: "F1".into() }
+        );
+        assert!(matches!(
+            record_passage(
+                &bytes,
+                RecordPosition::Lines {
+                    page: 1,
+                    first: 1,
+                    last: 1
+                }
+            ),
+            Err(PassageError::UnmeasurableFont { .. })
+        ));
+    }
+
+    #[test]
+    fn a_composite_font_without_descendants_has_no_widths() {
+        let font = dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type0",
+            "BaseFont" => "ExampleComposite",
+            "Encoding" => "Identity-H",
+        };
+        let bytes = fixture(
+            "BT /F1 12 Tf 72 700 Td <00410042> Tj ET",
+            font,
+            &dictionary! {},
+        );
+        assert!(matches!(
+            super::locate(&bytes, "\u{FFFD}", 1),
+            Err(PassageError::UnmeasurableFont { font }) if font == "ExampleComposite"
+        ));
+    }
+
+    #[test]
+    fn an_undecodable_content_stream_has_no_text() {
+        let bytes = fixture("BT ((( /F1", measured_font(), &dictionary! {});
+        assert!(read_text(&bytes).unwrap().trim().is_empty());
+    }
+
+    #[test]
+    fn an_empty_needle_is_refused_by_every_search() {
+        let bytes = crate::render("Example text.").unwrap();
+        assert_eq!(
+            occurrence_count(&bytes, "  "),
+            Err(PassageError::EmptyQuote)
+        );
+        assert_eq!(tokens(&bytes, "\n").unwrap_err(), PassageError::EmptyQuote);
+        assert!(read_text(&bytes).unwrap().contains("Example text."));
+    }
+
+    #[test]
+    fn cid_widths_read_both_array_and_range_forms() {
+        let doc = Document::with_version("1.7");
+        let widths = parse_cid_widths(
+            &doc,
+            &[
+                Object::Name(b"skip".to_vec()),
+                1.into(),
+                vec![500.into(), Object::Real(250.0)].into(),
+                10.into(),
+                12.into(),
+                700.into(),
+                20.into(),
+                Object::Name(b"bad".to_vec()),
+                30.into(),
+            ],
+        );
+        assert_eq!(widths.get(&1), Some(&500.0));
+        assert_eq!(widths.get(&2), Some(&250.0));
+        assert_eq!(widths.get(&10), Some(&700.0));
+        assert_eq!(widths.get(&12), Some(&700.0));
+        assert!(!widths.contains_key(&20) && !widths.contains_key(&30));
+    }
+
+    #[test]
+    fn malformed_cmap_sections_are_skipped_not_misread() {
+        let cmap = b"beginbfrange
+[ <0001> <0002> <0041>
+<> <0005> <0041>
+<0006> <0007> ]
+<0008> <0009> [ [ <0061> <0062> <0063> ]
+endbfrange
+beginbfchar
+<0010>
+endbfchar
+beginbfchar <0011> <0058>";
+        let map = parse_to_unicode(cmap);
+        assert_eq!(map.get(&1).map(String::as_str), Some("A"));
+        assert_eq!(map.get(&2).map(String::as_str), Some("B"));
+        assert!(!map.contains_key(&5) && !map.contains_key(&6));
+        assert_eq!(map.get(&8).map(String::as_str), Some("a"));
+        assert_eq!(map.get(&9).map(String::as_str), Some("b"));
+        assert!(!map.contains_key(&10) && !map.contains_key(&0x11));
+    }
+
+    #[test]
+    fn a_cited_page_is_the_whole_page_when_it_exists() {
+        let bytes = crate::render("Example page.").unwrap();
+        let whole = record_passage(&bytes, RecordPosition::Page(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(whole.page, 1);
+        assert_eq!(whole.rectangles.len(), 1);
+        assert!((whole.rectangles[0].width - 1.0).abs() < f64::EPSILON);
+        assert!(
+            record_passage(&bytes, RecordPosition::Page(2))
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            record_passage(b"not a pdf", RecordPosition::Page(1)),
+            Err(PassageError::Pdf(_))
+        ));
+    }
+
+    fn lines(page: u32, first: u32, last: u32) -> RecordPosition {
+        RecordPosition::Lines { page, first, last }
+    }
+
+    #[test]
+    fn a_line_rail_must_be_aligned_unique_and_spaced_from_its_text() {
+        let rail = |marks: &str| {
+            crate::render(&format!(
+                "#set page(paper: \"us-letter\", margin: 0pt)\n{marks}\n\
+                 #place(top + left, dx: 300pt, dy: 200pt)[4 Prose far from the margin.]\n\
+                 #place(top + left, dx: 28pt, dy: 230pt)[5 Too close to its text.]\n"
+            ))
+            .unwrap()
+        };
+        let aligned = rail(
+            "#place(top + left, dx: 28pt, dy: 60pt)[1]\n\
+             #place(top + left, dx: 90pt, dy: 60pt)[First example line.]\n\
+             #place(top + left, dx: 28pt, dy: 82pt)[2]\n\
+             #place(top + left, dx: 90pt, dy: 82pt)[Second example line.]",
+        );
+        let both = record_passage(&aligned, lines(1, 1, 2)).unwrap().unwrap();
+        assert_eq!(both.excerpt, "First example line.\nSecond example line.");
+        for unresolved in [
+            lines(0, 1, 1),
+            lines(1, 0, 1),
+            lines(1, 2, 1),
+            lines(1, 1, 33),
+            lines(9, 1, 1),
+            lines(1, 4, 4),
+            lines(1, 5, 5),
+        ] {
+            assert!(
+                record_passage(&aligned, unresolved).unwrap().is_none(),
+                "{unresolved:?}"
+            );
+        }
+        let skewed = rail(
+            "#place(top + left, dx: 10pt, dy: 60pt)[1]\n\
+             #place(top + left, dx: 90pt, dy: 60pt)[First example line.]\n\
+             #place(top + left, dx: 60pt, dy: 82pt)[2]\n\
+             #place(top + left, dx: 110pt, dy: 82pt)[Second example line.]",
+        );
+        assert!(record_passage(&skewed, lines(1, 1, 1)).unwrap().is_none());
+        let repeated = rail(
+            "#place(top + left, dx: 28pt, dy: 60pt)[1]\n\
+             #place(top + left, dx: 90pt, dy: 60pt)[First example line.]\n\
+             #place(top + left, dx: 28pt, dy: 82pt)[2]\n\
+             #place(top + left, dx: 90pt, dy: 82pt)[Second example line.]\n\
+             #place(top + left, dx: 28pt, dy: 104pt)[2]\n\
+             #place(top + left, dx: 90pt, dy: 104pt)[Repeated example line.]",
+        );
+        assert!(record_passage(&repeated, lines(1, 2, 2)).unwrap().is_none());
+    }
+
+    #[test]
+    fn numbered_paragraphs_resolve_through_either_marker_style() {
+        let bytes = crate::render(
+            "#place(top + left, dy: 50pt)[1. First example paragraph.]\n\
+             #place(top + left, dy: 72pt)[¶ 2 Second example paragraph.]\n\
+             #place(top + left, dy: 94pt)[3.Not a marker.]\n\
+             #place(top + left, dy: 116pt)[4) Fourth example paragraph.]\n",
+        )
+        .unwrap();
+        let passage = record_passage(&bytes, RecordPosition::Paragraphs { first: 1, last: 2 })
+            .unwrap()
+            .unwrap();
+        assert_eq!(passage.page, 1);
+        assert!(
+            passage.excerpt.contains("First example paragraph."),
+            "{passage:?}"
+        );
+        assert!(
+            passage.excerpt.contains("Second example paragraph."),
+            "{passage:?}"
+        );
+        assert!(passage.excerpt.contains("Not a marker."), "{passage:?}");
+        assert!(!passage.excerpt.contains("Fourth"), "{passage:?}");
+        let fourth = record_passage(&bytes, RecordPosition::Paragraphs { first: 4, last: 4 })
+            .unwrap()
+            .unwrap();
+        assert!(fourth.excerpt.contains("Fourth example paragraph."));
+        for (first, last) in [(0, 1), (2, 1), (1, 40), (3, 3)] {
+            assert!(
+                record_passage(&bytes, RecordPosition::Paragraphs { first, last })
+                    .unwrap()
+                    .is_none(),
+                "{first}..{last}"
+            );
+        }
+    }
 
     #[test]
     fn normalise_collapses_whitespace_but_nothing_else() {

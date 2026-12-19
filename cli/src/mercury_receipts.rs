@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, NaiveDate};
 use model::{document_pointers::MatterFolder, documents::ReceiptMetadata};
 use serde::Deserialize;
@@ -444,7 +444,10 @@ async fn attach(cli: &Path, input: AttachmentRequest<'_>) -> Result<()> {
     let (host, project) = projects::project_target(input.host, input.project)?;
     let client = remote::DocumentClient::connect(host.as_deref(), &project).await?;
     if !input.confirm {
-        println!("Matched the receipt to transaction {} for Project {project}. Add --confirm to file and attach it.", tx.id);
+        println!(
+            "Matched the receipt to transaction {} for Project {project}. Add --confirm to file and attach it.",
+            tx.id
+        );
         return Ok(());
     }
 
@@ -612,33 +615,41 @@ esac"#
                 "--format json transactions get --transaction-id {id}"
             )]
         );
-        assert!(get(&cli, Uuid::new_v4())
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("different transaction"));
+        assert!(
+            get(&cli, Uuid::new_v4())
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("different transaction")
+        );
         std::fs::write(dir.path().join("get.json"), "[]").unwrap();
-        assert!(get(&cli, id)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("decode Mercury transaction"));
+        assert!(
+            get(&cli, id)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("decode Mercury transaction")
+        );
         let refused = dir.path().join("refuse");
         crate::media_transcribe::tests::fake_tool(dir.path(), "refuse", "exit 1");
-        assert!(get(&refused, id)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("refused the request"));
-        assert!(get(&dir.path().join("absent"), id)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("official Mercury CLI"));
+        assert!(
+            get(&refused, id)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("refused the request")
+        );
+        assert!(
+            get(&dir.path().join("absent"), id)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("official Mercury CLI")
+        );
     }
 
     fn page(dir: &Path, name: &str, rows: &[serde_json::Value]) {
@@ -678,30 +689,36 @@ esac"#
         );
 
         page(dir.path(), "page-2.json", &full[..1]);
-        assert!(missing(&cli, Some(since))
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("repeated a transaction"));
+        assert!(
+            missing(&cli, Some(since))
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("repeated a transaction")
+        );
 
         let oversized: Vec<_> = (0..=PAGE_SIZE)
             .map(|_| record(Uuid::new_v4(), "-1", &json!([])))
             .collect();
         page(dir.path(), "page-1.json", &oversized);
-        assert!(missing(&cli, None)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("exceeded the requested page size"));
+        assert!(
+            missing(&cli, None)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("exceeded the requested page size")
+        );
         std::fs::write(dir.path().join("page-1.json"), "{}").unwrap();
-        assert!(missing(&cli, None)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("decode Mercury transaction page"));
+        assert!(
+            missing(&cli, None)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("decode Mercury transaction page")
+        );
     }
 
     #[tokio::test]
@@ -808,19 +825,188 @@ esac"#
                 .await
                 .contains("open private receipt PDF")
         );
-        assert!(refused(&cli, &note, receipt(json!({})), 15)
-            .await
-            .contains("size limit"));
+        assert!(
+            refused(&cli, &note, receipt(json!({})), 15)
+                .await
+                .contains("size limit")
+        );
         assert!(
             refused(&cli, &pdf, receipt(json!({"transaction_id": "tx"})), 15)
                 .await
                 .contains("only the receipt details")
         );
         assert!(calls(dir.path()).is_empty());
-        assert!(refused(&cli, &pdf, receipt(json!({})), 16)
-            .await
-            .contains("does not match"));
+        assert!(
+            refused(&cli, &pdf, receipt(json!({})), 16)
+                .await
+                .contains("does not match")
+        );
         assert_eq!(calls(dir.path()).len(), 1);
+    }
+
+    fn fixture_receipt() -> ReceiptMetadata {
+        serde_json::from_value(json!({
+            "amount_cents": 8000, "currency": "USD", "category": "court_filing_fee",
+            "payee": "Fixture Merchant"
+        }))
+        .unwrap()
+    }
+
+    /// The site routes one `attach` run reads: the visible Project, its
+    /// document inventory, and the Firm's Mercury review of the receipt.
+    async fn receipt_site(
+        server: &wiremock::MockServer,
+        project: Uuid,
+        documents: serde_json::Value,
+        candidates: serde_json::Value,
+    ) {
+        use crate::projects::test_login::answer;
+        server.reset().await;
+        answer(
+            server,
+            "GET",
+            "/app/api/projects",
+            200,
+            json!([{ "id": project, "code": "matter" }]),
+        )
+        .await;
+        answer(
+            server,
+            "GET",
+            &format!("/app/api/projects/{project}/documents"),
+            200,
+            documents,
+        )
+        .await;
+        answer(
+            server,
+            "POST",
+            &format!("/app/api/projects/{project}/costs/from-receipt"),
+            200,
+            json!({
+                "receipt": fixture_receipt(), "source_reference": null,
+                "mercury_available": true, "candidates": candidates
+            }),
+        )
+        .await;
+    }
+
+    /// An `attach` run against a mock site and the Mercury stand-in: a
+    /// preview stops after matching, a confirmed run reuses the exact filed
+    /// Receipt Document, verifies the Firm's Mercury match, uploads the PDF
+    /// to Mercury, and refuses to report an attachment Mercury never shows.
+    #[tokio::test]
+    async fn attach_files_once_and_reads_back_the_mercury_attachment() {
+        let (server, _login) = crate::projects::test_login::site(json!([])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_mercury(dir.path(), &record(Uuid::nil(), "-80", &json!([])), 0);
+        let pdf = dir.path().join("receipt.pdf");
+        let bytes = b"%PDF-1.7 receipt";
+        std::fs::write(&pdf, bytes).unwrap();
+        let project = Uuid::new_v4();
+        let receipt_id = Uuid::new_v4();
+        let digest = model::documents::sha256_hex(bytes);
+        let row = |sha: &str| {
+            json!([{
+                "id": receipt_id, "byte_size": bytes.len(), "sha256_hex": sha,
+                "filename": "receipt.pdf", "kind": "receipt", "visibility": "internal",
+                "slug": format!("Costs/2026.01.15_receipt-{digest}.pdf"),
+                "inserted_at": "2026-01-15T16:00:00Z"
+            }])
+        };
+        let candidate = json!([{ "id": Uuid::nil(), "occurred_on": "2026-01-15", "status": "sent", "payee": "Fixture Merchant" }]);
+        let base = server.uri();
+        let run = |confirm: bool| {
+            let input = AttachmentRequest {
+                host: Some(&base),
+                project: Some("matter"),
+                transaction: Uuid::nil(),
+                file: &pdf,
+                receipt: fixture_receipt(),
+                date: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+                confirm,
+            };
+            attach(&cli, input)
+        };
+
+        receipt_site(&server, project, row(&digest), candidate.clone()).await;
+        run(false).await.unwrap();
+        assert_eq!(
+            calls(dir.path()).len(),
+            1,
+            "a preview only reads the charge"
+        );
+
+        let error = format!("{:#}", run(true).await.unwrap_err());
+        assert!(
+            error.contains("did not confirm the receipt attachment"),
+            "{error}"
+        );
+        let log = calls(dir.path());
+        assert!(
+            log.iter().any(|call| call.contains(" attach ")),
+            "the PDF was offered to Mercury: {log:?}"
+        );
+
+        receipt_site(&server, project, row("0"), candidate).await;
+        let error = format!("{:#}", run(true).await.unwrap_err());
+        assert!(error.contains("already has different content"), "{error}");
+
+        receipt_site(&server, project, row(&digest), json!([])).await;
+        let error = format!("{:#}", run(true).await.unwrap_err());
+        assert!(error.contains("was not verified"), "{error}");
+
+        receipt_site(&server, project, json!([]), json!([])).await;
+        assert!(run(true).await.is_err(), "the upload door is not mounted");
+    }
+
+    /// Mercury evidence over the output bound is refused, not decoded.
+    #[tokio::test]
+    async fn oversized_mercury_output_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = crate::media_transcribe::tests::fake_tool(
+            dir.path(),
+            "mercury",
+            "head -c 9000000 /dev/zero",
+        );
+        let error = format!("{:#}", get(&cli, Uuid::nil()).await.err().unwrap());
+        assert!(error.contains("oversized evidence"), "{error}");
+    }
+
+    /// `navigator journal` runs the Mercury CLI on `PATH` and reports each
+    /// command's outcome as its exit status.
+    #[tokio::test]
+    async fn the_journal_commands_report_success_and_failure_as_exit_codes() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_journal_commands_report_success_and_failure_as_exit_codes"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fake_mercury(dir.path(), &json!({}), 0);
+        page(dir.path(), "page-1.json", &[]);
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", dir.path().display()));
+        let since = NaiveDate::from_ymd_opt(2026, 1, 1);
+        assert_eq!(
+            run(Command::Receipts {
+                action: Receipts::Missing { since }
+            })
+            .await,
+            ExitCode::SUCCESS
+        );
+        let attach = Command::Receipt {
+            action: Receipt::Attach {
+                host: HostOpt { host: None },
+                project: Some("matter".into()),
+                transaction: Uuid::nil(),
+                file: dir.path().join("absent.pdf"),
+                receipt: fixture_receipt(),
+                date: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+                confirm: false,
+            },
+        };
+        assert_eq!(run(attach).await, ExitCode::FAILURE);
     }
 
     #[test]
@@ -898,26 +1084,34 @@ esac"#
             transaction_id(&format!("https://app.mercury.com/transaction/{id}")),
             Ok(id)
         );
-        assert!(transaction_id(&format!(
-            "https://app.mercury.com.example/transactions/{id}"
-        ))
-        .is_err());
-        assert!(transaction_id(&format!(
-            "https://app.mercury.com/transactions/{id}?transactionId={}",
-            Uuid::new_v4()
-        ))
-        .is_err());
-        assert!(transaction_id(&format!(
-            "https://app.mercury.com/transactions?transactionId={id}&transactionId={id}"
-        ))
-        .is_err());
+        assert!(
+            transaction_id(&format!(
+                "https://app.mercury.com.example/transactions/{id}"
+            ))
+            .is_err()
+        );
+        assert!(
+            transaction_id(&format!(
+                "https://app.mercury.com/transactions/{id}?transactionId={}",
+                Uuid::new_v4()
+            ))
+            .is_err()
+        );
+        assert!(
+            transaction_id(&format!(
+                "https://app.mercury.com/transactions?transactionId={id}&transactionId={id}"
+            ))
+            .is_err()
+        );
         assert!(transaction_id("https://app.mercury.com/transactions").is_err());
         assert!(transaction_id("http://app.mercury.com/transactions").is_err());
-        assert!(transaction_id(&format!(
-            "https://{}@app.mercury.com/transactions/{id}",
-            "user"
-        ))
-        .is_err());
+        assert!(
+            transaction_id(&format!(
+                "https://{}@app.mercury.com/transactions/{id}",
+                "user"
+            ))
+            .is_err()
+        );
         assert!(
             transaction_id(&format!("https://app.mercury.com:8443/transactions/{id}")).is_err()
         );

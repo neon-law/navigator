@@ -2310,14 +2310,14 @@ mod tests {
     }
 
     use super::{
-        appearance_states, blank_acroform, blank_acroform_with, field_names, fill_acroform,
-        flatten, locate_acroform, page_text, read_field_value, read_widget_appearance_state,
-        reauthor, strip_static_xfa, widget_annotation_count, FieldSpec, RadioMergeMember,
-        RadioMergeSpec, ReauthorSpec,
+        FieldSpec, RadioMergeMember, RadioMergeSpec, ReauthorSpec, blank_acroform,
+        blank_acroform_with, field_names, fill_acroform, flatten, locate_acroform, page_text,
+        read_field_value, read_widget_appearance_state, reauthor, strip_static_xfa,
+        widget_annotation_count,
     };
     use crate::PdfError;
     use lopdf::content::Content;
-    use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+    use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
     use std::collections::BTreeMap;
 
     fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -2628,70 +2628,6 @@ mod tests {
             widget_annotation_count(&stripped).unwrap(),
             widget_annotation_count(&blank).unwrap()
         );
-    }
-
-    #[test]
-    #[ignore = "requires N400_PDF=/path/to/downloaded/uscis-n-400.pdf"]
-    fn real_n400_static_xfa_probe() {
-        let path = std::env::var("N400_PDF").expect("set N400_PDF");
-        let blank = std::fs::read(path).expect("read N-400");
-        let stripped = strip_static_xfa(&blank).expect("static XFA strips");
-        let names = field_names(&stripped).expect("field names");
-        println!("field_count={}", names.len());
-        println!(
-            "widget_count={}",
-            widget_annotation_count(&stripped).expect("widget count")
-        );
-        println!("stripped_sha256={}", sha256_for_test(&stripped));
-        println!(
-            "first_fields={:?}",
-            names.iter().take(20).collect::<Vec<_>>()
-        );
-        if let Ok(path) = std::env::var("N400_STRIPPED_OUT") {
-            std::fs::write(path, &stripped).expect("write stripped N-400");
-        }
-        if let Ok(path) = std::env::var("N400_FIELDS_OUT") {
-            std::fs::write(path, names.join("\n") + "\n").expect("write N-400 fields");
-        }
-        if let Ok(path) = std::env::var("N400_FIELD_INFO_OUT") {
-            std::fs::write(path, field_info_for_test(&stripped)).expect("write N-400 field info");
-        }
-        assert_eq!(names.len(), 440);
-        assert_eq!(widget_annotation_count(&stripped).unwrap(), 440);
-        assert!(!acroform_has_xfa(&stripped));
-    }
-
-    fn sha256_for_test(bytes: &[u8]) -> String {
-        use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(bytes);
-        let mut out = String::with_capacity(digest.len() * 2);
-        for byte in digest {
-            use std::fmt::Write;
-            let _ = write!(out, "{byte:02x}");
-        }
-        out
-    }
-
-    fn field_info_for_test(pdf: &[u8]) -> String {
-        use std::fmt::Write;
-
-        let doc = lopdf::Document::load_mem(pdf).expect("parse stripped");
-        let (_, fields) = locate_acroform(&doc).expect("locate fields");
-        let mut out = String::new();
-        for field in fields {
-            let dict = doc
-                .get_object(field.id)
-                .and_then(lopdf::Object::as_dict)
-                .expect("field dict");
-            let ft = dict
-                .get(b"FT")
-                .and_then(lopdf::Object::as_name)
-                .map(|name| String::from_utf8_lossy(name).into_owned())
-                .unwrap_or_default();
-            let states = appearance_states(&doc, dict);
-            let _ = writeln!(out, "{}\t{}\t{:?}", field.name, ft, states);
-        }
-        out
     }
 
     #[test]
@@ -3795,5 +3731,206 @@ mod tests {
                 .unwrap();
         assert_eq!(field_names(&authored).unwrap(), ["name", "date"]);
         assert_eq!(widget_annotation_count(&authored).unwrap(), 2);
+    }
+
+    /// The id of the top-level field named `name` in `doc`.
+    fn field_id(doc: &Document, name: &str) -> ObjectId {
+        let (_, named) = locate_acroform(doc).unwrap();
+        named.iter().find(|field| field.name == name).unwrap().id
+    }
+
+    fn saved(doc: &mut Document) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// Append a page to the document's one page tree, with `annots` as its
+    /// `/Annots` entry when given.
+    fn add_page(doc: &mut Document, annots: Option<Object>) {
+        let first = *doc.get_pages().values().next().unwrap();
+        let tree = doc
+            .get_dictionary(first)
+            .unwrap()
+            .get(b"Parent")
+            .and_then(Object::as_reference)
+            .unwrap();
+        let mut page = dictionary! {
+            "Type" => "Page",
+            "Parent" => tree,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        };
+        if let Some(annots) = annots {
+            page.set("Annots", annots);
+        }
+        let page_id = doc.add_object(page);
+        let tree = doc.get_dictionary_mut(tree).unwrap();
+        let count = tree.get(b"Count").and_then(Object::as_i64).unwrap();
+        tree.set("Count", count + 1);
+        tree.get_mut(b"Kids")
+            .and_then(Object::as_array_mut)
+            .unwrap()
+            .push(Object::Reference(page_id));
+    }
+
+    #[test]
+    fn widgets_are_counted_and_stripped_through_every_annots_shape() {
+        let mut doc = Document::load_mem(&blank_acroform(&["entity_name"])).unwrap();
+        let widget = field_id(&doc, "entity_name");
+        doc.get_dictionary_mut(widget)
+            .unwrap()
+            .set("V", Object::string_literal("Example LLC"));
+        // A page without annotations, one with an inline widget dictionary
+        // and a non-annotation entry, one behind a chain of references, and
+        // two whose `/Annots` is not an array at all.
+        add_page(&mut doc, None);
+        add_page(
+            &mut doc,
+            Some(Object::Array(vec![
+                Object::Dictionary(dictionary! { "Subtype" => "Widget" }),
+                Object::Integer(5),
+            ])),
+        );
+        let array = doc.add_object(Object::Array(vec![Object::Reference(widget)]));
+        let hop = doc.add_object(Object::Reference(array));
+        add_page(&mut doc, Some(Object::Reference(hop)));
+        let scalar = doc.add_object(Object::Integer(7));
+        add_page(&mut doc, Some(Object::Reference(scalar)));
+        add_page(&mut doc, Some(Object::Name(b"Annots".to_vec())));
+        let bytes = saved(&mut doc);
+        assert_eq!(widget_annotation_count(&bytes).unwrap(), 3);
+        let flat = flatten(&bytes).unwrap();
+        // Only the inline widget no field names survives.
+        assert_eq!(widget_annotation_count(&flat).unwrap(), 1);
+        assert!(page_text(&flat).unwrap().contains("Example LLC"));
+    }
+
+    #[test]
+    fn a_positioned_field_joins_an_indirect_annots_array() {
+        let mut doc = Document::load_mem(&blank_acroform(&[])).unwrap();
+        let page = *doc.get_pages().values().next().unwrap();
+        let note = doc.add_object(dictionary! { "Subtype" => "Text" });
+        let array = doc.add_object(Object::Array(vec![Object::Reference(note)]));
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Annots", Object::Reference(array));
+        let flat = saved(&mut doc);
+        let authored = super::with_positioned_fields(
+            &flat,
+            &[super::PositionedField {
+                name: "signature_date".into(),
+                page: 1,
+                rect: [40.0, 40.0, 140.0, 60.0],
+                checkbox: true,
+            }],
+        )
+        .unwrap();
+        assert_eq!(field_names(&authored).unwrap(), ["signature_date"]);
+        assert_eq!(widget_annotation_count(&authored).unwrap(), 1);
+        let reread = Document::load_mem(&authored).unwrap();
+        let page = *reread.get_pages().values().next().unwrap();
+        let annots = reread
+            .get_dictionary(page)
+            .unwrap()
+            .get(b"Annots")
+            .and_then(Object::as_reference)
+            .and_then(|id| reread.get_object(id))
+            .and_then(Object::as_array)
+            .unwrap();
+        assert_eq!(annots.len(), 2, "the existing annotation stays");
+    }
+
+    #[test]
+    fn a_non_text_value_reads_back_as_absent() {
+        let mut doc = Document::load_mem(&blank_acroform(&["count", "name"])).unwrap();
+        let count = field_id(&doc, "count");
+        doc.get_dictionary_mut(count)
+            .unwrap()
+            .set("V", Object::Integer(3));
+        let name = field_id(&doc, "name");
+        doc.get_dictionary_mut(name)
+            .unwrap()
+            .set("V", Object::string_literal("Example"));
+        let bytes = saved(&mut doc);
+        assert_eq!(read_field_value(&bytes, "count"), None);
+        assert_eq!(read_field_value(&bytes, "missing"), None);
+        assert_eq!(
+            super::read_field_values(&bytes).unwrap(),
+            fields(&[("name", "Example")])
+        );
+        assert!(super::read_field_values(b"not a pdf").is_err());
+    }
+
+    #[test]
+    fn field_descriptions_skip_fields_without_selectable_states() {
+        let mut doc = Document::load_mem(&blank_acroform_with(&[
+            FieldSpec::Checkbox {
+                name: "no_states".into(),
+                on_state: "Yes".into(),
+            },
+            FieldSpec::Checkbox {
+                name: "scalar_ap".into(),
+                on_state: "Yes".into(),
+            },
+            FieldSpec::text("signature"),
+            FieldSpec::text("plain"),
+        ]))
+        .unwrap();
+        let no_states = field_id(&doc, "no_states");
+        doc.get_dictionary_mut(no_states)
+            .unwrap()
+            .set("AP", dictionary! { "D" => dictionary! {} });
+        let scalar = field_id(&doc, "scalar_ap");
+        doc.get_dictionary_mut(scalar)
+            .unwrap()
+            .set("AP", Object::Integer(1));
+        let signature = field_id(&doc, "signature");
+        doc.get_dictionary_mut(signature)
+            .unwrap()
+            .set("FT", Object::Name(b"Sig".to_vec()));
+        let described = super::field_descriptions(&saved(&mut doc)).unwrap();
+        assert_eq!(described.keys().collect::<Vec<_>>(), ["plain"]);
+    }
+
+    #[test]
+    fn a_repeated_field_name_is_not_described_twice() {
+        let mut doc = Document::load_mem(&blank_acroform(&["name", "other"])).unwrap();
+        let other = field_id(&doc, "other");
+        doc.get_dictionary_mut(other)
+            .unwrap()
+            .set("T", Object::string_literal("name"));
+        assert!(matches!(
+            super::field_descriptions(&saved(&mut doc)),
+            Err(PdfError::Lopdf(reason)) if reason.contains("duplicate")
+        ));
+    }
+
+    #[test]
+    fn field_discovery_survives_cycles_dangling_kids_and_nameless_groups() {
+        let mut doc = Document::load_mem(&blank_acroform(&["name"])).unwrap();
+        let (acroform, _) = locate_acroform(&doc).unwrap();
+        let name = field_id(&doc, "name");
+        let scalar = doc.add_object(Object::Integer(1));
+        let nameless_kid = doc.add_object(dictionary! { "Subtype" => "Widget" });
+        let group = doc.new_object_id();
+        doc.objects.insert(
+            group,
+            Object::Dictionary(dictionary! {
+                "Kids" => vec![
+                    Object::Reference(group),
+                    Object::Reference(scalar),
+                    Object::Reference(nameless_kid),
+                ],
+            }),
+        );
+        doc.get_dictionary_mut(acroform).unwrap().set(
+            "Fields",
+            vec![
+                Object::Reference(name),
+                Object::Reference(group),
+                Object::Reference(name),
+            ],
+        );
+        assert_eq!(field_names(&saved(&mut doc)).unwrap(), ["name"]);
     }
 }

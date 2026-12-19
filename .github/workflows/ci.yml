@@ -613,13 +613,13 @@ jobs:
           cargo test --workspace --doc || test_status=$?
           # Report all instrumented workspace paths except live KIND and browser drivers.
           # Their behavior is verified by the release and Forgejo integration jobs.
-          live_driver_paths='(deploy/src/devx/(browser_e2e|chrome|e2e|seaweedfs|orchestrate|staging)|deploy/src/devx/forgejo/(cluster|oidc|smoke)|features/src/webdriver|deploy/src/scraper/browser)\.rs$'
+          live_driver_paths='(deploy/src/devx/(browser_e2e|chrome|e2e|seaweedfs|orchestrate|staging)|deploy/src/devx/forgejo/(cluster|kind_release|oidc|release_proof|smoke)|features/src/webdriver|deploy/src/scraper/browser)\.rs$'
           echo 'Coverage across all measured workspace files'
           cargo llvm-cov report --ignore-filename-regex "$live_driver_paths" || test_status=$?
           # The tracked file list defines the exclusions from the required scope.
           # All tests feed both reports. New source paths enter the required report.
           prior_paths=$(sed '/^#/d; /^$/d; s/\./\\./g' .github/coverage-baseline-exclusions.txt | paste -sd '|' -)
-          required_line_coverage=94.00
+          required_line_coverage=94.50
           echo "Coverage for the required source scope (floor: ${required_line_coverage}%)"
           cargo llvm-cov report --summary-only --fail-under-lines "$required_line_coverage" \
               --ignore-filename-regex "$live_driver_paths|(^|/)($prior_paths)\$" || test_status=$?

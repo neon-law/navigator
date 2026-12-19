@@ -1,9 +1,9 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const CUE_VERSION: &str = "cue version v0.14.2";
 const POLICY: &str = include_str!("release.cue");
@@ -210,6 +210,252 @@ fn vet(input: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const P: &str = "fixture.example/postgres@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const F: &str = "fixture.example/forgejo@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const W: &str = "fixture.example/neon-server:26.12.17";
+    const O: &str = "fixture.example/navigator-ops:26.12.17";
+
+    fn expected() -> ExpectedImages<'static> {
+        ExpectedImages {
+            postgres: P,
+            forgejo: F,
+            web: W,
+            operator: O,
+        }
+    }
+
+    fn storage(kind: &str, name: &str, pod: &str) -> String {
+        format!(
+            "kind: {kind}
+metadata: {{name: {name}}}
+spec:
+  persistentVolumeClaimRetentionPolicy: {{whenDeleted: Retain, whenScaled: Retain}}
+  volumeClaimTemplates:
+  - metadata: {{name: data}}
+    spec: {{storageClassName: navigator-postgres-retain}}
+  template:
+    spec:
+{pod}"
+        )
+    }
+
+    /// A workload whose container reads the shared client database and logs in
+    /// with `user`, a password secret, and a read-only CA mount.
+    fn client(kind: &str, name: &str, container: &str, image: &str, login: (&str, &str)) -> String {
+        let (user, secret) = login;
+        let database = if container == "migrate" {
+            "value: navigator".to_owned()
+        } else {
+            "valueFrom: {configMapKeyRef: {name: navigator-postgres-client, key: database}}"
+                .to_owned()
+        };
+        format!(
+            "kind: {kind}
+metadata: {{name: {name}}}
+spec:
+  template:
+    spec:
+      containers:
+      - name: {container}
+        image: {image}
+        env:
+        - {{name: NAVIGATOR_POSTGRES_DATABASE, {database}}}
+        - {{name: NAVIGATOR_POSTGRES_USER, value: {user}}}
+        - name: NAVIGATOR_POSTGRES_PASSWORD
+          valueFrom: {{secretKeyRef: {{name: {secret}, key: password}}}}
+        - {{name: NAVIGATOR_POSTGRES_ROOT_CERT, value: /etc/postgres/ca.crt}}
+        volumeMounts:
+        - {{name: scratch, mountPath: /etc/postgres}}
+        - {{name: postgres-ca, mountPath: /etc/postgres, readOnly: true}}
+      volumes:
+      - {{name: postgres-ca, secret: {{secretName: {secret}}}}}"
+        )
+    }
+
+    fn render() -> String {
+        [
+            storage(
+                "StatefulSet",
+                "navigator-postgres",
+                &format!(
+                    "      containers:
+      - name: postgres
+        image: {P}
+        env: [{{name: POSTGRES_DB, value: navigator}}]"
+                ),
+            ),
+            storage(
+                "StatefulSet",
+                "navigator-forgejo",
+                &format!(
+                    "      initContainers:
+      - {{name: admission, image: {F}}}
+      - {{name: identity, image: {F}}}
+      containers: [{{name: forgejo, image: {F}}}]
+      volumes:
+      - {{name: config-base, secret: {{secretName: navigator-forgejo-config}}}}
+      - {{name: postgres-ca, secret: {{secretName: navigator-forgejo-postgres-ca}}}}"
+                ),
+            ),
+            "kind: ConfigMap\nmetadata: {name: navigator-postgres-client}\ndata: {database: navigator}"
+                .to_owned(),
+            client(
+                "Deployment",
+                "navigator-web",
+                "web",
+                W,
+                ("navigator_app", "navigator-postgres-app"),
+            ),
+            format!(
+                "kind: Job\nmetadata: {{name: navigator-postgres-roles}}\nspec: {{template: {{spec: {{containers: [{{name: roles, image: {P}}}]}}}}}}"
+            ),
+            format!(
+                "kind: Job
+metadata: {{name: navigator-forgejo-database}}
+spec:
+  template:
+    spec:
+      containers: [{{name: database, image: {P}}}]
+      volumes: [{{name: database, secret: {{secretName: navigator-forgejo-database}}}}]"
+            ),
+            client(
+                "Job",
+                "navigator-migrate",
+                "migrate",
+                W,
+                ("navigator_owner", "navigator-postgres-migrator"),
+            ),
+            client(
+                "Job",
+                "navigator-postgres-application-readiness",
+                "admission",
+                O,
+                ("navigator_app", "navigator-postgres-app"),
+            ),
+            "kind: StorageClass\nmetadata: {name: navigator-postgres-retain}\nreclaimPolicy: Retain"
+                .to_owned(),
+        ]
+        .join("\n---\n")
+            + "\n---\n"
+    }
+
+    #[test]
+    fn a_release_render_projects_onto_the_policy_input_the_cue_fixture_accepts() -> Result<()> {
+        let docs = documents(&render())?;
+        assert_eq!(docs.len(), 9, "empty YAML documents are dropped");
+        let valid: Value = serde_json::from_str(include_str!("release-valid.json"))?;
+        assert_eq!(projection(&docs, &expected(), true)?, valid);
+        Ok(())
+    }
+
+    #[test]
+    fn a_kind_render_needs_no_retain_storage_class() -> Result<()> {
+        let docs: Vec<Value> = documents(&render())?
+            .into_iter()
+            .filter(|doc| doc["kind"] != "StorageClass")
+            .collect();
+        let error = projection(&docs, &expected(), true).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "missing StorageClass/navigator-postgres-retain in release render"
+        );
+        let kind = projection(&docs, &expected(), false)?;
+        assert_eq!(kind["gke"], json!(false));
+        assert_eq!(kind["storage"]["reclaim"], json!(""));
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_or_duplicated_release_object_fails_before_cue_runs() -> Result<()> {
+        let mut docs = documents(&render())?;
+        docs.push(docs[3].clone());
+        let error = validate(&docs, &expected(), true).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "duplicate Deployment/navigator-web in release render"
+        );
+        docs.pop();
+        docs.retain(|doc| doc["metadata"]["name"] != "navigator-migrate");
+        let error = validate(&docs, &expected(), true).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "missing Job/navigator-migrate in release render"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_writable_or_unmatched_certificate_mount_names_no_ca_secret() -> Result<()> {
+        let mut docs = documents(&render())?;
+        let web = docs
+            .iter_mut()
+            .find(|doc| doc["kind"] == "Deployment")
+            .expect("web");
+        web["spec"]["template"]["spec"]["containers"][0]["volumeMounts"][1]["readOnly"] =
+            json!(false);
+        let migrate = docs
+            .iter_mut()
+            .find(|doc| doc["metadata"]["name"] == "navigator-migrate")
+            .expect("migrate");
+        migrate["spec"]["template"]["spec"]["containers"][0]["env"][3]["value"] =
+            json!("/elsewhere/ca.crt");
+        let projected = projection(&docs, &expected(), true)?;
+        assert_eq!(projected["credentials"]["web"]["ca"], Value::Null);
+        assert_eq!(projected["credentials"]["migration"]["ca"], Value::Null);
+        assert_eq!(
+            projected["credentials"]["admission"]["ca"],
+            json!("navigator-postgres-app")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_database_read_from_another_config_map_is_taken_literally() -> Result<()> {
+        let mut docs = documents(&render())?;
+        let web = docs
+            .iter_mut()
+            .find(|doc| doc["kind"] == "Deployment")
+            .expect("web");
+        web["spec"]["template"]["spec"]["containers"][0]["env"][0]["valueFrom"]["configMapKeyRef"]
+            ["name"] = json!("example-other");
+        let projected = projection(&docs, &expected(), true)?;
+        assert_eq!(projected["database"]["web"], Value::Null);
+        assert_eq!(projected["database"]["admission"], json!("navigator"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_release_render_that_is_not_yaml_is_refused() {
+        let error = documents("kind: [unterminated").unwrap_err();
+        assert_eq!(error.to_string(), "parse release manifest");
+    }
+
+    #[test]
+    fn the_pinned_image_is_the_repository_at_its_digest() -> Result<()> {
+        assert_eq!(
+            pinned_image(
+                "images:\n- name: postgres\n  newName: registry.example/postgres\n  digest: sha256:abc\n"
+            )?,
+            "registry.example/postgres@sha256:abc"
+        );
+        let pinned = pinned_image(include_str!("../../../../k8s/postgres/kustomization.yaml"))?;
+        assert!(pinned.contains("@sha256:"), "{pinned}");
+        assert_eq!(
+            pinned_image("images:\n- newName: registry.example/postgres\n")
+                .unwrap_err()
+                .to_string(),
+            "missing image digest"
+        );
+        assert_eq!(
+            pinned_image("images:\n- digest: sha256:abc\n")
+                .unwrap_err()
+                .to_string(),
+            "missing image repository"
+        );
+        assert!(pinned_image("images: [").is_err());
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires pinned CUE; run the KIND release proof"]

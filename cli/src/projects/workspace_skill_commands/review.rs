@@ -4,21 +4,21 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use base64::Engine;
 use regex::Regex;
 
-use super::super::feedback_check::{private_terms, ProjectRead};
+use super::super::feedback_check::{ProjectRead, private_terms};
 use super::super::forge::{Forge, ReviewRequest};
 use super::super::forge_forgejo::ForgejoForge;
 use super::super::lifecycle::{git_text, github_token};
 use super::super::navigator_github::NavigatorGitHub;
 use super::{
-    folders, inventory, read_owned, workspace, Destination, LayerTarget, Ledger, Pending, Snapshot,
-    CLAUDE_SKILLS, FIRM_DIRECTORY, SKILLS,
+    CLAUDE_SKILLS, Destination, FIRM_DIRECTORY, LayerTarget, Ledger, Pending, SKILLS, Snapshot,
+    folders, inventory, read_owned, workspace,
 };
 
 const RELEASE_REPO: &str = "https://github.com/neon-law/navigator.git";
@@ -271,8 +271,10 @@ async fn scan_release(root: &Path, name: &str, text: &str, host: Option<&str>) -
     let mut terms: Vec<String> = folders(&root.join(FIRM_DIRECTORY))?.into_keys().collect();
     terms.extend(checkouts.into_iter().map(|checkout| checkout.code));
     let sessions = if hosts.is_empty() {
-        vec![crate::remote::resolve(None)
-            .context("resolve private terms with an existing Navigator session")?]
+        vec![
+            crate::remote::resolve(None)
+                .context("resolve private terms with an existing Navigator session")?,
+        ]
     } else {
         hosts
             .iter()
@@ -513,7 +515,9 @@ fn add_catalog_entry(dir: &Path, name: &str) -> Result<()> {
     let (before, after) = catalog
         .split_once(header)
         .context("locate WORKSPACE_SKILLS in Navigator main")?;
-    let entry = format!("    (\n        \"{name}\",\n        include_str!(\"../../{SKILLS}/{name}/SKILL.md\"),\n    ),\n");
+    let entry = format!(
+        "    (\n        \"{name}\",\n        include_str!(\"../../{SKILLS}/{name}/SKILL.md\"),\n    ),\n"
+    );
     fs::write(path, format!("{before}{header}{entry}{after}"))?;
     Ok(())
 }
@@ -521,6 +525,7 @@ fn add_catalog_entry(dir: &Path, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
 
     #[tokio::test]
     async fn a_lawyer_session_checks_names_from_its_scoped_firm_directory() {
@@ -558,13 +563,16 @@ mod tests {
             "[external](https://example.com/SKILL.md)"
         );
         let moved = rewrite(source, "demo", &Destination::Firm("sample".into())).unwrap();
-        assert_eq!(moved, concat!(
-            "[this](SKILL.md#run) ",
-            "`scripts/run.sh` ",
-            "[another](../other/SKILL.md) ",
-            "[release](https://github.com/neon-law/navigator/blob/main/.agents/skills/push-changes/SKILL.md) ",
-            "[external](https://example.com/SKILL.md)"
-        ));
+        assert_eq!(
+            moved,
+            concat!(
+                "[this](SKILL.md#run) ",
+                "`scripts/run.sh` ",
+                "[another](../other/SKILL.md) ",
+                "[release](https://github.com/neon-law/navigator/blob/main/.agents/skills/push-changes/SKILL.md) ",
+                "[external](https://example.com/SKILL.md)"
+            )
+        );
     }
 
     #[tokio::test]
@@ -587,10 +595,12 @@ mod tests {
             true,
         )
         .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("expected one Firm Rules Repository"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("expected one Firm Rules Repository")
+        );
         move_skill(
             "synthetic-skill",
             LayerTarget::Firm,
@@ -622,10 +632,12 @@ mod tests {
             true,
         )
         .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("release cannot install references/check.md"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("release cannot install references/check.md")
+        );
         assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), source);
         assert!(!root.join(SKILLS).join(".navigator-moves.json").exists());
     }
@@ -677,10 +689,12 @@ mod tests {
 
         fs::write(skill.join("SKILL.md"), "# Changed fixture\n").unwrap();
         let changed = Snapshot::read(&skill).unwrap();
-        assert!(retry(&changed)
-            .unwrap_err()
-            .to_string()
-            .contains("different skill contents"));
+        assert!(
+            retry(&changed)
+                .unwrap_err()
+                .to_string()
+                .contains("different skill contents")
+        );
         assert_eq!(
             git_text(
                 source.path(),
@@ -689,5 +703,338 @@ mod tests {
             .unwrap(),
             original.trim(),
         );
+    }
+
+    const SKILL: &str = "---\nname: synthetic-skill\ndescription: Run a synthetic test.\n---\n\n# Synthetic skill\n\nRun the procedure.\n";
+
+    /// A workspace holding one local skill named `name` and the given Firm checkouts.
+    fn workspace_with(name: &str, markdown: &str, firms: &[&str]) -> tempfile::TempDir {
+        let workspace = tempfile::tempdir().unwrap();
+        let skill = workspace.path().join(SKILLS).join(name);
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), markdown).unwrap();
+        for firm in firms {
+            fs::create_dir_all(workspace.path().join(FIRM_DIRECTORY).join(firm)).unwrap();
+        }
+        workspace
+    }
+
+    async fn refusal(
+        root: &Path,
+        name: &str,
+        target: LayerTarget,
+        firm: Option<&str>,
+        dry_run: bool,
+    ) -> String {
+        match move_skill(name, target, Some(root), firm, None, dry_run).await {
+            Ok(()) => panic!("{name} moved"),
+            Err(error) => format!("{error:#}"),
+        }
+    }
+
+    #[test]
+    fn a_firm_move_selects_the_only_checkout_or_the_named_one() {
+        let workspace = workspace_with("synthetic-skill", SKILL, &["sample-only"]);
+        let root = workspace.path();
+        fs::write(root.join(FIRM_DIRECTORY).join("sample-file"), "").unwrap();
+        fs::create_dir(root.join(FIRM_DIRECTORY).join("Not_A_Slug")).unwrap();
+        assert_eq!(select_firm(root, None).unwrap(), "sample-only");
+        assert_eq!(
+            select_firm(root, Some("sample-only")).unwrap(),
+            "sample-only"
+        );
+        assert!(
+            select_firm(root, Some("sample-file"))
+                .unwrap_err()
+                .to_string()
+                .contains("no checked-out Firm Rules Repository for sample-file")
+        );
+        let empty = tempfile::tempdir().unwrap();
+        assert!(
+            select_firm(empty.path(), None)
+                .unwrap_err()
+                .to_string()
+                .contains("expected one Firm Rules Repository")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_move_refuses_names_and_files_the_destination_cannot_take() {
+        let workspace = workspace_with("synthetic-skill", SKILL, &["sample-only"]);
+        let root = workspace.path();
+        assert!(
+            refusal(root, "Not A Skill", LayerTarget::Firm, None, true)
+                .await
+                .contains("expected a skill folder name")
+        );
+        assert!(
+            refusal(
+                root,
+                "synthetic-skill",
+                LayerTarget::Release,
+                Some("sample-only"),
+                true
+            )
+            .await
+            .contains("--firm applies only to a Firm move")
+        );
+        assert!(
+            refusal(root, "absent-skill", LayerTarget::Firm, None, true)
+                .await
+                .contains("read workspace-local skill")
+        );
+        fs::write(
+            root.join(SKILLS).join(".navigator-owned"),
+            "skill:synthetic-skill\n",
+        )
+        .unwrap();
+        assert!(
+            refusal(root, "synthetic-skill", LayerTarget::Firm, None, true)
+                .await
+                .contains("belongs to the release layer")
+        );
+        fs::remove_file(root.join(SKILLS).join(".navigator-owned")).unwrap();
+
+        let markdown = root.join(SKILLS).join("synthetic-skill/SKILL.md");
+        fs::set_permissions(&markdown, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            refusal(root, "synthetic-skill", LayerTarget::Release, None, true)
+                .await
+                .contains("cannot preserve an executable SKILL.md")
+        );
+        fs::set_permissions(&markdown, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(
+            &markdown,
+            SKILL.replace("Run the procedure.", "Call (702) 555-0100 first."),
+        )
+        .unwrap();
+        assert!(
+            refusal(root, "synthetic-skill", LayerTarget::Release, None, true)
+                .await
+                .contains("refused by the PII check")
+        );
+
+        let (reserved, _) = project_scaffold::WORKSPACE_SKILLS[0];
+        let reserved_workspace = workspace_with(
+            reserved,
+            &SKILL.replace("synthetic-skill", reserved),
+            &["sample-only"],
+        );
+        assert!(
+            refusal(
+                reserved_workspace.path(),
+                reserved,
+                LayerTarget::Firm,
+                None,
+                true
+            )
+            .await
+            .contains("reserved by a Navigator release skill")
+        );
+    }
+
+    fn ledger(root: &Path) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(root.join(SKILLS).join(super::super::LEDGER)).unwrap())
+            .unwrap()
+    }
+
+    fn set_ledger(root: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+        let mut entries = ledger(root);
+        edit(&mut entries["synthetic-skill"]);
+        fs::write(
+            root.join(SKILLS).join(super::super::LEDGER),
+            serde_json::to_vec(&entries).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_live_firm_move_records_its_review_before_delivery_and_resumes_from_it() {
+        let workspace = workspace_with("synthetic-skill", SKILL, &["sample-first"]);
+        let root = workspace.path();
+        let move_live = || {
+            move_skill(
+                "synthetic-skill",
+                LayerTarget::Firm,
+                Some(root),
+                None,
+                None,
+                false,
+            )
+        };
+        // The Firm checkout is not a Git repository, so delivery stops after the ledger is saved.
+        assert!(move_live().await.is_err());
+        let pending = ledger(root)["synthetic-skill"].clone();
+        assert_eq!(pending["name"], "synthetic-skill");
+        assert_eq!(
+            pending["destination"],
+            serde_json::json!({"firm": "sample-first"})
+        );
+        assert!(pending["review_url"].is_null());
+        assert!(!pending["reviewed_digest"].as_str().unwrap().is_empty());
+        assert_eq!(
+            fs::read_to_string(root.join(SKILLS).join("synthetic-skill/SKILL.md")).unwrap(),
+            SKILL
+        );
+
+        assert!(move_live().await.is_err());
+        assert_eq!(ledger(root)["synthetic-skill"]["id"], pending["id"]);
+
+        set_ledger(root, |entry| {
+            entry["reviewed_digest"] = "an-older-review".into();
+        });
+        assert!(
+            format!("{:#}", move_live().await.unwrap_err())
+                .contains("differs from the pending review")
+        );
+
+        set_ledger(root, |entry| {
+            entry["reviewed_digest"] = pending["reviewed_digest"].clone();
+            entry["review_url"] = "https://forgejo.example.test/sample-first/rules/pulls/1".into();
+        });
+        move_live().await.unwrap();
+
+        set_ledger(root, |entry| {
+            entry["destination"] = serde_json::json!({"firm": "sample-second"});
+        });
+        assert!(
+            format!("{:#}", move_live().await.unwrap_err())
+                .contains("already has a pending move for a different destination")
+        );
+    }
+
+    fn git_fixture(dir: &Path, files: &[(&str, &str)]) -> String {
+        for (path, contents) in files {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        git_text(dir, &["init", "-q", "-b", "main"]).unwrap();
+        git_text(dir, &["add", "."]).unwrap();
+        git_text(
+            dir,
+            &[
+                "-c",
+                "user.name=Synthetic Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Base",
+            ],
+        )
+        .unwrap();
+        reqwest::Url::from_file_path(dir).unwrap().to_string()
+    }
+
+    #[test]
+    fn a_new_review_branch_needs_a_reachable_destination_without_the_skill() {
+        let snapshot = Snapshot::single(SKILL);
+        let attempt = |remote: &str| {
+            let checkout = tempfile::tempdir().unwrap();
+            push(
+                checkout.path(),
+                remote,
+                "fixture",
+                "synthetic",
+                "navigator/skill-move-synthetic",
+                "synthetic-skill",
+                "skills",
+                &snapshot,
+                false,
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let absent = tempfile::tempdir().unwrap();
+        let unreachable = reqwest::Url::from_file_path(absent.path().join("missing"))
+            .unwrap()
+            .to_string();
+        assert!(attempt(&unreachable).contains("could not query destination Git branches"));
+        let existing = tempfile::tempdir().unwrap();
+        let remote = git_fixture(
+            existing.path(),
+            &[("skills/synthetic-skill/SKILL.md", SKILL)],
+        );
+        assert!(attempt(&remote).contains("already has a skill named synthetic-skill"));
+    }
+
+    #[test]
+    fn a_release_move_pushes_a_signed_branch_with_the_skill_and_its_catalog_entry() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_release_move_pushes_a_signed_branch_with_the_skill_and_its_catalog_entry"
+        )) {
+            return;
+        }
+        let keys = tempfile::tempdir().unwrap();
+        let key = keys.path().join("signing");
+        let Ok(generated) = Command::new("ssh-keygen")
+            .args([
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                "fixture@example.test",
+                "-f",
+            ])
+            .arg(&key)
+            .status()
+        else {
+            return;
+        };
+        assert!(generated.success());
+        let catalog =
+            "//! Synthetic catalog.\n\npub const WORKSPACE_SKILLS: &[(&str, &str)] = &[\n];\n";
+        let destination = tempfile::tempdir().unwrap();
+        let remote = git_fixture(destination.path(), &[(CATALOG, catalog)]);
+        // This test runs in its own process, so the signing identity stays with it.
+        std::env::set_var(
+            "GIT_CONFIG_PARAMETERS",
+            format!(
+                "'user.name'='Synthetic Fixture' 'user.email'='fixture@example.test' \
+                 'gpg.format'='ssh' 'gpg.ssh.program'='ssh-keygen' 'user.signingkey'='{}'",
+                key.display()
+            ),
+        );
+        let checkout = tempfile::tempdir().unwrap();
+        let branch = "navigator/skill-move-synthetic";
+        let pushed = push(
+            checkout.path(),
+            &remote,
+            "x-access-token",
+            "synthetic",
+            branch,
+            "synthetic-skill",
+            SKILLS,
+            &Snapshot::single(SKILL),
+            true,
+        );
+        std::env::remove_var("GIT_CONFIG_PARAMETERS");
+        pushed.unwrap();
+        let show = |path: &str| {
+            git_text(destination.path(), &["show", &format!("{branch}:{path}")]).unwrap()
+        };
+        assert_eq!(
+            show(&format!("{SKILLS}/synthetic-skill/SKILL.md")),
+            SKILL.trim_end()
+        );
+        let entry = show(CATALOG);
+        assert!(
+            entry.contains(&format!(
+                "include_str!(\"../../{SKILLS}/synthetic-skill/SKILL.md\")"
+            )),
+            "{entry}"
+        );
+        assert_eq!(
+            git_text(destination.path(), &["log", "-1", "--format=%s", branch]).unwrap(),
+            "feat(skills): add synthetic-skill"
+        );
+        let commit = git_text(destination.path(), &["cat-file", "-p", branch]).unwrap();
+        assert!(commit.contains("gpgsig"), "{commit}");
     }
 }

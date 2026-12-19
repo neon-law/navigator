@@ -5,9 +5,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use image::RgbImage;
-use lopdf::{dictionary, Dictionary, Document, Object, Stream};
+use lopdf::{Dictionary, Document, Object, Stream, dictionary};
 
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PAGES: usize = 100;
@@ -53,7 +53,25 @@ struct DistributionCopy {
 }
 
 fn sanitize(project: &str, file: &Path, out: &Path, letterhead: &Path) -> Result<DistributionCopy> {
-    let root = std::env::current_dir()?;
+    sanitize_in(
+        std::env::current_dir()?,
+        project,
+        file,
+        out,
+        letterhead,
+        Path::new(""),
+    )
+}
+
+/// `tools` is the directory holding the Poppler tools and Tesseract; empty searches `PATH`.
+fn sanitize_in(
+    root: PathBuf,
+    project: &str,
+    file: &Path,
+    out: &Path,
+    letterhead: &Path,
+    tools: &Path,
+) -> Result<DistributionCopy> {
     let manifest = crate::projects::manifest::read(&root).context("run from a Project checkout")?;
     ensure!(
         manifest.project.as_deref() == Some(project),
@@ -82,7 +100,7 @@ fn sanitize(project: &str, file: &Path, out: &Path, letterhead: &Path) -> Result
         &frame.name,
         scratch.path(),
         &destination,
-        Path::new(""),
+        tools,
     )?;
     let removed = if report.removed.is_empty() {
         "none detected".to_owned()
@@ -151,7 +169,8 @@ async fn file_copy(client: &crate::remote::DocumentClient, copy: &DistributionCo
     let chain = client.list_revisions(&slug).await?;
     ensure!(
         chain.revisions.first().is_some_and(|head| head.operative
-            && head.asset_id == pointer.current_version.asset_id && head.sha256 == copy.output_sha),
+            && head.asset_id == pointer.current_version.asset_id
+            && head.sha256 == copy.output_sha),
         "could not verify the distribution-copy identity; compare the live document before retrying"
     );
     let path = crate::document_sync::write_uploaded_pointer(&copy.root, &slug, &pointer)?;
@@ -669,23 +688,22 @@ mod tests {
             .unwrap()
             .set("OCProperties", Dictionary::new());
         pdf.save(&file).unwrap();
-        assert!(inspect(&file)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("flatten optional layers"));
+        assert!(
+            inspect(&file)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("flatten optional layers")
+        );
     }
 
     #[test]
     fn output_objects_contain_only_the_rendered_distribution_page() {
-        if ["pdftoppm", "pdftotext", "tesseract"]
-            .iter()
-            .any(|program| Command::new(program).arg("-v").output().is_err())
-        {
-            return;
-        }
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path();
+        let Some(tools) = installed_poppler(base) else {
+            return;
+        };
         let input = base.join("source.pdf");
         let expected = base.join("expected.pdf");
         let out = base.join("out.pdf");
@@ -734,15 +752,7 @@ mod tests {
                 .count(),
             2
         );
-        let reported = rewrite(
-            &input,
-            &expected,
-            "Synthetic Firm",
-            base,
-            &out,
-            Path::new(""),
-        )
-        .unwrap();
+        let reported = rewrite(&input, &expected, "Synthetic Firm", base, &out, &tools).unwrap();
         for label in [
             "document properties",
             "incremental revisions",
@@ -757,28 +767,62 @@ mod tests {
         assert_eq!(cleaned.pages, 1);
         assert_eq!(cleaned.removed, BTreeSet::from(["document properties"]));
         assert_eq!(std::fs::read(&input).unwrap(), original);
-        assert!(rewrite(
-            &input,
-            &expected,
-            "Another Firm",
-            base,
-            &base.join("wrong.pdf"),
-            Path::new("")
-        )
-        .is_err());
+        assert!(
+            rewrite(
+                &input,
+                &expected,
+                "Another Firm",
+                base,
+                &base.join("wrong.pdf"),
+                &tools
+            )
+            .is_err()
+        );
         assert_clean_distribution_graph(&out);
         fixture(&input, "DRAFT");
-        assert!(rewrite(
-            &input,
-            &expected,
-            "Synthetic Firm",
-            base,
-            &base.join("draft.pdf"),
-            Path::new("")
-        )
-        .is_err());
+        assert!(
+            rewrite(
+                &input,
+                &expected,
+                "Synthetic Firm",
+                base,
+                &base.join("draft.pdf"),
+                &tools
+            )
+            .is_err()
+        );
         assert!(!base.join("draft.pdf").exists());
     }
+
+    /// The installed Poppler tools, with Tesseract when it is installed and a
+    /// stand-in that reads the synthetic letterhead otherwise; `None` without Poppler.
+    fn installed_poppler(dir: &Path) -> Option<PathBuf> {
+        let tools = dir.join("installed");
+        std::fs::create_dir_all(&tools).unwrap();
+        let search = std::env::var_os("PATH")?;
+        let installed = |program: &str| {
+            std::env::split_paths(&search)
+                .map(|dir| dir.join(program))
+                .find(|path| path.is_file())
+        };
+        for program in ["pdftoppm", "pdftotext", "pdfinfo"] {
+            std::os::unix::fs::symlink(installed(program)?, tools.join(program)).unwrap();
+        }
+        match installed("tesseract") {
+            Some(tesseract) => {
+                std::os::unix::fs::symlink(tesseract, tools.join("tesseract")).unwrap()
+            }
+            None => {
+                crate::media_transcribe::tests::fake_tool(
+                    &tools,
+                    "tesseract",
+                    "printf 'Synthetic Firm\\nOriginal synthetic letter.'",
+                );
+            }
+        }
+        Some(tools)
+    }
+
     /// Poppler and Tesseract stand-ins: every page renders as one PNG fixture,
     /// `pdftotext` prints `text`, Tesseract reads `ocr`, and `pdfinfo` reports `size`.
     fn fake_tools(dir: &Path, text: &str, ocr: &str, size: &str) -> PathBuf {
@@ -1006,16 +1050,20 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let text = scratch.path().join("note.pdf");
         std::fs::write(&text, b"plain text").unwrap();
-        assert!(read_pdf(&text)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("unsupported PDF"));
-        assert!(read_pdf(scratch.path())
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("regular local PDF"));
+        assert!(
+            read_pdf(&text)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("unsupported PDF")
+        );
+        assert!(
+            read_pdf(scratch.path())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("regular local PDF")
+        );
         let pages = scratch.path().join("empty.pdf");
         let mut pdf = Document::with_version("1.5");
         let tree = pdf.add_object(
@@ -1024,11 +1072,94 @@ mod tests {
         let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
         pdf.trailer.set("Root", catalog);
         pdf.save(&pages).unwrap();
-        assert!(inspect(&pages)
-            .err()
+        assert!(
+            inspect(&pages)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("1 to 100 pages")
+        );
+    }
+
+    #[test]
+    fn a_checkout_sanitizes_only_its_own_branded_project() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let checkout = base.join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let source = base.join("source.pdf");
+        let proof = base.join("proof.pdf");
+        fixture(&source, "Original synthetic letter.");
+        fixture(&proof, "Letterhead template.");
+        let firm = crate::rendering_letterhead::for_project(Some("neon"), Some("www.neonlaw.com"))
             .unwrap()
-            .to_string()
-            .contains("1 to 100 pages"));
+            .name;
+        let tools = fake_tools(&base, "Letter text", &format!("{firm} Letter text"), LETTER);
+        let out = base.join("copy.pdf");
+        let attempt = |manifest: Option<&str>| {
+            if let Some(manifest) = manifest {
+                std::fs::write(checkout.join("navigator.yaml"), manifest).unwrap();
+            }
+            sanitize_in(
+                checkout.clone(),
+                "sample-matter",
+                &source,
+                &out,
+                &proof,
+                &tools,
+            )
+        };
+        let refusal = |manifest: Option<&str>| match attempt(manifest) {
+            Ok(_) => panic!("{manifest:?} sanitized"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(refusal(None).contains("run from a Project checkout"));
+        assert!(
+            refusal(Some(
+                "project:\n  name: other-matter\n  host: www.neonlaw.com\n  brand: neon\n"
+            ))
+            .contains("differs from the checkout")
+        );
+        assert!(
+            refusal(Some(
+                "project:\n  name: sample-matter\n  host: www.neonlaw.com\n"
+            ))
+            .contains("declare project.brand")
+        );
+        assert!(!out.exists());
+        let copy = attempt(Some(
+            "project:\n  name: sample-matter\n  host: www.neonlaw.com\n  brand: neon\n",
+        ))
+        .unwrap();
+        assert_eq!(copy.root, checkout);
+        assert_eq!(copy.host, "www.neonlaw.com");
+        assert_eq!(copy.path, out);
+        assert_eq!(
+            copy.source_sha,
+            model::documents::sha256_hex(&std::fs::read(&source).unwrap())
+        );
+        assert_eq!(
+            copy.output_sha,
+            model::documents::sha256_hex(&std::fs::read(&out).unwrap())
+        );
+        assert_ne!(copy.source_sha, copy.output_sha);
+        assert_clean_distribution_graph(&out);
+    }
+
+    #[tokio::test]
+    async fn a_refused_distribution_copy_exits_with_status_two_and_writes_nothing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let out = scratch.path().join("copy.pdf");
+        let code = run(
+            "sample-matter".into(),
+            scratch.path().join("missing.pdf"),
+            out.clone(),
+            scratch.path().join("letterhead.pdf"),
+            true,
+        )
+        .await;
+        assert_eq!(code, ExitCode::from(2));
+        assert!(!out.exists());
     }
 
     fn assert_clean_distribution_graph(out: &Path) {
@@ -1041,10 +1172,12 @@ mod tests {
             info.get(b"Title").unwrap().as_str().unwrap(),
             b"Correspondence"
         );
-        assert!(!std::fs::read(out)
-            .unwrap()
-            .windows("synthetic metadata".len())
-            .any(|bytes| bytes == b"synthetic metadata"));
+        assert!(
+            !std::fs::read(out)
+                .unwrap()
+                .windows("synthetic metadata".len())
+                .any(|bytes| bytes == b"synthetic metadata")
+        );
         assert!(built.objects.values().all(|obj| {
             obj.as_dict().is_err()
                 || obj
