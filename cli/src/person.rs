@@ -79,7 +79,8 @@ pub enum PersonCmd {
 
 #[derive(Subcommand)]
 pub enum PhoneCmd {
-    /// Add a labeled number to an existing Person and read it back.
+    /// Add a labeled number to an existing Person and read it back. A saved number reports the command that syncs
+    /// Member Contacts. `site person show` reads a Person's phones.
     Add {
         #[arg(long)]
         email: String,
@@ -332,6 +333,9 @@ async fn create_contact(
     Ok(())
 }
 
+/// The one command that carries a saved number to every firm member's Member Contacts now, ahead of the scheduled run.
+const MEMBER_CONTACTS_SYNC: &str = "navigator project setup --all";
+
 async fn add_phone(
     session: &(String, String),
     email: &str,
@@ -371,7 +375,11 @@ async fn add_phone(
     } else {
         "already_present"
     };
-    Ok(serde_json::json!({ "outcome": outcome, "phone": phone }))
+    Ok(serde_json::json!({
+        "outcome": outcome,
+        "phone": phone,
+        "contacts_sync": MEMBER_CONTACTS_SYNC,
+    }))
 }
 
 pub(crate) async fn request_person(
@@ -473,6 +481,8 @@ mod tests {
         assert_eq!(saved["outcome"], "saved");
         assert_eq!(saved["phone"]["e164"], phone);
         assert_eq!(saved["phone"]["is_primary"], true);
+        assert_eq!(saved["contacts_sync"], "navigator project setup --all");
+        assert!(preview.get("contacts_sync").is_none());
     }
 
     fn host(server: &MockServer) -> HostOpt {
