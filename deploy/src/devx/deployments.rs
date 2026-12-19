@@ -267,7 +267,11 @@ impl ServiceSecrets {
     fn targets(self, keys: &BTreeSet<String>) -> Vec<&'static str> {
         match self {
             Self::Postgres => {
-                let mut targets = vec!["navigator-postgres-auth", "navigator-postgres-tls"];
+                let mut targets = vec![
+                    "navigator-postgres-auth",
+                    "navigator-postgres-tls",
+                    "navigator-pg-superuser",
+                ];
                 if keys.contains(POSTGRES_CLIENT_KEYS[0]) {
                     targets.extend(POSTGRES_CLIENT_SECRETS.iter().map(|(name, _)| *name));
                 }
@@ -1353,6 +1357,20 @@ fn build_service_secrets(
                         (
                             "tls.key".to_owned(),
                             required_payload(payloads, "NAVIGATOR_POSTGRES_TLS_PRIVATE_KEY")?,
+                        ),
+                    ]),
+                },
+                // The same superuser login in the basic-auth shape the
+                // CloudNativePG Cluster `navigator-pg` reads, so it keeps
+                // the password the StatefulSet's clone carries.
+                KubernetesSecretPayload {
+                    name: "navigator-pg-superuser",
+                    secret_type: "kubernetes.io/basic-auth",
+                    data: BTreeMap::from([
+                        ("username".to_owned(), "postgres".to_owned()),
+                        (
+                            "password".to_owned(),
+                            required_payload(payloads, "NAVIGATOR_POSTGRES_PASSWORD")?,
                         ),
                     ]),
                 },
@@ -2730,7 +2748,11 @@ sops:
                 .unwrap();
         assert_eq!(
             secrets.iter().map(|secret| secret.name).collect::<Vec<_>>(),
-            vec!["navigator-postgres-auth", "navigator-postgres-tls"]
+            vec![
+                "navigator-postgres-auth",
+                "navigator-postgres-tls",
+                "navigator-pg-superuser"
+            ]
         );
         let mut rendered = String::new();
         write_service_secrets("navigator", &secrets, |manifest| {
@@ -2742,6 +2764,7 @@ sops:
         assert!(rendered.contains("name: navigator-postgres-tls"));
         assert!(rendered.contains("tls.crt"));
         assert!(rendered.contains("tls.key"));
+        assert!(rendered.contains("type: kubernetes.io/basic-auth"));
         assert!(!rendered.contains("web-secrets"));
         assert!(!rendered.contains("envFrom"));
     }
@@ -2766,6 +2789,7 @@ sops:
             vec![
                 "navigator-postgres-auth",
                 "navigator-postgres-tls",
+                "navigator-pg-superuser",
                 "navigator-postgres-app",
                 "navigator-postgres-migrator",
                 "navigator-postgres-backup",
