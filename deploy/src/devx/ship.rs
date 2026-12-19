@@ -8041,6 +8041,39 @@ mod tests {
         }
     }
 
+    /// A web pod slowed by a burst stays behind the load balancer and alive:
+    /// the health checks wait five seconds for an answer and drop a pod only
+    /// after repeated misses, and the replicas prefer separate nodes.
+    #[test]
+    fn a_slow_web_pod_stays_in_rotation() {
+        let manifests = rendered_manifests(|key| match key {
+            APP_ARMOR_POLICY => Some("synthetic-firm-egress".to_string()),
+            APP_EGRESS_IPS => Some("192.0.2.1".to_string()),
+            _ => env_getter(FULL_ENV)(key),
+        });
+        for service in ["navigator-web", "navigator-web-mcp"] {
+            let health = &manifest_doc(&manifests, "BackendConfig", service)["spec"]["healthCheck"];
+            assert_eq!(
+                health["requestPath"].as_str(),
+                Some("/app/health"),
+                "{service}"
+            );
+            assert_eq!(health["timeoutSec"].as_u64(), Some(5), "{service}");
+            assert_eq!(health["unhealthyThreshold"].as_u64(), Some(3), "{service}");
+        }
+        let pod =
+            &manifest_doc(&manifests, "Deployment", "navigator-web")["spec"]["template"]["spec"];
+        let liveness = &pod["containers"][0]["livenessProbe"];
+        assert_eq!(liveness["timeoutSeconds"].as_u64(), Some(5));
+        assert_eq!(liveness["failureThreshold"].as_u64(), Some(6));
+        let spread = &pod["topologySpreadConstraints"][0];
+        assert_eq!(
+            spread["topologyKey"].as_str(),
+            Some("kubernetes.io/hostname")
+        );
+        assert_eq!(spread["whenUnsatisfiable"].as_str(), Some("ScheduleAnyway"));
+    }
+
     #[test]
     fn dedicated_slack_callback_bypasses_only_the_protected_app_backend() {
         let host = "slack.example.test";
