@@ -47,8 +47,14 @@ It leaves mail and Projects untouched. Review each proposal in Navigator and con
 Set `NAVIGATOR_INBOX_CLARK_WA_RECEIPT_SENDER` to the verified Clark County Superior Court receipt sender on the web
 service to recognize its e-filing receipts. Navigator reads the docket number from the attachment filenames and looks
 for one open Project with the matching Case. An interactive preview with no unique Case match limits the classifier to
-Washington Projects. If the jurisdiction has no eligible open Projects, the message stays in the Inbox with
-`no_project_in_jurisdiction` and the classifier receives no request.
+Washington Projects.
+
+Set `NAVIGATOR_INBOX_WASHOE_EFLEX_SENDER` to the verified Washoe County eFlex sender. The rule reads the docket number
+from the last subject field or the notice's `RE:` line and looks for an open Nevada Project with that Case in the Second
+Judicial District Court. Conflicting numbers never decide a Case match.
+
+If the jurisdiction has no eligible open Projects, the message stays in the Inbox with `no_project_in_jurisdiction` and
+the classifier receives no request.
 
 Add `--explain` to print the decision-tree steps that ran for each message. Each step also writes one `inbox triage
 step` log inside the message's `inbox triage` span. The log carries `message_id`, `step`, `triage_method`, `outcome`,

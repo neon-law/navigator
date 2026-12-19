@@ -3059,7 +3059,7 @@ pub(crate) async fn court_assignment_projects_on(
         r#"SELECT p.id, p.code, p.name, p.description, EXISTS (
                SELECT 1 FROM "case" c
                WHERE c.project_id = p.id AND lower(btrim(c.forum)) = ANY($4)
-                 AND btrim(c.docket_number) = $5
+                 AND lower(btrim(c.docket_number)) = lower($5)
                  AND COALESCE(NULLIF(btrim(c.jurisdiction), ''), j.code) = $3
            ) AS matched
            FROM project p LEFT JOIN jurisdiction j ON j.id = p.jurisdiction_id

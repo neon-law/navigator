@@ -1,10 +1,38 @@
 use super::{linked_attachments, ApiError, ApiState};
 use store::inbox::UnprocessedRow;
 
-pub(super) const JURISDICTION: &str = "WA";
-pub(super) const COURT: &str = "clark_county_superior_court";
-pub(super) const RULE: &str = "clark_wa_cccef";
-const SENDER_ENV: &str = "NAVIGATOR_INBOX_CLARK_WA_RECEIPT_SENDER";
+#[derive(Clone, Copy)]
+struct CourtRule {
+    jurisdiction: &'static str,
+    court: &'static str,
+    forums: &'static [&'static str],
+    name: &'static str,
+}
+
+const CLARK: CourtRule = CourtRule {
+    jurisdiction: "WA",
+    court: "clark_county_superior_court",
+    forums: &[
+        "clark_county_superior_court",
+        "clark county superior court",
+        "clark county superior court (washington)",
+    ],
+    name: "clark_wa_cccef",
+};
+
+const WASHOE: CourtRule = CourtRule {
+    jurisdiction: "NV",
+    court: "second_judicial_district_court",
+    forums: &[
+        "second_judicial_district_court",
+        "second judicial district court",
+        "second judicial district court - state of nevada",
+    ],
+    name: "washoe_eflex",
+};
+
+const CLARK_SENDER_ENV: &str = "NAVIGATOR_INBOX_CLARK_WA_RECEIPT_SENDER";
+const WASHOE_SENDER_ENV: &str = "NAVIGATOR_INBOX_WASHOE_EFLEX_SENDER";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,31 +84,69 @@ fn one_docket_number<'a>(filenames: impl IntoIterator<Item = &'a str>) -> Option
         .then(|| first.to_owned())
 }
 
-struct ClarkReceipt {
-    kind: ReceiptKind,
+struct CourtNotice {
+    rule: CourtRule,
+    kind: Option<ReceiptKind>,
     docket_number: Option<String>,
 }
 
-fn is_clark_sender(channel: &str, from: &str, configured: &str) -> bool {
+fn matches_sender(channel: &str, from: &str, configured: &str) -> bool {
     let configured = configured.trim();
     channel.eq_ignore_ascii_case("email")
         && !configured.is_empty()
         && from.trim().eq_ignore_ascii_case(configured)
 }
 
-async fn clark_receipt(
+fn washoe_notice(subject: &str, body: &str) -> CourtNotice {
+    let is_docket = |number: &str| {
+        matches!(number.as_bytes(), [a, b, c, d, b'-', tail @ ..]
+            if a.is_ascii_alphabetic() && b.is_ascii_alphabetic()
+                && c.is_ascii_digit() && d.is_ascii_digit()
+                && tail.len() == 5 && tail.iter().all(u8::is_ascii_digit))
+    };
+    let subject_docket = subject
+        .rsplit_once(": ")
+        .map(|(_, number)| number.trim())
+        .filter(|number| is_docket(number));
+    let body_dockets = body.lines().filter_map(|line| {
+        line.split_once("RE:")
+            .filter(|(prefix, _)| prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+            .and_then(|(_, remainder)| remainder.split_whitespace().next())
+            .filter(|number| is_docket(number))
+    });
+    let mut docket_numbers = subject_docket
+        .into_iter()
+        .chain(body_dockets)
+        .map(str::to_ascii_uppercase);
+    let docket_number = docket_numbers
+        .next()
+        .filter(|first| docket_numbers.all(|candidate| &candidate == first));
+    CourtNotice {
+        rule: WASHOE,
+        kind: None,
+        docket_number,
+    }
+}
+
+async fn court_notice(
     state: &ApiState,
     row: &UnprocessedRow,
-) -> Result<Option<ClarkReceipt>, ApiError> {
-    let Ok(sender) = std::env::var(SENDER_ENV) else {
-        return Ok(None);
+) -> Result<Option<CourtNotice>, ApiError> {
+    let subject = row.subject.as_deref().unwrap_or_default();
+    let sender_matches = |setting| {
+        std::env::var(setting)
+            .is_ok_and(|sender| matches_sender(&row.channel, &row.external_address, &sender))
     };
-    if !is_clark_sender(&row.channel, &row.external_address, &sender) {
+    if sender_matches(WASHOE_SENDER_ENV) {
+        return Ok(Some(washoe_notice(subject, &row.body)));
+    }
+    if !sender_matches(CLARK_SENDER_ENV) {
         return Ok(None);
     }
     let attachments = linked_attachments(state, row).await?;
-    Ok(Some(ClarkReceipt {
-        kind: receipt_kind(row.subject.as_deref().unwrap_or_default()),
+    Ok(Some(CourtNotice {
+        rule: CLARK,
+        kind: Some(receipt_kind(subject)),
         docket_number: one_docket_number(
             attachments
                 .iter()
@@ -89,8 +155,9 @@ async fn clark_receipt(
     }))
 }
 
-pub(super) struct ClarkDecision {
-    pub kind: ReceiptKind,
+pub(super) struct CourtDecision {
+    rule: CourtRule,
+    pub kind: Option<ReceiptKind>,
     pub choices: Vec<store::inbox::ProjectChoice>,
     pub project: Option<uuid::Uuid>,
 }
@@ -99,33 +166,34 @@ pub(super) async fn lookup(
     state: &ApiState,
     row: &UnprocessedRow,
     scope: Option<&store::inbox::MailboxPreviewScope>,
-) -> Result<Option<ClarkDecision>, ApiError> {
-    let Some(receipt) = clark_receipt(state, row).await? else {
+) -> Result<Option<CourtDecision>, ApiError> {
+    let Some(notice) = court_notice(state, row).await? else {
         return Ok(None);
     };
-    let forums = [
-        COURT,
-        "clark county superior court",
-        "clark county superior court (washington)",
-    ]
-    .map(str::to_owned);
+    let forums = notice
+        .rule
+        .forums
+        .iter()
+        .map(|forum| (*forum).to_owned())
+        .collect::<Vec<_>>();
     let (choices, project) = store::inbox::court_assignment_projects(
         row.firm_id,
         scope,
-        JURISDICTION,
+        notice.rule.jurisdiction,
         &forums,
-        receipt.docket_number.as_deref(),
+        notice.docket_number.as_deref(),
     )
     .await
     .map_err(super::map_inbox)?;
-    Ok(Some(ClarkDecision {
-        kind: receipt.kind,
+    Ok(Some(CourtDecision {
+        rule: notice.rule,
+        kind: notice.kind,
         choices,
         project,
     }))
 }
 
-impl ClarkDecision {
+impl CourtDecision {
     pub(super) fn steps(
         &self,
         address: &store::inbox::assign_match::MatchOutcome,
@@ -139,9 +207,9 @@ impl ClarkDecision {
             outcome,
             reason: None,
             project_id: None,
-            jurisdiction: Some(JURISDICTION),
-            court: Some(COURT),
-            sender_rule: Some(RULE),
+            jurisdiction: Some(self.rule.jurisdiction),
+            court: Some(self.rule.court),
+            sender_rule: Some(self.rule.name),
             jev_options: None,
         };
         let mut steps = vec![
@@ -175,19 +243,20 @@ impl ClarkDecision {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_clark_sender, one_docket_number, receipt_kind, ReceiptKind};
+    use super::{matches_sender, one_docket_number, receipt_kind, washoe_notice, ReceiptKind};
 
     #[test]
     fn clark_match_ends_the_tree_and_unmatched_receipts_keep_the_jurisdiction() {
-        use super::{ClarkDecision, COURT, JURISDICTION, RULE};
+        use super::{CourtDecision, CLARK};
         use store::inbox::assign_match::{LeftReason, MatchOutcome, StepOutcome, TriageStep};
 
         let left = MatchOutcome::LeftInInbox {
             reason: LeftReason::NoMatch,
         };
         let project_id = uuid::Uuid::from_u128(10);
-        let mut decision = ClarkDecision {
-            kind: ReceiptKind::Received,
+        let mut decision = CourtDecision {
+            rule: CLARK,
+            kind: Some(ReceiptKind::Received),
             choices: Vec::new(),
             project: Some(project_id),
         };
@@ -197,31 +266,52 @@ mod tests {
         assert_eq!(steps[2].step, TriageStep::CaseLookup);
         assert_eq!(steps[2].outcome, StepOutcome::Assigned);
         assert_eq!(steps[2].project_id, Some(project_id));
-        assert_eq!(steps[2].court, Some(COURT));
-        assert_eq!(steps[2].sender_rule, Some(RULE));
+        assert_eq!(steps[2].court, Some(CLARK.court));
+        assert_eq!(steps[2].sender_rule, Some(CLARK.name));
 
         decision.project = None;
         let steps = decision.steps(&left, &left, false, false);
         assert_eq!(steps.len(), 4);
         assert_eq!(steps[3].step, TriageStep::JevScoped);
-        assert_eq!(steps[3].jurisdiction, Some(JURISDICTION));
+        assert_eq!(steps[3].jurisdiction, Some(CLARK.jurisdiction));
         assert_eq!(steps[3].reason, Some(LeftReason::JevGateClosed));
     }
 
     #[test]
+    fn washoe_receipt_uses_the_last_subject_field_or_the_notice_body() {
+        let subject = "NEF: Party A vs Party B: Certificate of Service: FV00-00000";
+        let body = "PROOF OF SERVICE OF ELECTRONIC FILING\nA filing was submitted RE: FV00-00000";
+        let notice = washoe_notice(subject, body);
+        assert_eq!(notice.rule.jurisdiction, "NV");
+        assert_eq!(notice.rule.court, "second_judicial_district_court");
+        assert_eq!(notice.rule.name, "washoe_eflex");
+        assert_eq!(notice.docket_number.as_deref(), Some("FV00-00000"));
+        assert_eq!(
+            washoe_notice("Notice", body).docket_number.as_deref(),
+            Some("FV00-00000")
+        );
+        assert!(washoe_notice(subject, "RE: DV00-00001")
+            .docket_number
+            .is_none());
+        assert!(washoe_notice("NEF: FV00-000000", "")
+            .docket_number
+            .is_none());
+    }
+
+    #[test]
     fn clark_receipts_use_the_attachment_number_and_subject_kind() {
-        assert!(is_clark_sender(
+        assert!(matches_sender(
             "email",
             "  court@EXAMPLE.TEST ",
             "court@example.test"
         ));
-        assert!(!is_clark_sender(
+        assert!(!matches_sender(
             "email",
             "court@example.test.invalid",
             "court@example.test"
         ));
-        assert!(!is_clark_sender("email", "", ""));
-        assert!(!is_clark_sender(
+        assert!(!matches_sender("email", "", ""));
+        assert!(!matches_sender(
             "sms",
             "court@example.test",
             "court@example.test"

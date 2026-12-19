@@ -881,7 +881,7 @@ fn record_triage(
     jev: Option<&JevFill>,
     scheduled: bool,
     gate_open: bool,
-    court: Option<&court_receipts::ClarkDecision>,
+    court: Option<&court_receipts::CourtDecision>,
 ) -> Vec<store::inbox::assign_match::StepLog> {
     let (address, last) = outcomes;
     let mut steps = court.map_or_else(
@@ -1073,7 +1073,7 @@ pub(crate) async fn assign_matches(
             outcome,
             steps,
             request.scheduled,
-            court.map(|decision| decision.kind),
+            court.and_then(|decision| decision.kind),
         ));
     }
     tracing::info!(
