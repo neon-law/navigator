@@ -375,10 +375,20 @@ pub struct GmailArchiveView {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GmailDraftView {
+    action: String,
+    submission: String,
+    message: String,
+    configured: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Independent conversation facts the thread renders.
 pub struct InboxThreadPage {
     #[serde(default)]
     pub gmail_archive: Option<GmailArchiveView>,
+    #[serde(default)]
+    pub gmail_draft: Option<GmailDraftView>,
     #[serde(default)]
     pub workspace_conversation: Option<String>,
     #[serde(default)]
@@ -1576,6 +1586,39 @@ async fn mailbox_filing_progress(
 }
 
 #[cfg(feature = "server")]
+fn gmail_draft_view(
+    detail: &store::inbox::IntakeDetail,
+    actor_role: store::persons::Role,
+    owns_gmail_thread: bool,
+) -> Option<GmailDraftView> {
+    if !owns_gmail_thread
+        || !actor_role.is_lawyer_tier()
+        || detail.conversation.channel != store::inbox::channel::EMAIL
+    {
+        return None;
+    }
+    let message = detail.messages.iter().rev().find(|message| {
+        message.direction == store::inbox::direction::INBOUND
+            && message
+                .provider_message_id
+                .as_deref()
+                .is_some_and(|id| id.contains('@'))
+    })?;
+    Some(GmailDraftView {
+        action: format!("{INBOX_PATH}/{}/gmail/drafts", detail.conversation.id),
+        submission: uuid::Uuid::now_v7().to_string(),
+        message: message.id.to_string(),
+        configured: [
+            "NAVIGATOR_GMAIL_DRAFT_CLIENT_ID",
+            "NAVIGATOR_GMAIL_DRAFT_CLIENT_SECRET",
+            "NAVIGATOR_GMAIL_DRAFT_REDIRECT_URI",
+        ]
+        .into_iter()
+        .all(|key| std::env::var(key).is_ok_and(|value| !value.trim().is_empty())),
+    })
+}
+
+#[cfg(feature = "server")]
 fn firm_thread_delivery(messages: &[store::inbox::Message]) -> String {
     messages
         .iter()
@@ -1638,6 +1681,7 @@ async fn firm_thread_page(conversation_id: uuid::Uuid) -> Result<InboxThreadPage
     )
     .await?;
     Ok(InboxThreadPage {
+        gmail_draft: gmail_draft_view(&detail, role_row.role, gmail_archive.is_some()),
         gmail_archive,
         workspace_conversation: Some(conversation_id.to_string()),
         work: work_view(&detail.conversation.work),
@@ -1934,6 +1978,7 @@ async fn project_thread_page(
     }
     Ok(InboxThreadPage {
         gmail_archive: None,
+        gmail_draft: None,
         workspace_conversation: None,
         work: InboxWorkView::default(),
         mailbox: None,
@@ -2973,6 +3018,31 @@ fn gmail_archive_control(page: &InboxThreadPage) -> Element {
     }
 }
 
+fn gmail_draft_control(page: &InboxThreadPage) -> Element {
+    let Some(draft) = &page.gmail_draft else {
+        return rsx! {};
+    };
+    rsx! {
+        if draft.configured {
+            details { class: "inbox-actionbar__menu",
+                summary { class: "nav-btn", "Draft reply in Gmail" }
+                form { action: "{draft.action}", method: "post", class: "inbox-actionbar__panel card",
+                    input { r#type: "hidden", name: "_csrf", value: "{page.csrf_token}" }
+                    input { r#type: "hidden", name: "submission", value: "{draft.submission}" }
+                    input { r#type: "hidden", name: "message", value: "{draft.message}" }
+                    label {
+                        "Reply"
+                        textarea { class: "nav-input", name: "body", rows: 4, required: true }
+                    }
+                    button { class: "nav-btn", r#type: "submit", "Continue to Gmail consent" }
+                }
+            }
+        } else {
+            p { "Gmail draft authorization is unavailable." }
+        }
+    }
+}
+
 /// The thread's action bar, as a shared inbox puts it above the messages: claim, Done, Snooze, Mark unread,
 /// and Archive in Gmail when the thread is ready. Done and Snooze take the Conversation out of the Inbox until
 /// a new inbound Message, or until the snooze time passes.
@@ -3023,6 +3093,7 @@ fn action_bar(page: &InboxThreadPage) -> Element {
                 button { class: "nav-btn", r#type: "submit", name: "action", value: "unread", "Mark unread" }
             }
             { gmail_archive_control(page) }
+            { gmail_draft_control(page) }
             if let Some(status) = status {
                 span { class: "tag grey", role: "status", "{status}" }
             }
@@ -3471,7 +3542,7 @@ pub fn inbox_thread_body(page: &InboxThreadPage) -> Element {
                         }
                         if fi_metadata {
                             p { class: "small muted", "Imported Fi history cannot send external replies." }
-                        } else if page.reply_action.is_none() {
+                        } else if page.reply_action.is_none() && page.gmail_draft.is_none() {
                             p { class: "small muted", "Replies require an assigned matter and active Lawyer or Clerk participation. Owner and the firm administrator may reply to texts and supported social interactions." }
                         }
                     }
@@ -3865,6 +3936,27 @@ mod tests {
     }
 
     #[test]
+    fn gmail_draft_control_uses_the_consent_action_with_session_csrf() {
+        let mut page = base_thread();
+        let render = |page: &InboxThreadPage| dioxus_ssr::render_element(gmail_draft_control(page));
+        assert!(render(&page).is_empty());
+        page.csrf_token = "synthetic-csrf".into();
+        page.gmail_draft = Some(GmailDraftView {
+            action: "/app/inbox/example/gmail/drafts".into(),
+            submission: "synthetic-submission".into(),
+            message: "synthetic-message".into(),
+            configured: true,
+        });
+        let html = render(&page);
+        assert!(html.contains("Draft reply in Gmail"));
+        assert!(html.contains("Continue to Gmail consent"));
+        assert!(html.contains(r#"name="_csrf" value="synthetic-csrf""#));
+        assert!(html.contains(r#"action="/app/inbox/example/gmail/drafts""#));
+        assert!(!html.contains("Send reply"));
+        assert!(!thread(&page).contains("Replies require an assigned matter"));
+    }
+
+    #[test]
     fn action_bar_offers_claim_done_snooze_unread_and_the_way_back() {
         let mut page = base_thread();
         let render = |page: &InboxThreadPage| dioxus_ssr::render_element(action_bar(page));
@@ -3923,6 +4015,7 @@ mod tests {
     fn base_thread() -> InboxThreadPage {
         InboxThreadPage {
             gmail_archive: None,
+            gmail_draft: None,
             workspace_conversation: None,
             work: InboxWorkView::default(),
             mailbox: None,

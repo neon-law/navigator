@@ -179,7 +179,7 @@ async fn verified_attachments(
         .collect())
 }
 
-pub struct GmailArchiveTarget {
+pub struct GmailPersonalTarget {
     pub conversation: Conversation,
     pub mailbox: String,
     pub thread_id: String,
@@ -188,11 +188,11 @@ pub struct GmailArchiveTarget {
 
 /// Provider-side authority belongs to the currently verified personal mailbox
 /// owner. An Inbox share delegates access to the copy held by Navigator.
-pub async fn gmail_archive_target(
+pub async fn gmail_personal_target(
     db: &ApplicationStore,
     actor: Uuid,
     conversation: Uuid,
-) -> Result<GmailArchiveTarget, InboxError> {
+) -> Result<GmailPersonalTarget, InboxError> {
     let detail = super::intake_detail(db, actor, conversation).await?;
     let mailbox = super::mailboxes::visible_mailboxes(actor)
         .await?
@@ -222,7 +222,7 @@ pub async fn gmail_archive_target(
         })
         .ok_or(InboxError::NotFound)?
         .to_owned();
-    Ok(GmailArchiveTarget {
+    Ok(GmailPersonalTarget {
         conversation: detail.conversation,
         mailbox: mailbox.address,
         thread_id,

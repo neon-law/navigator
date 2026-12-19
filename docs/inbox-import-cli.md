@@ -81,6 +81,18 @@ under the serving origin ending in `/app/inbox/gmail/archive/callback`. The acti
 mailbox and current filing, and records success after Gmail confirms the labels. It can be retried after a missing
 filing or failed readback.
 
+## Draft a reply in Gmail
+
+The owner of a verified personal Gmail Inbox Mailbox can draft a reply from an inbound Conversation. Navigator opens
+Google consent for that submission, checks the Gmail account and the original message, then opens a link to the unsent
+draft. The lawyer reviews and sends it from Gmail. A repeated submission reuses the saved result. When Gmail could not
+confirm the result, check that account's Drafts before starting a new submission.
+
+Configure a separate OAuth client with `NAVIGATOR_GMAIL_DRAFT_CLIENT_ID`, `NAVIGATOR_GMAIL_DRAFT_CLIENT_SECRET`, and
+`NAVIGATOR_GMAIL_DRAFT_REDIRECT_URI`. Register an HTTPS redirect URI on the serving origin ending in
+`/app/inbox/gmail/drafts/callback`. Enable the Gmail API for that client. The action requests `gmail.compose` to create
+the draft and `gmail.metadata` to verify the account, source message and thread.
+
 ## Server requirements
 
 The command calls `POST /app/api/inbox/import` with a lawyer-tier session. Writing imports requires the PostgreSQL Inbox

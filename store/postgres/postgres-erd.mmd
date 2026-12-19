@@ -1090,6 +1090,17 @@ erDiagram
         string provider_ref
         string state
     }
+    inbox_draft_submission {
+        uuid actor_person_id
+        string body
+        uuid conversation_id
+        datetime expires_at
+        string gmail_message_id
+        uuid id
+        uuid mailbox_id
+        uuid message_id
+        string thread_id
+    }
     inbox_ingress {
         string channel
         uuid firm_id
@@ -2978,6 +2989,9 @@ erDiagram
     person }o--|| inbox_conversation : references
     project }o--|| inbox_conversation : references
     message }o--|| inbox_delivery_attempt : references
+    inbox_conversation }o--|| inbox_draft_submission : references
+    message }o--|| inbox_draft_submission : references
+    person }o--|| inbox_draft_submission : references
     firm }o--|| inbox_ingress : references
     inbox_mailbox }o--|| inbox_ingress : references
     message }o--|| inbox_ingress : references
