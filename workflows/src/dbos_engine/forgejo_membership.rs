@@ -127,11 +127,11 @@ pub(super) fn register(
 #[cfg(test)]
 mod tests {
     use super::{enabled, register_workflow, FirmSync, Source};
-    use store::firms::forgejo_membership::TeamSync;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+    use store::firms::forgejo_membership::TeamSync;
     use uuid::Uuid;
 
     struct SyntheticSource {
