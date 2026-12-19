@@ -4,9 +4,10 @@ description: >-
   An Employs Edge records that an entity employs a person.
 ---
 
-The Relationship Edge kind `employs`: A employs B. It records employment, including a counterparty's officer and a
-client's contact person. Governance and ownership are not employment: an officer's seat or an owner's stake is a
-[Person–Entity Role](personentity-role.md) (`officer`, `owner`), recorded beside the `employs` edge where both hold.
+The Relationship Edge kind `employs`: A employs B. It records employment, including a counterparty's officer, a client's
+contact person, and a government office's official. Governance and ownership are not employment: an officer's seat or an
+owner's stake is a [Person–Entity Role](personentity-role.md) (`officer`, `owner`), recorded beside the `employs` edge
+where both hold.
 
 - Kind: `employs`, one value of the closed [Relationship Edge Kind](relationship-edge-kind.md) vocabulary.
 - Direction: A (the employer) to B (the employee).

@@ -189,7 +189,9 @@ pub fn reason_edge(reason: &str) -> Option<ReasonEdge> {
     use TieEnd::{Client, Principal, Referenced};
     let (kind, from, to) = match reason {
         REASON_ADVERSE_PARTY => (AdverseTo, Client, Referenced),
-        REASON_COUNTERPARTY_OFFICER => (Employs, Principal, Referenced),
+        REASON_COUNTERPARTY_OFFICER | REASON_GOVERNMENT_OFFICIAL => {
+            (Employs, Principal, Referenced)
+        }
         REASON_REGISTERED_AGENT | REASON_SIGNATORY => (AgentOf, Referenced, Principal),
         _ => return None,
     };
@@ -214,6 +216,10 @@ mod tests {
             edge(Employs, Principal, Referenced)
         );
         assert_eq!(
+            reason_edge(REASON_GOVERNMENT_OFFICIAL),
+            edge(Employs, Principal, Referenced)
+        );
+        assert_eq!(
             reason_edge(REASON_REGISTERED_AGENT),
             edge(AgentOf, Referenced, Principal)
         );
@@ -224,6 +230,7 @@ mod tests {
         let mapped = [
             REASON_ADVERSE_PARTY,
             REASON_COUNTERPARTY_OFFICER,
+            REASON_GOVERNMENT_OFFICIAL,
             REASON_REGISTERED_AGENT,
             REASON_SIGNATORY,
         ];
