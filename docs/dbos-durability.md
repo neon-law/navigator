@@ -137,9 +137,8 @@ has a recorded Forgejo organization. Each step syncs two teams.
   `navigator site firm provision-forgejo <firm-slug> --project-team <team-id>`. The team must be a selected-repository
   read team. Project-team reconciliation keeps its repositories equal to the Firm's open and pitch Projects.
 
-Accounts that are no Person, such as the Firm's own account and service identities, stay in both teams. A Person whose
-email matches no single account is counted as unmatched until they sign in to Forgejo. The journal carries Firm ids,
-logins, and counts.
+Both teams retain the recorded owner and accounts with no matching Person, such as service identities. A Person counts
+as unmatched if their email matches zero or multiple Forgejo accounts. The journal records Firm IDs, logins, and counts.
 
 ## ProjectRecovery
 

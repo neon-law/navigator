@@ -56,10 +56,10 @@ memberships and Clerk, Lawyer, Admin, and Owner participation grants on that Fir
 email to match the approved domain exactly, case-insensitively. The setting applies across the Firm’s Brands. Existing
 grants and client participation are unaffected.
 
-The approved domain also decides Forgejo access. Each night, every active Firm member whose primary email is on the
-domain joins the Firm's recorded Project team, which reads the Firm's open and pitch Project repositories. See [Forgejo
-membership](dbos-durability.md#forgejo-membership). To move Firm members to a new domain, change each Person's primary
-email with `navigator site person set-email` first, then set the domain.
+The nightly [Forgejo membership sync](dbos-durability.md#forgejo-membership) uses the approved domain to decide who
+joins the Firm's recorded Project team. That team reads the Firm's open and pitch Project repositories. To move Firm
+members to a new domain, change each Person's primary email with `navigator site person set-email` first, then set the
+domain.
 
 ## Conflict screening
 
