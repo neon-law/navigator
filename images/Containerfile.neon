@@ -112,7 +112,11 @@ RUN cargo install cargo-chef --version 0.1.78 --locked
 # (`--mount=type=cache,id=navigator-rustc-heavy-lock,…,sharing=shared`): both
 # stages then take the same lock, and `portal` still compiles alone on the whole
 # builder. The directory exists here too, so a RUN without the mount still finds
-# a lock to take.
+# a lock to take. The wasm bundle's own peak is wasm-bindgen and wasm-opt, which
+# no rustc lock sees, so `dx build` also holds `RUSTC_HEAVY_PEER_LOCK` shared for
+# its whole run and the `builder` stage's heavy crates take it exclusively first.
+# Only `builder` sets it: a heavy crate inside `dx build` would wait on its own
+# parent.
 COPY scripts/rustc-heavy-lock.sh /usr/local/bin/rustc-heavy-lock
 RUN mkdir -p /rustc-heavy-lock
 ENV RUSTC_WRAPPER=/usr/local/bin/rustc-heavy-lock \
@@ -224,6 +228,7 @@ COPY --from=workspace /src/ /src/
 # Full parallelism: `rustc-heavy-lock` compiles `portal` and the binaries alone,
 # which is what two Cargo jobs could not do (release run 48753093195).
 RUN --mount=type=cache,id=navigator-rustc-heavy-lock,target=/rustc-heavy-lock,sharing=shared \
+    RUSTC_HEAVY_PEER_LOCK=/rustc-heavy-lock/wasm-bundle.lock \
     cargo build --locked --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
       -p repos --example runtime_smoke \
     && cp "target/$(cat /tmp/rust-target)/release/neon" /usr/local/bin/neon \
@@ -264,7 +269,8 @@ COPY --from=workspace /src/ /src/
 # wasm-opt failure, so a future dx that reopens this must fail HERE, loudly,
 # instead of quietly doubling what every visitor downloads.
 # Serialize the fullstack client and server compilers to bound peak memory.
-RUN --mount=type=cache,id=navigator-rustc-heavy-lock,target=/rustc-heavy-lock,sharing=shared NO_DOWNLOADS=1 dx build --package webapp --platform web --release --debug-symbols false \
+RUN --mount=type=cache,id=navigator-rustc-heavy-lock,target=/rustc-heavy-lock,sharing=shared \
+    NO_DOWNLOADS=1 flock --shared /rustc-heavy-lock/wasm-bundle.lock dx build --package webapp --platform web --release --debug-symbols false \
     --force-sequential true \
     && mkdir -p /dioxus-bundle \
     && cp -r target/dx/webapp/release/web/public/. /dioxus-bundle/ \
