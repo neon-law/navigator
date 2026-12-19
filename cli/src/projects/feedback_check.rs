@@ -218,6 +218,8 @@ pub struct Sources {
     pub staged: bool,
     /// Use only known private terms for Git content. Draft text still gets the full scan.
     pub git_private_terms_only: bool,
+    /// Scan the local branch and recognize the published Firm's registered asset references.
+    pub public_brand_assets: bool,
     /// The pull request title.
     pub pr_title: Option<String>,
     /// A file holding the pull request body.
@@ -232,8 +234,13 @@ impl Sources {
             && !self.staged
             && self.pr_title.is_none()
             && self.pr_body_file.is_none()
+            && !self.public_brand_assets
         {
             sections.push((String::new(), std::io::read_to_string(std::io::stdin())?));
+        }
+        if self.public_brand_assets {
+            let branch = git(Path::new("."), &["symbolic-ref", "--short", "HEAD"])?;
+            sections.push(("branch name".to_owned(), branch));
         }
         if let Some(path) = &self.file {
             sections.push((String::new(), std::fs::read_to_string(path)?));
@@ -363,8 +370,13 @@ fn added_lines_by_file(commit: &str, diff: &str) -> Vec<(String, String)> {
     for line in diff.lines() {
         if line.starts_with("diff --git ") {
             in_hunk = false;
+            let registry = if line == "diff --git a/views/src/assets.rs b/views/src/assets.rs" {
+                " asset registry"
+            } else {
+                ""
+            };
             sections.push((
-                format!("{commit} diff file {}", sections.len() + 1),
+                format!("{commit}{registry} diff file {}", sections.len() + 1),
                 String::new(),
             ));
         } else if line.starts_with("@@ ") {
@@ -380,6 +392,74 @@ fn added_lines_by_file(commit: &str, diff: &str) -> Vec<(String, String)> {
     sections
 }
 
+fn is_navigator_source_remote(url: &str) -> bool {
+    let url = url.trim();
+    matches!(
+        url.strip_suffix(".git").unwrap_or(url),
+        "git@github.com:neon-law/navigator"
+            | "https://github.com/neon-law/navigator"
+            | "ssh://git@github.com/neon-law/navigator"
+    )
+}
+
+fn is_public_brand_reference(label: &str, line: &str, slug: &str) -> bool {
+    use views::assets::GUIEB_SHOOK_WEBSITE_ASSETS;
+
+    let square_logo = |key: &str| {
+        key.starts_with(&format!("img/{slug}/{slug}-square-"))
+            && GUIEB_SHOOK_WEBSITE_ASSETS.contains(&key)
+    };
+    if label == "branch name" {
+        return line.split_once('/').is_some_and(|(prefix, name)| {
+            matches!(prefix, "claude" | "codex") && name == format!("{slug}-square-logo")
+        });
+    }
+    if label.ends_with(" paths") {
+        return line
+            .strip_prefix(&format!("server/sites/{slug}/assets/"))
+            .is_some_and(|name| square_logo(&format!("img/{slug}/{name}")));
+    }
+    label.contains(" asset registry diff file ")
+        && line
+            .trim()
+            .strip_prefix('"')
+            .and_then(|entry| entry.strip_suffix("\","))
+            .is_some_and(square_logo)
+}
+
+fn scan_sections(
+    sections: &[(String, String)],
+    resolved: &[String],
+    manual: &[String],
+    git_private_terms_only: bool,
+    public_brand_assets: bool,
+) -> Vec<(String, crate::feedback_scan::Finding)> {
+    let terms = crate::pii_audit::merge_terms(resolved, manual);
+    let scanner = crate::feedback_scan::Scanner::new(&terms);
+    let slug = views::brand::BrandKey::GuiebShook.as_str();
+    let scan_brand_assets = public_brand_assets
+        && !manual
+            .iter()
+            .any(|term| term.trim().eq_ignore_ascii_case(slug));
+    sections
+        .iter()
+        .flat_map(|(label, text)| {
+            scanner
+                .scan_with_public_identifier(
+                    text,
+                    !(git_private_terms_only
+                        && (label.starts_with("commit ") || label.starts_with("staged changes"))),
+                    |line| {
+                        (scan_brand_assets && is_public_brand_reference(label, line, slug))
+                            .then_some(slug)
+                    },
+                )
+                .into_iter()
+                .map(move |finding| (label.clone(), finding))
+        })
+        .collect()
+}
+
 /// Run the check over `file` (stdin when `None`). Exits 0 on a clean draft,
 /// 1 naming each placeholder when it finds an identifier, 2 when the draft,
 /// the terms, or a Project's coverage cannot be read.
@@ -390,6 +470,16 @@ pub async fn run(
     all_projects: bool,
     host: Option<&str>,
 ) -> ExitCode {
+    if sources.public_brand_assets
+        && (!all_projects
+            || !git(Path::new("."), &["remote", "get-url", "origin"])
+                .is_ok_and(|url| is_navigator_source_remote(&url)))
+    {
+        eprintln!(
+            "navigator: checking public Brand assets requires the Navigator source checkout and an authenticated all-Projects scan"
+        );
+        return ExitCode::from(2);
+    }
     if sources.git_private_terms_only
         && ((!sources.staged && sources.range.is_none())
             || (terms.is_empty() && projects.is_empty() && !all_projects))
@@ -431,21 +521,13 @@ pub async fn run(
             }
         }
     };
-    let terms = crate::pii_audit::merge_terms(&resolved, terms);
-    let scanner = crate::feedback_scan::Scanner::new(&terms);
-    let findings: Vec<(String, crate::feedback_scan::Finding)> = sections
-        .iter()
-        .flat_map(|(label, text)| {
-            scanner
-                .scan(
-                    text,
-                    !(sources.git_private_terms_only
-                        && (label.starts_with("commit ") || label.starts_with("staged changes"))),
-                )
-                .into_iter()
-                .map(move |finding| (label.clone(), finding))
-        })
-        .collect();
+    let findings = scan_sections(
+        &sections,
+        &resolved,
+        terms,
+        sources.git_private_terms_only,
+        sources.public_brand_assets,
+    );
     let (lines, code) = report(&findings, &failures);
     for (stream, line) in &lines {
         match stream {
@@ -650,6 +732,59 @@ mod tests {
 
         let explicit = crate::pii_audit::merge_terms(&private, &[operator.into()]);
         assert!(!crate::feedback_scan::scan(operator, &explicit).is_empty());
+    }
+
+    #[test]
+    fn public_brand_assets_keep_the_same_term_private_outside_registered_references() {
+        assert!(is_navigator_source_remote(
+            "git@github.com:neon-law/navigator.git\n"
+        ));
+        assert!(!is_navigator_source_remote(
+            "https://github.com/neon-law/navigator-archive"
+        ));
+        let slug = views::brand::BrandKey::GuiebShook.as_str();
+        let name = format!("{slug}-square-cream.svg");
+        let branch = format!("claude/{slug}-square-logo");
+        let path = format!("server/sites/{slug}/assets/{name}");
+        let registration = format!("    \"img/{slug}/{name}\",");
+        let registry_diff = format!(
+            "diff --git a/views/src/assets.rs b/views/src/assets.rs\n@@ -0,0 +1 @@\n+{registration}\n"
+        );
+        let [registry] = added_lines_by_file("commit abc", &registry_diff)
+            .try_into()
+            .unwrap();
+        let sections = [
+            ("branch name".to_owned(), branch),
+            ("commit abc paths".to_owned(), path),
+            registry,
+            ("PR body".to_owned(), format!("Project {slug}")),
+            ("commit abc diff file 1".to_owned(), registration),
+            (
+                "commit abc paths".to_owned(),
+                format!("server/sites/{slug}/assets/synthetic-matter.svg"),
+            ),
+        ];
+        let resolved = [slug.to_owned()];
+        let findings = scan_sections(&sections, &resolved, &[], true, true);
+        assert_eq!(
+            findings
+                .iter()
+                .map(|(label, _)| label.as_str())
+                .collect::<Vec<_>>(),
+            ["PR body", "commit abc diff file 1", "commit abc paths"]
+        );
+        assert_eq!(
+            scan_sections(&sections, &resolved, &[], true, false).len(),
+            6
+        );
+        assert_eq!(
+            scan_sections(&sections, &resolved, &resolved, true, true).len(),
+            6
+        );
+        assert_eq!(
+            scan_sections(&sections, &resolved, &[name], true, true).len(),
+            5
+        );
     }
 
     #[test]

@@ -59,7 +59,7 @@ pub fn scan(text: &str, terms: &[String]) -> Vec<Finding> {
 
 pub(crate) struct Scanner {
     generic: Vec<(&'static str, &'static str, Regex)>,
-    named: Vec<Regex>,
+    named: Vec<(String, Regex)>,
 }
 
 impl Scanner {
@@ -70,7 +70,7 @@ impl Scanner {
             .collect();
         let starts_word = Regex::new(r"^\w").ok();
         let ends_word = Regex::new(r"\w$").ok();
-        let named: Vec<Regex> = terms
+        let named = terms
             .iter()
             .map(|term| term.trim())
             .filter(|term| !term.is_empty())
@@ -85,13 +85,24 @@ impl Scanner {
                 } else {
                     ""
                 };
-                Regex::new(&format!(r"(?i){start}{}{end}", regex::escape(term))).ok()
+                Regex::new(&format!(r"(?i){start}{}{end}", regex::escape(term)))
+                    .ok()
+                    .map(|pattern| (term.to_owned(), pattern))
             })
             .collect();
         Self { generic, named }
     }
 
     pub(crate) fn scan(&self, text: &str, include_generic: bool) -> Vec<Finding> {
+        self.scan_with_public_identifier(text, include_generic, |_| None)
+    }
+
+    pub(crate) fn scan_with_public_identifier(
+        &self,
+        text: &str,
+        include_generic: bool,
+        public_identifier: impl Fn(&str) -> Option<&'static str>,
+    ) -> Vec<Finding> {
         let mut found = Vec::new();
         let generic = if include_generic {
             self.generic.as_slice()
@@ -108,7 +119,11 @@ impl Scanner {
                     });
                 }
             }
-            if self.named.iter().any(|re| re.is_match(line)) {
+            let public_identifier = public_identifier(line);
+            if self.named.iter().any(|(term, re)| {
+                !public_identifier.is_some_and(|identifier| identifier.eq_ignore_ascii_case(term))
+                    && re.is_match(line)
+            }) {
                 found.push(Finding {
                     line: index + 1,
                     kind: "private name or Project code",
