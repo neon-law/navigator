@@ -2010,8 +2010,8 @@ pub const LAWYER_WALKER_STEP_PATH: &str = "/app/lawyer/notations/{id}/step";
 /// `workflows::notation_session`, which `webapp` does not depend on, so the work
 /// happens here and only the wasm-safe result crosses. This layer also returns
 /// instead of rendering for the three non-page outcomes: the `?format=json` CLI
-/// surface on this same path, the redirect once the questionnaire is complete,
-/// and the `404` for a notation that is gone.
+/// surface on this same path, the redirect to lawyer review once the
+/// questionnaire is complete, and the `404` for a notation that is gone.
 async fn inject_walker_step(
     axum::extract::State(state): axum::extract::State<crate::admin::AdminState>,
     mut req: Request,
