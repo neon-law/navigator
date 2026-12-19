@@ -774,3 +774,65 @@ async fn unlabeled_mail_from_the_firm_files_outbound_and_the_gmail_label_still_d
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_raw_message_files_its_attachment_under_a_dated_slug_with_its_extension() {
+    with_required_postgres(async {
+        let f = Fixture::new().await;
+        let raw = concat!(
+            "From: sender@example.test\r\nTo: inbox@example.test\r\n",
+            "Date: Tue, 01 Dec 2026 18:00:00 +0000\r\n",
+            "Message-ID: <attachment@example.test>\r\nSubject: Synthetic letter\r\n",
+            "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=synthetic-boundary\r\n\r\n",
+            "--synthetic-boundary\r\nContent-Type: text/plain\r\n\r\nSynthetic letter.\r\n",
+            "--synthetic-boundary\r\nContent-Type: text/plain; name=\"Letter Copy.txt\"\r\n",
+            "Content-Disposition: attachment; filename=\"Letter Copy.txt\"\r\n\r\nSynthetic attachment.\r\n",
+            "--synthetic-boundary--\r\n",
+        );
+        let input = json!({
+            "raw_base64": base64::engine::general_purpose::STANDARD.encode(raw),
+            "kind": "letter",
+        });
+        let file = || f.project_request(&f.lawyer, f.project.id, Method::POST, "/mail/eml", input.clone());
+        let (status, first) = file().await;
+        assert_eq!(status, StatusCode::CREATED, "{first:#}");
+        let slug = "mail/attachment-example.test/2026.12.01_letter-copy-0.txt";
+        assert_eq!(first["filed"].as_array().map(Vec::len), Some(1), "{first:#}");
+        let (status, replay) = file().await;
+        assert!(status.is_success(), "{replay:#}");
+        let (_, inventory) = f.project_request(
+            &f.lawyer, f.project.id, Method::GET, "/documents/integrity", Value::Null,
+        ).await;
+        let slugs: Vec<_> = inventory["assets"].as_array().unwrap().iter()
+            .filter_map(|asset| asset["slug"].as_str())
+            .filter(|held| held.starts_with("mail/attachment"))
+            .collect();
+        assert_eq!(slugs, vec![slug], "{inventory:#}");
+
+        // A part an earlier filing holds under the bare index slug keeps it.
+        let legacy = raw
+            .replace("attachment@example.test", "legacy@example.test")
+            .replace("Letter Copy.txt", "Legacy.txt")
+            .replace("Synthetic attachment.", "Synthetic legacy.");
+        let file_legacy = || f.project_request(&f.lawyer, f.project.id, Method::POST, "/mail/eml", json!({
+            "raw_base64": base64::engine::general_purpose::STANDARD.encode(&legacy),
+            "kind": "letter",
+        }));
+        let (status, held) = file_legacy().await;
+        assert_eq!(status, StatusCode::CREATED, "{held:#}");
+        let bare = "mail/legacy-example.test/0";
+        let pg = PostgresDb::application().await.unwrap();
+        sqlx::query("UPDATE asset SET slug=$1 WHERE project_id=$2 AND slug LIKE 'mail/legacy-example.test/%'")
+            .bind(bare).bind(f.project.id).execute(pg.pool()).await.unwrap();
+        let (status, refiled) = file_legacy().await;
+        assert!(status.is_success(), "{refiled:#}");
+        let (_, inventory) = f.project_request(
+            &f.lawyer, f.project.id, Method::GET, "/documents/integrity", Value::Null,
+        ).await;
+        let slugs: Vec<_> = inventory["assets"].as_array().unwrap().iter()
+            .filter_map(|asset| asset["slug"].as_str())
+            .filter(|held| held.starts_with("mail/legacy"))
+            .collect();
+        assert_eq!(slugs, vec![bare], "{inventory:#}");
+    }).await;
+}

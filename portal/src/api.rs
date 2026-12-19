@@ -10207,8 +10207,9 @@ struct MailFileResponse {
 /// `400 no_raw_message`. A message with no attachments returns `200` with an
 /// empty `attachments`/`filed` list rather than an error.
 ///
-/// Each attachment's slug is derived from the message id and its position
-/// (`mail/<message_id>/<index>`), never from an operator's path choice, so
+/// Each attachment's slug is derived from the message id, its position, its
+/// filename, and the day it arrived ([`mail_part_slug`]), never from an
+/// operator's path choice, so
 /// re-running against the same message is a no-op: `file_revision`'s
 /// identical-bytes rule (#511) makes a retry — or resuming after a partial
 /// failure — safe, and a failed attachment leaves no pointer and no partial
@@ -10340,8 +10341,47 @@ pub(crate) struct MailAttachmentSource<'a> {
     pub(crate) subject: &'a str,
 }
 
+/// The slug part `index` of a filed message lives under: the dated
+/// [`store::mail_attachments::slug`], whose extension names the pointer
+/// `project sync` writes for it. A part an earlier filing already holds under
+/// the bare `mail/<message_id>/<index>` keeps that chain, so a refile
+/// converges on one document instead of starting a second.
+async fn mail_part_slug(
+    state: &ApiState,
+    project_id: Uuid,
+    source: &MailAttachmentSource<'_>,
+    index: usize,
+    filename: &str,
+) -> Result<String, ApiError> {
+    let bare = format!("mail/{}/{index}", source.message_id);
+    if store::assets::current(
+        &state.application_store,
+        project_id,
+        &bare,
+        store::assets::Lens::Lawyer,
+    )
+    .await
+    .map_err(ApiError::Asset)?
+    .is_some()
+    {
+        return Ok(bare);
+    }
+    Ok(store::mail_attachments::slug(
+        source.message_id,
+        index,
+        filename,
+        received_on(source.received_at),
+    ))
+}
+
+/// The day an RFC 3339 receipt time falls on, or today when it does not parse.
+fn received_on(received_at: &str) -> chrono::NaiveDate {
+    chrono::DateTime::parse_from_rfc3339(received_at)
+        .map_or_else(|_| chrono::Utc::now().date_naive(), |at| at.date_naive())
+}
+
 /// File every parsed attachment under its message-part slug
-/// (`mail/<message_id>/<index>`), stamping [`store::documents::MailProvenance`]
+/// ([`mail_part_slug`]), stamping [`store::documents::MailProvenance`]
 /// onto each, and return one pointer per attachment in message-part order.
 /// Source-message callers can require one immutable row per slug.
 /// Each attachment is filed as its own independent write, so a failure here
@@ -10367,7 +10407,7 @@ pub(crate) async fn file_mail_attachments(
             .and_then(|kinds| kinds.get(index))
             .copied()
             .unwrap_or(kind);
-        let slug = format!("mail/{message_id_str}/{index}");
+        let slug = mail_part_slug(state, project_id, source, index, &attachment.filename).await?;
         let args = store::documents::IngestArgs {
             project_id,
             source: store::documents::source::EMAIL,
@@ -10538,7 +10578,7 @@ fn eml_parse_error_code(error: &crate::eml_filing::EmlParseError) -> &'static st
 ///
 /// Lawyer-tier and matter-scoped, same as the sibling doors (out-of-scope →
 /// 404). Attachments require a `kind` (`400 kind_required`) and file under
-/// deterministic slugs (`mail/<message reference>/<index>`). `dry_run` lists
+/// deterministic dated slugs (`mail/<message reference>/<YYYY.MM.DD>_<name>-<index>.<ext>`). `dry_run` lists
 /// the attachments and writes nothing.
 async fn eml_upload_door(
     State(state): State<ApiState>,
@@ -11145,11 +11185,17 @@ async fn attachments_on_file(
     let mut skip = Vec::new();
     for (index, attachment) in parsed.attachments.iter().enumerate() {
         let sha = store::assets::sha256_hex(&attachment.bytes);
-        let slug = format!("mail/{message_id_slug}/{index}");
+        let bare = format!("mail/{message_id_slug}/{index}");
+        let dated = store::mail_attachments::slug(
+            message_id_slug,
+            index,
+            &attachment.filename,
+            received_on(&parsed.at),
+        );
         let holders: Vec<_> = live.iter().filter(|a| a.sha256_hex == sha).collect();
         if holders
             .iter()
-            .any(|a| a.slug.as_deref() == Some(slug.as_str()))
+            .any(|a| matches!(a.slug.as_deref(), Some(held) if held == bare || held == dated))
         {
             continue;
         }

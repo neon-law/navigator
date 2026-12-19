@@ -6482,6 +6482,80 @@ workflow:
         .await;
     }
 
+    /// The catalog onboarding letter at lawyer review goes back to the client
+    /// for the flagged answer and returns to review once it is re-collected.
+    #[tokio::test]
+    async fn the_catalog_onboarding_letter_goes_back_for_changes_and_returns_to_review() {
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, lawyer) = onboarding_matter(&state, &db).await;
+            let notation = open_notation(&state, &db, "onboarding__letter", client, project).await;
+            for (code, value) in [
+                ("entity", "Synthetic Ventures LLC"),
+                ("address__principal_office", "1 Example Way, Reno, NV 89501"),
+                ("person__client", "synthetic@example.test"),
+                ("project__engagement", "Synthetic engagement"),
+                ("custom_datetime__engagement_start_date", "2026-09-01"),
+                ("custom_text__engagement_scope", "Synthetic scope."),
+                (GOVERNING_LAW, "nevada"),
+            ] {
+                workflows::answer_step(
+                    &db,
+                    state.questionnaire_runtime.as_ref(),
+                    Some(&state.storage),
+                    notation,
+                    code,
+                    value,
+                    workflows::AnswerAuthor::lawyer(Some(lawyer)),
+                )
+                .await
+                .unwrap_or_else(|e| panic!("`{code}`: {e}"));
+            }
+            let response = post_step(&state, notation, lawyer, &[("_nav_action", "resume")]).await;
+            assert!(response.status().is_redirection(), "{response:?}");
+            assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+
+            let mut session = crate::session::SessionData::fresh(
+                "synthetic-lawyer",
+                store::persons::Role::Lawyer,
+            );
+            session.person_id = Some(lawyer);
+            let response = super::request_changes_post(
+                axum::extract::State(state.clone()),
+                axum::extract::Path(notation),
+                Some(axum::Extension(session)),
+                axum::Form(BTreeMap::from([
+                    ("q:person__client".to_string(), "on".to_string()),
+                    ("note".to_string(), "Use the client's name.".to_string()),
+                ])),
+            )
+            .await;
+            assert!(response.status().is_redirection(), "{response:?}");
+            assert_eq!(notation_state(&db, notation).await, "reask__client");
+            let request = store::reask::latest_change_request(&db, notation)
+                .await
+                .unwrap()
+                .expect("the change request is recorded");
+            assert_eq!(
+                request.flagged_questions,
+                vec!["person__client".to_string()]
+            );
+
+            super::resubmit_reask(
+                &db,
+                state.workflow_runtime.as_ref(),
+                Some(&state.storage),
+                notation,
+                Some(lawyer),
+                &BTreeMap::from([("person__client".to_string(), "Synthetic Client".to_string())]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+        })
+        .await;
+    }
+
     /// LAW-465: the last answer was filed and the questionnaire completed,
     /// but the request failed before the workflow began, leaving the
     /// notation at BEGIN. A retried fill begins the workflow, and a further
