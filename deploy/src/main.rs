@@ -2314,8 +2314,9 @@ See docs/forgejo-deployment.md."
         /// `NodeLocal` DNS IPv4 permitted on TCP/UDP 53 beside `kube-dns`.
         #[arg(long, default_value = "169.254.20.10")]
         dns_ip: String,
-        /// Seconds between ticks.
-        #[arg(long, default_value_t = 20)]
+        /// Seconds between ticks; 5 is the floor. A queued job waits up to one
+        /// tick before its runner is launched.
+        #[arg(long, default_value_t = 5)]
         interval: u64,
         /// Most runners alive at once.
         #[arg(long, default_value_t = 4)]

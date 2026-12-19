@@ -1,7 +1,7 @@
 //! `navigator project notify-main-push --ci`: report one push to `main` to
 //! the Project's private Slack channel from CI.
 //!
-//! Forgejo's `cd.yml` calls this after its `documents` and `seeds` jobs to
+//! Forgejo's `cd.yml` calls this after its `documents` and `seeds` steps to
 //! make `POST /app/api/projects/{id}/events/main-push`. The run's OIDC token is exchanged
 //! for the document-scoped session bound to this repository's live Project,
 //! and the body carries the run's mechanism fields — a short SHA, the run
