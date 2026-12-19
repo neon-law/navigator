@@ -656,7 +656,7 @@ because no test here will catch it.
 **The Linux archive job runs on `ubuntu-24.04`; the macOS job runs on `macos-latest`.** The `navigator`,
 `navigator-lsp`, and `scorpio` macOS archives build on the standard `macos-latest` runner, which is free for this public
 repository. Compiling `portal` runs out of memory on both standard runners, so the Linux `hudson` archive runs on
-`blacksmith-8vcpu-ubuntu-2404` and the macOS `hudson` archive on `blacksmith-6vcpu-macos-latest` (arm64 M4, 24 GB).
+`blacksmith-16vcpu-ubuntu-2404` (64 GB) and the macOS one on `blacksmith-6vcpu-macos-latest` (arm64 M4, 24 GB).
 
 **The macOS `hudson` archive and the `scorpio` archives ship weekly.** `release-hudson-schedule` reads the tag's date: a
 release dated on a Sunday builds and attaches the macOS `hudson` archive and both `scorpio` archives, and tells the tap
