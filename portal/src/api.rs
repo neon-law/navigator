@@ -1369,6 +1369,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::communications_api::retire_communication),
         ),
         (
+            "POST",
+            "/app/api/projects/{id}/communications/{communication_id}/correct",
+            post(crate::communications_api::correct_communication),
+        ),
+        (
             "POST", "/app/api/projects/{id}/communications/import-meetings",
             post(crate::communications_api::import_meetings),
         ),
@@ -10646,10 +10651,13 @@ async fn file_raw_eml(
             Ok(source_ref) => source_ref,
             Err((code, reason)) => return Ok(bad_request(code, reason)),
         };
-        if let Some(sent) = input.gmail_sent {
-            parsed.direction = if sent { "outbound" } else { "inbound" };
-        }
     }
+    let db = &state.application_store;
+    let sent = match input.gmail_sent {
+        Some(sent) => sent,
+        None => firm_sent(db, lawyer, id, mailbox.as_deref(), &parsed.from).await?,
+    };
+    parsed.direction = if sent { "outbound" } else { "inbound" };
     let has_attachments = !parsed.attachments.is_empty();
     let kind = input
         .kind
@@ -10713,6 +10721,39 @@ fn gmail_source_ref(
         "gmail:{}:{message_id}",
         mailbox.trim().to_ascii_lowercase()
     ))
+}
+
+/// Whether a message without Gmail label evidence went out from the Firm: its
+/// From is the filing mailbox, an address of the filing lawyer's own Person
+/// (primary or alias), or an address on a domain of the Project's Firm's
+/// Brands.
+async fn firm_sent(
+    db: &store::application_store::ApplicationStore,
+    lawyer: &LawyerSession,
+    project_id: Uuid,
+    mailbox: Option<&str>,
+    from: &str,
+) -> Result<bool, ApiError> {
+    if mailbox.is_some_and(|mailbox| crate::eml_filing::reference_sender_matches(from, mailbox)) {
+        return Ok(true);
+    }
+    let address = crate::inbox::extract_addr(from);
+    if let Some(person) = store::persons::find_by_any_email(db, &address).await? {
+        if lawyer.0.person_id == Some(person.id) {
+            return Ok(true);
+        }
+    }
+    let Some(firm) = store::projects::find_by_id(db, project_id)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?
+        .and_then(|project| project.firm_id)
+    else {
+        return Ok(false);
+    };
+    let brands = store::brands::for_firm(db, firm)
+        .await
+        .map_err(|error| ApiError::Db(error.to_string()))?;
+    Ok(store::brand_domains::DomainPolicy::from_brands(&brands).admits(&address))
 }
 
 /// The signed-in lawyer's own address, the mailbox a request without one
@@ -10907,11 +10948,19 @@ async fn file_eml_reference(
         Some(mailbox) => Some(mailbox),
         None => filing_lawyer_mailbox(&state.application_store, lawyer).await?,
     };
-    let outbound = gmail_sent.unwrap_or_else(|| {
-        mailbox
-            .as_deref()
-            .is_some_and(|mailbox| crate::eml_filing::reference_sender_matches(from, mailbox))
-    });
+    let outbound = match gmail_sent {
+        Some(sent) => sent,
+        None => {
+            firm_sent(
+                &state.application_store,
+                lawyer,
+                project_id,
+                mailbox.as_deref(),
+                from,
+            )
+            .await?
+        }
+    };
     if dry_run {
         return Ok((
             StatusCode::OK,

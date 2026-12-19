@@ -1064,7 +1064,7 @@ route_allow if {
     count(input.path) == 7
     array.slice(input.path, 0, 3) == ["app", "api", "projects"]
     input.path[4] == "communications"
-    input.path[6] in {"retire", "mailing-proof"}
+    input.path[6] in {"retire", "correct", "mailing-proof"}
     input.method == "POST"
     is_lawyer(input.session)
 }
@@ -1074,7 +1074,7 @@ ci_matter_content_denied if {
     count(input.path) == 7
     array.slice(input.path, 0, 3) == ["app", "api", "projects"]
     input.path[4] == "communications"
-    input.path[6] in {"retire", "mailing-proof"}
+    input.path[6] in {"retire", "correct", "mailing-proof"}
 }
 
 ci_matter_content_denied if {

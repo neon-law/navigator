@@ -232,17 +232,41 @@ pub async fn freshness(host: Option<&str>, project: Option<&str>) -> ExitCode {
 }
 
 pub async fn retire(host: Option<&str>, project: Option<&str>, id: Uuid, reason: &str) -> ExitCode {
+    revise(host, project, id, "retire", &json!({"reason": reason})).await
+}
+
+/// Correct a filed email's direction (and with it its channel), keeping the
+/// earlier values in the Communication's history.
+pub async fn correct(
+    host: Option<&str>,
+    project: Option<&str>,
+    id: Uuid,
+    direction: &str,
+    counterparty: Option<&str>,
+    reason: &str,
+) -> ExitCode {
+    let body = json!({"direction": direction, "counterparty": counterparty, "reason": reason});
+    revise(host, project, id, "correct", &body).await
+}
+
+async fn revise(
+    host: Option<&str>,
+    project: Option<&str>,
+    id: Uuid,
+    verb: &str,
+    body: &Value,
+) -> ExitCode {
     finish(
         async {
             let (base, token, project) = coordinates(host, project).await?;
             call(
                 reqwest::Client::new()
                     .post(format!(
-                        "{base}/app/api/projects/{project}/communications/{id}/retire"
+                        "{base}/app/api/projects/{project}/communications/{id}/{verb}"
                     ))
                     .bearer_auth(token)
-                    .json(&json!({"reason": reason})),
-                "retire",
+                    .json(body),
+                verb,
             )
             .await
         }

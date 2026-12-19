@@ -194,7 +194,7 @@ async fn communication_freshness_distinguishes_an_overdue_update_from_unavailabl
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn communication_create_warns_and_retire_preserves_the_duplicate_record() {
+async fn communication_create_warns_and_retire_and_correct_preserve_the_record() {
     store::test_support::with_postgres(async {
         let site = LiveSite::start(None, None, false).await;
         let body = site.root.path().join("mail.txt");
@@ -241,6 +241,23 @@ async fn communication_create_warns_and_retire_preserves_the_duplicate_record() 
             .await
             .unwrap();
         assert_eq!(stored_body, "Synthetic filing receipt");
+
+        let original_id = original["id"].as_str().unwrap();
+        let correction = site.json(&[
+            "communication",
+            "correct",
+            original_id,
+            "--direction",
+            "inbound",
+            "--reason",
+            "Received from the client",
+        ]);
+        assert_eq!(correction["actor_person_id"], site.lawyer.to_string());
+        assert_eq!(correction["before_state"]["channel"], "email_outbound");
+        assert_eq!(correction["after_state"]["direction"], "inbound");
+        let listed = site.json(&["communication", "list"]);
+        assert_eq!(listed[0]["channel"], "email_inbound");
+        assert_eq!(listed[0]["direction"], "inbound");
     })
     .await;
 }

@@ -604,7 +604,7 @@ fn regorus_matches_every_checked_in_policy_decision() {
 }
 
 #[test]
-fn communication_retirement_is_lawyer_tier_and_has_an_exact_verb() {
+fn communication_retirement_and_correction_are_lawyer_tier_with_exact_verbs() {
     let policy = std::fs::read_to_string(repo_root().join("portal/policy/navigator.rego")).unwrap();
     let mut engine = Engine::new();
     engine
@@ -616,6 +616,10 @@ fn communication_retirement_is_lawyer_tier_and_has_an_exact_verb() {
         ("client", "oidc", "retire", false),
         ("lawyer", "oidc", "erase", false),
         ("admin", "ci", "retire", false),
+        ("lawyer", "oidc", "correct", true),
+        ("clerk", "oidc", "correct", false),
+        ("client", "oidc", "correct", false),
+        ("admin", "ci", "correct", false),
     ] {
         engine.set_input(
             Value::from_json_str(

@@ -271,3 +271,97 @@ async fn duplicate_email_can_be_retired_without_erasing_its_record() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_lawyer_corrects_an_email_direction_and_the_history_keeps_the_original() {
+    crate::test_support::with_postgres(async {
+        let pg = crate::postgres::PostgresDb::application().await.unwrap();
+        let (actor, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
+        let project: Uuid = sqlx::query_scalar("SELECT project_id FROM notation WHERE id=$1")
+            .bind(notation)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        let misfiled = ingest_email(
+            &db,
+            &IngestArgs {
+                project_id: project,
+                channel: channel::EMAIL_INBOUND,
+                direction: direction::INBOUND,
+                author_person_id: None,
+                counterparty: Some("Lawyer Alias <alias@firm.example.test>"),
+                subject: Some("Re: Schedule"),
+                body: "Thursday works.",
+                source_ref: Some("eml:alias-reply@example.test"),
+                asset_id: None,
+                occurred_at: "2026-12-04T09:00:00-08:00",
+            },
+            EmailDetails::default(),
+        )
+        .await
+        .unwrap()
+        .communication_id;
+
+        assert!(correct(project, misfiled, actor, "internal", None, "Sent")
+            .await
+            .is_err());
+        assert!(correct(project, misfiled, actor, "outbound", None, " ")
+            .await
+            .is_err());
+        assert!(
+            correct(project, misfiled, actor, "inbound", None, "No change")
+                .await
+                .is_err()
+        );
+        assert!(
+            correct(Uuid::now_v7(), misfiled, actor, "outbound", None, "Sent")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let receipt = correct(
+            project,
+            misfiled,
+            actor,
+            "outbound",
+            Some("client@example.test"),
+            "Sent from a Firm alias",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(receipt.communication_id, misfiled);
+        assert_eq!(receipt.actor_person_id, actor);
+        assert_eq!(receipt.reason, "Sent from a Firm alias");
+        assert_eq!(receipt.before_state["direction"], "inbound");
+        assert_eq!(receipt.before_state["channel"], "email_inbound");
+        assert_eq!(
+            receipt.before_state["counterparty"],
+            "Lawyer Alias <alias@firm.example.test>"
+        );
+        assert_eq!(receipt.after_state["channel"], "email_outbound");
+        assert_eq!(receipt.after_state["counterparty"], "client@example.test");
+
+        let row = find(&db, project, misfiled).await.unwrap().unwrap();
+        assert_eq!(row.channel, channel::EMAIL_OUTBOUND);
+        assert_eq!(row.direction, direction::OUTBOUND);
+        assert_eq!(row.counterparty.as_deref(), Some("client@example.test"));
+
+        correct(project, misfiled, actor, "inbound", None, "Reverted")
+            .await
+            .unwrap()
+            .unwrap();
+        let history: Vec<String> = sqlx::query_scalar(
+            "SELECT reason FROM communication_correction WHERE communication_id=$1 \
+             ORDER BY occurred_at, id",
+        )
+        .bind(misfiled)
+        .fetch_all(pg.pool())
+        .await
+        .unwrap();
+        assert_eq!(history, ["Sent from a Firm alias", "Reverted"]);
+    })
+    .await;
+}

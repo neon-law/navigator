@@ -175,6 +175,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "summary_sender_approval",
     "summary_sender_approval_event",
     "communication",
+    "communication_correction",
     "email_conversation",
     "email_conversation_message",
     "inbox_mailbox",

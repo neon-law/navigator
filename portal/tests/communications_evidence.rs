@@ -700,3 +700,77 @@ async fn project_provider_ingest_exposes_one_integrity_pointer_after_replay() {
         assert!(assets[0]["slug"].as_str().unwrap().starts_with("mail/inbox/"));
     }).await;
 }
+
+#[tokio::test]
+async fn unlabeled_mail_from_the_firm_files_outbound_and_the_gmail_label_still_decides() {
+    with_required_postgres(async {
+        let f = Fixture::new().await;
+        store::persons::add_alias(&f.db, f.lawyer.id, "alias@second-firm.example.test")
+            .await
+            .unwrap();
+        store::brands::set_website_url(
+            &f.db,
+            Role::Owner,
+            store::brands::find_by_key(&f.db, "synthetic-communications")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            Some("https://firm-brand.example.test"),
+        )
+        .await
+        .unwrap();
+        let direction = async |from: &str, gmail_sent: Option<bool>| {
+            let raw = format!(
+                "From: {from}\r\nTo: client@example.test\r\nDate: Tue, 01 Dec 2026 10:00:00 -0800\r\n\
+                 Message-ID: <synthetic@example.test>\r\nSubject: Update\r\n\r\nSynthetic update.\r\n"
+            );
+            let mut body = json!({
+                "raw_base64": base64::engine::general_purpose::STANDARD.encode(raw),
+                "dry_run": true,
+            });
+            if let Some(sent) = gmail_sent {
+                body["gmail_message_id"] = json!("18fa3bc2d4e5f6a7");
+                body["gmail_sent"] = json!(sent);
+                body["mailbox"] = json!("lawyer@example.test");
+            }
+            let (status, receipt) = f
+                .project_request(&f.lawyer, f.project.id, Method::POST, "/mail/eml", body)
+                .await;
+            assert_eq!(status, StatusCode::OK, "{receipt:#}");
+            receipt["direction"].as_str().unwrap().to_owned()
+        };
+        for (from, gmail_sent, expected) in [
+            ("Lawyer <lawyer@example.test>", None, "outbound"),
+            ("Lawyer <alias@second-firm.example.test>", None, "outbound"),
+            ("Firm <desk@firm-brand.example.test>", None, "outbound"),
+            ("Client <client@example.test>", None, "inbound"),
+            ("Colleague <outsider@example.test>", None, "inbound"),
+            ("Firm <desk@firm-brand.example.test>", Some(false), "inbound"),
+            ("Client <client@example.test>", Some(true), "outbound"),
+        ] {
+            assert_eq!(direction(from, gmail_sent).await, expected, "{from} {gmail_sent:?}");
+        }
+
+        let (status, reference) = f
+            .project_request(
+                &f.lawyer,
+                f.project.id,
+                Method::POST,
+                "/mail/eml",
+                json!({
+                    "source_document": Uuid::now_v7(),
+                    "source_ref": "eml:reference@example.test",
+                    "from": "Firm <desk@firm-brand.example.test>",
+                    "to": "client@example.test",
+                    "text_body": "Synthetic update.",
+                    "occurred_at": OCCURRED,
+                    "dry_run": true,
+                }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reference:#}");
+        assert_eq!(reference["direction"], "outbound");
+    })
+    .await;
+}
