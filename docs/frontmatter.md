@@ -83,6 +83,10 @@ above a `---` thematic break and its presenter notes below. Every deck begins wi
 an `## Wrap Up` chapter; the public overview and light table group sections by those chapter headings while playback
 keeps one stable section order.
 
+A `{{cards}}` paragraph on a slide face renders the bulleted list right after it as a grid of cards. In each item a
+leading `*emphasis*` is the card's tag, the leading `**strong**` text its title, and the rest its body, for example
+`- *Protocol* **Navigator speaks MCP.** Any capable agent can drive it.`
+
 Legal motions and contracts use a **Harvard outline**, not the workshop chapter/slide tree. Depth-1 headings are Roman
 (`## I. Title`) on contracts and closing letters, or Arabic (`## 1. Title`) in motion practice. Lettered subsections are
 block quotes (`> **A. Label.** …`) so the PDF conversion indents them. `N123` enforces the depth-1 scheme on the kinds
