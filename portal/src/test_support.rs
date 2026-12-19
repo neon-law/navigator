@@ -114,6 +114,7 @@ pub async fn app_state(application_store: store::application_store::ApplicationS
         auth: AuthConfig::new(true, None),
         google_oauth: crate::google_oauth::GoogleOauthConfig::passthrough(),
         rate_limit: crate::rate_limit::RateLimit::disabled(),
+        page_rate_limit: crate::rate_limit::RateLimit::disabled(),
         canonical_host: CanonicalHost::new(None),
         portal_only: crate::PortalOnly::default(),
         sessions: SessionStore::new(TEST_SESSION_KEY),

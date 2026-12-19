@@ -521,6 +521,7 @@ pub async fn build_from_env(brand_seed: store::seed::BrandSeed) -> anyhow::Resul
         oauth_microsoft,
         oauth_apple,
         rate_limit: crate::rate_limit::RateLimit::from_env(),
+        page_rate_limit: crate::rate_limit::RateLimit::pages_from_env(),
         canonical_host,
         portal_only,
         sessions,

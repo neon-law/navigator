@@ -15,6 +15,11 @@
 //! Disabled by default ([`RateLimit::disabled`]) so tests and dev pay
 //! nothing; `from_env` turns it on in production via
 //! `NAVIGATOR_RATE_LIMIT_PER_MIN`.
+//!
+//! Public pages carry a second, larger budget ([`enforce_pages`],
+//! `NAVIGATOR_PAGE_RATE_LIMIT_PER_MIN`). The public site has no edge rate
+//! rule, so a single scraper can otherwise saturate a web pod until the load
+//! balancer finds no healthy backend and answers 502 to everyone.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -31,6 +36,15 @@ use axum::response::Response;
 /// an interactive user or a well-behaved agent never trips it, low enough
 /// to throttle a brute-force loop.
 pub const DEFAULT_PER_MINUTE: u32 = 60;
+
+/// Default per-IP budget per minute for public pages. A reader, a crawler
+/// that honors crawl delays, or an office behind one address stays far below
+/// it; a scraper fetching several pages a second does not.
+pub const DEFAULT_PAGES_PER_MINUTE: u32 = 300;
+
+/// Buckets kept before stale ones are swept, so a crawl from many addresses
+/// cannot grow the map without bound.
+const SWEEP_AT: usize = 10_000;
 
 /// Cheaply-cloneable handle to the shared limiter state.
 #[derive(Clone)]
@@ -80,12 +94,27 @@ impl RateLimit {
     /// config.
     #[must_use]
     pub fn from_env() -> Self {
-        match std::env::var("NAVIGATOR_RATE_LIMIT_PER_MIN") {
+        Self::from_var("NAVIGATOR_RATE_LIMIT_PER_MIN", DEFAULT_PER_MINUTE)
+    }
+
+    /// The public-page budget, read from `NAVIGATOR_PAGE_RATE_LIMIT_PER_MIN`
+    /// with the same rules as [`RateLimit::from_env`] and a default of
+    /// [`DEFAULT_PAGES_PER_MINUTE`].
+    #[must_use]
+    pub fn pages_from_env() -> Self {
+        Self::from_var(
+            "NAVIGATOR_PAGE_RATE_LIMIT_PER_MIN",
+            DEFAULT_PAGES_PER_MINUTE,
+        )
+    }
+
+    fn from_var(name: &str, default: u32) -> Self {
+        match std::env::var(name) {
             Ok(raw) => match raw.trim().parse::<u32>() {
                 Ok(0) | Err(_) => Self::disabled(),
                 Ok(max) => Self::new(max, Duration::from_mins(1)),
             },
-            Err(_) => Self::new(DEFAULT_PER_MINUTE, Duration::from_mins(1)),
+            Err(_) => Self::new(default, Duration::from_mins(1)),
         }
     }
 
@@ -97,6 +126,10 @@ impl RateLimit {
             return true;
         }
         let mut buckets = self.0.buckets.lock().expect("rate-limit mutex poisoned");
+        if buckets.len() >= SWEEP_AT {
+            let window = self.0.window;
+            buckets.retain(|_, b| now.duration_since(b.window_start) < window);
+        }
         let bucket = buckets.entry(ip).or_insert(Bucket {
             window_start: now,
             count: 0,
@@ -146,6 +179,34 @@ fn client_ip(req: &Request) -> IpAddr {
     IpAddr::from([0, 0, 0, 0])
 }
 
+/// Paths [`enforce_pages`] counts: everything but the signed-in
+/// application, the endpoints [`enforce`] already guards, static files, and
+/// health probes (the load balancer and kubelet must always get through).
+fn is_public_page(path: &str) -> bool {
+    const EXEMPT: &[&str] = &["/app", "/auth", "/mcp", "/assets", "/wasm", "/public"];
+    let under = |prefix: &str| {
+        path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    !EXEMPT.iter().any(|prefix| under(prefix)) && !matches!(path, "/health" | "/readyz")
+}
+
+/// Axum middleware for the whole router: [`enforce`] on public pages only,
+/// with the page budget.
+pub async fn enforce_pages(
+    State(rl): State<RateLimit>,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if is_public_page(req.uri().path()) {
+        enforce(State(rl), req, next).await
+    } else {
+        Ok(next.run(req).await)
+    }
+}
+
 /// Axum middleware: 429 once an IP exceeds its budget in the current
 /// window. A pass-through when the limiter is disabled.
 pub async fn enforce(
@@ -175,11 +236,13 @@ pub async fn enforce(
 
 #[cfg(test)]
 mod tests {
-    use super::{client_ip, RateLimit};
+    use super::{client_ip, is_public_page, RateLimit, SWEEP_AT};
     use axum::body::Body;
-    use axum::http::Request;
+    use axum::http::{Request, StatusCode};
+    use axum::{routing::get, Router};
     use std::net::IpAddr;
     use std::time::{Duration, Instant};
+    use tower::ServiceExt;
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
@@ -238,5 +301,84 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(client_ip(&req), ip("203.0.113.5"));
+    }
+
+    #[test]
+    fn public_pages_exclude_the_application_static_files_and_probes() {
+        for page in [
+            "/",
+            "/notations",
+            "/notations/nevada-llc-formation",
+            "/workshops/x",
+            "/apply",
+        ] {
+            assert!(is_public_page(page), "{page}");
+        }
+        for exempt in [
+            "/app",
+            "/app/health",
+            "/app/readyz",
+            "/app/projects",
+            "/auth/login",
+            "/mcp",
+            "/assets/img/logo.svg",
+            "/wasm/app.wasm",
+            "/public/site.css",
+            "/health",
+            "/readyz",
+        ] {
+            assert!(!is_public_page(exempt), "{exempt}");
+        }
+    }
+
+    #[test]
+    fn stale_buckets_are_swept_once_the_map_is_full() {
+        let rl = RateLimit::new(1, Duration::from_mins(1));
+        let t0 = Instant::now();
+        for n in 0..SWEEP_AT {
+            let n = u32::try_from(n).unwrap();
+            assert!(rl.check(IpAddr::from(n.to_be_bytes()), t0));
+        }
+        let later = t0 + Duration::from_secs(61);
+        assert!(rl.check(ip("203.0.113.1"), later));
+        assert_eq!(rl.0.buckets.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_scraper_gets_429_on_pages_while_the_application_still_answers() {
+        let rl = RateLimit::new(2, Duration::from_mins(1));
+        let app = Router::new()
+            .route("/notations", get(|| async { "page" }))
+            .route("/app/health", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(
+                rl,
+                super::enforce_pages,
+            ));
+        let request = |path: &str| {
+            Request::get(path)
+                .header("x-forwarded-for", "203.0.113.9")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let mut statuses = Vec::new();
+        for _ in 0..3 {
+            statuses.push(
+                app.clone()
+                    .oneshot(request("/notations"))
+                    .await
+                    .unwrap()
+                    .status(),
+            );
+        }
+        assert_eq!(
+            statuses,
+            [
+                StatusCode::OK,
+                StatusCode::OK,
+                StatusCode::TOO_MANY_REQUESTS
+            ]
+        );
+        let health = app.oneshot(request("/app/health")).await.unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
     }
 }
