@@ -20,5 +20,5 @@ YAML files, not in the Rust loaders.
   outcome or certification claims.
 - Verify every concrete fact against its canonical repository source or with the user; do not infer it from nearby
   copy.
-- Convene the Legal Council for legal-copy decisions and the Client Council for visitor-facing decisions.
+- Have the lawyer review legal-copy decisions, and convene the Client Council for visitor-facing decisions.
 - Do not expose client facts, legal files, real personal contact details, or production identifiers in public copy.

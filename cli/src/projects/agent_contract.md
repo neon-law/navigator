@@ -41,7 +41,7 @@ none fits, add a term under `docs/glossary/` in the same Navigator change rather
 5. Open a pull request. Merging it publishes.
 
 For architecture or process questions, convene the `council` skill; for how a client will read a page or letter,
-`client-council`; for the legal substance, `legal-council`. Keep each answer terse.
+`client-council`; for the legal substance, the Firm's own review skill when it has one. Keep each answer terse.
 
 Choose the source of a skill by who should use it:
 

@@ -9350,12 +9350,6 @@ pub const TOOLS_WITHOUT_AN_API_OPERATION: &[(&str, &str)] = &[
          takes a batch.",
     ),
     (
-        "spawn_legal_council",
-        "No route today. The council is an authoring aid that renders a \
-         review inline and writes nothing, so there is no command for an \
-         API operation to share.",
-    ),
-    (
         "list_deadlines",
         "No route today. Deadline reads are an MCP-only aggregate over the \
          existing Project-scoped deadline query, so there is no API operation \

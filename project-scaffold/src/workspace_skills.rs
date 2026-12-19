@@ -10,18 +10,6 @@
 /// `(name, SKILL.md)` for every workspace-level skill, embedded from its canonical file.
 pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
     (
-        "arag-cases",
-        include_str!("../../.agents/skills/arag-cases/SKILL.md"),
-    ),
-    (
-        "arag-consult-only",
-        include_str!("../../.agents/skills/arag-consult-only/SKILL.md"),
-    ),
-    (
-        "arag-consult-unaccepted",
-        include_str!("../../.agents/skills/arag-consult-unaccepted/SKILL.md"),
-    ),
-    (
         "benton-county-wa-efiling",
         include_str!("../../.agents/skills/benton-county-wa-efiling/SKILL.md"),
     ),
@@ -106,32 +94,12 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/legal-authority/SKILL.md"),
     ),
     (
-        "legal-plan-acceptance",
-        include_str!("../../.agents/skills/legal-plan-acceptance/SKILL.md"),
-    ),
-    (
-        "legal-plan-workflows",
-        include_str!("../../.agents/skills/legal-plan-workflows/SKILL.md"),
-    ),
-    (
-        "legal-writing",
-        include_str!("../../.agents/skills/legal-writing/SKILL.md"),
-    ),
-    (
-        "legalease-claims",
-        include_str!("../../.agents/skills/legalease-claims/SKILL.md"),
-    ),
-    (
         "los-angeles-superior-efiling",
         include_str!("../../.agents/skills/los-angeles-superior-efiling/SKILL.md"),
     ),
     (
         "media-transcription",
         include_str!("../../.agents/skills/media-transcription/SKILL.md"),
-    ),
-    (
-        "mercury-receipt-matching",
-        include_str!("../../.agents/skills/mercury-receipt-matching/SKILL.md"),
     ),
     (
         "message-processing",
@@ -170,10 +138,6 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/onboarding-retainer/SKILL.md"),
     ),
     super::PUSH_CHANGES,
-    (
-        "records-subpoena",
-        include_str!("../../.agents/skills/records-subpoena/SKILL.md"),
-    ),
     (
         "san-luis-obispo-civil-efiling",
         include_str!("../../.agents/skills/san-luis-obispo-civil-efiling/SKILL.md"),
@@ -216,10 +180,6 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         include_str!("../../.agents/skills/washoe-county-nv-efiling/SKILL.md"),
     ),
     (
-        "adversarial-review",
-        include_str!("../../.agents/skills/adversarial-review/SKILL.md"),
-    ),
-    (
         "case-timeline",
         include_str!("../../.agents/skills/case-timeline/SKILL.md"),
     ),
@@ -235,15 +195,7 @@ pub const WORKSPACE_SKILLS: &[(&str, &str)] = &[
         "court-filing-drafts",
         include_str!("../../.agents/skills/court-filing-drafts/SKILL.md"),
     ),
-    (
-        "legal-council",
-        include_str!("../../.agents/skills/legal-council/SKILL.md"),
-    ),
     ("ocr", include_str!("../../.agents/skills/ocr/SKILL.md")),
-    (
-        "opposing-communication-review",
-        include_str!("../../.agents/skills/opposing-communication-review/SKILL.md"),
-    ),
     (
         "record-search",
         include_str!("../../.agents/skills/record-search/SKILL.md"),
@@ -967,11 +919,8 @@ pub const MIGRATED_WORKSPACE_SKILLS: &[&str] = &[
     "council",
     "court-filing-drafts",
     "human-readable",
-    "legal-council",
-    "legal-writing",
     "message-processing",
     "ocr",
-    "opposing-communication-review",
     "record-search",
     "word-editing",
 ];

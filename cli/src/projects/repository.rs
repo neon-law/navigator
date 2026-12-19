@@ -2696,6 +2696,12 @@ pub fn repair_skills(root: &Path) -> anyhow::Result<Vec<String>> {
                 | "ec5a1f9f894e060420ee1ad765c10be734b71229ea77d807855273d01e1074ed"
         )
     })?;
+    // Firm-practice skills moved to each Firm's own rules; drop the copies Navigator synced.
+    for (name, published) in MOVED_TO_FIRM_SKILLS {
+        remove_matching_skill(&root, name, &mut repaired, |bytes| {
+            published.contains(&model::documents::sha256_hex(bytes).as_str())
+        })?;
+    }
     for name in RETIRED_SYNCED_SKILLS {
         remove_retired_skill(&root, name, &mut repaired)?;
     }
@@ -2729,6 +2735,45 @@ fn remove_matching_skill(
 /// Portal's `portal-chrome` and `server`). `sync-skills` deletes each from a
 /// Project repository, so dropping a name from [`SYNCED_SKILLS`] retires it
 /// fleet-wide rather than leaving a stale copy no gate checks.
+/// Skills Navigator once synced into Project checkouts that now live in a
+/// Firm's own rules, with the SHA-256 of every published version. A matching
+/// copy is a release copy and goes; an edited copy stays.
+const MOVED_TO_FIRM_SKILLS: &[(&str, &[&str])] = &[
+    (
+        "legal-council",
+        &[
+            "d3e4d5afd00a21c436b34fdba88a659ab2f05544beaef126b2ffb07d4f24134c",
+            "d2e3517089c81594981ec7c997583ec6f34db0b5fa7e4272ffb300e9b2fbe8dc",
+            "d7ed82583f1422560423badc5db84c282b35792ae47717e8340a69ed1e1fe2cd",
+            "f66150fb1e0249ad321e5b328d2a5dad6aaf549ffa94a32a6298cdde731c95ac",
+        ],
+    ),
+    (
+        "legal-writing",
+        &[
+            "1f670ae36d8807ac258e87c953f778917f654f9f1d5a543fecf3fc741c62d90b",
+            "94714b9004c286f669a08e0d29c9a4c56619d9ba549c2ee3946671784c0ae453",
+            "81d3aed6e0a3d58131c678ebb7c0f1f46f45cf9aedf851e209e2f07a7ec8c0bb",
+            "45783b599da42db20b214212978bce80a60916af01b68f2aa60ef890a5f9d31b",
+            "3270f5d42799077a7a3a255e5ff8b1672497471b83e0677978d369347a321429",
+            "402c7bafb30a42d0b2674b6674434039f983c373e7c56a0339686e46218efc2c",
+            "e75bb09a70bf859453b3cb2b1cb48bc9100ced0fbce715829441e92df07df473",
+            "0fe9a7a1988f190d5adde01689a691a9e4e2221b7a6a9197102133c103462bcd",
+            "798244739ecf336b247d949e15c48c99bb98789b6466e1f12026973eab4f5a8b",
+            "55ec397e670d0975d74d2db2b8dd8ea171f9f493be48dac4c3b0b2677c4785d8",
+            "fc0a5f33e767b432370b9a08784d4b9ad4cd855eb0b03bd38bdda5767f5f44ae",
+        ],
+    ),
+    (
+        "opposing-communication-review",
+        &[
+            "8f2dbf12767903b2e951fe8f6d829a30490331a64607b58335bbb101f2939287",
+            "fcf46fbbd01f090d4ae0e779b1e5ec1c79e3b0747cd5dea79183732c80415f2f",
+            "938a935060b3e2ab14ee6933c0c24ef52a5d264d4b44c090d7eb2c7d7b95d9d4",
+        ],
+    ),
+];
+
 const RETIRED_SYNCED_SKILLS: &[&str] = &["portal-chrome", "server"];
 
 /// Delete `.agents/skills/<name>/` when its `SKILL.md` is a synced copy: it

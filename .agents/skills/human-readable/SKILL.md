@@ -29,5 +29,4 @@ Follow **Find the term first** in `AGENTS.md`. Write for the person who must act
 Render diagrams to PNG or SVG for viewers without Mermaid support. Label nodes and edges; explain meaningful colors and
 shapes. Split diagrams that cannot be read at a glance. Reserve blockquotes for actual quotations.
 
-For correspondence, follow [legal-writing](../legal-writing/SKILL.md#correspondence-is-terse): state the fact or ask,
-cite the rule, and close with one ask and deadline.
+For correspondence, state the fact or ask, cite the rule, and close with one ask and deadline.

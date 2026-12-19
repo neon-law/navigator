@@ -38,8 +38,8 @@ be supplied and tested. No vendor, tracking consent, opt-out implementation, or 
 **Website terms.** The Terms of Use provisions on accounts, content, third parties, suspension, and general terms are in
 the firm's Terms of Service. Disputes go to AAA arbitration; no class waiver or broad third-party release is imposed.
 
-The drafting review uses the Legal Council’s accountability and enforceability lenses. The Client Council’s access and
-clarity lenses favor short sentences and named choices. These review lenses do not replace a licensed lawyer’s approval.
+The Client Council’s access and clarity lenses favor short sentences and named choices. These review lenses do not
+replace a licensed lawyer’s approval.
 
 ## Runtime contract
 

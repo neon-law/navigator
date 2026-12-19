@@ -329,7 +329,6 @@ still need and add the filing deadlines to the Project.
 ```
 
 - `create_notation`, `answer_notation`, and `create_deadline` over MCP.
-- `spawn_legal_council` reviews the draft before the lawyer does.
 - The lawyer signs and submits; `navigator project efiling record` files the court's response.
 
 ---
