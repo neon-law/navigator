@@ -562,7 +562,7 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
 
     #[tokio::test]
     async fn an_open_project_whose_checkout_fails_verification_needs_review() {
-        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+        let (server, login) = crate::projects::test_login::site(serde_json::json!([
             {"code": "sample-matter", "status": "open"},
             {"code": "proposed-matter", "status": "draft"},
         ]))
@@ -579,7 +579,7 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
         assert!(!catch_up(Some(workspace.path()), Some(&server.uri()))
             .await
             .unwrap());
-        drop((server, _login));
+        drop((server, login));
 
         let (server, _login) = crate::projects::test_login::site(serde_json::json!([
             {"code": "Not A Code", "status": "pitch"},

@@ -314,7 +314,7 @@ mod server {
         #[test]
         fn address_text_finds_its_provisioned_point_by_exact_key() {
             let directory = scratch("lines");
-            let lines = vec!["12 Example Lane".to_string(), "Example City".to_string()];
+            let lines = vec!["12 Main St".to_string(), "Example City".to_string()];
             assert!(lines_map(&directory, &lines).is_none());
             let tile_path = directory.join("16/32768/32768.png");
             std::fs::create_dir_all(tile_path.parent().unwrap()).unwrap();
@@ -328,7 +328,7 @@ mod server {
             assert!(lines_map(&directory, &lines).is_none());
             std::fs::write(directory.join("addresses").join(&key), "0,0\n").unwrap();
             assert!(lines_map(&directory, &lines).is_some());
-            let edited = vec!["14 Example Lane".to_string(), "Example City".to_string()];
+            let edited = vec!["14 Main St".to_string(), "Example City".to_string()];
             assert!(lines_map(&directory, &edited).is_none());
             std::fs::remove_dir_all(directory).unwrap();
         }
@@ -336,20 +336,20 @@ mod server {
         #[tokio::test]
         async fn an_address_that_cannot_name_one_house_is_not_geocoded() {
             for candidate in [
-                address("Example Lane", "00001", "US"),
-                address("Twelve Example Lane", "00001", "US"),
-                address("12/3 Example Lane", "00001", "US"),
+                address("Main St", "00001", "US"),
+                address("Twelve Main St", "00001", "US"),
+                address("12/3 Main St", "00001", "US"),
                 address("12 ", "00001", "US"),
-                address("12 Example Lane", "", "US"),
-                address("12 Example Lane", "00001", "USA"),
+                address("12 Main St", "", "US"),
+                address("12 Main St", "00001", "USA"),
                 // A well-formed address still needs a configured private geocoder.
-                address("12 Example Lane", "00001", "US"),
+                address("12 Main St", "00001", "US"),
             ] {
                 assert!(resolve(&candidate).await.is_none(), "{}", candidate.line1);
             }
-            let unplaced = from_address(address("Example Lane", "00001", "US")).await;
+            let unplaced = from_address(address("Main St", "00001", "US")).await;
             assert!(!unplaced.lines.is_empty() && unplaced.map.is_none());
-            let mut placed = address("12 Example Lane", "00001", "US");
+            let mut placed = address("12 Main St", "00001", "US");
             placed.point = AddressPoint::new(0.0, 0.0);
             assert!(from_address(placed).await.map.is_none());
             assert!(from_lines(vec!["Example".into()]).map.is_none());
@@ -382,30 +382,26 @@ mod server {
             let mut with_credentials = Url::parse(endpoint).unwrap();
             with_credentials.set_username("example").unwrap();
             assert!(private_search(with_credentials.as_str()).is_none());
-            assert!(matching_point(&[], "12", "Example Lane", "00001", "us").is_none());
+            assert!(matching_point(&[], "12", "Main St", "00001", "us").is_none());
             let candidate = || Candidate {
                 lat: "36".into(),
                 lon: "-115".into(),
                 address: [
                     ("house_number", "12"),
-                    ("road", "Example Lane"),
+                    ("road", "Main St"),
                     ("postcode", "00001"),
                     ("country_code", "us"),
                 ]
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .into(),
             };
-            assert!(matching_point(
-                &[candidate(), candidate()],
-                "12",
-                "Example Lane",
-                "00001",
-                "us"
-            )
-            .is_none());
-            assert!(matching_point(&[candidate()], "13", "Example Lane", "00001", "us").is_none());
+            assert!(
+                matching_point(&[candidate(), candidate()], "12", "Main St", "00001", "us")
+                    .is_none()
+            );
+            assert!(matching_point(&[candidate()], "13", "Main St", "00001", "us").is_none());
             assert_eq!(
-                matching_point(&[candidate()], "12", "Example Lane", "00001", "us"),
+                matching_point(&[candidate()], "12", "Main St", "00001", "us"),
                 AddressPoint::new(-115.0, 36.0)
             );
         }
@@ -425,12 +421,12 @@ mod tests {
 
     #[test]
     fn an_address_renders_its_lines_and_an_attributed_inline_map() {
-        let lines = vec!["12 Example Lane".to_string(), "Example City".to_string()];
+        let lines = vec!["12 Main St".to_string(), "Example City".to_string()];
         let plain = render(PostalAddress {
             lines: lines.clone(),
             map: None,
         });
-        assert!(plain.contains("12 Example Lane") && plain.contains("Example City"));
+        assert!(plain.contains("12 Main St") && plain.contains("Example City"));
         assert!(!plain.contains("<img"), "{plain}");
         let mapped = render(PostalAddress {
             lines,
