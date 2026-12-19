@@ -52,31 +52,14 @@ struct Participant {
 }
 
 pub async fn add(host: Option<&str>, project: Option<&str>, person_id: Uuid) -> ExitCode {
-    let result: Result<Participant> = async {
+    let result: Result<serde_json::Value> = async {
         let (base, token, id) = coordinates(host, project).await?;
-        let response = reqwest::Client::new()
-            .post(format!("{base}/app/api/projects/{id}/participants"))
-            .timeout(Duration::from_secs(30))
-            .bearer_auth(token)
-            .json(&serde_json::json!({"person_id": person_id}))
-            .send()
-            .await
-            .context("add Project participant")?;
-        let status = response.status();
-        if status != reqwest::StatusCode::CREATED {
-            let body = response.json::<serde_json::Value>().await.ok();
-            let message = body
-                .as_ref()
-                .and_then(|body| body["message"].as_str())
-                .unwrap_or("participant add refused");
-            return Err(anyhow!("{message} (HTTP {status})"));
-        }
-        response.json().await.context("parse Project participation")
+        post_participant(&base, &token, id, person_id).await
     }
     .await;
     match result {
         Ok(row) => {
-            println!("{}", serde_json::json!(row));
+            println!("{row}");
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -84,6 +67,37 @@ pub async fn add(host: Option<&str>, project: Option<&str>, person_id: Uuid) -> 
             ExitCode::FAILURE
         }
     }
+}
+
+/// Add an existing Person to the Project under the participation their role derives, and return the saved row.
+pub(crate) async fn post_participant(
+    base: &str,
+    token: &str,
+    project_id: Uuid,
+    person_id: Uuid,
+) -> Result<serde_json::Value> {
+    let response = reqwest::Client::new()
+        .post(format!("{base}/app/api/projects/{project_id}/participants"))
+        .timeout(Duration::from_secs(30))
+        .bearer_auth(token)
+        .json(&serde_json::json!({"person_id": person_id}))
+        .send()
+        .await
+        .context("add Project participant")?;
+    let status = response.status();
+    if status != reqwest::StatusCode::CREATED {
+        let body = response.json::<serde_json::Value>().await.ok();
+        let message = body
+            .as_ref()
+            .and_then(|body| body["message"].as_str())
+            .unwrap_or("participant add refused");
+        return Err(anyhow!("{message} (HTTP {status})"));
+    }
+    let row: Participant = response
+        .json()
+        .await
+        .context("parse Project participation")?;
+    Ok(serde_json::json!(row))
 }
 
 pub async fn list(host: Option<&str>, project: Option<&str>, person_id: Option<Uuid>) -> ExitCode {

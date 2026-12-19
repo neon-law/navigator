@@ -19,6 +19,18 @@ So "the row's presence is the signal" holds only for the first question. It is a
 no participation value at all — but a `store` caller that treats presence alone as the signal collapses the firm lens
 into the client-side set and hands an adverse party the lawyer workbench.
 
+`navigator site person create --project <code>` creates the Person and then adds this row; when the participation is
+refused it exits non-zero and names the created Person and the `navigator project participant add` command that finishes
+the link. `navigator project participant add <person-id>` adds the row for an existing Person. The `person_project_role`
+seed model (`seeds/PersonProjectRole.yaml`) keys on the two foreign keys and names each by a lookup:
+
+```yaml
+lookup_fields: [person_id, project_id]
+records:
+  - person: { email: client@example.com }
+    project: { code: sample-estate }
+```
+
 Values are stored folded — trimmed, lowercased, separators as single underscores — so one kind is one value. See
 [`docs/access-model`](../access-model.md).
 
