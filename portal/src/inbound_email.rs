@@ -1239,6 +1239,16 @@ fn domain_matches(domain: &str, suffix: &str) -> bool {
     domain == suffix || domain.ends_with(&format!(".{suffix}"))
 }
 
+/// The federal noticer must use a court domain and the ordinary district
+/// or bankruptcy mailbox format. A district mailbox names its own host.
+pub(crate) fn federal_notice_sender(local: &str, domain: &str) -> bool {
+    domain_matches(domain, COURT_DOMAIN)
+        && (local.ends_with(ECF_REPLY_SUFFIX)
+            || local
+                .strip_prefix("ecf-")
+                .is_some_and(|district| domain.strip_suffix(".uscourts.gov") == Some(district)))
+}
+
 /// The RFC 5322 sender as `local@domain`, lowercased, display names
 /// stripped. Returns `("", "")` for an unparseable header.
 fn sender_parts(from: &str) -> (String, String) {
@@ -1261,8 +1271,10 @@ pub fn classify_inbound_facts(from: &str, subject: &str, body: &str) -> RouteDec
     let subject = subject.to_lowercase();
     let body = body.to_lowercase();
 
-    let ecf_sender = domain_matches(&domain, COURT_DOMAIN) && local.ends_with(ECF_REPLY_SUFFIX);
-    if ecf_sender && (subject.contains(NEF_SUBJECT_MARKER) || body.contains(NEF_BODY_MARKER)) {
+    let nef_marker = subject.contains(NEF_SUBJECT_MARKER)
+        || body.contains(NEF_BODY_MARKER)
+        || body.lines().any(|line| line.trim() == NEF_SUBJECT_MARKER);
+    if federal_notice_sender(&local, &domain) && nef_marker {
         return RouteDecision {
             route: InboxRoute::Nef,
             reason: format!(

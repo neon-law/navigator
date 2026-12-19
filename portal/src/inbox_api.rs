@@ -843,6 +843,7 @@ fn log_triage_step(message: Uuid, step: &store::inbox::assign_match::StepLog) {
         project_id = %project_id,
         jurisdiction = step.jurisdiction.unwrap_or("unknown"),
         court = step.court.unwrap_or("unknown"),
+        court_state = step.court_state.unwrap_or("unknown"),
         sender_rule = step.sender_rule.unwrap_or("none"),
         jev_options = step.jev_options.unwrap_or_default(),
         "inbox triage step"
@@ -1012,17 +1013,23 @@ pub(crate) async fn assign_matches(
         let court = court_receipts::lookup(&state, &row, scope.as_ref()).await?;
         if let Some(court) = &court {
             use store::inbox::assign_match::{LeftReason, MatchOutcome};
-            outcome = court.project.map_or(
-                MatchOutcome::LeftInInbox {
-                    reason: LeftReason::NoMatch,
-                },
-                |project_id| MatchOutcome::Assigned { project_id },
-            );
+            let reason = if court.pacer_account {
+                LeftReason::NoAdministrativeProject
+            } else {
+                LeftReason::NoMatch
+            };
+            outcome = court
+                .project
+                .map_or(MatchOutcome::LeftInInbox { reason }, |project_id| {
+                    MatchOutcome::Assigned { project_id }
+                });
         }
         let jev_fill = if request.scheduled {
             if let store::inbox::assign_match::MatchOutcome::Assigned { project_id } = outcome {
                 outcome = store::inbox::assign_match::MatchOutcome::Proposed { project_id };
             }
+            None
+        } else if court.as_ref().is_some_and(|court| court.pacer_account) {
             None
         } else {
             let projects = async {

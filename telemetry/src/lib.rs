@@ -1169,6 +1169,7 @@ pub const INBOX_TRIAGE_STEP_ATTRIBUTE_KEYS: &[&str] = &[
     "project_id",
     "jurisdiction",
     "court",
+    "court_state",
     "sender_rule",
     "jev_options",
 ];

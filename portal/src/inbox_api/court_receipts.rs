@@ -1,3 +1,4 @@
+mod federal;
 mod odyssey;
 
 use super::{linked_attachments, ApiError, ApiState};
@@ -6,6 +7,7 @@ use store::inbox::UnprocessedRow;
 #[derive(Clone, Copy)]
 struct CourtRule {
     jurisdiction: &'static str,
+    state: Option<&'static str>,
     court: &'static str,
     forums: &'static [&'static str],
     name: &'static str,
@@ -13,6 +15,7 @@ struct CourtRule {
 
 const CLARK: CourtRule = CourtRule {
     jurisdiction: "WA",
+    state: None,
     court: "clark_county_superior_court",
     forums: &[
         "clark_county_superior_court",
@@ -24,6 +27,7 @@ const CLARK: CourtRule = CourtRule {
 
 const WASHOE: CourtRule = CourtRule {
     jurisdiction: "NV",
+    state: None,
     court: "second_judicial_district_court",
     forums: &[
         "second_judicial_district_court",
@@ -36,6 +40,14 @@ const WASHOE: CourtRule = CourtRule {
 const CLARK_SENDER_ENV: &str = "NAVIGATOR_INBOX_CLARK_WA_RECEIPT_SENDER";
 const WASHOE_SENDER_ENV: &str = "NAVIGATOR_INBOX_WASHOE_EFLEX_SENDER";
 const ODYSSEY_SENDER_ENV: &str = "NAVIGATOR_INBOX_ODYSSEY_EFILING_SENDER";
+const PACER_SENDER_ENV: &str = "NAVIGATOR_INBOX_PACER_ACCOUNT_SENDER";
+const PACER_PROJECTS_ENV: &str = "NAVIGATOR_INBOX_PACER_ADMIN_PROJECTS";
+
+fn pacer_project(settings: &str, firm_id: uuid::Uuid) -> Option<uuid::Uuid> {
+    let projects =
+        serde_json::from_str::<std::collections::HashMap<uuid::Uuid, uuid::Uuid>>(settings).ok()?;
+    projects.get(&firm_id).copied().filter(|id| !id.is_nil())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -149,8 +161,19 @@ async fn court_notice(
     if sender_matches(ODYSSEY_SENDER_ENV) {
         return Ok(Some(odyssey::notice(subject, &row.body)));
     }
+    if sender_matches(PACER_SENDER_ENV) {
+        return Ok(Some(CourtNotice {
+            rule: federal::PACER,
+            kind: None,
+            docket_number: None,
+        }));
+    }
     if !sender_matches(CLARK_SENDER_ENV) {
-        return Ok(None);
+        return Ok(row
+            .channel
+            .eq_ignore_ascii_case("email")
+            .then(|| federal::notice(&row.external_address, subject, &row.body))
+            .flatten());
     }
     let attachments = linked_attachments(state, row).await?;
     Ok(Some(CourtNotice {
@@ -169,6 +192,7 @@ pub(super) struct CourtDecision {
     pub kind: Option<ReceiptKind>,
     pub choices: Option<Vec<store::inbox::ProjectChoice>>,
     case_lookup: bool,
+    pub pacer_account: bool,
     pub project: Option<uuid::Uuid>,
 }
 
@@ -180,6 +204,25 @@ pub(super) async fn lookup(
     let Some(notice) = court_notice(state, row).await? else {
         return Ok(None);
     };
+    let pacer_account = notice.rule.name == federal::PACER.name;
+    if pacer_account {
+        let settings = std::env::var(PACER_PROJECTS_ENV).unwrap_or_default();
+        let project = store::inbox::pacer_assignment_project(
+            row.firm_id,
+            scope,
+            pacer_project(&settings, row.firm_id),
+        )
+        .await
+        .map_err(super::map_inbox)?;
+        return Ok(Some(CourtDecision {
+            rule: notice.rule,
+            kind: notice.kind,
+            choices: None,
+            case_lookup: false,
+            pacer_account,
+            project,
+        }));
+    }
     let case_lookup = notice.docket_number.is_some() && !notice.rule.forums.is_empty();
     let (choices, project) = if notice.rule.jurisdiction.is_empty() {
         (None, None)
@@ -194,6 +237,7 @@ pub(super) async fn lookup(
             row.firm_id,
             scope,
             notice.rule.jurisdiction,
+            notice.rule.state,
             &forums,
             notice.docket_number.as_deref(),
         )
@@ -206,6 +250,7 @@ pub(super) async fn lookup(
         kind: notice.kind,
         choices,
         case_lookup,
+        pacer_account,
         project,
     }))
 }
@@ -224,12 +269,13 @@ impl CourtDecision {
             reason: None,
             project_id: None,
             jurisdiction: (!self.rule.jurisdiction.is_empty()).then_some(self.rule.jurisdiction),
-            court: Some(self.rule.court),
+            court: (!self.rule.court.is_empty()).then_some(self.rule.court),
+            court_state: self.rule.state,
             sender_rule: Some(self.rule.name),
             jev_options: None,
         };
         let mut steps = Vec::new();
-        let jev_ran = !scheduled && self.project.is_none();
+        let jev_ran = !scheduled && !self.pacer_account && self.project.is_none();
         if self.case_lookup || jev_ran {
             steps.push(tags(TriageStep::SenderRule, StepOutcome::Continue));
         }
@@ -278,6 +324,7 @@ mod tests {
             kind: Some(ReceiptKind::Received),
             choices: Some(Vec::new()),
             case_lookup: true,
+            pacer_account: false,
             project: Some(project_id),
         };
         let assigned = MatchOutcome::Assigned { project_id };
@@ -317,6 +364,23 @@ mod tests {
         assert!(washoe_notice("NEF: FV00-000000", "")
             .docket_number
             .is_none());
+    }
+
+    #[test]
+    fn pacer_account_routing_uses_only_the_receiving_firm_config() {
+        let firm = uuid::Uuid::from_u128(10);
+        let configured = uuid::Uuid::from_u128(11);
+        let settings = format!(r#"{{"{firm}":"{configured}"}}"#);
+        assert_eq!(super::pacer_project(&settings, firm), Some(configured));
+        assert_eq!(
+            super::pacer_project(&settings, uuid::Uuid::from_u128(12)),
+            None
+        );
+        assert_eq!(super::pacer_project("invalid", firm), None);
+        assert_eq!(
+            super::pacer_project(&format!(r#"{{"{firm}":"{}"}}"#, uuid::Uuid::nil()), firm),
+            None
+        );
     }
 
     #[test]

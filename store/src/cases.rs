@@ -575,7 +575,7 @@ pub fn same_docket_number(left: &str, right: &str) -> bool {
 
 /// A docket's identity excludes trailing judge initials. Single-letter
 /// case-type codes (such as Nevada's `-C`) remain part of the number.
-fn canonical_docket_number(number: &str) -> String {
+pub(crate) fn canonical_docket_number(number: &str) -> String {
     let mut number = number.trim().to_ascii_lowercase();
     while let Some((base, suffix)) = number.rsplit_once('-') {
         let has_serial = base

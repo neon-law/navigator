@@ -3,6 +3,7 @@ use super::{CourtNotice, CourtRule, ReceiptKind};
 const RULE: &str = "odyssey_efiling";
 const SAN_LUIS_OBISPO: CourtRule = CourtRule {
     jurisdiction: "CA",
+    state: None,
     court: "san_luis_obispo_superior_court",
     forums: &[
         "san_luis_obispo_superior_court",
@@ -13,6 +14,7 @@ const SAN_LUIS_OBISPO: CourtRule = CourtRule {
 };
 const CLARK_NV: CourtRule = CourtRule {
     jurisdiction: "NV",
+    state: None,
     court: "eighth_judicial_district_court",
     forums: &[
         "eighth_judicial_district_court",
@@ -103,6 +105,7 @@ pub(super) fn notice(subject: &str, body: &str) -> CourtNotice {
         ("NV", Some("clark county - district court")) => CLARK_NV,
         _ => CourtRule {
             jurisdiction,
+            state: None,
             court: "unmapped",
             forums: &[],
             name: RULE,
