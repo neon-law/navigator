@@ -44,6 +44,9 @@ fn provision_error(error: &ProvisionError, firm_id: Uuid) -> Response {
         | ProvisionError::RecordedElsewhere => {
             (StatusCode::CONFLICT, "forgejo_organization_unavailable")
         }
+        ProvisionError::Organization(OrganizationError::ProjectTeam { .. }) => {
+            (StatusCode::CONFLICT, "forgejo_project_team_invalid")
+        }
         ProvisionError::Organization(_) => (StatusCode::BAD_GATEWAY, "forgejo_unavailable"),
         ProvisionError::Db(_) | ProvisionError::Postgres(_) => {
             (StatusCode::INTERNAL_SERVER_ERROR, "store_error")
@@ -65,6 +68,10 @@ fn provision_error(error: &ProvisionError, firm_id: Uuid) -> Response {
 pub(crate) struct ProvisionOptions {
     #[serde(default)]
     library: bool,
+    /// The organization's selected-repository read team to record as the
+    /// Firm's Project team.
+    #[serde(default)]
+    project_team: Option<i64>,
 }
 
 /// Create or reconcile the Firm's Forgejo organization and record it.
@@ -104,6 +111,7 @@ pub(crate) async fn provision(
             &pg,
             firm_id,
             options.library,
+            options.project_team,
             kms.as_ref(),
             lookup,
         )
@@ -121,6 +129,7 @@ pub(crate) async fn provision(
                     "organization": recorded.organization,
                     "forgejo_id": recorded.forgejo_id,
                     "owner_login": recorded.owner_login,
+                    "project_team_id": recorded.project_team_id,
                     "created": reconciled.created,
                     "made_private": reconciled.made_private,
                     "owner_added": reconciled.owner_added,

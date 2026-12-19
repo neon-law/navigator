@@ -1,9 +1,9 @@
-//! Read each Firm's Admins and sync its Forgejo owners team.
+//! Read each Firm's people and sync its Forgejo owners and Project teams.
 use anyhow::Context as _;
 use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
 use cloud::forgejo_operator::ForgejoOperator;
 use cloud::forgejo_organization::{ForgejoOrganizations, FORGEJO_IDENTITY_DIR};
-use store::firms::forgejo_membership::{self, OwnersSync};
+use store::firms::forgejo_membership::{self, FirmSync};
 use uuid::Uuid;
 use workflows::dbos_engine::forgejo_membership::Source;
 
@@ -15,7 +15,7 @@ impl Source for ForgejoMembership {
         Ok(forgejo_membership::firms(&self.0).await?)
     }
 
-    async fn sync(&self, firm: Uuid) -> anyhow::Result<OwnersSync> {
+    async fn sync(&self, firm: Uuid) -> anyhow::Result<FirmSync> {
         let root = std::env::var(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
             .context(NAVIGATOR_FORGEJO_ROOT_URL_ENV)?;
         let directory = std::env::var(FORGEJO_IDENTITY_DIR).context(FORGEJO_IDENTITY_DIR)?;
@@ -26,6 +26,6 @@ impl Source for ForgejoMembership {
         let operator = ForgejoOperator::from_env()
             .await?
             .context("the Forgejo operator identity is not configured")?;
-        Ok(forgejo_membership::sync_owners(&self.0, firm, &organizations, &operator).await?)
+        Ok(forgejo_membership::sync(&self.0, firm, &organizations, &operator).await?)
     }
 }

@@ -25,6 +25,8 @@ struct Provisioned {
     made_private: bool,
     owner_added: bool,
     library_main: Option<String>,
+    #[serde(default)]
+    project_team_id: Option<i64>,
 }
 
 #[must_use]
@@ -44,7 +46,13 @@ pub fn refusal(status: reqwest::StatusCode, body: &str) -> String {
 
 /// Resolve the Firm whose slug is `slug` and provision its organization.
 /// Returns the one-line report.
-async fn provision_at(base: &str, token: &str, slug: &str, library: bool) -> Result<String> {
+async fn provision_at(
+    base: &str,
+    token: &str,
+    slug: &str,
+    library: bool,
+    project_team: Option<i64>,
+) -> Result<String> {
     let http = reqwest::Client::new();
     let response = http
         .get(format!("{base}/app/api/firms"))
@@ -73,6 +81,9 @@ async fn provision_at(base: &str, token: &str, slug: &str, library: bool) -> Res
         .bearer_auth(token);
     if library {
         request = request.query(&[("library", true)]);
+    }
+    if let Some(team) = project_team {
+        request = request.query(&[("project_team", team)]);
     }
     let response = crate::remote::send(request)
         .await
@@ -103,6 +114,13 @@ async fn provision_at(base: &str, token: &str, slug: &str, library: bool) -> Res
         "organization {}: {organization}; {} {owner}",
         report.organization, report.owner_login
     );
+    if let Some(team) = project_team {
+        use std::fmt::Write as _;
+        if report.project_team_id != Some(team) {
+            bail!("the deployment did not record Project team {team}");
+        }
+        write!(outcome, "; Project team {team} recorded")?;
+    }
     if library {
         use std::fmt::Write as _;
         let main = report
@@ -114,10 +132,15 @@ async fn provision_at(base: &str, token: &str, slug: &str, library: bool) -> Res
 }
 
 /// `navigator site firm provision-forgejo`.
-pub async fn provision(host: Option<&str>, slug: &str, library: bool) -> ExitCode {
+pub async fn provision(
+    host: Option<&str>,
+    slug: &str,
+    library: bool,
+    project_team: Option<i64>,
+) -> ExitCode {
     let result = async {
         let (base, token) = crate::remote::resolve(host)?;
-        provision_at(&base, &token, slug, library).await
+        provision_at(&base, &token, slug, library, project_team).await
     }
     .await;
     match result {
@@ -167,7 +190,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let report = provision_at(&server.uri(), "session", "example-law-pc", false)
+        let report = provision_at(&server.uri(), "session", "example-law-pc", false, None)
             .await
             .unwrap();
         assert_eq!(
@@ -192,7 +215,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        let report = provision_at(&server.uri(), "session", "example-law-pc", true)
+        let report = provision_at(&server.uri(), "session", "example-law-pc", true, None)
             .await
             .unwrap();
         assert!(report.ends_with(&format!("; Firm Library main verified at {main}")));
@@ -216,9 +239,30 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        provision_at(&server.uri(), "session", "example-law-pc", false)
+        provision_at(&server.uri(), "session", "example-law-pc", false, None)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_project_team_is_sent_and_its_record_verified() {
+        let server = MockServer::start().await;
+        directory(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{FIRM}/forgejo-organization")))
+            .and(wiremock::matchers::query_param("project_team", "9"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "organization": "example-law-pc", "owner_login": "firm-account",
+                "created": false, "made_private": false, "owner_added": false,
+                "project_team_id": 9,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let report = provision_at(&server.uri(), "session", "example-law-pc", false, Some(9))
+            .await
+            .unwrap();
+        assert!(report.ends_with("; Project team 9 recorded"), "{report}");
     }
 
     #[tokio::test]
@@ -230,7 +274,7 @@ mod tests {
             .expect(0)
             .mount(&server)
             .await;
-        let error = provision_at(&server.uri(), "session", "another-firm", false)
+        let error = provision_at(&server.uri(), "session", "another-firm", false, None)
             .await
             .unwrap_err();
         assert!(
@@ -251,7 +295,7 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let error = provision_at(&server.uri(), "session", "example-law-pc", false)
+        let error = provision_at(&server.uri(), "session", "example-law-pc", false, None)
             .await
             .unwrap_err();
         assert!(

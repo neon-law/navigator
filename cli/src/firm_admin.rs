@@ -1543,6 +1543,11 @@ pub enum SiteFirmCmd {
         /// Ensure the private Firm Library has a main branch.
         #[arg(long)]
         library: bool,
+        /// Record this selected-repository read team as the Firm's Project
+        /// team. Each night, Firm members whose primary email is on the
+        /// Firm's approved email domain are kept in it.
+        #[arg(long, value_name = "TEAM_ID")]
+        project_team: Option<i64>,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -1794,8 +1799,9 @@ pub async fn run_firm(action: SiteFirmCmd) -> ExitCode {
         SiteFirmCmd::ProvisionForgejo {
             slug,
             library,
+            project_team,
             host,
-        } => firm_forgejo::provision(host.host.as_deref(), &slug, library).await,
+        } => firm_forgejo::provision(host.host.as_deref(), &slug, library, project_team).await,
         SiteFirmCmd::List { host } => run(host.host.as_deref(), Action::List).await,
         SiteFirmCmd::Library { host } => run(host.host.as_deref(), Action::Library).await,
         SiteFirmCmd::Rename { slug, name, host } => {
