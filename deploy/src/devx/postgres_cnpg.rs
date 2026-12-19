@@ -304,6 +304,21 @@ pub(crate) fn operators<C: Cluster>(cluster: &mut C, rendered: &str, dry_run: bo
         eprintln!("==> waiting for cert-manager before the second apply");
     }
     wait_deployment(cluster, "cert-manager", "cert-manager-webhook")?;
+    // The webhook answers only once cainjector has written its CA bundle.
+    wait_until(
+        cluster,
+        Duration::from_secs(600),
+        "cert-manager's webhook CA bundle was not injected",
+        |cluster| {
+            Ok(cluster
+                .get_json("", "validatingwebhookconfiguration", "cert-manager-webhook")?
+                .is_some_and(|hook| {
+                    hook["webhooks"][0]["clientConfig"]["caBundle"]
+                        .as_str()
+                        .is_some_and(|bundle| !bundle.is_empty())
+                }))
+        },
+    )?;
     cluster.apply(rendered)?;
     wait_deployment(cluster, "cnpg-system", "cnpg-controller-manager")?;
     wait_deployment(cluster, "cnpg-system", "barman-cloud")?;
@@ -917,6 +932,12 @@ mod tests {
         let available = json!({"status": {"availableReplicas": 1}});
         let healthy = |c: FakeCluster| {
             c.with(
+                "",
+                "validatingwebhookconfiguration",
+                "cert-manager-webhook",
+                json!({"webhooks": [{"clientConfig": {"caBundle": "LS0t"}}]}),
+            )
+            .with(
                 "cert-manager",
                 "deployment",
                 "cert-manager-webhook",
@@ -952,6 +973,25 @@ mod tests {
         let error = operators(&mut other, &rendered, false).unwrap_err();
         assert!(error.to_string().contains("would replace it"), "{error}");
         assert!(other.calls.is_empty());
+
+        // A webhook without its CA bundle stops the install before the
+        // second apply.
+        let mut uninjected = healthy(FakeCluster {
+            fail_first_apply: true,
+            ..FakeCluster::default()
+        })
+        .with(
+            "",
+            "validatingwebhookconfiguration",
+            "cert-manager-webhook",
+            json!({"webhooks": [{"clientConfig": {}}]}),
+        );
+        let error = operators(&mut uninjected, &rendered, false).unwrap_err();
+        assert!(error.to_string().contains("CA bundle"), "{error}");
+        assert_eq!(uninjected.calls.len(), 1);
+        // Nothing the bundle installs lands in the managed kube-system.
+        assert!(!rendered.contains("namespace: kube-system"));
+        assert!(!rendered.contains("--leader-election-namespace=kube-system"));
 
         let mut dry = FakeCluster::default();
         operators(&mut dry, &rendered, true).unwrap();
