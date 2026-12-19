@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use chrono::{DateTime, NaiveDate};
 use model::{document_pointers::MatterFolder, documents::ReceiptMetadata};
 use serde::Deserialize;
@@ -615,41 +615,33 @@ esac"#
                 "--format json transactions get --transaction-id {id}"
             )]
         );
-        assert!(
-            get(&cli, Uuid::new_v4())
-                .await
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("different transaction")
-        );
+        assert!(get(&cli, Uuid::new_v4())
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("different transaction"));
         std::fs::write(dir.path().join("get.json"), "[]").unwrap();
-        assert!(
-            get(&cli, id)
-                .await
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("decode Mercury transaction")
-        );
+        assert!(get(&cli, id)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("decode Mercury transaction"));
         let refused = dir.path().join("refuse");
         crate::media_transcribe::tests::fake_tool(dir.path(), "refuse", "exit 1");
-        assert!(
-            get(&refused, id)
-                .await
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("refused the request")
-        );
-        assert!(
-            get(&dir.path().join("absent"), id)
-                .await
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("official Mercury CLI")
-        );
+        assert!(get(&refused, id)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("refused the request"));
+        assert!(get(&dir.path().join("absent"), id)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("official Mercury CLI"));
     }
 
     fn page(dir: &Path, name: &str, rows: &[serde_json::Value]) {
@@ -689,36 +681,30 @@ esac"#
         );
 
         page(dir.path(), "page-2.json", &full[..1]);
-        assert!(
-            missing(&cli, Some(since))
-                .await
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("repeated a transaction")
-        );
+        assert!(missing(&cli, Some(since))
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("repeated a transaction"));
 
         let oversized: Vec<_> = (0..=PAGE_SIZE)
             .map(|_| record(Uuid::new_v4(), "-1", &json!([])))
             .collect();
         page(dir.path(), "page-1.json", &oversized);
-        assert!(
-            missing(&cli, None)
-                .await
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("exceeded the requested page size")
-        );
+        assert!(missing(&cli, None)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("exceeded the requested page size"));
         std::fs::write(dir.path().join("page-1.json"), "{}").unwrap();
-        assert!(
-            missing(&cli, None)
-                .await
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("decode Mercury transaction page")
-        );
+        assert!(missing(&cli, None)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("decode Mercury transaction page"));
     }
 
     #[tokio::test]
@@ -825,22 +811,18 @@ esac"#
                 .await
                 .contains("open private receipt PDF")
         );
-        assert!(
-            refused(&cli, &note, receipt(json!({})), 15)
-                .await
-                .contains("size limit")
-        );
+        assert!(refused(&cli, &note, receipt(json!({})), 15)
+            .await
+            .contains("size limit"));
         assert!(
             refused(&cli, &pdf, receipt(json!({"transaction_id": "tx"})), 15)
                 .await
                 .contains("only the receipt details")
         );
         assert!(calls(dir.path()).is_empty());
-        assert!(
-            refused(&cli, &pdf, receipt(json!({})), 16)
-                .await
-                .contains("does not match")
-        );
+        assert!(refused(&cli, &pdf, receipt(json!({})), 16)
+            .await
+            .contains("does not match"));
         assert_eq!(calls(dir.path()).len(), 1);
     }
 
@@ -1084,34 +1066,26 @@ esac"#
             transaction_id(&format!("https://app.mercury.com/transaction/{id}")),
             Ok(id)
         );
-        assert!(
-            transaction_id(&format!(
-                "https://app.mercury.com.example/transactions/{id}"
-            ))
-            .is_err()
-        );
-        assert!(
-            transaction_id(&format!(
-                "https://app.mercury.com/transactions/{id}?transactionId={}",
-                Uuid::new_v4()
-            ))
-            .is_err()
-        );
-        assert!(
-            transaction_id(&format!(
-                "https://app.mercury.com/transactions?transactionId={id}&transactionId={id}"
-            ))
-            .is_err()
-        );
+        assert!(transaction_id(&format!(
+            "https://app.mercury.com.example/transactions/{id}"
+        ))
+        .is_err());
+        assert!(transaction_id(&format!(
+            "https://app.mercury.com/transactions/{id}?transactionId={}",
+            Uuid::new_v4()
+        ))
+        .is_err());
+        assert!(transaction_id(&format!(
+            "https://app.mercury.com/transactions?transactionId={id}&transactionId={id}"
+        ))
+        .is_err());
         assert!(transaction_id("https://app.mercury.com/transactions").is_err());
         assert!(transaction_id("http://app.mercury.com/transactions").is_err());
-        assert!(
-            transaction_id(&format!(
-                "https://{}@app.mercury.com/transactions/{id}",
-                "user"
-            ))
-            .is_err()
-        );
+        assert!(transaction_id(&format!(
+            "https://{}@app.mercury.com/transactions/{id}",
+            "user"
+        ))
+        .is_err());
         assert!(
             transaction_id(&format!("https://app.mercury.com:8443/transactions/{id}")).is_err()
         );

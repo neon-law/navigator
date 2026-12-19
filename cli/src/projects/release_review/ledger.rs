@@ -1,6 +1,6 @@
 use super::{DeploymentRun, ReviewRef};
-use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -181,13 +181,11 @@ fn scratch_is_private_and_reclaimed_while_scope_survives_resume() -> Result<()> 
     assert!(!scratch.exists());
     let ledger = Ledger::open(home.path(), "2.0.0")?;
     ledger.bind_scope("synthetic-rollout", &scope)?;
-    assert!(
-        ledger
-            .bind_scope(
-                "synthetic-rollout",
-                &serde_json::json!({"projects":["different"]})
-            )
-            .is_err()
-    );
+    assert!(ledger
+        .bind_scope(
+            "synthetic-rollout",
+            &serde_json::json!({"projects":["different"]})
+        )
+        .is_err());
     Ok(())
 }

@@ -22,11 +22,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 
 use super::ship::{
-    FIRM_CERTIFICATE_PREFIX, ShipConfig, TARGET_PROXY_CERTIFICATE_LIMIT, firm_certificate_hosts,
-    firm_certificate_name, kubectl, kubectl_json_if_present, managed_certificate_document,
+    firm_certificate_hosts, firm_certificate_name, kubectl, kubectl_json_if_present,
+    managed_certificate_document, ShipConfig, FIRM_CERTIFICATE_PREFIX,
+    TARGET_PROXY_CERTIFICATE_LIMIT,
 };
 
 /// The GKE Ingress every brand host routes through.
@@ -954,19 +955,15 @@ mod tests {
     fn domain_sets_annotations_and_a_missing_certificate_fail_closed() {
         let desired: BTreeSet<String> = hosts(&["a.test"]).into_iter().collect();
         let unreadable = serde_json::json!({"spec": {"domains": "a.test"}});
-        assert!(
-            issued_for(&unreadable, &desired)
-                .unwrap_err()
-                .to_string()
-                .contains("no spec.domains")
-        );
+        assert!(issued_for(&unreadable, &desired)
+            .unwrap_err()
+            .to_string()
+            .contains("no spec.domains"));
         let mixed = serde_json::json!({"spec": {"domains": ["a.test", 2]}});
-        assert!(
-            issued_for(&mixed, &desired)
-                .unwrap_err()
-                .to_string()
-                .contains("non-string domain")
-        );
+        assert!(issued_for(&mixed, &desired)
+            .unwrap_err()
+            .to_string()
+            .contains("non-string domain"));
 
         let spaced = serde_json::json!({
             "metadata": {"annotations": {MANAGED_CERTIFICATES_ANNOTATION: " a , , b "}}
@@ -976,26 +973,20 @@ mod tests {
 
         let target = name(&["a.test"]);
         let missing = "metadata: {}\n";
-        assert!(
-            annotation_keeping(missing, &target, &[])
-                .unwrap_err()
-                .to_string()
-                .contains("has no networking.gke.io/managed-certificates")
-        );
+        assert!(annotation_keeping(missing, &target, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("has no networking.gke.io/managed-certificates"));
         let unreadable_line = format!("    {MANAGED_CERTIFICATES_ANNOTATION}=other\n");
-        assert!(
-            annotation_keeping(&unreadable_line, &target, &[])
-                .unwrap_err()
-                .to_string()
-                .contains("unreadable rendered annotation")
-        );
+        assert!(annotation_keeping(&unreadable_line, &target, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("unreadable rendered annotation"));
         let other = format!("    {MANAGED_CERTIFICATES_ANNOTATION}: other\n");
-        assert!(
-            annotation_keeping(&other, &target, &[])
-                .unwrap_err()
-                .to_string()
-                .contains("does not attach")
-        );
+        assert!(annotation_keeping(&other, &target, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("does not attach"));
 
         let dir = tempfile::tempdir().unwrap();
         for roll in [
@@ -1241,10 +1232,11 @@ mod tests {
         }
 
         fn names(&self, names: &[&str]) {
-            let listing: String = names
-                .iter()
-                .map(|name| format!("managedcertificate.networking.gke.io/{name}\n"))
-                .collect();
+            let listing: String = names.iter().fold(String::new(), |mut listing, name| {
+                use std::fmt::Write as _;
+                writeln!(listing, "managedcertificate.networking.gke.io/{name}").unwrap();
+                listing
+            });
             std::fs::write(self.dir.path().join("names"), listing).unwrap();
         }
 
@@ -1331,11 +1323,9 @@ mod tests {
             rendered.contains(&format!("navigator-web,navigator-firm,{target}")),
             "{rendered}"
         );
-        assert!(
-            kubectl
-                .read("log")
-                .starts_with("--context example-context -n navigator get managedcertificate")
-        );
+        assert!(kubectl
+            .read("log")
+            .starts_with("--context example-context -n navigator get managedcertificate"));
     }
 
     #[test]

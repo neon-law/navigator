@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// The access token's name in the Forgejo UI.
 pub(crate) const TOKEN_NAME: &str = "navigator-release";

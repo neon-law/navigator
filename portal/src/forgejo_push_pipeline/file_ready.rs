@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use cloud::ForgejoForge;
-use model::document_pointers::{DocumentPointer, documents_path};
+use model::document_pointers::{documents_path, DocumentPointer};
 use serde_json::Value;
 
-use super::{ForgejoPushReceipt, JjPushPipeline, repo_coordinates};
+use super::{repo_coordinates, ForgejoPushReceipt, JjPushPipeline};
 
 impl JjPushPipeline {
     pub(super) async fn deliver_file_ready(

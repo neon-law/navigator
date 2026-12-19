@@ -2,12 +2,12 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use store::application_store::ApplicationStore;
 use store::{project_deadlines as deadlines, tasks};
 use uuid::Uuid;
 
-use super::{Identity, ToolError, chat_records};
+use super::{chat_records, Identity, ToolError};
 
 pub(super) const LIST: &str = "list_overdue_work";
 pub(super) const COMPLETE: &str = "complete_verified_work";

@@ -4,21 +4,21 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use base64::Engine;
 use regex::Regex;
 
-use super::super::feedback_check::{ProjectRead, private_terms};
+use super::super::feedback_check::{private_terms, ProjectRead};
 use super::super::forge::{Forge, ReviewRequest};
 use super::super::forge_forgejo::ForgejoForge;
 use super::super::lifecycle::{git_text, github_token};
 use super::super::navigator_github::NavigatorGitHub;
 use super::{
-    CLAUDE_SKILLS, Destination, FIRM_DIRECTORY, LayerTarget, Ledger, Pending, SKILLS, Snapshot,
-    folders, inventory, read_owned, workspace,
+    folders, inventory, read_owned, workspace, Destination, LayerTarget, Ledger, Pending, Snapshot,
+    CLAUDE_SKILLS, FIRM_DIRECTORY, SKILLS,
 };
 
 const RELEASE_REPO: &str = "https://github.com/neon-law/navigator.git";
@@ -271,10 +271,8 @@ async fn scan_release(root: &Path, name: &str, text: &str, host: Option<&str>) -
     let mut terms: Vec<String> = folders(&root.join(FIRM_DIRECTORY))?.into_keys().collect();
     terms.extend(checkouts.into_iter().map(|checkout| checkout.code));
     let sessions = if hosts.is_empty() {
-        vec![
-            crate::remote::resolve(None)
-                .context("resolve private terms with an existing Navigator session")?,
-        ]
+        vec![crate::remote::resolve(None)
+            .context("resolve private terms with an existing Navigator session")?]
     } else {
         hosts
             .iter()
@@ -595,12 +593,10 @@ mod tests {
             true,
         )
         .await;
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("expected one Firm Rules Repository")
-        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("expected one Firm Rules Repository"));
         move_skill(
             "synthetic-skill",
             LayerTarget::Firm,
@@ -632,12 +628,10 @@ mod tests {
             true,
         )
         .await;
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("release cannot install references/check.md")
-        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("release cannot install references/check.md"));
         assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), source);
         assert!(!root.join(SKILLS).join(".navigator-moves.json").exists());
     }
@@ -689,12 +683,10 @@ mod tests {
 
         fs::write(skill.join("SKILL.md"), "# Changed fixture\n").unwrap();
         let changed = Snapshot::read(&skill).unwrap();
-        assert!(
-            retry(&changed)
-                .unwrap_err()
-                .to_string()
-                .contains("different skill contents")
-        );
+        assert!(retry(&changed)
+            .unwrap_err()
+            .to_string()
+            .contains("different skill contents"));
         assert_eq!(
             git_text(
                 source.path(),
@@ -743,46 +735,36 @@ mod tests {
             select_firm(root, Some("sample-only")).unwrap(),
             "sample-only"
         );
-        assert!(
-            select_firm(root, Some("sample-file"))
-                .unwrap_err()
-                .to_string()
-                .contains("no checked-out Firm Rules Repository for sample-file")
-        );
+        assert!(select_firm(root, Some("sample-file"))
+            .unwrap_err()
+            .to_string()
+            .contains("no checked-out Firm Rules Repository for sample-file"));
         let empty = tempfile::tempdir().unwrap();
-        assert!(
-            select_firm(empty.path(), None)
-                .unwrap_err()
-                .to_string()
-                .contains("expected one Firm Rules Repository")
-        );
+        assert!(select_firm(empty.path(), None)
+            .unwrap_err()
+            .to_string()
+            .contains("expected one Firm Rules Repository"));
     }
 
     #[tokio::test]
     async fn a_move_refuses_names_and_files_the_destination_cannot_take() {
         let workspace = workspace_with("synthetic-skill", SKILL, &["sample-only"]);
         let root = workspace.path();
-        assert!(
-            refusal(root, "Not A Skill", LayerTarget::Firm, None, true)
-                .await
-                .contains("expected a skill folder name")
-        );
-        assert!(
-            refusal(
-                root,
-                "synthetic-skill",
-                LayerTarget::Release,
-                Some("sample-only"),
-                true
-            )
+        assert!(refusal(root, "Not A Skill", LayerTarget::Firm, None, true)
             .await
-            .contains("--firm applies only to a Firm move")
-        );
-        assert!(
-            refusal(root, "absent-skill", LayerTarget::Firm, None, true)
-                .await
-                .contains("read workspace-local skill")
-        );
+            .contains("expected a skill folder name"));
+        assert!(refusal(
+            root,
+            "synthetic-skill",
+            LayerTarget::Release,
+            Some("sample-only"),
+            true
+        )
+        .await
+        .contains("--firm applies only to a Firm move"));
+        assert!(refusal(root, "absent-skill", LayerTarget::Firm, None, true)
+            .await
+            .contains("read workspace-local skill"));
         fs::write(
             root.join(SKILLS).join(".navigator-owned"),
             "skill:synthetic-skill\n",
@@ -820,17 +802,15 @@ mod tests {
             &SKILL.replace("synthetic-skill", reserved),
             &["sample-only"],
         );
-        assert!(
-            refusal(
-                reserved_workspace.path(),
-                reserved,
-                LayerTarget::Firm,
-                None,
-                true
-            )
-            .await
-            .contains("reserved by a Navigator release skill")
-        );
+        assert!(refusal(
+            reserved_workspace.path(),
+            reserved,
+            LayerTarget::Firm,
+            None,
+            true
+        )
+        .await
+        .contains("reserved by a Navigator release skill"));
     }
 
     fn ledger(root: &Path) -> serde_json::Value {
@@ -883,10 +863,8 @@ mod tests {
         set_ledger(root, |entry| {
             entry["reviewed_digest"] = "an-older-review".into();
         });
-        assert!(
-            format!("{:#}", move_live().await.unwrap_err())
-                .contains("differs from the pending review")
-        );
+        assert!(format!("{:#}", move_live().await.unwrap_err())
+            .contains("differs from the pending review"));
 
         set_ledger(root, |entry| {
             entry["reviewed_digest"] = pending["reviewed_digest"].clone();
@@ -897,10 +875,8 @@ mod tests {
         set_ledger(root, |entry| {
             entry["destination"] = serde_json::json!({"firm": "sample-second"});
         });
-        assert!(
-            format!("{:#}", move_live().await.unwrap_err())
-                .contains("already has a pending move for a different destination")
-        );
+        assert!(format!("{:#}", move_live().await.unwrap_err())
+            .contains("already has a pending move for a different destination"));
     }
 
     fn git_fixture(dir: &Path, files: &[(&str, &str)]) -> String {

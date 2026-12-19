@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 use tokio::process::{Child, Command};
 
 type Snapshot = BTreeMap<PathBuf, (SystemTime, u64)>;
@@ -231,7 +231,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_ready_server_is_kept_and_stamps_a_revision() {
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
+        use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
         let ready = MockServer::start().await;
         Mock::given(matchers::path("/app/readyz"))
             .respond_with(ResponseTemplate::new(200))

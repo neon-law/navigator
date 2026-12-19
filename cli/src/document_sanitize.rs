@@ -5,9 +5,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Output};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use image::RgbImage;
-use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+use lopdf::{dictionary, Dictionary, Document, Object, Stream};
 
 const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PAGES: usize = 100;
@@ -688,13 +688,11 @@ mod tests {
             .unwrap()
             .set("OCProperties", Dictionary::new());
         pdf.save(&file).unwrap();
-        assert!(
-            inspect(&file)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("flatten optional layers")
-        );
+        assert!(inspect(&file)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("flatten optional layers"));
     }
 
     #[test]
@@ -767,30 +765,26 @@ mod tests {
         assert_eq!(cleaned.pages, 1);
         assert_eq!(cleaned.removed, BTreeSet::from(["document properties"]));
         assert_eq!(std::fs::read(&input).unwrap(), original);
-        assert!(
-            rewrite(
-                &input,
-                &expected,
-                "Another Firm",
-                base,
-                &base.join("wrong.pdf"),
-                &tools
-            )
-            .is_err()
-        );
+        assert!(rewrite(
+            &input,
+            &expected,
+            "Another Firm",
+            base,
+            &base.join("wrong.pdf"),
+            &tools
+        )
+        .is_err());
         assert_clean_distribution_graph(&out);
         fixture(&input, "DRAFT");
-        assert!(
-            rewrite(
-                &input,
-                &expected,
-                "Synthetic Firm",
-                base,
-                &base.join("draft.pdf"),
-                &tools
-            )
-            .is_err()
-        );
+        assert!(rewrite(
+            &input,
+            &expected,
+            "Synthetic Firm",
+            base,
+            &base.join("draft.pdf"),
+            &tools
+        )
+        .is_err());
         assert!(!base.join("draft.pdf").exists());
     }
 
@@ -810,7 +804,7 @@ mod tests {
         }
         match installed("tesseract") {
             Some(tesseract) => {
-                std::os::unix::fs::symlink(tesseract, tools.join("tesseract")).unwrap()
+                std::os::unix::fs::symlink(tesseract, tools.join("tesseract")).unwrap();
             }
             None => {
                 crate::media_transcribe::tests::fake_tool(
@@ -1050,20 +1044,16 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let text = scratch.path().join("note.pdf");
         std::fs::write(&text, b"plain text").unwrap();
-        assert!(
-            read_pdf(&text)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("unsupported PDF")
-        );
-        assert!(
-            read_pdf(scratch.path())
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("regular local PDF")
-        );
+        assert!(read_pdf(&text)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("unsupported PDF"));
+        assert!(read_pdf(scratch.path())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("regular local PDF"));
         let pages = scratch.path().join("empty.pdf");
         let mut pdf = Document::with_version("1.5");
         let tree = pdf.add_object(
@@ -1072,13 +1062,11 @@ mod tests {
         let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
         pdf.trailer.set("Root", catalog);
         pdf.save(&pages).unwrap();
-        assert!(
-            inspect(&pages)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("1 to 100 pages")
-        );
+        assert!(inspect(&pages)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("1 to 100 pages"));
     }
 
     #[test]
@@ -1114,18 +1102,14 @@ mod tests {
             Err(error) => format!("{error:#}"),
         };
         assert!(refusal(None).contains("run from a Project checkout"));
-        assert!(
-            refusal(Some(
-                "project:\n  name: other-matter\n  host: www.neonlaw.com\n  brand: neon\n"
-            ))
-            .contains("differs from the checkout")
-        );
-        assert!(
-            refusal(Some(
-                "project:\n  name: sample-matter\n  host: www.neonlaw.com\n"
-            ))
-            .contains("declare project.brand")
-        );
+        assert!(refusal(Some(
+            "project:\n  name: other-matter\n  host: www.neonlaw.com\n  brand: neon\n"
+        ))
+        .contains("differs from the checkout"));
+        assert!(refusal(Some(
+            "project:\n  name: sample-matter\n  host: www.neonlaw.com\n"
+        ))
+        .contains("declare project.brand"));
         assert!(!out.exists());
         let copy = attempt(Some(
             "project:\n  name: sample-matter\n  host: www.neonlaw.com\n  brand: neon\n",
@@ -1172,12 +1156,10 @@ mod tests {
             info.get(b"Title").unwrap().as_str().unwrap(),
             b"Correspondence"
         );
-        assert!(
-            !std::fs::read(out)
-                .unwrap()
-                .windows("synthetic metadata".len())
-                .any(|bytes| bytes == b"synthetic metadata")
-        );
+        assert!(!std::fs::read(out)
+            .unwrap()
+            .windows("synthetic metadata".len())
+            .any(|bytes| bytes == b"synthetic metadata"));
         assert!(built.objects.values().all(|obj| {
             obj.as_dict().is_err()
                 || obj

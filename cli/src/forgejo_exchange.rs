@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::io::{self, IsTerminal};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{anyhow, bail, Context, Result};
 use project_scaffold::forgejo_release::GIT_CREDENTIAL_PATH;
 use serde_json::json;
 
@@ -391,10 +391,9 @@ mod tests {
         assert_eq!(stored.lock().unwrap().len(), 1);
     }
 
-    fn recording_store() -> (
-        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        impl Fn(&str, &str, &str, i64) -> Result<()>,
-    ) {
+    type Recorded = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn recording_store() -> (Recorded, impl Fn(&str, &str, &str, i64) -> Result<()>) {
         let stored = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let store = {
             let stored = stored.clone();

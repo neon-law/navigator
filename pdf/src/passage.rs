@@ -1704,10 +1704,10 @@ pub(crate) fn copy_object(
 #[cfg(test)]
 mod tests {
     use super::{
-        Matrix, PassageError, RecordPosition, hex_text, normalise, occurrence_count, page_count,
-        page_render, parse_cid_widths, parse_to_unicode, read_text, record_passage, tokens,
+        hex_text, normalise, occurrence_count, page_count, page_render, parse_cid_widths,
+        parse_to_unicode, read_text, record_passage, tokens, Matrix, PassageError, RecordPosition,
     };
-    use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+    use lopdf::{dictionary, Dictionary, Document, Object, Stream};
 
     /// A one-page PDF whose page tree takes `tree` on top of the minimum, with
     /// `font` as resource `F1` on the tree and nothing but contents on the page.
@@ -1939,11 +1939,9 @@ beginbfchar <0011> <0058>";
         assert_eq!(whole.page, 1);
         assert_eq!(whole.rectangles.len(), 1);
         assert!((whole.rectangles[0].width - 1.0).abs() < f64::EPSILON);
-        assert!(
-            record_passage(&bytes, RecordPosition::Page(2))
-                .unwrap()
-                .is_none()
-        );
+        assert!(record_passage(&bytes, RecordPosition::Page(2))
+            .unwrap()
+            .is_none());
         assert!(matches!(
             record_passage(b"not a pdf", RecordPosition::Page(1)),
             Err(PassageError::Pdf(_))

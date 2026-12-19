@@ -459,14 +459,12 @@ mod server {
             ] {
                 assert!(source_href(&project(refused), "abc123", "a.md").is_none());
             }
-            assert!(
-                source_href(
-                    &project(Some("https://forge.example.com/firm/example")),
-                    "main",
-                    "a.md"
-                )
-                .is_none()
-            );
+            assert!(source_href(
+                &project(Some("https://forge.example.com/firm/example")),
+                "main",
+                "a.md"
+            )
+            .is_none());
         }
     }
 }

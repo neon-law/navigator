@@ -10,11 +10,11 @@ use super::{
     lifecycle::{git, git_text},
     manifest, push, workspace, workspace_root, workspace_sessions, workspace_skills,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use ledger::{Ledger, Progress};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path, process::Command, time::Duration};
 
 #[derive(Deserialize)]
@@ -420,7 +420,7 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
-    use crate::remote::{AttemptOutcome, retry_gate_call, transient_status, transient_transport};
+    use crate::remote::{retry_gate_call, transient_status, transient_transport, AttemptOutcome};
     retry_gate_call(4, Duration::from_secs(1), |_| {
         let attempt = get();
         async move {
@@ -1252,8 +1252,8 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use wiremock::{
-        Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
     };
 
     #[test]
@@ -1370,8 +1370,8 @@ mod tests {
     /// staging host yields the rename proposal, and a failed verification
     /// leaves the row a plain per-repository hold.
     #[tokio::test]
-    async fn a_verified_canonical_staging_host_is_proposed_and_an_unverified_one_is_not()
-    -> Result<()> {
+    async fn a_verified_canonical_staging_host_is_proposed_and_an_unverified_one_is_not(
+    ) -> Result<()> {
         use wiremock::matchers::{body_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1412,12 +1412,10 @@ mod tests {
     fn signed_topic(root: &Path, dir: &Path, origin: &Path) -> Result<String> {
         let key = root.join("key");
         let key_path = key.to_str().unwrap();
-        ensure!(
-            std::process::Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-f", key_path])
-                .status()?
-                .success()
-        );
+        ensure!(std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f", key_path])
+            .status()?
+            .success());
         let signers = root.join("signers");
         std::fs::write(
             &signers,
@@ -1611,11 +1609,9 @@ mod tests {
         .await
         .unwrap_err();
         assert!(format!("{error:#}").contains("does not require gate"));
-        assert!(
-            remote_ref(&dir, origin, "refs/heads/release/2.0.0")
-                .await?
-                .is_none()
-        );
+        assert!(remote_ref(&dir, origin, "refs/heads/release/2.0.0")
+            .await?
+            .is_none());
         server.verify().await;
         Ok(())
     }
@@ -1695,14 +1691,12 @@ mod tests {
             "{error:#}"
         );
         assert_eq!(progress.receipt.review.unwrap().number, 1);
-        assert!(
-            server
-                .received_requests()
-                .await
-                .unwrap()
-                .iter()
-                .all(|request| request.method == reqwest::Method::GET)
-        );
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method == reqwest::Method::GET));
         server.verify().await;
         Ok(())
     }
@@ -1726,13 +1720,11 @@ mod tests {
                 }),
             )
             .await;
-            assert!(
-                forge
-                    .source()
-                    .await
-                    .and_then(|source| source.writable())
-                    .is_err()
-            );
+            assert!(forge
+                .source()
+                .await
+                .and_then(|source| source.writable())
+                .is_err());
         }
         Ok(())
     }
@@ -1924,20 +1916,16 @@ mod tests {
             assert!(reason.contains("no_live_row"), "{reason}");
             assert!(reason.contains("skipped"), "{reason}");
         }
-        assert!(
-            skip_reason(&closed, &mut live)
-                .await
-                .unwrap()
-                .unwrap()
-                .contains("closed")
-        );
-        assert!(
-            skip_reason(&archived, &mut live)
-                .await
-                .unwrap()
-                .unwrap()
-                .contains("archived")
-        );
+        assert!(skip_reason(&closed, &mut live)
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("closed"));
+        assert!(skip_reason(&archived, &mut live)
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("archived"));
         for dir in [&open, &declared] {
             assert_eq!(
                 skip_reason(dir, &mut live).await.unwrap(),
@@ -1982,13 +1970,11 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        assert!(
-            checks(&forge, &review, "main", "26.12.2")
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("another commit")
-        );
+        assert!(checks(&forge, &review, "main", "26.12.2")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("another commit"));
         assert!(checks(&forge, &review, "main", "26.12.2").await.is_err());
         Ok(())
     }
@@ -2232,26 +2218,20 @@ mod tests {
             .verify("example/sample")
             .expect("case-insensitive identity");
         let error = archived.verify("example/other").unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("forge repository identity differs")
-        );
+        assert!(error
+            .to_string()
+            .contains("forge repository identity differs"));
         archived.matches_project("sample").expect("project code");
         let error = archived.matches_project("other").unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("differs from the recorded Project code")
-        );
+        assert!(error
+            .to_string()
+            .contains("differs from the recorded Project code"));
         let error = source("sample", false, true, true)
             .matches_project("sample")
             .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("differs from the recorded Project code")
-        );
+        assert!(error
+            .to_string()
+            .contains("differs from the recorded Project code"));
         let error = archived.writable().unwrap_err();
         assert!(error.to_string().contains("write access is unconfirmed"));
         let error = source("example/sample", false, false, true)
@@ -2350,10 +2330,8 @@ mod tests {
             refusal(run(Some(&root), "bad", false, &staging, true).await)
                 .contains("release version")
         );
-        assert!(
-            refusal(run(Some(&root), "2.0.0", false, &root, true).await)
-                .contains("separate staging Project")
-        );
+        assert!(refusal(run(Some(&root), "2.0.0", false, &root, true).await)
+            .contains("separate staging Project"));
         assert!(
             refusal(run(Some(&root), "2.0.0", false, &staging, true).await)
                 .contains("needs navigator.yaml")
@@ -2664,22 +2642,20 @@ mod tests {
         git_text(&dir, &["add", "blobs/receipt-9.yaml"])?;
         git_text(&dir, &["commit", "-qm", "Client-visible pointer"])?;
         let visible = git_text(&dir, &["rev-parse", "HEAD"])?;
-        assert!(
-            planned_advance(
-                &dir,
-                &targets,
-                &forge,
-                topic,
-                &saved,
-                &visible,
-                &mut refused,
-                synthetic_preflight(&["blobs/receipt-9.yaml"]),
-            )
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("client-visible")
-        );
+        assert!(planned_advance(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &visible,
+            &mut refused,
+            synthetic_preflight(&["blobs/receipt-9.yaml"]),
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("client-visible"));
         git_text(&dir, &["switch", "-q", "--detach", &head])?;
         std::fs::create_dir_all(dir.join("blobs"))?;
         std::fs::write(
@@ -2819,8 +2795,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_review_without_a_topic_reports_a_pinned_base_or_names_the_missing_change()
-    -> Result<()> {
+    async fn a_review_without_a_topic_reports_a_pinned_base_or_names_the_missing_change(
+    ) -> Result<()> {
         let temp = tempfile::tempdir()?;
         let (dir, primary) = pinned_origin(temp.path(), "version: '2.0.0'\nproject: sample\n")?;
         let targets = Targets { primary };
@@ -2861,8 +2837,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_default_branch_beside_other_branches_is_not_an_empty_repository()
-    -> Result<()> {
+    async fn a_missing_default_branch_beside_other_branches_is_not_an_empty_repository(
+    ) -> Result<()> {
         let temp = tempfile::tempdir()?;
         let (dir, primary) = pinned_origin(temp.path(), "version: '2.0.0'\nproject: sample\n")?;
         git_text(&dir, &["push", "-q", &primary, "main:refs/heads/other"])?;

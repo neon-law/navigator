@@ -421,7 +421,7 @@ fn communication_dialog(view: &LawyerDetailView, message: &CommunicationRow) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{CommunicationRow, PER_PAGE, communications_tab, feed_page, notes_tab};
+    use super::{communications_tab, feed_page, notes_tab, CommunicationRow, PER_PAGE};
     use crate::lawyer_project_detail::LawyerDetailView;
 
     /// The view as the loader hands it to the Communications tab: the requested page of the feed.
@@ -716,7 +716,7 @@ mod tests {
 
 #[cfg(all(test, feature = "server"))]
 mod server_tests {
-    use super::{READER_CHARS, communication_views};
+    use super::{communication_views, READER_CHARS};
     use std::collections::HashMap;
     use store::communications::Communication;
 

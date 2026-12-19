@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use serde_yaml::{Mapping, Value};
 
 use super::watch::{
@@ -440,17 +440,13 @@ mod tests {
         for code in ["closed-matter", "archived-matter"] {
             fs::create_dir(workspace.path().join(code)).unwrap();
         }
-        assert!(
-            catch_up(Some(workspace.path()), Some(&server.uri()))
-                .await
-                .unwrap()
-        );
+        assert!(catch_up(Some(workspace.path()), Some(&server.uri()))
+            .await
+            .unwrap());
         let empty = tempfile::tempdir().unwrap();
-        assert!(
-            catch_up(Some(empty.path()), Some(&server.uri()))
-                .await
-                .is_err()
-        );
+        assert!(catch_up(Some(empty.path()), Some(&server.uri()))
+            .await
+            .is_err());
     }
 
     /// Route `jj` through a wrapper that pins a synthetic identity, or `None`
@@ -580,23 +576,20 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
             MANIFEST,
         )
         .unwrap();
-        assert!(
-            !catch_up(Some(workspace.path()), Some(&server.uri()))
-                .await
-                .unwrap()
-        );
+        assert!(!catch_up(Some(workspace.path()), Some(&server.uri()))
+            .await
+            .unwrap());
+        drop((server, _login));
 
         let (server, _login) = crate::projects::test_login::site(serde_json::json!([
             {"code": "Not A Code", "status": "pitch"},
         ]))
         .await;
-        assert!(
-            catch_up(Some(workspace.path()), Some(&server.uri()))
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("invalid Project code")
-        );
+        assert!(catch_up(Some(workspace.path()), Some(&server.uri()))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("invalid Project code"));
     }
 
     #[tokio::test]
@@ -614,27 +607,19 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
         };
         let linked = base.join("linked");
         std::os::unix::fs::symlink(&root, &linked).unwrap();
-        assert!(
-            refusal(linked, host.clone(), "sample-matter")
-                .await
-                .contains("resolves outside its assigned directory")
-        );
-        assert!(
-            refusal(root.clone(), host.clone(), "sample-matter")
-                .await
-                .contains("names another Project or host")
-        );
+        assert!(refusal(linked, host.clone(), "sample-matter")
+            .await
+            .contains("resolves outside its assigned directory"));
+        assert!(refusal(root.clone(), host.clone(), "sample-matter")
+            .await
+            .contains("names another Project or host"));
         fs::write(root.join("navigator.yaml"), MANIFEST).unwrap();
-        assert!(
-            refusal(root.clone(), host.clone(), "other-matter")
-                .await
-                .contains("names another Project or host")
-        );
-        assert!(
-            refusal(root.clone(), host.clone(), "sample-matter")
-                .await
-                .contains("colocated Jujutsu checkout is required")
-        );
+        assert!(refusal(root.clone(), host.clone(), "other-matter")
+            .await
+            .contains("names another Project or host"));
+        assert!(refusal(root.clone(), host.clone(), "sample-matter")
+            .await
+            .contains("colocated Jujutsu checkout is required"));
 
         let Some(_jj) = jj_fixture(&base).await else {
             return;
@@ -693,13 +678,11 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
         );
         let (_, described) = checkout_of(&base, "described", MANIFEST).await;
         fixture_command(&described, "jj", &["describe", "-m", "Named work"]).await;
-        assert!(
-            rebase_working_copy(&described)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("single, unnamed change")
-        );
+        assert!(rebase_working_copy(&described)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("single, unnamed change"));
     }
 
     #[tokio::test]

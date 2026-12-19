@@ -2,8 +2,8 @@ use super::*;
 use serde_json::json;
 use uuid::Uuid;
 use wiremock::{
-    Mock, MockServer, ResponseTemplate,
     matchers::{header, headers, method, path, query_param},
+    Mock, MockServer, ResponseTemplate,
 };
 
 fn binding(firm: u128, mail: &str) -> Binding {
@@ -188,14 +188,12 @@ async fn graph_sends_native_search_unchanged_and_rejects_cross_origin_pages() {
         client.search(query, false).await.unwrap()[0].id,
         "message-one"
     );
-    assert!(
-        client
-            .search(query, true)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("invalid mailbox page")
-    );
+    assert!(client
+        .search(query, true)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("invalid mailbox page"));
     assert!(other.received_requests().await.unwrap().is_empty());
 }
 
@@ -607,15 +605,13 @@ async fn inbox_preview_groups_received_conversations_oldest_first() {
         json!({"value":[message]}),
     )
     .await;
-    assert!(
-        self::client(&undated)
-            .inbox_preview(5)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("no timestamp")
-    );
+    assert!(self::client(&undated)
+        .inbox_preview(5)
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("no timestamp"));
 }
 
 #[tokio::test]
@@ -652,15 +648,13 @@ async fn search_headers_and_drafts_commands_read_the_mailbox() {
         .await
         .unwrap();
     dispatched(&server, &["drafts"]).await.unwrap();
-    assert!(
-        client
-            .search_messages("bad\u{7}query", false)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("invalid Outlook search query")
-    );
+    assert!(client
+        .search_messages("bad\u{7}query", false)
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("invalid Outlook search query"));
     assert_eq!(
         client.profile().await.unwrap().email_address,
         "owner@example.test"
@@ -703,11 +697,9 @@ async fn read_prints_a_draft_alone_and_a_received_message_with_its_conversation(
         .headers
         .as_ref()
         .unwrap();
-    assert!(
-        headers
-            .iter()
-            .any(|h| h.name == "From" && h.value == "sender@example.test")
-    );
+    assert!(headers
+        .iter()
+        .any(|h| h.name == "From" && h.value == "sender@example.test"));
 }
 
 #[tokio::test]
@@ -730,35 +722,29 @@ async fn a_conversation_must_contain_only_its_own_messages_and_the_source() {
         .mount(&server)
         .await;
     let seed = || serde_json::from_value::<Message>(record("message-one")).unwrap();
-    assert!(
-        client
-            .conversation_from(seed())
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("different conversation")
-    );
-    assert!(
-        client
-            .conversation_from(seed())
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("did not return the source message")
-    );
+    assert!(client
+        .conversation_from(seed())
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("different conversation"));
+    assert!(client
+        .conversation_from(seed())
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("did not return the source message"));
     let mut orphan = record("orphan");
     orphan["conversationId"] = json!("");
-    assert!(
-        client
-            .conversation_from(serde_json::from_value(orphan).unwrap())
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("no Outlook conversation reference")
-    );
+    assert!(client
+        .conversation_from(serde_json::from_value(orphan).unwrap())
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("no Outlook conversation reference"));
 }
 
 #[tokio::test]
@@ -780,59 +766,49 @@ async fn graph_failures_and_empty_mime_are_reported() {
         .respond_with(ResponseTemplate::new(200))
         .mount(&server)
         .await;
-    assert!(
-        client
-            .message("refused")
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("refused the request (403")
-    );
-    assert!(
-        client
-            .message("garbled")
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("invalid mailbox response")
-    );
-    assert!(
-        client
-            .raw_message_bytes("empty")
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("empty Outlook MIME copy")
-    );
+    assert!(client
+        .message("refused")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("refused the request (403"));
+    assert!(client
+        .message("garbled")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("invalid mailbox response"));
+    assert!(client
+        .raw_message_bytes("empty")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("empty Outlook MIME copy"));
     let offline = Client {
         base: Url::parse("http://127.0.0.1:1/v1.0").unwrap(),
         ..self::client(&server)
     };
-    assert!(
-        offline
-            .message("anything")
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("could not reach")
-    );
+    assert!(offline
+        .message("anything")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("could not reach"));
     let message: Message = serde_json::from_value(json!({
         "id":"draft", "conversationId":"c", "isDraft":true, "hasAttachments":true,
         "body":{"contentType":"text","content":"Body"}
     }))
     .unwrap();
-    assert!(
-        prepared_message(&client, &message)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("drafts are not filed")
-    );
+    assert!(prepared_message(&client, &message)
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("drafts are not filed"));
     let normalized = message.normalized();
     assert_eq!(normalized.label_ids, ["DRAFT"]);
     assert!(normalized.internal_date.is_none());
@@ -877,14 +853,12 @@ async fn save_writes_the_mime_copy_once_and_disambiguates_a_different_message() 
         .collect();
     saved.sort();
     assert_eq!(saved, [MIME.to_vec(), changed]);
-    assert!(
-        dispatched(
-            &server,
-            &["save", "message-one", "--dir", folder, "--name", "../x.eml"]
-        )
-        .await
-        .is_err()
-    );
+    assert!(dispatched(
+        &server,
+        &["save", "message-one", "--dir", folder, "--name", "../x.eml"]
+    )
+    .await
+    .is_err());
 }
 
 #[tokio::test]
@@ -1016,15 +990,13 @@ async fn a_reply_source_must_be_received_with_a_foreign_reply_address() {
             .to_string();
         assert!(error.contains(expected), "{error}");
     }
-    assert!(
-        client
-            .reply("own-source", "  ")
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("reply body is empty")
-    );
+    assert!(client
+        .reply("own-source", "  ")
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("reply body is empty"));
 }
 
 /// Run a parsed `navigator mail` command for the Firm of `binding(1, …)`

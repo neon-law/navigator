@@ -1,9 +1,9 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const CUE_VERSION: &str = "cue version v0.14.2";
 const POLICY: &str = include_str!("release.cue");
@@ -417,8 +417,8 @@ spec:
             .iter_mut()
             .find(|doc| doc["kind"] == "Deployment")
             .expect("web");
-        web["spec"]["template"]["spec"]["containers"][0]["env"][0]["valueFrom"]["configMapKeyRef"]
-            ["name"] = json!("example-other");
+        web["spec"]["template"]["spec"]["containers"][0]["env"][0]["valueFrom"]
+            ["configMapKeyRef"]["name"] = json!("example-other");
         let projected = projection(&docs, &expected(), true)?;
         assert_eq!(projected["database"]["web"], Value::Null);
         assert_eq!(projected["database"]["admission"], json!("navigator"));

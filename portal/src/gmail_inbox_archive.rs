@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use axum::Extension;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
-use base64::{Engine as _, engine::general_purpose};
+use axum::Extension;
+use base64::{engine::general_purpose, Engine as _};
 use cloud::forge::ForgeService;
 use serde::{Deserialize, Serialize};
 use store::inbox::filing::{self, FilingEvidence, GmailArchiveTarget};
@@ -15,7 +15,7 @@ use tower_cookies::{Cookie, Cookies};
 use uuid::Uuid;
 
 use crate::admin::AdminState;
-use crate::session::{SessionData, now_unix_secs, random_token_32};
+use crate::session::{now_unix_secs, random_token_32, SessionData};
 
 const COOKIE: &str = "navigator_inbox_gmail_archive";
 const CALLBACK: &str = "/app/inbox/gmail/archive/callback";
@@ -751,8 +751,8 @@ mod tests {
 
     async fn synthetic_gmail() -> (wiremock::MockServer, Gmail) {
         use wiremock::{
-            Mock, MockServer, ResponseTemplate,
             matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
         };
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -794,8 +794,8 @@ mod tests {
     #[tokio::test]
     async fn archive_rechecks_filing_then_records_provider_readback_and_replays() {
         use wiremock::{
-            Mock, ResponseTemplate,
             matchers::{body_json, method, path},
+            Mock, ResponseTemplate,
         };
 
         store::test_support::with_native_application_fixture(|db, _| async move {
@@ -845,8 +845,8 @@ mod tests {
     #[tokio::test]
     async fn archive_keeps_a_late_reply_in_gmail_and_handles_provider_failure() {
         use wiremock::{
-            Mock, ResponseTemplate,
             matchers::{method, path},
+            Mock, ResponseTemplate,
         };
 
         store::test_support::with_native_application_fixture(|db, _| async move {
@@ -970,12 +970,10 @@ mod tests {
             )
             .await;
             assert_eq!(canceled.status(), StatusCode::SEE_OTHER);
-            assert!(
-                canceled.headers()["location"]
-                    .to_str()
-                    .unwrap()
-                    .contains(conversation.to_string().as_str())
-            );
+            assert!(canceled.headers()["location"]
+                .to_str()
+                .unwrap()
+                .contains(conversation.to_string().as_str()));
             assert!(cookie_jar.get(COOKIE).is_none());
         })
         .await;
@@ -1005,8 +1003,8 @@ mod tests {
     #[tokio::test]
     async fn gmail_archive_mutation_removes_only_inbox_from_verified_ids() {
         use wiremock::{
-            Mock, MockServer, ResponseTemplate,
             matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
         };
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -1081,8 +1079,8 @@ mod tests {
     #[tokio::test]
     async fn gmail_reads_check_ids_and_decode_the_original() {
         use wiremock::{
-            Mock, MockServer, ResponseTemplate,
             matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
         };
         let server = MockServer::start().await;
         let body = |value: serde_json::Value| ResponseTemplate::new(200).set_body_json(value);
@@ -1184,12 +1182,10 @@ mod tests {
                 )
                 .await;
                 assert_eq!(unconfigured.status(), StatusCode::SEE_OTHER);
-                assert!(
-                    unconfigured.headers()["location"]
-                        .to_str()
-                        .unwrap()
-                        .contains("error=")
-                );
+                assert!(unconfigured.headers()["location"]
+                    .to_str()
+                    .unwrap()
+                    .contains("error="));
             }
             for session in [None, Some(Extension(session))] {
                 let refused = callback(
@@ -1213,8 +1209,8 @@ mod tests {
     #[tokio::test]
     async fn archive_exchanges_the_code_for_exactly_the_modify_scope() {
         use wiremock::{
-            Mock, ResponseTemplate,
             matchers::{method, path},
+            Mock, ResponseTemplate,
         };
         store::test_support::with_native_application_fixture(|db, _| async move {
             let fixture = archive_fixture(db).await;
@@ -1282,8 +1278,8 @@ mod tests {
     #[tokio::test]
     async fn archive_refuses_another_account_a_changed_original_and_unverified_pointers() {
         use wiremock::{
-            Mock, MockServer, ResponseTemplate,
             matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
         };
         store::test_support::with_native_application_fixture(|db, _| async move {
             let fixture = archive_fixture(db).await;

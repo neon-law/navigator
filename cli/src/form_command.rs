@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{anyhow, ensure, Context, Result};
 use clap::Subcommand;
 use model::counsel::{CounselBlock, CredentialStatus};
 use serde::Deserialize;
@@ -510,65 +510,55 @@ mod tests {
             false,
         );
         unknown_party.representation.party = "Nobody".into();
-        assert!(
-            required_answers(&unknown_party, &active)
-                .unwrap_err()
-                .to_string()
-                .contains("representation.party")
-        );
-
-        assert!(
-            required_answers(
-                &form_matter(
-                    "Petitioner",
-                    FormerRepresentation::SelfRepresented,
-                    None,
-                    false
-                ),
-                &counsel(CredentialStatus::Inactive, Some(office()), "Pat Sample"),
-            )
+        assert!(required_answers(&unknown_party, &active)
             .unwrap_err()
             .to_string()
-            .contains("active California bar")
-        );
+            .contains("representation.party"));
+
+        assert!(required_answers(
+            &form_matter(
+                "Petitioner",
+                FormerRepresentation::SelfRepresented,
+                None,
+                false
+            ),
+            &counsel(CredentialStatus::Inactive, Some(office()), "Pat Sample"),
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("active California bar"));
 
         let mut empty_office = office();
         empty_office.address.clear();
-        assert!(
-            required_answers(
-                &form_matter(
-                    "Petitioner",
-                    FormerRepresentation::SelfRepresented,
-                    None,
-                    false
-                ),
-                &counsel(CredentialStatus::Active, Some(empty_office), "Pat Sample"),
-            )
-            .is_err()
-        );
-        assert!(
-            required_answers(
-                &form_matter(
-                    "Petitioner",
-                    FormerRepresentation::SelfRepresented,
-                    None,
-                    false
-                ),
-                &counsel(CredentialStatus::Active, None, "Pat Sample"),
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("Counsel office")
-        );
-        assert!(
-            required_answers(
-                &form_matter("Petitioner", FormerRepresentation::Attorney, None, false),
-                &active,
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("former_attorney")
-        );
+        assert!(required_answers(
+            &form_matter(
+                "Petitioner",
+                FormerRepresentation::SelfRepresented,
+                None,
+                false
+            ),
+            &counsel(CredentialStatus::Active, Some(empty_office), "Pat Sample"),
+        )
+        .is_err());
+        assert!(required_answers(
+            &form_matter(
+                "Petitioner",
+                FormerRepresentation::SelfRepresented,
+                None,
+                false
+            ),
+            &counsel(CredentialStatus::Active, None, "Pat Sample"),
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("Counsel office"));
+        assert!(required_answers(
+            &form_matter("Petitioner", FormerRepresentation::Attorney, None, false),
+            &active,
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("former_attorney"));
         assert!(required("", "counsel.name").is_err());
         assert_eq!(required("  Pat  ", "counsel.name").unwrap(), "Pat");
     }
@@ -679,22 +669,16 @@ representation:
             "www.example.test",
             &FACTS.replace("court_record:", "court_notes:"),
         );
-        assert!(
-            context_error(missing.path(), "sample-matter")
-                .contains("missing required key `court_record`")
-        );
+        assert!(context_error(missing.path(), "sample-matter")
+            .contains("missing required key `court_record`"));
         let malformed = checkout(
             "www.example.test",
             &FACTS.replace("former: self_represented", "former: unknown"),
         );
-        assert!(
-            context_error(malformed.path(), "sample-matter")
-                .contains("check the matter, court_record, and representation")
-        );
-        assert!(
-            context_error(dir.path(), "sample-absent-matter-7f3c")
-                .contains("read the Project's navigator.yaml")
-        );
+        assert!(context_error(malformed.path(), "sample-matter")
+            .contains("check the matter, court_record, and representation"));
+        assert!(context_error(dir.path(), "sample-absent-matter-7f3c")
+            .contains("read the Project's navigator.yaml"));
     }
 
     #[tokio::test]
@@ -729,11 +713,9 @@ representation:
             .await;
         let dir = checkout(&server.uri(), FACTS);
         let out = dir.path().join("mc-050.pdf");
-        assert!(
-            fill(dir.path(), "mc-050", "sample-matter", Some(&out))
-                .await
-                .is_err()
-        );
+        assert!(fill(dir.path(), "mc-050", "sample-matter", Some(&out))
+            .await
+            .is_err());
         assert!(!out.exists());
     }
 

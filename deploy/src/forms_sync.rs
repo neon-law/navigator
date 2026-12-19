@@ -755,11 +755,11 @@ async fn sync_one(storage: &dyn StorageService, item: &SyncItem) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::{
-        SyncItem, SyncOutcome, assets_lookup, bucket_without_object_store, fetch_official_blank,
-        items_from_registry, load_reauthor_map, print_fields, questionnaire_states, reauthor,
-        reauthor_bytes, reauthor_source, run_fields, run_reauthor, run_sync, run_verify_source,
-        sync_all, sync_one, tracked_manifest, verify_source_all, with_assets_storage_from,
-        workspace_root,
+        assets_lookup, bucket_without_object_store, fetch_official_blank, items_from_registry,
+        load_reauthor_map, print_fields, questionnaire_states, reauthor, reauthor_bytes,
+        reauthor_source, run_fields, run_reauthor, run_sync, run_verify_source, sync_all, sync_one,
+        tracked_manifest, verify_source_all, with_assets_storage_from, workspace_root, SyncItem,
+        SyncOutcome,
     };
     use cloud::StorageService;
     use std::process::ExitCode;
@@ -1796,7 +1796,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_official_blank_fetch_requires_a_successful_pdf_response() {
-        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
+        use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         let blank = pdf::blank_acroform(&["City"]);
         Mock::given(matchers::path("/typed.pdf"))

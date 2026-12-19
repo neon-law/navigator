@@ -2,8 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use axum::Json;
 use axum::extract::{Query, State};
+use axum::Json;
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use chrono_tz::Tz;
 use model::hearing_coverage::{self, Board, Filter, Mode, Row};
@@ -751,7 +751,7 @@ pub(crate) async fn show(
         if let Some(console) = console {
             let href = format!("/app/projects/{}/{}", project.code, console.entry.slug);
             if let Some(draft) = console.entry.draft.as_deref() {
-                use webapp::sections::notations::{NotationsSource, load_notations};
+                use webapp::sections::notations::{load_notations, NotationsSource};
                 let preparation = load_notations(
                     db,
                     &state.storage,
@@ -1227,6 +1227,7 @@ mod tests {
         }
 
         #[tokio::test]
+        #[allow(clippy::too_many_lines)] // One scene feeds every section the lawyer page assembles.
         async fn the_lawyer_page_assembles_brief_case_history_and_coverage() {
             store::test_support::with_postgres(async {
                 let s = scene().await;
@@ -1404,12 +1405,10 @@ mod tests {
                     value(bring, "Stipulations and offers").as_deref(),
                     Some("None offered")
                 );
-                assert!(
-                    bring
-                        .facts
-                        .iter()
-                        .any(|fact| fact.label == "Script and Argument Exchange")
-                );
+                assert!(bring
+                    .facts
+                    .iter()
+                    .any(|fact| fact.label == "Script and Argument Exchange"));
                 let after = section(&page, "After");
                 assert!(after.prompt.is_some());
                 let forms = page.forms.unwrap();
@@ -1551,33 +1550,28 @@ mod tests {
                     titles,
                     ["When and where", "What to bring and how to attend"]
                 );
-                assert!(
-                    s.page(client, ViewerRole::Client, internal.id)
-                        .await
-                        .is_none()
-                );
+                assert!(s
+                    .page(client, ViewerRole::Client, internal.id)
+                    .await
+                    .is_none());
                 let elsewhere = Viewer {
                     brand: "another-brand".into(),
                     ..s.viewer(client, ViewerRole::Client)
                 };
-                assert!(
-                    show(&s.state, elsewhere, shared.id)
-                        .await
-                        .unwrap()
-                        .is_none()
-                );
+                assert!(show(&s.state, elsewhere, shared.id)
+                    .await
+                    .unwrap()
+                    .is_none());
 
                 let outsider = person(None, "Synthetic Outsider", Role::Lawyer).await;
-                assert!(
-                    s.page(outsider, ViewerRole::Lawyer, shared.id)
-                        .await
-                        .is_none()
-                );
-                assert!(
-                    s.page(s.lawyer, ViewerRole::Lawyer, Uuid::now_v7())
-                        .await
-                        .is_none()
-                );
+                assert!(s
+                    .page(outsider, ViewerRole::Lawyer, shared.id)
+                    .await
+                    .is_none());
+                assert!(s
+                    .page(s.lawyer, ViewerRole::Lawyer, Uuid::now_v7())
+                    .await
+                    .is_none());
 
                 let clerk = person(Some(s.project.id), "Synthetic Clerk", Role::Clerk).await;
                 if let Some(page) = s.page(clerk, ViewerRole::Clerk, shared.id).await {

@@ -1,7 +1,7 @@
 //! Prepare signed release topics and resume the protected review lane.
 
 use super::{
-    Ledger, Mode, fetch, git, git_text, pin_at, review_checkout, skip_reason, verify_staging_review,
+    fetch, git, git_text, pin_at, review_checkout, skip_reason, verify_staging_review, Ledger, Mode,
 };
 use crate::{
     credentials,
@@ -10,8 +10,8 @@ use crate::{
         workspace_root, workspace_skills,
     },
 };
-use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -662,7 +662,7 @@ async fn post_rollout_receipts(
     rollout_id: &str,
     attention: &mut BTreeMap<String, Value>,
 ) -> Result<BTreeMap<String, Value>> {
-    use model::archive_receipts::{Expected, Phase, completes};
+    use model::archive_receipts::{completes, Expected, Phase};
     let mut receipts = BTreeMap::new();
     for (host, pre) in pre_rollout {
         let expected = Expected {
@@ -785,7 +785,7 @@ async fn pre_rollout_archives<'a>(
 ) -> BTreeMap<&'a String, Value> {
     let mut archives = BTreeMap::new();
     for host in &fleet.production_hosts {
-        use model::archive_receipts::{Expected, Phase, verified};
+        use model::archive_receipts::{verified, Expected, Phase};
         let expected = Expected {
             environment: "production",
             release: tag,
@@ -882,17 +882,15 @@ async fn readiness(
             && projects.values().all(|row| row["status"] == "ready")
             && registries.values().all(|row| row["status"] == "available")
             && archives.values().all(|row| row["status"] == "verified")});
-    plan["session_holds"] = json!(
-        sessions
-            .iter()
-            .filter_map(|(host, report)| report["login"].as_str().map(|reason| (*host, reason)))
-            .chain(
-                forgejo_sessions
-                    .iter()
-                    .filter_map(|(host, report)| report["fix"].as_str().map(|fix| (*host, fix))),
-            )
-            .collect::<BTreeMap<_, _>>()
-    );
+    plan["session_holds"] = json!(sessions
+        .iter()
+        .filter_map(|(host, report)| report["login"].as_str().map(|reason| (*host, reason)))
+        .chain(
+            forgejo_sessions
+                .iter()
+                .filter_map(|(host, report)| report["fix"].as_str().map(|fix| (*host, fix))),
+        )
+        .collect::<BTreeMap<_, _>>());
     plan["id"] = json!(model::documents::sha256_hex(plan.to_string().as_bytes()));
     plan["sessions"] = json!(sessions);
     plan["forgejo_credentials"] = json!(forgejo_sessions);
@@ -1568,10 +1566,8 @@ mod tests {
         fs::write(dir.join("notes.md"), "Synthetic record.\n")?;
         git_text(&dir, &["add", "-A"])?;
         update_tree(&dir, "26.12.3")?;
-        assert!(
-            fs::read_to_string(dir.join(manifest::FILE))?
-                .starts_with("version: 26.12.3 # release pin\n")
-        );
+        assert!(fs::read_to_string(dir.join(manifest::FILE))?
+            .starts_with("version: 26.12.3 # release pin\n"));
         assert!(!dir.join(".github").exists());
         assert!(dir.join(repository::FORGEJO_GATE_WORKFLOW).exists());
         assert!(dir.join(repository::FORGEJO_CD_WORKFLOW).exists());
@@ -1620,8 +1616,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_registry_names_the_operator_command_when_publication_is_unavailable()
-    -> Result<()> {
+    async fn a_missing_registry_names_the_operator_command_when_publication_is_unavailable(
+    ) -> Result<()> {
         use wiremock::matchers::{method, path_regex};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1723,11 +1719,9 @@ mod tests {
         );
         let host = credentials::base_url(&server.uri());
         assert_eq!(fleet.hosts[&host].len(), 3);
-        assert!(
-            fleet.site_sessions[&host]
-                .iter()
-                .all(|code| !skipped.contains_key(code))
-        );
+        assert!(fleet.site_sessions[&host]
+            .iter()
+            .all(|code| !skipped.contains_key(code)));
         assert!(fleet.production_hosts.contains(&host));
         Ok(())
     }
@@ -1780,11 +1774,9 @@ mod tests {
         let root = temp.path();
         let dir = checkout(root, "matter", "firm.example.test")?;
         let refusal = |code: &str| Coordinates::read(&dir, code).err().map(|e| e.to_string());
-        assert!(
-            refusal("other")
-                .unwrap()
-                .contains("differs from project.name")
-        );
+        assert!(refusal("other")
+            .unwrap()
+            .contains("differs from project.name"));
         for (manifest, reason) in [
             (
                 "version: 26.11.25\nproject:\n  name: matter\n  host: https://firm.example.test/path\n",
@@ -1803,11 +1795,9 @@ mod tests {
             dir.join(manifest::FILE),
             "version: 26.11.25\nproject: matter\n",
         )?;
-        assert!(
-            refusal("matter")
-                .unwrap()
-                .contains("project.host is missing")
-        );
+        assert!(refusal("matter")
+            .unwrap()
+            .contains("project.host is missing"));
         Ok(())
     }
 
@@ -1892,12 +1882,10 @@ mod tests {
         let dir = checkout(root, "canary", "staging.example.test")?;
         fs::write(dir.join("README.md"), "# Canary\n")?;
         let key = root.join("key");
-        ensure!(
-            std::process::Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-f", key.to_str().unwrap()])
-                .status()?
-                .success()
-        );
+        ensure!(std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f", key.to_str().unwrap()])
+            .status()?
+            .success());
         git_text(&dir, &["init", "-q", "-b", "main"])?;
         for (name, value) in [
             ("gpg.format", "ssh"),
@@ -2082,8 +2070,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn production_rollout_needs_a_verified_pre_receipt_and_a_new_post_generation()
-    -> Result<()> {
+    async fn production_rollout_needs_a_verified_pre_receipt_and_a_new_post_generation(
+    ) -> Result<()> {
         let ready = wiremock::MockServer::start().await;
         let waiting = wiremock::MockServer::start().await;
         let _login = sessions_for(&[ready.uri().as_str(), waiting.uri().as_str()], 7_200).await;
@@ -2113,11 +2101,9 @@ mod tests {
         assert!(receipts.is_empty());
         let held = &attention[&format!("archive:{}", ready.uri())];
         assert_eq!(held["step"], "post_rollout");
-        assert!(
-            held["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains("new capture"))
-        );
+        assert!(held["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("new capture")));
         Ok(())
     }
 
@@ -2162,14 +2148,12 @@ mod tests {
             json!({"status":"held","reason":"Navigator session needs renewal"})
         );
         for server in [&verified, &absent] {
-            assert!(
-                server
-                    .received_requests()
-                    .await
-                    .unwrap()
-                    .iter()
-                    .all(|request| request.method == reqwest::Method::GET)
-            );
+            assert!(server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|request| request.method == reqwest::Method::GET));
         }
         Ok(())
     }
@@ -2226,11 +2210,9 @@ mod tests {
                 site.uri()
             )
         );
-        assert!(
-            row["command"]
-                .as_str()
-                .is_some_and(|command| command.ends_with(&format!("--host {}", site.uri())))
-        );
+        assert!(row["command"]
+            .as_str()
+            .is_some_and(|command| command.ends_with(&format!("--host {}", site.uri()))));
 
         // A publisher that refuses is named with its reason.
         site.reset().await;
@@ -2240,11 +2222,9 @@ mod tests {
             .mount(&site)
             .await;
         let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::from([site.uri()])).await;
-        assert!(
-            row["reasons"][1]
-                .as_str()
-                .is_some_and(|reason| reason.starts_with(&format!("{}: ", site.uri())))
-        );
+        assert!(row["reasons"][1]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with(&format!("{}: ", site.uri()))));
 
         // An unreadable registry and an unusable origin each hold with their cause.
         forge.reset().await;
@@ -2254,18 +2234,14 @@ mod tests {
             .mount(&forge)
             .await;
         let row = registry_readiness(&forge.uri(), "26.12.11", &BTreeSet::new()).await;
-        assert!(
-            row["reasons"][0]
-                .as_str()
-                .is_some_and(|reason| reason.starts_with("read the release registry"))
-        );
+        assert!(row["reasons"][0]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("read the release registry")));
         let row =
             registry_readiness("http://forge.example.test", "26.12.11", &BTreeSet::new()).await;
-        assert!(
-            row["reasons"][0]
-                .as_str()
-                .is_some_and(|reason| reason.starts_with("configure the release registry"))
-        );
+        assert!(row["reasons"][0]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("configure the release registry")));
         Ok(())
     }
 
@@ -2307,11 +2283,9 @@ mod tests {
         let mut row = held_row();
         verify_preview_archive(&mut row, &available, "not-a-release").await;
         assert_eq!(row["status"], "held");
-        assert!(
-            row["holds"][0]
-                .as_str()
-                .is_some_and(|hold| hold.starts_with("staging release archive:"))
-        );
+        assert!(row["holds"][0]
+            .as_str()
+            .is_some_and(|hold| hold.starts_with("staging release archive:")));
 
         let mut row = held_row();
         let missing = BTreeMap::from([(forge.to_owned(), json!({"status":"held"}))]);
@@ -2391,18 +2365,14 @@ mod tests {
                 .to_string()
             }
         };
-        assert!(
-            attempt(Some("abc123"), ROLLOUT)
-                .await
-                .contains("full signed commit SHA")
-        );
+        assert!(attempt(Some("abc123"), ROLLOUT)
+            .await
+            .contains("full signed commit SHA"));
         assert!(attempt(None, "X").await.contains("rollout IDs"));
         let unknown = "0123456789abcdef0123456789abcdef01234567";
-        assert!(
-            attempt(Some(unknown), ROLLOUT)
-                .await
-                .contains("exactly one checkout")
-        );
+        assert!(attempt(Some(unknown), ROLLOUT)
+            .await
+            .contains("exactly one checkout"));
         Ok(())
     }
 

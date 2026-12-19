@@ -395,16 +395,14 @@ mod server {
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .into(),
             };
-            assert!(
-                matching_point(
-                    &[candidate(), candidate()],
-                    "12",
-                    "Example Lane",
-                    "00001",
-                    "us"
-                )
-                .is_none()
-            );
+            assert!(matching_point(
+                &[candidate(), candidate()],
+                "12",
+                "Example Lane",
+                "00001",
+                "us"
+            )
+            .is_none());
             assert!(matching_point(&[candidate()], "13", "Example Lane", "00001", "us").is_none());
             assert_eq!(
                 matching_point(&[candidate()], "12", "Example Lane", "00001", "us"),

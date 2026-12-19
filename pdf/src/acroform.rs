@@ -2310,14 +2310,13 @@ mod tests {
     }
 
     use super::{
-        FieldSpec, RadioMergeMember, RadioMergeSpec, ReauthorSpec, blank_acroform,
-        blank_acroform_with, field_names, fill_acroform, flatten, locate_acroform, page_text,
-        read_field_value, read_widget_appearance_state, reauthor, strip_static_xfa,
-        widget_annotation_count,
+        blank_acroform, blank_acroform_with, field_names, fill_acroform, flatten, locate_acroform,
+        page_text, read_field_value, read_widget_appearance_state, reauthor, strip_static_xfa,
+        widget_annotation_count, FieldSpec, RadioMergeMember, RadioMergeSpec, ReauthorSpec,
     };
     use crate::PdfError;
     use lopdf::content::Content;
-    use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
+    use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
     use std::collections::BTreeMap;
 
     fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
