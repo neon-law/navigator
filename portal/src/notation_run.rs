@@ -187,7 +187,10 @@ fn next_actions(
     } else if prefix == "generate_pdf" && no_envelope && document_ready {
         actions.push((
             current.clone(),
-            post("Prepare and send for signature", "send"),
+            RunAction::Link {
+                label: "Review the PDF, signers, and signing fields".to_string(),
+                href: format!("{base}/review#signature-placements"),
+            },
         ));
     }
     if let Some(href) = envelope

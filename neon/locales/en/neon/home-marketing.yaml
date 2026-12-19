@@ -100,6 +100,15 @@ bands:
               - - text: >-
                     Lawyer review is optional. You pay for review only after final fee approval. Legal advice requires an
                     active retainer for this matter.
+          - title: Continue a Notation in Navigator
+            body:
+              - - text: >-
+                    Ask for a Notation link for your personal Project or the client Project you authorized when you
+                    connected. Sign in to Navigator with the account that participates in that Project.
+                    A lawyer on the Project can also open an eligible Template from that link.
+              - - text: >-
+                    For a document that requires signatures, the lawyer reviews the rendered PDF, signers, and
+                    signing fields in Navigator before approving and sending the request.
       - label: Claude
         items:
           - title: Request access
@@ -137,6 +146,15 @@ bands:
               - - text: >-
                     Lawyer review is optional. You pay for review only after final fee approval. Legal advice requires an
                     active retainer for this matter.
+          - title: Continue a Notation in Navigator
+            body:
+              - - text: >-
+                    Ask for a Notation link for your personal Project or the client Project you authorized when you
+                    connected. Sign in to Navigator with the account that participates in that Project.
+                    A lawyer on the Project can also open an eligible Template from that link.
+              - - text: >-
+                    For a document that requires signatures, the lawyer reviews the rendered PDF, signers, and
+                    signing fields in Navigator before approving and sending the request.
   - kind: downloads
     anchor: download
     overline: Download
