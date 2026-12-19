@@ -20,7 +20,7 @@ For signed-in tools, configure your client's secret store to send your deploymen
 bearer credential. In Codex, supply the token through its launch environment as `NAVIGATOR_MCP_TOKEN`, then run:
 
 ```sh
-codex mcp add navigator --url https://www.neonlaw.com/app/mcp --bearer-token-env-var NAVIGATOR_MCP_TOKEN
+codex mcp add navigator --url https://www.guiebshook.com/app/mcp --bearer-token-env-var NAVIGATOR_MCP_TOKEN
 ```
 
 Start a new Codex session and ask “List my Projects.” Navigator applies your account's access rules. Refresh the

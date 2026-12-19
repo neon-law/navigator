@@ -507,7 +507,7 @@ mod tests {
     #[test]
     fn use_pins_the_entry_and_scaffolds_its_notations() {
         let dir = tempfile::tempdir().unwrap();
-        scaffold(dir.path(), "host: staging.neonlaw.com\nproject: acme\n");
+        scaffold(dir.path(), "host: www.neonlaw.com\nproject: acme\n");
         let code = run_use(dir.path(), "nv", "estates");
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         let manifest_contents = std::fs::read_to_string(dir.path().join("navigator.yaml")).unwrap();
@@ -522,7 +522,7 @@ mod tests {
     #[test]
     fn use_replaces_the_scaffolds_unedited_stub_but_keeps_a_drafted_letter() {
         let dir = tempfile::tempdir().unwrap();
-        scaffold(dir.path(), "host: staging.neonlaw.com\nproject: acme\n");
+        scaffold(dir.path(), "host: www.neonlaw.com\nproject: acme\n");
         let (relative, stub) =
             crate::projects::lifecycle::scaffold_draft(crate::projects::lifecycle::ONBOARDING);
         let path = dir.path().join(&relative);
@@ -563,7 +563,7 @@ mod tests {
     #[test]
     fn a_second_use_of_the_same_pin_does_not_duplicate_it() {
         let dir = tempfile::tempdir().unwrap();
-        scaffold(dir.path(), "host: staging.neonlaw.com\nproject: acme\n");
+        scaffold(dir.path(), "host: www.neonlaw.com\nproject: acme\n");
         assert_eq!(
             run_use(dir.path(), "nv", "estates"),
             std::process::ExitCode::SUCCESS
@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn use_of_an_unknown_pair_fails_without_touching_the_manifest() {
         let dir = tempfile::tempdir().unwrap();
-        let yaml = "host: staging.neonlaw.com\nproject: acme\n";
+        let yaml = "host: www.neonlaw.com\nproject: acme\n";
         scaffold(dir.path(), yaml);
         let code = run_use(dir.path(), "zz", "estates");
         assert_ne!(code, std::process::ExitCode::SUCCESS);
@@ -592,7 +592,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         scaffold(
             dir.path(),
-            "host: staging.neonlaw.com\nproject: acme\nskills:\n  - jurisdiction: NV\n    practice_area: estates\n    version: \"1\"\n",
+            "host: www.neonlaw.com\nproject: acme\nskills:\n  - jurisdiction: NV\n    practice_area: estates\n    version: \"1\"\n",
         );
         let resolutions = resolve_pins(dir.path()).unwrap();
         assert_eq!(resolutions.len(), 1);
@@ -604,7 +604,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         scaffold(
             dir.path(),
-            "host: staging.neonlaw.com\nproject: acme\nskills:\n  - jurisdiction: ZZ\n    practice_area: nowhere\n    version: \"1\"\n",
+            "host: www.neonlaw.com\nproject: acme\nskills:\n  - jurisdiction: ZZ\n    practice_area: nowhere\n    version: \"1\"\n",
         );
         let resolutions = resolve_pins(dir.path()).unwrap();
         assert_eq!(resolutions.len(), 1);
@@ -617,7 +617,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         scaffold(
             dir.path(),
-            "host: staging.neonlaw.com\nproject: acme\nskills:\n  - jurisdiction: NV\n    practice_area: estates\n    version: \"999\"\n",
+            "host: www.neonlaw.com\nproject: acme\nskills:\n  - jurisdiction: NV\n    practice_area: estates\n    version: \"999\"\n",
         );
         let resolutions = resolve_pins(dir.path()).unwrap();
         assert_eq!(resolutions.len(), 1);
@@ -627,13 +627,13 @@ mod tests {
     }
 
     const TWO_PIN_FIXTURE: &str = concat!(
-        "host: staging.neonlaw.com\nproject: acme\nskills:\n",
+        "host: www.neonlaw.com\nproject: acme\nskills:\n",
         "  - jurisdiction: NV\n    practice_area: estates\n    version: \"1\"\n",
         "  - jurisdiction: TX\n    practice_area: probate\n    version: \"1\"\n",
     );
 
     const STALE_PIN_FIXTURE: &str = concat!(
-        "host: staging.neonlaw.com\nproject: acme\nskills:\n",
+        "host: www.neonlaw.com\nproject: acme\nskills:\n",
         "  - jurisdiction: NV\n    practice_area: estates\n    version: \"999\"\n",
     );
 

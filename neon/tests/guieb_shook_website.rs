@@ -64,7 +64,7 @@ async fn the_new_site_publish_routes_and_navigator_entry_points_are_brand_scoped
                 .unwrap(),
         )
     };
-    let host = "staging.guiebshook.com";
+    let host = "www.guiebshook.com";
     for (path, marker) in [
         ("/", "Modern tools."),
         ("/our-story", "Built in New York,"),

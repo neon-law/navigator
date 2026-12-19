@@ -618,16 +618,15 @@ async fn attach_firm_access(
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?;
             let staging = url::Url::parse(&o.issuer)
                 .ok()
-                .and_then(|issuer| issuer.host_str().map(|host| host.starts_with("staging.")))
+                .and_then(|issuer| issuer.host_str().map(views::brand::is_staging_host))
                 .unwrap_or_default();
-            let hosts: Vec<_> = views::brand::BrandKey::ALL
+            let mut hosts: Vec<_> = views::brand::BrandKey::ALL
                 .iter()
                 .copied()
                 .filter(|key| key.is_live() && brands.iter().any(|brand| brand == key.as_str()))
-                .flat_map(views::brand::BrandKey::hosts)
-                .filter(|host| host.starts_with("staging.") == staging)
-                .map(|host| format!("https://{host}/mcp"))
+                .map(|key| format!("https://{}/mcp", key.environment_host(staging)))
                 .collect();
+            hosts.dedup();
             return Err((
                 StatusCode::FORBIDDEN,
                 Json(json!({

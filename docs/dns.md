@@ -47,23 +47,23 @@ hudson ops dns setup \
 Review the listed `CREATE`, `UPDATE`, and `UNCHANGED` entries. The exact plan is printed before any mutation. Then add
 `--apply` to run that plan. Previews read records and certificate state, but make no record or certificate changes.
 
-The production deployment serves `www.neonlaw.com` — the firm — with `workflows.neonlaw.com` on the same gateway
-address. The staging deployment also has public hostnames, `staging.neonlaw.com` and `workflows-staging.neonlaw.com`, on
-its own gateway address; its tailnet perimeter keeps the sample-data deployment private. The separate `neonlaw.org` zone
-is served by the redirect service, which sends both its apex and `www` host to the corresponding path on
-`https://www.neonlaw.com` with a 301.
+The staging deployment serves `www.neonlaw.com`, the one staging host (`views::brand::STAGING_HOST`), with
+`workflows-staging.neonlaw.com` on its gateway address. It holds only sample matters and shows the sample-matters banner
+on every page. The production deployment serves `www.guiebshook.com` — the Firm — as its public host, every other
+Brand's `www` host, and `workflows.neonlaw.com`, on its own gateway address. No Brand has a `staging.` host. The
+separate `neonlaw.org` zone is served by the redirect service, which sends both its apex and `www` host to the
+corresponding path on `https://www.neonlaw.com` with a 301.
 
 | Hostnames | Deployment | DNS target |
 | --- | --- | --- |
-| `www.neonlaw.com` / `workflows.neonlaw.com` | the production deployment | its `<prefix>-gateway-ip` |
-| `staging.neonlaw.com` / `workflows-staging.neonlaw.com` | the staging deployment | its `<prefix>-gateway-ip` |
-| `staging.deleteyourdata.com` | the staging deployment | its `<prefix>-gateway-ip` |
-| `staging.guiebshook.com` | the staging deployment | its `<prefix>-gateway-ip` |
+| `www.neonlaw.com` / `workflows-staging.neonlaw.com` | the staging deployment | its `<prefix>-gateway-ip` |
+| `www.guiebshook.com` / `workflows.neonlaw.com` | the production deployment | its `<prefix>-gateway-ip` |
+| every other Brand's `www` host | the production deployment | its `<prefix>-gateway-ip` |
 | `neonlaw.org` / `www.neonlaw.org` | the redirect service | `https://www.neonlaw.com` (path-preserving 301) |
 
 The `neonlaw.com` apex is not a deployment entry: it carries a `URL` record that 301s to `https://www.neonlaw.com`,
-which is a record inside the production zone. It is the Apex→www row of the record table below. It must not appear on a
-GKE `ManagedCertificate`: the name does not resolve to the load balancer, and a Google-managed certificate stays in
+which is a record inside the zone. It is the Apex→www row of the record table below. It must not appear on a GKE
+`ManagedCertificate`: the name does not resolve to the load balancer, and a Google-managed certificate stays in
 `Provisioning` until every listed name validates. The `neonlaw.org` zone has its own host-dispatched redirect service so
 deep links survive the domain migration.
 
@@ -322,10 +322,10 @@ dnsimple records create "$ZONE" -a "$ACCT" --type MX --name parse --content mx.s
 
 Every Brand's naked domain needs this Domain Authentication, because Navigator sends each email as `support@` the naked
 domain of the host the request came in on (`views::brand::sender_email_for_host`): a password reset asked for on
-`www.vestaestateplanning.com` sends from `support@vestaestateplanning.com`, and one on `www.neonlaw.com` sends from
-`support@neonlaw.com`. A staging host sends from `staging@` the same naked domain, so `staging.neonlaw.com` sends from
-`staging@neonlaw.com`. DKIM on the naked domain aligns a `www.` or `staging.` host under relaxed DMARC alignment. Mail
-with no Brand host behind it — a workflow, an unknown host — sends from `SENDGRID_FROM_EMAIL`.
+`www.vestaestateplanning.com` sends from `support@vestaestateplanning.com`, and one on `www.guiebshook.com` sends from
+`support@guiebshook.com`. The staging host sends from `staging@` its naked domain, so `www.neonlaw.com` sends from
+`staging@neonlaw.com`. DKIM on the naked domain aligns a `www.` host under relaxed DMARC alignment. Mail with no Brand
+host behind it — a workflow, an unknown host — sends from `SENDGRID_FROM_EMAIL`.
 
 Then, in SendGrid → **Inbound Parse**, register the host `parse.your-domain.example` and point it at Navigator's inbound
 webhook. The application side — the webhook route and the event pipeline — is

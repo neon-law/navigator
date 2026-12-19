@@ -220,11 +220,7 @@ impl Coordinates {
             .map(|name| {
                 let brand = views::brand::BrandKey::parse(name)
                     .with_context(|| format!("{code}: unregistered Project brand {name}"))?;
-                Ok::<_, anyhow::Error>(credentials::base_url(if staging {
-                    brand.staging_host()
-                } else {
-                    brand.canonical_host()
-                }))
+                Ok::<_, anyhow::Error>(credentials::base_url(brand.environment_host(staging)))
             })
             .transpose()?;
         Ok(Self {
@@ -1414,7 +1410,7 @@ mod tests {
     fn release_selection_excludes_the_checkout_and_its_host_from_preflight() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
-        checkout(&root, "canary", "staging.example.test")?;
+        checkout(&root, "canary", "www.neonlaw.com")?;
         checkout(&root, "active-project", "firm.example.test")?;
         let excluded = checkout(&root, "held-project", "another.example.test")?;
         let fleet = Fleet::read(&root, &["held-project".into()], None)?;
@@ -1434,8 +1430,8 @@ mod tests {
     fn release_preflight_includes_registered_brand_hosts_and_forgejo_destinations() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().canonicalize()?;
-        checkout(&root, "canary", "staging.example.test")?;
-        let shared_host = "https://www.neonlaw.com";
+        checkout(&root, "canary", "www.neonlaw.com")?;
+        let shared_host = "https://www.guiebshook.com";
         for (name, brand) in [("estate", "vesta"), ("divorce", "daybridge")] {
             let path = checkout(&root, name, shared_host)?;
             let manifest = path.join(manifest::FILE);
@@ -1457,7 +1453,7 @@ mod tests {
         let fleet = Fleet::read(&root, &[], None)?;
         let now = 10_000;
         let mut credentials = credentials::Credentials::default();
-        for host in [shared_host, "https://staging.example.test"] {
+        for host in [shared_host, "https://www.neonlaw.com"] {
             credentials.set(
                 host,
                 credentials::HostCredential {
@@ -1553,7 +1549,7 @@ mod tests {
     #[test]
     fn preparing_a_tree_writes_forgejo_workflows_and_removes_the_github_callers() -> Result<()> {
         let temp = tempfile::tempdir()?;
-        let dir = checkout(temp.path(), "canary", "staging.example.test")?;
+        let dir = checkout(temp.path(), "canary", "www.neonlaw.com")?;
         git_text(&dir, &["init", "-q"])?;
         fs::create_dir_all(dir.join(".github/workflows"))?;
         let workflows = "jobs:\n  publish:\n    uses: neon-law/navigator/.github/workflows/project-publish.yml@26.11.25\n";
@@ -1600,7 +1596,7 @@ mod tests {
     }
 
     fn fleet(root: &Path) -> Result<()> {
-        checkout(root, "canary", "staging.example.test")?;
+        checkout(root, "canary", "www.neonlaw.com")?;
         checkout(root, "matter", "firm.example.test")?;
         Ok(())
     }
@@ -1646,7 +1642,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         fleet(&root)?;
-        let hosts = ["https://staging.example.test", "https://firm.example.test"];
+        let hosts = ["https://www.neonlaw.com", "https://firm.example.test"];
         let _login = sessions_for(&hosts, 7_200).await;
         let fleet = Fleet::read(&root, &[], None)?;
         let site_rows = sessions(
@@ -1694,7 +1690,7 @@ mod tests {
         .await;
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
-        checkout(&root, "canary", "staging.example.test")?;
+        checkout(&root, "canary", "www.neonlaw.com")?;
         for code in [
             "open-matter",
             "quiet-matter",
@@ -1731,7 +1727,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         fleet(&root)?;
-        let _login = sessions_for(&["https://staging.example.test"], 7_200).await;
+        let _login = sessions_for(&["https://www.neonlaw.com"], 7_200).await;
         assert!(
             !bump(
                 Some(&root),
@@ -1817,7 +1813,7 @@ mod tests {
             .to_string();
         assert!(error.contains("must target staging"), "{error}");
         let outside = tempfile::tempdir()?;
-        let canary = checkout(outside.path(), "canary", "staging.example.test")?;
+        let canary = checkout(outside.path(), "canary", "www.neonlaw.com")?;
         git_text(&canary, &["init", "-q"])?;
         git_text(
             &canary,
@@ -1830,10 +1826,10 @@ mod tests {
         )?;
         let fleet = Fleet::read(&root, &[], Some(&canary))?;
         assert_eq!(fleet.projects.keys().collect::<Vec<_>>(), ["matter"]);
-        assert!(fleet.site_sessions["https://staging.example.test"].contains("canary"));
+        assert!(fleet.site_sessions["https://www.neonlaw.com"].contains("canary"));
         assert!(fleet.forgejo_sessions["https://forge.example.test"].contains("canary"));
-        checkout(&root, "second-canary", "staging.example.test")?;
-        checkout(&root, "canary", "staging.example.test")?;
+        checkout(&root, "second-canary", "www.neonlaw.com")?;
+        checkout(&root, "canary", "www.neonlaw.com")?;
         assert!(Fleet::read(&root, &[], None).is_err());
         Ok(())
     }
@@ -1879,7 +1875,7 @@ mod tests {
 
     /// A signing Project checkout of `canary` at its base commit.
     fn signing_checkout(root: &Path) -> Result<PathBuf> {
-        let dir = checkout(root, "canary", "staging.example.test")?;
+        let dir = checkout(root, "canary", "www.neonlaw.com")?;
         fs::write(dir.join("README.md"), "# Canary\n")?;
         let key = root.join("key");
         ensure!(std::process::Command::new("ssh-keygen")

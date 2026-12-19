@@ -174,8 +174,8 @@ fn declares_brand(body: &str, site_name: &str) -> bool {
 }
 
 /// Every (key, host) pair this deployment's environment must prove ready:
-/// the full release inventory (`views::brand::release_brand_hosts`) that
-/// matches `public_host`'s own `staging.`-prefix convention — the same split
+/// the release inventory (`views::brand::release_brand_hosts`) on
+/// `public_host`'s side of [`views::brand::is_staging_host`] — the same split
 /// `cli::devx::ship::additional_brand_bindings` reads.
 pub(crate) fn release_targets(public_host: &str) -> Vec<(BrandKey, &'static str)> {
     let staging = views::brand::is_staging_host(public_host);
@@ -327,14 +327,16 @@ pub(crate) fn check_apex_redirect<R: CommandRunner>(
 }
 
 /// Run every check this deployment's environment owes: every release-
-/// inventory host, plus (production only) every live brand's apex redirect.
+/// inventory host, plus the apex redirect of every live brand among them.
 pub(crate) fn run_with<R: CommandRunner>(
     runner: &mut R,
     cfg: &ShipConfig,
     timeout_secs: u32,
 ) -> Vec<HostReport> {
-    let mut reports: Vec<HostReport> = release_targets(&cfg.public_host)
-        .into_iter()
+    let targets = release_targets(&cfg.public_host);
+    let mut reports: Vec<HostReport> = targets
+        .iter()
+        .copied()
         .map(|(key, host)| {
             let expected_site_name = key
                 .resolve_branding(&views::brand::DEFAULT_BRANDING)
@@ -343,16 +345,10 @@ pub(crate) fn run_with<R: CommandRunner>(
             check_host(runner, key, host, expected_site_name, timeout_secs)
         })
         .collect();
-    // The apex redirect always targets production `www` (`views::brand::
-    // BrandKey::apex`/`canonical_host`), independent of which environment is
-    // being checked — so it is only meaningful, and only expected to be
-    // wired up, on the production run.
-    if !cfg.public_host.starts_with("staging.") {
-        for key in views::brand::BrandKey::ALL
-            .iter()
-            .copied()
-            .filter(|k| k.is_live() && k.apex().is_some())
-        {
+    // Each apex redirects to its key's own `www` host, so the environment
+    // serving that host owns the check.
+    for (key, _) in targets {
+        if key.is_live() && key.apex().is_some() {
             reports.push(check_apex_redirect(runner, key, timeout_secs));
         }
     }
@@ -548,12 +544,12 @@ mod tests {
 
     #[test]
     fn concluding_passes_only_when_every_check_is_ready() {
-        let cfg = ship_config_for("staging.navigator.example.invalid");
+        let cfg = ship_config_for("www.guiebshook.com");
         conclude(
             &cfg,
             &[
-                report("staging.guiebshook.com", Verdict::Ready),
-                report("staging.daybridgedivorce.com", Verdict::Ready),
+                report("www.guiebshook.com", Verdict::Ready),
+                report("www.daybridgedivorce.com", Verdict::Ready),
             ],
         )
         .expect("every ready check passes");
@@ -561,9 +557,9 @@ mod tests {
         let err = conclude(
             &cfg,
             &[
-                report("staging.guiebshook.com", Verdict::CertificateNotReady),
-                report("staging.daybridgedivorce.com", Verdict::Ready),
-                report("staging-iep.neonlaw.com", Verdict::Unreachable),
+                report("www.guiebshook.com", Verdict::CertificateNotReady),
+                report("www.daybridgedivorce.com", Verdict::Ready),
+                report("vestaestateplanning.com", Verdict::Unreachable),
             ],
         )
         .unwrap_err()
@@ -571,23 +567,23 @@ mod tests {
         assert_eq!(
             err,
             "2 of 3 release-readiness checks failed for test-deployment: \
-             staging.guiebshook.com (CertificateNotReady), staging-iep.neonlaw.com (Unreachable)"
+             www.guiebshook.com (CertificateNotReady), vestaestateplanning.com (Unreachable)"
         );
     }
 
     #[test]
     fn release_targets_matches_the_release_inventory() {
-        let production = release_targets("navigator.example.invalid");
+        let production = release_targets("www.guiebshook.com");
         let full_registry: Vec<(BrandKey, &str)> = views::brand::release_brand_hosts()
             .into_iter()
-            .filter(|(_, host)| !views::brand::is_staging_host(host))
+            .filter(|(key, _)| *key != BrandKey::Neon)
             .collect();
         assert_eq!(production, full_registry);
         assert!(production.contains(&(BrandKey::Daybridge, "www.daybridgedivorce.com")));
-        let staging = release_targets("staging.navigator.example.invalid");
-        assert!(staging
-            .iter()
-            .all(|(_, host)| views::brand::is_staging_host(host)));
+        assert_eq!(
+            release_targets("www.neonlaw.com"),
+            [(BrandKey::Neon, "www.neonlaw.com")]
+        );
     }
 
     #[test]
@@ -618,7 +614,7 @@ mod tests {
             let report = check_host(
                 &mut runner,
                 BrandKey::GuiebShook,
-                "staging.guiebshook.com",
+                "www.guiebshook.com",
                 "Guieb & Shook",
                 10,
             );
@@ -812,33 +808,25 @@ mod tests {
         assert_eq!(report.verdict, Verdict::RedirectFailure);
     }
 
-    #[test]
-    fn run_with_checks_apexes_only_on_the_production_environment() {
-        // Staging: one call per served release-inventory host, no apex calls.
-        let served = release_targets("staging.navigator.example.invalid").len();
-        let mut staging_runner = ScriptedRunner::new(
-            (0..served)
-                .map(|_| ok_headers_and_body(200, r#"content="x" property="og:site_name""#))
-                .collect(),
-        );
-        let staging_cfg = ship_config_for("staging.navigator.example.invalid");
-        let staging_reports = run_with(&mut staging_runner, &staging_cfg, 10);
-        assert_eq!(staging_reports.len(), served);
-
-        // Production: the same host checks, plus one apex check per brand.
-        let host_count = served;
-        let live_count = views::brand::BrandKey::LIVE
+    /// One call per served host, then one apex redirect per live key among
+    /// them, scripted in that order.
+    fn ready_script(public_host: &str) -> Vec<CommandOutcome> {
+        let targets = release_targets(public_host);
+        let mut outcomes: Vec<CommandOutcome> = targets
             .iter()
-            .filter(|key| key.apex().is_some())
-            .count();
-        let mut outcomes: Vec<CommandOutcome> = (0..host_count)
-            .map(|_| ok_headers_and_body(200, r#"content="x" property="og:site_name""#))
+            .map(|(key, _)| {
+                let name = key
+                    .resolve_branding(&views::brand::DEFAULT_BRANDING)
+                    .firm
+                    .site_name;
+                ok_headers_and_body(200, &format!(r#"content="{name}" property="og:site_name""#))
+            })
             .collect();
         outcomes.extend(
-            BrandKey::LIVE
+            targets
                 .iter()
-                .filter(|key| key.apex().is_some())
-                .map(|key| CommandOutcome {
+                .filter(|(key, _)| key.is_live() && key.apex().is_some())
+                .map(|(key, _)| CommandOutcome {
                     exit_code: Some(0),
                     stdout: format!(
                         "HTTP/1.1 301 Moved Permanently\r\nlocation: https://{}/\r\n\r\n",
@@ -847,10 +835,42 @@ mod tests {
                     stderr: String::new(),
                 }),
         );
-        let mut production_runner = ScriptedRunner::new(outcomes);
-        let production_cfg = ship_config_for("navigator.example.invalid");
-        let production_reports = run_with(&mut production_runner, &production_cfg, 10);
-        assert_eq!(production_reports.len(), host_count + live_count);
+        outcomes
+    }
+
+    #[test]
+    fn run_with_checks_each_apex_on_the_environment_serving_its_host() {
+        let mut staging_runner = ScriptedRunner::new(ready_script("www.neonlaw.com"));
+        let staging_reports =
+            run_with(&mut staging_runner, &ship_config_for("www.neonlaw.com"), 10);
+        assert_eq!(
+            staging_reports
+                .iter()
+                .map(|report| (report.name, report.verdict))
+                .collect::<Vec<_>>(),
+            [
+                ("www.neonlaw.com", Verdict::Ready),
+                ("neonlaw.com", Verdict::Ready)
+            ]
+        );
+
+        let production = "www.guiebshook.com";
+        let mut production_runner = ScriptedRunner::new(ready_script(production));
+        let production_reports = run_with(&mut production_runner, &ship_config_for(production), 10);
+        let live_apexes = release_targets(production)
+            .iter()
+            .filter(|(key, _)| key.is_live() && key.apex().is_some())
+            .count();
+        assert_eq!(
+            production_reports.len(),
+            release_targets(production).len() + live_apexes
+        );
+        assert!(production_reports
+            .iter()
+            .all(|report| report.verdict == Verdict::Ready));
+        assert!(!production_reports
+            .iter()
+            .any(|report| report.name.contains("neonlaw.com")));
     }
 
     #[test]
@@ -858,12 +878,8 @@ mod tests {
         // Running the whole check twice against an unchanged, all-ready
         // world must report the same thing both times — no memoization, no
         // retry state leaking across runs.
-        let script = || {
-            (0..release_targets("staging.navigator.example.invalid").len())
-                .map(|_| ok_headers_and_body(200, r#"content="x" property="og:site_name""#))
-                .collect()
-        };
-        let cfg = ship_config_for("staging.navigator.example.invalid");
+        let script = || ready_script("www.neonlaw.com");
+        let cfg = ship_config_for("www.neonlaw.com");
         let mut first_runner = ScriptedRunner::new(script());
         let first = run_with(&mut first_runner, &cfg, 10);
         let mut second_runner = ScriptedRunner::new(script());

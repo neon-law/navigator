@@ -390,6 +390,12 @@ impl IntoResponse for MintError {
     }
 }
 
+/// The audience a CI token on this request must carry, and the Brand it binds.
+///
+/// The deployment's own public host is the general origin every Project of the
+/// deployment mints through, so it binds no Brand: staging serves every Brand's
+/// sample matters on its one host. Any other admitted host is a Brand host and
+/// binds the Project to that Brand.
 fn ci_mint_origin(
     canonical: &CanonicalHost,
     headers: &HeaderMap,
@@ -404,11 +410,10 @@ fn ci_mint_origin(
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())
         .ok_or_else(refused)?;
-    let brand = admitted_brand_key(host);
     if host.eq_ignore_ascii_case(deployment) && !held_out_host(host) {
-        return Ok((format!("https://{deployment}"), brand));
+        return Ok((format!("https://{deployment}"), None));
     }
-    let brand = brand
+    let brand = admitted_brand_key(host)
         .filter(|_| admitted_brand_key(deployment).is_some())
         .ok_or_else(refused)?;
     let audience = brand.public_home_href_for(Some(&deployment.to_ascii_lowercase()));
@@ -682,28 +687,33 @@ mod tests {
             headers.insert(axum::http::header::HOST, host.parse().unwrap());
             super::forgejo_audience_status(&oidc, &canonical, &headers, audience)
         };
-        let production = "www.neonlaw.com";
+        let production = "www.guiebshook.com";
         let brand = "www.vestaestateplanning.com";
         let brand_audience = "https://www.vestaestateplanning.com";
         assert_eq!(
-            status("https://www.neonlaw.com", production, brand, brand_audience),
+            status(
+                "https://www.guiebshook.com",
+                production,
+                brand,
+                brand_audience
+            ),
             StatusCode::NO_CONTENT
         );
         assert_eq!(
             status(
-                "https://www.neonlaw.com",
+                "https://www.guiebshook.com",
                 production,
                 brand,
-                "https://www.neonlaw.com"
+                "https://www.guiebshook.com"
             ),
             StatusCode::CONFLICT
         );
         assert_eq!(
             status(
-                "https://staging.neonlaw.com",
-                "staging.neonlaw.com",
+                "https://www.neonlaw.com",
+                "www.neonlaw.com",
                 brand,
-                brand_audience,
+                brand_audience
             ),
             StatusCode::CONFLICT
         );
@@ -738,26 +748,23 @@ mod tests {
             super::ci_mint_origin(&canonical, &headers).ok()
         };
         assert_eq!(
-            hosts("STAGING.neonlaw.com", "staging.vestaestateplanning.com"),
-            Some((
-                "https://staging.vestaestateplanning.com".into(),
-                Some(BrandKey::Vesta)
-            ))
-        );
-        assert_eq!(
-            hosts("www.neonlaw.com", "www.vestaestateplanning.com"),
+            hosts("www.guiebshook.com", "www.vestaestateplanning.com"),
             Some((
                 "https://www.vestaestateplanning.com".into(),
                 Some(BrandKey::Vesta)
             ))
         );
+        assert_eq!(
+            hosts("www.neonlaw.com", "WWW.NEONLAW.COM"),
+            Some(("https://www.neonlaw.com".into(), None))
+        );
         for host in [
             "www.vestaestateplanning.com",
-            "staging-iep.neonlaw.com",
+            "staging.vestaestateplanning.com",
             "unknown.example",
-            "staging.vestaestateplanning.com:8443",
+            "www.vestaestateplanning.com:8443",
         ] {
-            assert_eq!(hosts("staging.neonlaw.com", host), None, "{host}");
+            assert_eq!(hosts("www.neonlaw.com", host), None, "{host}");
         }
     }
 
@@ -812,7 +819,7 @@ mod tests {
                 ..GitHubActionsClaims::default()
             }),
             forgejo_oidc: ForgejoOidc::rejecting(),
-            canonical_host: CanonicalHost::new(Some("staging.neonlaw.com".to_string())),
+            canonical_host: CanonicalHost::new(Some("www.neonlaw.com".to_string())),
             e2e: None,
         }
     }
@@ -912,7 +919,7 @@ mod tests {
     }
 
     async fn mint_request(state: CiAuthState, path: &str) -> (StatusCode, serde_json::Value) {
-        mint_at(state, path, "staging.neonlaw.com", "anything").await
+        mint_at(state, path, "www.neonlaw.com", "anything").await
     }
 
     async fn mint_at(
@@ -940,7 +947,7 @@ mod tests {
 
     const GATE: &str = ".forgejo/workflows/project-gate.yml";
     const CD: &str = ".forgejo/workflows/cd.yml";
-    const CANONICAL: &str = "staging.neonlaw.com";
+    const CANONICAL: &str = "www.guiebshook.com";
 
     /// A loopback Forgejo publishing the test signing key. The server must
     /// outlive every verification, so the caller holds it.
@@ -1062,7 +1069,9 @@ mod tests {
             let db = store::application_store::ApplicationStore::uninitialized();
             let (_forgejo, issuer) = loopback_forgejo().await;
             let code = "forgejo-jobs";
-            project_at(&db, code, &forgejo_repository_url(&issuer, code), "neon").await;
+            // The deployment host is the general origin, so a practice Brand's
+            // Project mints there too.
+            project_at(&db, code, &forgejo_repository_url(&issuer, code), "vesta").await;
             let state = forgejo_state(db, &issuer);
             let audience = format!("https://{CANONICAL}");
             let token = |run, run_id| forgejo_token(&issuer, code, &audience, run, run_id);
@@ -1119,7 +1128,7 @@ mod tests {
             let code = "forgejo-brand";
             project_at(&db, code, &forgejo_repository_url(&issuer, code), "neon").await;
             let state = forgejo_state(db, &issuer);
-            let vesta = "staging.vestaestateplanning.com";
+            let vesta = "www.vestaestateplanning.com";
             let token = forgejo_token(
                 &issuer,
                 code,
@@ -1388,7 +1397,7 @@ mod tests {
             seed_e2e_bot(&db).await;
             let base = crate::test_support::app_state(db).await;
             let state = crate::AppState {
-                canonical_host: CanonicalHost::new(Some("staging.neonlaw.com".to_string())),
+                canonical_host: CanonicalHost::new(Some("www.neonlaw.com".to_string())),
                 github_oidc: GitHubOidc::fixed(e2e_claims("e2e-router-jti")),
                 e2e: Some(super::E2eMintConfig {
                     expected_repository: "neon-law/navigator".to_string(),
@@ -1405,7 +1414,7 @@ mod tests {
                     Request::builder()
                         .method("POST")
                         .uri("/auth/ci/e2e-token")
-                        .header("host", "staging.neonlaw.com")
+                        .header("host", "www.neonlaw.com")
                         .header("content-type", "application/json")
                         .body(Body::from(
                             serde_json::json!({"token": "actions-oidc-token"}).to_string(),
@@ -1424,7 +1433,7 @@ mod tests {
                     Request::builder()
                         .method("POST")
                         .uri("/app/api/inbox/assign-matches")
-                        .header("host", "staging.neonlaw.com")
+                        .header("host", "www.neonlaw.com")
                         .header("authorization", bearer)
                         .header("content-type", "application/json")
                         .body(Body::from(serde_json::json!({"apply": false}).to_string()))

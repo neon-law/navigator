@@ -10118,7 +10118,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
 
         std::fs::write(
             directory.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme-auto-ny\n",
+            "host: www.neonlaw.com\nproject: acme-auto-ny\n",
         )
         .unwrap();
         disposition_report_command(&notes, "[]").unwrap();
@@ -10160,7 +10160,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
             directory.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme-auto-ny\n",
+            "host: www.neonlaw.com\nproject: acme-auto-ny\n",
         )
         .unwrap();
         let notes = directory.path().join("notes");
@@ -10244,7 +10244,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
             directory.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
         )
         .unwrap();
         let notes = directory.path().join("notes");
@@ -10264,7 +10264,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(
             directory.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme-auto-ny\n",
+            "host: www.neonlaw.com\nproject: acme-auto-ny\n",
         )
         .unwrap();
         let notes = directory.path().join("notes");

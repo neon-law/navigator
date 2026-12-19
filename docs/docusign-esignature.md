@@ -352,7 +352,7 @@ the API Account ID, the Account Base URI, and your apps with their Integration K
 2. **Add an RSA keypair** under the app's Authentication. DocuSign shows the private key once — copy it into
 `DOCUSIGN_PRIVATE_KEY` (or register your existing public key so the key already in `.env` matches). 3. Add a **Redirect
 URI** to the app — needed only to land the one-time consent click. Use a dedicated, app-controlled path,
-`https://www.neonlaw.com/docusign/consent-callback`, kept **distinct from** the OIDC `/auth/callback`
+`https://www.guiebshook.com/docusign/consent-callback`, kept **distinct from** the OIDC `/auth/callback`
 ([`portal::oauth`](../portal/src/oauth.rs)): JWT grant never sends an auth code back, so this URI is ceremonial and must
 not collide with the Google-login callback. `web` serves it as a small "Consent recorded" confirmation page so the
 operator lands on a confirmation rather than a 404. 4. From **My Account Information** copy the **API Account ID** →

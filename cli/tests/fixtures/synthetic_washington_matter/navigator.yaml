@@ -1,6 +1,6 @@
 version: v26.10.6
 project:
-  host: staging.neonlaw.com
+  host: www.neonlaw.com
   name: sample-washington-family
   lawyer_dri: pat@example.invalid
   client_dri: sam@example.invalid

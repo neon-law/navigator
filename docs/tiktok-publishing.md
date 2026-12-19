@@ -18,7 +18,7 @@ The owner completes that application and checks approval in [My Apps](https://bu
 
 ## Configure the approved app
 
-1. Register the production callback `https://www.neonlaw.com/social/oauth/callback/`.
+1. Register the production callback `https://www.guiebshook.com/social/oauth/callback/`.
    TikTok requires HTTPS, the trailing slash, and no query, fragment, or port. Navigator provides that route beside the
    other providers' callback. The callback must exactly match the app's registered redirect. See
    [Authorization](https://business-api.tiktok.com/portal/docs?id=1738083939371009).
@@ -31,9 +31,9 @@ The owner completes that application and checks approval in [My Apps](https://bu
    [URL-property guide](https://business-api.tiktok.com/portal/docs?id=1769324038780930). Navigator checks the app’s
    verified properties through the [read-only property
    list](https://business-api.tiktok.com/portal/docs?id=1769325368603650) before sending. Verify
-   `https://www.neonlaw.com/assets/` as a URL prefix, or the parent `neonlaw.com` domain. URL verification has been
-   mandatory since November 16, 2023. Navigator refuses expiring signed URLs for this adapter. Its public Asset URLs
-   have no expiry; TikTok recommends at least 30 minutes of availability.
+   `https://www.guiebshook.com/assets/` as a URL prefix, or the parent `guiebshook.com` domain. URL verification has
+   been mandatory since November 16, 2023. Navigator refuses expiring signed URLs for this adapter. Its public Asset
+   URLs have no expiry; TikTok recommends at least 30 minutes of availability.
 4. For each Brand separately, open its admin page, save the exact TikTok username without `@`, then connect the account
    to authorize Navigator to publish approved scheduled Posts. Complete provider OAuth for that account. The returned
    identity must match the chosen username before Navigator stores any token.

@@ -139,10 +139,10 @@ publish to both in one call. Each host's result is reported on its own line, and
 requested host fails; rerun only the failed `--host`:
 
 ```bash
-navigator site login --host staging.neonlaw.com
 navigator site login --host www.neonlaw.com
+navigator site login --host www.guiebshook.com
 navigator site asset upload \
-  --host staging.neonlaw.com --host www.neonlaw.com \
+  --host www.neonlaw.com --host www.guiebshook.com \
   img/<slug>/<file>
 ```
 
@@ -167,7 +167,7 @@ FFmpeg with `ffmpeg` and `ffprobe` on `PATH`, then run:
 
 ```bash
 navigator site asset prepare-video /path/original.mp4 /path/ready.mp4
-navigator site asset upload --host www.neonlaw.com --key img/example/video.mp4 /path/ready.mp4
+navigator site asset upload --host www.guiebshook.com --key img/example/video.mp4 /path/ready.mp4
 ```
 
 Preparation accepts a local MP4 up to 2 GiB and 3–600 seconds. It preserves the original, refuses to replace an existing
@@ -206,7 +206,7 @@ Then preview locally and publish to staging and production. The upload itself co
 
 ```bash
 cargo run -p hudson -- ops assets verify --base-url http://localhost:<web-port>/public
-navigator site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/<deck-slug>/<filename>
+navigator site asset upload --host www.neonlaw.com --host www.guiebshook.com img/<deck-slug>/<filename>
 ```
 
 An agent that cannot perform a write (no valid login for a host) must report that host as pending and provide the exact
@@ -229,15 +229,16 @@ all three read. The buckets are `NAVIGATOR_ASSETS_BUCKET` in each `deployments/<
 
 | Deployment | `--host` | Public origin (`NAVIGATOR_ASSET_BASE_URL`) |
 | --- | --- | --- |
-| staging | `staging.neonlaw.com` | `https://staging.neonlaw.com/assets` |
-| production | `www.neonlaw.com` | `https://www.neonlaw.com/assets` |
+| staging | `www.neonlaw.com` | `https://www.neonlaw.com/assets` |
+| production | `www.guiebshook.com` | `https://www.guiebshook.com/assets` |
 
 The origin is the app's own `/assets/{key}` route, not a raw storage URL, so the browser stays on the site's origin.
 Every brand host a deployment serves (`www.daybridgedivorce.com`, `www.vestaestateplanning.com`, …) reads that
-deployment's one bucket, so uploading through the `neonlaw.com` host publishes for every brand. Publish to both:
+deployment's one bucket, so uploading through each deployment's public host publishes for every brand it serves. Publish
+to both:
 
 ```bash
-navigator site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/<slug>/<file>
+navigator site asset upload --host www.neonlaw.com --host www.guiebshook.com img/<slug>/<file>
 ```
 
 ## Licensed webfonts
@@ -351,7 +352,7 @@ because it changes no image or content version. The post-roll probe is the check
 actually receive:
 
 ```bash
-cargo run -p hudson -- ops assets verify --base-url https://staging.neonlaw.com/assets
+cargo run -p hudson -- ops assets verify --base-url https://www.neonlaw.com/assets
 ```
 
 `verify` probes every markdown `](img/…)` reference, every `views::assets::GALLERY` variant, the brand media the views
@@ -397,7 +398,7 @@ blog references.
 Run `assets verify` from a source checkout to cover them.
 
 ```bash
-NAVIGATOR_ASSET_BASE_URL=https://staging.neonlaw.com/assets cargo run -p hudson -- ops assets verify
+NAVIGATOR_ASSET_BASE_URL=https://www.neonlaw.com/assets cargo run -p hudson -- ops assets verify
 ```
 
 Run it after `assets upload`, or let `ops ship` run it after the rollout. The `deploy` workflow's `build` job runs
@@ -421,7 +422,7 @@ hudson ops assets verify --base-url http://localhost:<web-port>/public
 ### The deployed origin
 
 In the deployment's `deployments/<name>/config.toml`, set `NAVIGATOR_ASSET_BASE_URL` to that deployment's public asset
-origin, normally its same-origin `/assets` route (for example, `https://staging.neonlaw.com/assets`). The bucket stays
+origin, normally its same-origin `/assets` route (for example, `https://www.neonlaw.com/assets`). The bucket stays
 private; `web` proxies the request, so the browser never needs a raw storage URL. Successful public asset responses
 include `Access-Control-Allow-Origin: *`, allowing every house brand to load webfonts from that shared asset origin
 without credentials. The header belongs only to the public-assets response; private document routes keep their own
@@ -472,7 +473,7 @@ The published bytes are world-readable at the deployment's own origin, so a deve
 them with no auth at all:
 
 ```bash
-cargo run -p hudson -- ops assets fetch-referenced --base-url https://staging.neonlaw.com/assets
+cargo run -p hudson -- ops assets fetch-referenced --base-url https://www.neonlaw.com/assets
 ```
 
 **This covers content images only, and that difference bites.** `fetch-referenced` scans `server/content` Markdown for
@@ -502,7 +503,7 @@ and formats are the ones `views::assets` generates:
 mkdir -p server/public/img/lake-tahoe
 for w in 400 800 1200; do for ext in avif webp jpg; do
   curl -fsS -o "server/public/img/lake-tahoe/lake-tahoe-${w}w.${ext}" \
-    "https://staging.neonlaw.com/assets/img/lake-tahoe/lake-tahoe-${w}w.${ext}"
+    "https://www.neonlaw.com/assets/img/lake-tahoe/lake-tahoe-${w}w.${ext}"
 done; done
 ```
 
@@ -520,7 +521,7 @@ a missing video blocks a new release instead of leaving a broken player.
 Publish the finished clip to staging and production before the next rollout:
 
 ```bash
-navigator site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/vesta-home/vesta-explainer.mp4
+navigator site asset upload --host www.neonlaw.com --host www.guiebshook.com img/vesta-home/vesta-explainer.mp4
 ```
 
 ## Vesta video updates

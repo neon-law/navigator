@@ -847,8 +847,8 @@ mod tests {
         assert!(serves_cdn(Some("https://www.example.test")));
         assert!(serves_cdn(Some("https://example.test:443/app")));
         for staging in [
-            Some("https://staging.example.test"),
-            Some("https://staging-brand.example.test/"),
+            Some("https://www.neonlaw.com"),
+            Some("https://WWW.NEONLAW.COM/app"),
             Some("not a url"),
             None,
         ] {

@@ -111,9 +111,7 @@ mod tests {
         let production = substitution("www.example.test").value;
         assert!(production.contains("cacheMode: USE_ORIGIN_HEADERS"));
         assert!(production.contains("includeHost: true"));
-        for staging in ["staging.example.test", "staging-brand.example.test"] {
-            assert!(substitution(staging).value.is_empty(), "{staging}");
-        }
+        assert!(substitution("www.neonlaw.com").value.is_empty());
     }
 
     #[test]

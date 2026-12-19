@@ -17,7 +17,7 @@ Read the relevant workshop source, [`docs/agent-workflows.md`](../../../docs/age
   staging and production in one call, as the `public-images` skill shows:
 
   ```bash
-  navigator site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/<deck-slug>/<filename>
+  navigator site asset upload --host www.neonlaw.com --host www.guiebshook.com img/<deck-slug>/<filename>
   ```
 
 - If a host remains pending, say so; do not describe a staging-only image as published everywhere.

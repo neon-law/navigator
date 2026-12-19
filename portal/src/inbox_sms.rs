@@ -200,7 +200,7 @@ mod tests {
         let mut transport = TwilioSmsTransport::new(Some(SmsIntakeConfig {
             number: "receiving-account".into(),
             auth_token: "synthetic-token".into(),
-            webhook_url: "https://staging.neonlaw.com/webhook/twilio/sms".into(),
+            webhook_url: "https://www.neonlaw.com/webhook/twilio/sms".into(),
         }));
         transport.account_sid = Some("synthetic-account".into());
         transport.api_base = server.uri();

@@ -4,13 +4,13 @@ description: >-
   Roll the production deployment onto a Navigator release tag by hand and verify it, or verify production is wholly on a
   tag without changing anything. Use when the user wants production updated, promoted, rolled back, restarted after a
   secret change, or recovered outside release-deploy.yml: "now do prod", "promote that to production", "roll
-  www.neonlaw.com back". This row serves real client matters, so staging must already serve the same tag.
+  www.guiebshook.com back". This row serves real client matters, so staging must already serve the same tag.
 ---
 
 # Roll production
 
-Roll `$NAVIGATOR_PRODUCTION_DEPLOYMENT` onto a release tag. The tag is the argument. This row serves `www.neonlaw.com`
-and holds real client matters.
+Roll `$NAVIGATOR_PRODUCTION_DEPLOYMENT` onto a release tag. The tag is the argument. This row serves
+`www.guiebshook.com` and every other production Brand host, and holds real client matters.
 
 `.github/workflows/release-deploy.yml` rolls every stable tag to production unattended once staging passes, and holds
 every prerelease tag at staging. Use this skill when a person rolls instead. Check first whether a `release-deploy` run

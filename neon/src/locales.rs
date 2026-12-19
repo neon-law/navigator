@@ -868,7 +868,6 @@ pub(crate) fn world(branding: &views::brand::Branding) -> webapp::world_page::Wo
 fn estate_content(
     copy: views::locales::EstateCopy,
     branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
 ) -> webapp::home::EstateContent {
     let services = legal_services(branding);
     webapp::home::EstateContent {
@@ -914,23 +913,21 @@ fn estate_content(
         record_note: copy.record_note,
         closing_heading: copy.closing_heading,
         closing_body: copy.closing_body,
-        sibling_practices: sibling_practices(copy.sibling_practices, deployment_host),
+        sibling_practices: sibling_practices(copy.sibling_practices),
     }
 }
 
-/// Sibling-practice cards with each destination resolved against
-/// `deployment_host` through [`sibling_practice_href`]. A card naming a brand
-/// that is not live, or a slug the registry does not know, is dropped rather
+/// Sibling-practice cards with each destination resolved to its production home
+/// through [`sibling_practice_href`]. A card naming a brand that is not live, or a slug the registry does not know, is dropped rather
 /// than published with a dead link.
 fn sibling_practices(
     copies: Vec<views::locales::SiblingPracticeCopy>,
-    deployment_host: Option<&str>,
 ) -> Vec<webapp::home::SiblingPractice> {
     copies
         .into_iter()
         .filter_map(|copy| {
             let key = views::brand::BrandKey::parse(&copy.brand)?;
-            let href = sibling_practice_href(key, deployment_host)?;
+            let href = sibling_practice_href(key)?;
             let href = if copy.path.is_empty() {
                 href
             } else {
@@ -949,10 +946,7 @@ fn sibling_practices(
         .collect()
 }
 
-fn privacy_content(
-    copy: views::locales::PrivacyCopy,
-    deployment_host: Option<&str>,
-) -> webapp::home::PrivacyContent {
+fn privacy_content(copy: views::locales::PrivacyCopy) -> webapp::home::PrivacyContent {
     webapp::home::PrivacyContent {
         eyebrow: copy.eyebrow,
         price: copy.price,
@@ -976,7 +970,7 @@ fn privacy_content(
         gift_card_term: copy.gift_card_term,
         closing_heading: copy.closing_heading,
         benefits: copy.benefits,
-        sibling_practices: sibling_practices(copy.sibling_practices, deployment_host),
+        sibling_practices: sibling_practices(copy.sibling_practices),
     }
 }
 
@@ -994,7 +988,6 @@ pub(crate) fn daybridge_testimonial_invitation(
 fn daybridge_content(
     copy: views::locales::DaybridgeCopy,
     branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
 ) -> webapp::home::DaybridgeContent {
     webapp::home::DaybridgeContent {
         bands: legal_services(branding).bands,
@@ -1005,7 +998,7 @@ fn daybridge_content(
         next_step_body: copy.next_step_body,
         signup_label: copy.signup_label,
         signin_label: copy.signin_label,
-        sibling_practices: sibling_practices(copy.sibling_practices, deployment_host),
+        sibling_practices: sibling_practices(copy.sibling_practices),
     }
 }
 
@@ -1021,24 +1014,19 @@ fn practice_link(copy: PracticeLinkCopy) -> webapp::home::PracticeLink {
     }
 }
 
-/// A sibling practice's public home, when it has one.
+/// A sibling practice's production home, when it has one.
 ///
 /// `None` while the practice is held out of launch, because
 /// `portal::canonical_host` refuses its hosts and the link would land a
-/// reader on a `404`. `views::brand::BrandKey::public_home_href_for` builds
-/// the address for this deployment; the launch gate decides whether there is
-/// one to hand out.
-fn sibling_practice_href(
-    key: views::brand::BrandKey,
-    deployment_host: Option<&str>,
-) -> Option<String> {
-    key.is_live()
-        .then(|| key.public_home_href_for(deployment_host))
+/// reader on a `404`. Staging links the production home too: it serves only
+/// `views::brand::STAGING_HOST`.
+fn sibling_practice_href(key: views::brand::BrandKey) -> Option<String> {
+    key.is_live().then(|| key.public_home_href())
 }
 
 /// The firm home page, resolved from this brand's `home.yaml`.
 pub fn home(branding: &views::brand::Branding) -> webapp::home::HomeContent {
-    home_for_host(branding, None)
+    home_for_host(branding)
 }
 
 fn signup_prompt(branding: &views::brand::Branding) -> webapp::home::SignupPromptCopy {
@@ -1056,11 +1044,8 @@ fn signup_prompt(branding: &views::brand::Branding) -> webapp::home::SignupPromp
     }
 }
 
-/// The firm home page, with cross-brand links matched to this deployment.
-pub fn home_for_host(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> webapp::home::HomeContent {
+/// The firm home page, with cross-brand links to each practice's production home.
+pub fn home_for_host(branding: &views::brand::Branding) -> webapp::home::HomeContent {
     let copy: HomeCopy = load_page(branding, "home");
     webapp::home::HomeContent {
         path: String::new(),
@@ -1151,15 +1136,11 @@ pub fn home_for_host(
             navigator_link: copy.navigator_link,
         }),
         bare: None,
-        estate: copy
-            .estate
-            .map(|estate| estate_content(estate, branding, deployment_host)),
-        privacy: copy
-            .privacy
-            .map(|privacy| privacy_content(privacy, deployment_host)),
+        estate: copy.estate.map(|estate| estate_content(estate, branding)),
+        privacy: copy.privacy.map(privacy_content),
         daybridge: copy
             .daybridge
-            .map(|daybridge| daybridge_content(daybridge, branding, deployment_host)),
+            .map(|daybridge| daybridge_content(daybridge, branding)),
     }
 }
 
@@ -1289,25 +1270,17 @@ pub(crate) fn apple_estate_plan(fee_dollars: Option<u32>) -> PageContent {
 /// `/delete-your-debt` — Neon's own gateway page naming DeleteYourDebt.com as
 /// a way to work with `PandA` Law on debt relief.
 ///
-/// The hero CTA's `href` is not authored in `gateway-delete-your-debt.yaml`
-/// because a catalog file cannot know which deployment (production or
-/// staging) is rendering it. It is filled here the same way
-/// [`home_for_host`] fills a sibling practice's address: from
-/// [`sibling_practice_href`], resolved against `deployment_host`. The YAML's
-/// own `hero_cta.href` is a production fallback, kept only so the catalog
-/// still satisfies the typed schema; every real render overwrites it.
-pub fn delete_your_debt_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
+/// The hero CTA's `href` comes from [`sibling_practice_href`], the same way
+/// [`home_for_host`] fills a sibling practice's address, so a held-out
+/// practice publishes no link. The YAML's own `hero_cta.href` only satisfies
+/// the typed schema; every render overwrites it.
+pub fn delete_your_debt_gateway(branding: &views::brand::Branding) -> PageContent {
     let mut content = marketing_page(
         load_page(branding, "gateway-delete-your-debt"),
         None,
         branding,
     );
-    if let Some(href) =
-        sibling_practice_href(views::brand::BrandKey::DeleteYourDebt, deployment_host)
-    {
+    if let Some(href) = sibling_practice_href(views::brand::BrandKey::DeleteYourDebt) {
         if let Some(cta) = content.hero_cta.as_mut() {
             cta.href = href;
         }
@@ -1318,18 +1291,13 @@ pub fn delete_your_debt_gateway(
 /// `/delete-your-data` — Neon's own gateway page naming DeleteYourData.com as
 /// the destination for data-removal and privacy-protection work. See
 /// [`delete_your_debt_gateway`], whose CTA-resolution shape this mirrors.
-pub fn delete_your_data_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
+pub fn delete_your_data_gateway(branding: &views::brand::Branding) -> PageContent {
     let mut content = marketing_page(
         load_page(branding, "gateway-delete-your-data"),
         None,
         branding,
     );
-    if let Some(href) =
-        sibling_practice_href(views::brand::BrandKey::DeleteYourData, deployment_host)
-    {
+    if let Some(href) = sibling_practice_href(views::brand::BrandKey::DeleteYourData) {
         if let Some(cta) = content.hero_cta.as_mut() {
             cta.href = href;
         }
@@ -1338,23 +1306,20 @@ pub fn delete_your_data_gateway(
 }
 
 /// Neon's home is the consumer Navigator page, from `home-marketing.yaml`.
-pub fn neon_home(branding: &views::brand::Branding, _deployment_host: Option<&str>) -> PageContent {
+pub fn neon_home(branding: &views::brand::Branding) -> PageContent {
     marketing_page(load_page(branding, "home-marketing"), None, branding)
 }
 
 /// `/estate-planning` — Neon's own gateway page naming Vesta Estate Planning
 /// as the destination for estate-planning work. See
 /// [`delete_your_debt_gateway`], whose CTA-resolution shape this mirrors.
-pub fn estate_planning_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
+pub fn estate_planning_gateway(branding: &views::brand::Branding) -> PageContent {
     let mut content = marketing_page(
         load_page(branding, "gateway-estate-planning"),
         None,
         branding,
     );
-    if let Some(href) = sibling_practice_href(views::brand::BrandKey::Vesta, deployment_host) {
+    if let Some(href) = sibling_practice_href(views::brand::BrandKey::Vesta) {
         if let Some(cta) = content.hero_cta.as_mut() {
             cta.href = href;
         }
@@ -1365,12 +1330,9 @@ pub fn estate_planning_gateway(
 /// `/divorce` — Neon's own gateway page naming Daybridge Divorce as the
 /// destination for divorce representation. See [`delete_your_debt_gateway`],
 /// whose CTA-resolution shape this mirrors.
-pub fn divorce_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
+pub fn divorce_gateway(branding: &views::brand::Branding) -> PageContent {
     let mut content = marketing_page(load_page(branding, "gateway-divorce"), None, branding);
-    if let Some(href) = sibling_practice_href(views::brand::BrandKey::Daybridge, deployment_host) {
+    if let Some(href) = sibling_practice_href(views::brand::BrandKey::Daybridge) {
         if let Some(cta) = content.hero_cta.as_mut() {
             cta.href = href;
         }
@@ -2084,62 +2046,45 @@ mod tests {
     }
 
     /// The privacy home points a reader to the optional death check through
-    /// Vesta Estate Planning, with the destination resolved for the rendering
-    /// deployment, the same way the Neon gateways resolve theirs.
+    /// Vesta Estate Planning's production home, the same way the Neon gateways
+    /// resolve theirs.
     #[test]
-    fn privacy_home_resolves_the_death_check_referral_per_deployment() {
+    fn privacy_home_links_the_death_check_referral() {
         let branding = &views::brand::DELETE_YOUR_DATA_BRANDING;
-        for (host, vesta) in [
-            (
-                Some("www.deleteyourdata.com"),
-                "https://www.vestaestateplanning.com",
-            ),
-            (
-                Some("staging.deleteyourdata.com"),
-                "https://staging.vestaestateplanning.com",
-            ),
-        ] {
-            let privacy = home_for_host(branding, host)
-                .privacy
-                .expect("privacy offer");
-            let hrefs: Vec<&str> = privacy
-                .sibling_practices
-                .iter()
-                .map(|referral| referral.href.as_str())
-                .collect();
-            assert_eq!(hrefs, [vesta], "{host:?}");
-            let death_check = &privacy.sibling_practices[0];
-            assert_eq!(death_check.heading, "An optional death check.", "{host:?}");
-            assert!(
-                death_check.body.contains("Vesta Estate Planning"),
-                "{host:?}"
-            );
-            assert!(death_check.body.contains("triggers"), "{host:?}");
-            assert!(!death_check.body.contains("guarantee"), "{host:?}");
-            // The life-insurance note carries a linked source for each claim.
-            assert!(death_check.note.contains("life insurer"), "{host:?}");
-            let citations: Vec<&str> = death_check
+        let privacy = home_for_host(branding).privacy.expect("privacy offer");
+        let hrefs: Vec<&str> = privacy
+            .sibling_practices
+            .iter()
+            .map(|referral| referral.href.as_str())
+            .collect();
+        assert_eq!(hrefs, ["https://www.vestaestateplanning.com"]);
+        let death_check = &privacy.sibling_practices[0];
+        assert_eq!(death_check.heading, "An optional death check.");
+        assert!(death_check.body.contains("Vesta Estate Planning"));
+        assert!(death_check.body.contains("triggers"));
+        assert!(!death_check.body.contains("guarantee"));
+        // The life-insurance note carries a linked source for each claim.
+        assert!(death_check.note.contains("life insurer"));
+        let citations: Vec<&str> = death_check
+            .sources
+            .iter()
+            .map(|[citation, _]| citation.as_str())
+            .collect();
+        assert_eq!(
+            citations,
+            [
+                "Nev. Rev. Stat. § 688A.140",
+                "Nev. Rev. Stat. § 688D.090",
+                "Patronis v. United Ins. Co. of Am., No. 1D18-2114 (Fla. 1st DCA June 3, 2020)",
+            ]
+        );
+        assert!(
+            death_check
                 .sources
                 .iter()
-                .map(|[citation, _]| citation.as_str())
-                .collect();
-            assert_eq!(
-                citations,
-                [
-                    "Nev. Rev. Stat. § 688A.140",
-                    "Nev. Rev. Stat. § 688D.090",
-                    "Patronis v. United Ins. Co. of Am., No. 1D18-2114 (Fla. 1st DCA June 3, 2020)",
-                ],
-                "{host:?}"
-            );
-            assert!(
-                death_check
-                    .sources
-                    .iter()
-                    .all(|[_, url]| url.starts_with("https://")),
-                "{host:?}: every citation carries its link"
-            );
-        }
+                .all(|[_, url]| url.starts_with("https://")),
+            "every citation carries its link"
+        );
     }
 
     /// An authored `path` is appended to the sibling brand's resolved home.
@@ -2157,7 +2102,7 @@ mod tests {
             note: String::new(),
             sources: vec![],
         }];
-        let cards = super::sibling_practices(copies, Some("www.deleteyourdata.com"));
+        let cards = super::sibling_practices(copies);
         assert_eq!(cards.len(), 1);
         assert_eq!(
             cards[0].href,
@@ -2169,7 +2114,7 @@ mod tests {
     /// how to connect in chat.
     #[test]
     fn neon_home_presents_agentic_lawyering_for_everyone() {
-        let content = neon_home(&views::brand::DEFAULT_BRANDING, None);
+        let content = neon_home(&views::brand::DEFAULT_BRANDING);
         assert_eq!(content.tagline, "Exacting Agentic Lawyering");
         assert_eq!(
             content.head_title,
@@ -2258,29 +2203,20 @@ mod tests {
         assert_ne!(content.tagline, "Exacting Agentic Lawyering");
     }
 
-    /// Vesta Estate Planning links back to DeleteYourData.com, resolved for
-    /// the rendering deployment, so the referrals run both ways.
+    /// Vesta Estate Planning links back to DeleteYourData.com, so the
+    /// referrals run both ways.
     #[test]
-    fn vesta_links_to_delete_your_data_per_deployment() {
-        for (host, prefix) in [
-            ("www.example.test", "https://www"),
-            ("staging.example.test", "https://staging"),
-        ] {
-            let vesta = home_for_host(&views::brand::VESTA_BRANDING, Some(host))
-                .estate
-                .expect("estate offer")
-                .sibling_practices;
-            assert_eq!(vesta.len(), 1, "vesta on {host}");
-            assert_eq!(
-                vesta[0].href,
-                format!("{prefix}.deleteyourdata.com"),
-                "{host}"
-            );
-            assert_eq!(vesta[0].cta_label, "Visit DeleteYourData.com", "{host}");
-            assert!(!vesta[0].body.contains('$'), "{host}");
-            assert!(!vesta[0].body.contains("additional member"), "{host}");
-            assert!(vesta[0].body.contains("death check"), "{host}");
-        }
+    fn vesta_links_to_delete_your_data() {
+        let vesta = home_for_host(&views::brand::VESTA_BRANDING)
+            .estate
+            .expect("estate offer")
+            .sibling_practices;
+        assert_eq!(vesta.len(), 1);
+        assert_eq!(vesta[0].href, "https://www.deleteyourdata.com");
+        assert_eq!(vesta[0].cta_label, "Visit DeleteYourData.com");
+        assert!(!vesta[0].body.contains('$'));
+        assert!(!vesta[0].body.contains("additional member"));
+        assert!(vesta[0].body.contains("death check"));
     }
 
     #[test]
@@ -2308,13 +2244,11 @@ mod tests {
         }
     }
 
-    /// The gateway's CTA resolves the CTA destination from the actual
-    /// deployment host, the same way `home_for_host`'s sibling links do — not
-    /// from a hardcoded string in the YAML.
+    /// The gateway's CTA resolves from the registry, the same way
+    /// `home_for_host`'s sibling links do — not from the YAML.
     #[test]
-    fn delete_your_debt_gateway_resolves_the_cta_per_deployment() {
-        let production =
-            delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING, Some("www.neonlaw.com"));
+    fn delete_your_debt_gateway_resolves_the_cta_from_the_registry() {
+        let production = delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING);
         assert_eq!(
             production
                 .hero_cta
@@ -2323,17 +2257,6 @@ mod tests {
                 .href,
             "https://www.deleteyourdebt.com"
         );
-
-        let staging =
-            delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING, Some("staging.neonlaw.com"));
-        assert_eq!(
-            staging
-                .hero_cta
-                .as_ref()
-                .expect("gateway carries a hero CTA")
-                .href,
-            "https://staging.deleteyourdebt.com"
-        );
     }
 
     /// The gateway's label names the destination, and it is Neon's own
@@ -2341,7 +2264,7 @@ mod tests {
     /// renders — see `webapp::marketing_page`'s skin-gated hero).
     #[test]
     fn delete_your_debt_gateway_wears_the_practice_skin_and_names_the_destination() {
-        let content = delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING, None);
+        let content = delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING);
         assert!(matches!(
             content.skin,
             webapp::marketing_page::PageSkin::Practice
@@ -2352,12 +2275,11 @@ mod tests {
         );
     }
 
-    /// The `/delete-your-data` gateway's CTA resolves per deployment, the
+    /// The `/delete-your-data` gateway's CTA resolves from the registry, the
     /// same way `/delete-your-debt`'s does.
     #[test]
-    fn delete_your_data_gateway_resolves_the_cta_per_deployment() {
-        let production =
-            delete_your_data_gateway(&views::brand::DEFAULT_BRANDING, Some("www.neonlaw.com"));
+    fn delete_your_data_gateway_resolves_the_cta_from_the_registry() {
+        let production = delete_your_data_gateway(&views::brand::DEFAULT_BRANDING);
         assert_eq!(
             production
                 .hero_cta
@@ -2366,17 +2288,6 @@ mod tests {
                 .href,
             "https://www.deleteyourdata.com"
         );
-
-        let staging =
-            delete_your_data_gateway(&views::brand::DEFAULT_BRANDING, Some("staging.neonlaw.com"));
-        assert_eq!(
-            staging
-                .hero_cta
-                .as_ref()
-                .expect("gateway carries a hero CTA")
-                .href,
-            "https://staging.deleteyourdata.com"
-        );
     }
 
     /// The gateway wears the practice skin, names the destination, and never
@@ -2384,7 +2295,7 @@ mod tests {
     /// — the one overclaim ENG-898 specifically forbids.
     #[test]
     fn delete_your_data_gateway_never_claims_complete_removal() {
-        let content = delete_your_data_gateway(&views::brand::DEFAULT_BRANDING, None);
+        let content = delete_your_data_gateway(&views::brand::DEFAULT_BRANDING);
         assert!(matches!(
             content.skin,
             webapp::marketing_page::PageSkin::Practice
@@ -2409,13 +2320,12 @@ mod tests {
         );
     }
 
-    /// The `/estate-planning` gateway's CTA resolves per deployment, names
+    /// The `/estate-planning` gateway's CTA resolves from the registry, names
     /// Vesta Estate Planning, names tailored estate planning and Nevada trust
     /// assessment, and never promises a tax or creditor outcome.
     #[test]
     fn estate_planning_gateway_names_vesta_and_promises_no_outcome() {
-        let production =
-            estate_planning_gateway(&views::brand::DEFAULT_BRANDING, Some("www.neonlaw.com"));
+        let production = estate_planning_gateway(&views::brand::DEFAULT_BRANDING);
         assert_eq!(
             production
                 .hero_cta
@@ -2424,18 +2334,8 @@ mod tests {
                 .href,
             "https://www.vestaestateplanning.com"
         );
-        let staging =
-            estate_planning_gateway(&views::brand::DEFAULT_BRANDING, Some("staging.neonlaw.com"));
-        assert_eq!(
-            staging
-                .hero_cta
-                .as_ref()
-                .expect("gateway carries a hero CTA")
-                .href,
-            "https://staging.vestaestateplanning.com"
-        );
 
-        let content = estate_planning_gateway(&views::brand::DEFAULT_BRANDING, None);
+        let content = estate_planning_gateway(&views::brand::DEFAULT_BRANDING);
         assert!(matches!(
             content.skin,
             webapp::marketing_page::PageSkin::Practice
@@ -2461,11 +2361,11 @@ mod tests {
         );
     }
 
-    /// The `/divorce` gateway's CTA resolves per deployment, names Daybridge
+    /// The `/divorce` gateway's CTA resolves from the registry, names Daybridge
     /// Divorce, and avoids advertised prices or outcome promises.
     #[test]
     fn divorce_gateway_names_the_practice_and_promises_no_outcome() {
-        let production = divorce_gateway(&views::brand::DEFAULT_BRANDING, Some("www.neonlaw.com"));
+        let production = divorce_gateway(&views::brand::DEFAULT_BRANDING);
         assert_eq!(
             production
                 .hero_cta
@@ -2474,17 +2374,8 @@ mod tests {
                 .href,
             "https://www.daybridgedivorce.com"
         );
-        let staging = divorce_gateway(&views::brand::DEFAULT_BRANDING, Some("staging.neonlaw.com"));
-        assert_eq!(
-            staging
-                .hero_cta
-                .as_ref()
-                .expect("gateway carries a hero CTA")
-                .href,
-            "https://staging.daybridgedivorce.com"
-        );
 
-        let content = divorce_gateway(&views::brand::DEFAULT_BRANDING, None);
+        let content = divorce_gateway(&views::brand::DEFAULT_BRANDING);
         assert!(matches!(
             content.skin,
             webapp::marketing_page::PageSkin::Practice

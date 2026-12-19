@@ -9,7 +9,7 @@ fn invalid_stale_duration_is_not_echoed_to_stderr() {
     let root = tempfile::tempdir().expect("create project checkout");
     std::fs::write(
         root.path().join("navigator.yaml"),
-        "project:\n  host: staging.neonlaw.com\n  name: sample-project\n",
+        "project:\n  host: www.neonlaw.com\n  name: sample-project\n",
     )
     .expect("write project manifest");
 

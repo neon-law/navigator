@@ -319,7 +319,7 @@ async fn check_branded_reset() {
     let app = server::neon_router(state, std::path::Path::new(portal::DEFAULT_PUBLIC_DIR));
     for (host, person, sender, brand) in [
         (
-            "staging.neonlaw.com",
+            "www.neonlaw.com",
             "libra@example.com",
             "staging@neonlaw.com",
             views::brand::BrandKey::Neon,

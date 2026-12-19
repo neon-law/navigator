@@ -130,13 +130,10 @@ mod tests {
     fn client_links_use_the_project_host_in_the_same_deployment() {
         for (base, expected) in [
             (
-                "https://www.neonlaw.com",
+                "https://www.guiebshook.com",
                 Some("https://www.deleteyourdata.com"),
             ),
-            (
-                "https://staging.neonlaw.com",
-                Some("https://staging.deleteyourdata.com"),
-            ),
+            ("https://www.neonlaw.com", Some("https://www.neonlaw.com")),
             ("https://portal.example.org/", None),
         ] {
             assert_eq!(

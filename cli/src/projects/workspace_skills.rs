@@ -1663,7 +1663,7 @@ mod tests {
     #[test]
     fn workspace_prefers_its_environment_without_merging_distinct_firm_identities() {
         let production = "https://example.test";
-        let staging = "https://staging.example.test";
+        let staging = "https://www.neonlaw.com";
         let row = |id, url| {
             serde_json::from_value::<FirmLibrary>(serde_json::json!({
                 "firm_id": id, "slug": "sample-firm", "repository_url": null,

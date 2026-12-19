@@ -45,9 +45,11 @@ cluster.
 
 | Deployment | Brand host |
 | --- | --- |
-| `<deployment>` | `staging.deleteyourdata.com` |
-| `<deployment>` | `staging.guiebshook.com` |
-| the production deployment | its configured brand hosts |
+| `<deployment>` | `www.neonlaw.com`, the one staging host, and no other |
+| the production deployment | `www.guiebshook.com` as its public host, and every other Brand's `www` host |
+
+Staging serves every Brand's sample matters on `www.neonlaw.com`, with the sample-matters banner at the top of every
+page. No Brand has a `staging.` host; `views::brand::is_staging_host` names `www.neonlaw.com` alone.
 
 **One production.** One deployment serves real matters, and `<deployment>` is the only public host that reaches them.
 Staging carries a public name so a link to it resolves. Its perimeter is the tailnet allowlist, which keeps the human

@@ -410,7 +410,7 @@ The more our clients are engaged with the process, the happier they are with our
 
 ### Vibing for clients
 
-<https://staging.neonlaw.com>
+<https://www.neonlaw.com>
 
 ![Groovy card: asterisk everyone loves vibing; nearly](img/rust-in-peace/everyone-loves-vibing.png)
 

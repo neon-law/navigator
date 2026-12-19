@@ -326,7 +326,7 @@ mod tests {
     #[tokio::test]
     async fn rejecting_refuses_every_token() {
         let err = GitHubOidc::rejecting()
-            .verify("anything", "https://staging.neonlaw.com")
+            .verify("anything", "https://www.neonlaw.com")
             .await
             .unwrap_err();
         assert!(matches!(err, GitHubOidcError::Rejected));
@@ -335,7 +335,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_token_is_missing() {
         let err = GitHubOidc::fixed(GitHubActionsClaims::default())
-            .verify("  ", "https://staging.neonlaw.com")
+            .verify("  ", "https://www.neonlaw.com")
             .await
             .unwrap_err();
         assert!(matches!(err, GitHubOidcError::Missing));
@@ -344,7 +344,7 @@ mod tests {
     #[tokio::test]
     async fn github_actions_verifier_still_rejects_a_blank_token() {
         let err = GitHubOidc::github_actions()
-            .verify("   ", "https://staging.neonlaw.com")
+            .verify("   ", "https://www.neonlaw.com")
             .await
             .unwrap_err();
         assert!(matches!(err, GitHubOidcError::Missing));
@@ -354,7 +354,7 @@ mod tests {
     async fn fixed_verifier_returns_the_configured_claims() {
         let claims = sample_claims(GITHUB_ACTIONS_ISSUER);
         let got = GitHubOidc::fixed(claims.clone())
-            .verify("token", "https://staging.neonlaw.com")
+            .verify("token", "https://www.neonlaw.com")
             .await
             .expect("fixed verifier accepts any non-empty token");
         assert_eq!(got.repository, claims.repository);
@@ -380,7 +380,7 @@ mod tests {
     fn decode_with_jwks_reports_missing_kid_n_and_e() {
         let token = sign_rs256_claims(
             TEST_OIDC_KID,
-            &signed_claims(GITHUB_ACTIONS_ISSUER, "https://staging.neonlaw.com"),
+            &signed_claims(GITHUB_ACTIONS_ISSUER, "https://www.neonlaw.com"),
         );
         let no_kid = JwksDocument {
             keys: vec![JwksKey {
@@ -390,7 +390,7 @@ mod tests {
         };
         let err = decode_with_jwks(
             &token,
-            "https://staging.neonlaw.com",
+            "https://www.neonlaw.com",
             GITHUB_ACTIONS_ISSUER,
             TEST_OIDC_KID,
             &no_kid,
@@ -402,7 +402,7 @@ mod tests {
         missing_n.n = None;
         let err = decode_with_jwks(
             &token,
-            "https://staging.neonlaw.com",
+            "https://www.neonlaw.com",
             GITHUB_ACTIONS_ISSUER,
             TEST_OIDC_KID,
             &JwksDocument {
@@ -416,7 +416,7 @@ mod tests {
         missing_e.e = None;
         let err = decode_with_jwks(
             &token,
-            "https://staging.neonlaw.com",
+            "https://www.neonlaw.com",
             GITHUB_ACTIONS_ISSUER,
             TEST_OIDC_KID,
             &JwksDocument {
@@ -431,7 +431,7 @@ mod tests {
     async fn jwks_verifier_accepts_a_signed_github_actions_token() {
         let server = MockServer::start().await;
         let issuer = "https://token.actions.test";
-        let audience = "https://staging.neonlaw.com";
+        let audience = "https://www.neonlaw.com";
         Mock::given(method("GET"))
             .and(path("/.well-known/jwks"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -458,7 +458,7 @@ mod tests {
     async fn jwks_verifier_refetches_when_the_cached_kid_is_unknown() {
         let server = MockServer::start().await;
         let issuer = "https://token.actions.test";
-        let audience = "https://staging.neonlaw.com";
+        let audience = "https://www.neonlaw.com";
         Mock::given(method("GET"))
             .and(path("/.well-known/jwks"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -494,7 +494,7 @@ mod tests {
     async fn jwks_verifier_bounds_repeated_unknown_kid_refetches() {
         let server = MockServer::start().await;
         let issuer = "https://token.actions.test";
-        let audience = "https://staging.neonlaw.com";
+        let audience = "https://www.neonlaw.com";
         Mock::given(method("GET"))
             .and(path("/.well-known/jwks"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -532,7 +532,7 @@ mod tests {
     async fn jwks_verifier_rejects_a_header_without_kid() {
         let oidc = GitHubOidc::jwks(GITHUB_ACTIONS_ISSUER, "http://127.0.0.1/jwks");
         let err = oidc
-            .verify("not-a-jwt", "https://staging.neonlaw.com")
+            .verify("not-a-jwt", "https://www.neonlaw.com")
             .await
             .unwrap_err();
         assert!(matches!(err, GitHubOidcError::Invalid(_)));

@@ -151,7 +151,7 @@ pub(crate) async fn run(
         .as_deref()
         .context("the staging Project needs a host")?;
     ensure!(
-        staging_host.starts_with("staging."),
+        staging_host_url(&crate::credentials::base_url(staging_host)),
         "the staging Project must target a staging deployment"
     );
     workspace_sessions::check(&root, Some(staging_host), dry_run).await?;
@@ -446,7 +446,7 @@ where
     .await
 }
 
-fn staging_host(host: &str) -> bool {
+fn staging_host_url(host: &str) -> bool {
     url::Url::parse(host)
         .ok()
         .and_then(|url| url.host_str().map(views::brand::is_staging_host))
@@ -466,7 +466,7 @@ async fn verify_forgejo_review_audience(dir: &Path, head: &str) -> Result<()> {
         .as_deref()
         .context("missing signed Project host")?;
     let proposed_host = crate::credentials::base_url(proposed_host);
-    if !staging_host(&proposed_host) && !staging_host(&checkout_host) {
+    if !staging_host_url(&proposed_host) && !staging_host_url(&checkout_host) {
         return Ok(());
     }
     ensure!(
@@ -512,60 +512,9 @@ fn needs_scaffold_resume_row(dir: &Path) -> Value {
     })
 }
 
-/// The Forgejo audience hold row. A verified canonical staging host adds the
-/// rename proposal the operator applies by hand; an unverified one leaves the
-/// row a plain per-repository hold (ENG-1464).
-fn audience_hold_row(error: &anyhow::Error, proposed_host: Option<String>) -> Value {
-    let mut row =
-        json!({"status":"held","reason":"Forgejo Actions audience","error":format!("{error:#}")});
-    if let Some(proposed_host) = proposed_host {
-        row["proposed_host"] = json!(proposed_host);
-    }
-    row
-}
-
-/// ENG-1464: a staging Project whose manifest host is a brand staging alias
-/// only passes the audience probe when the deployment was configured with the
-/// alias. Propose the rename to the brand's registered staging host — the
-/// registry the bump preflight already resolves — but only after that host
-/// verifies: its audience probe must confirm it is the configured Forgejo
-/// Actions deployment the Project's source repository publishes through (the
-/// Project and source-repository identity of the signed topic is already
-/// enforced before the probe runs). An unverified canonical host proposes
-/// nothing, and the manifest rename stays with the operator.
-async fn canonical_staging_proposal(dir: &Path) -> Result<Option<String>> {
-    let manifest = manifest::read(dir).context("missing checkout manifest")?;
-    canonical_staging_proposal_with(&manifest, |host| async move {
-        probe_forgejo_audience(&host).await
-    })
-    .await
-}
-
-async fn canonical_staging_proposal_with<F, Fut>(
-    manifest: &manifest::Manifest,
-    probe: F,
-) -> Result<Option<String>>
-where
-    F: Fn(String) -> Fut,
-    Fut: std::future::Future<Output = Result<()>>,
-{
-    let (Some(host), Some(brand)) = (manifest.host.as_deref(), manifest.brand.as_deref()) else {
-        return Ok(None);
-    };
-    let host = crate::credentials::base_url(host);
-    if !staging_host(&host) {
-        return Ok(None);
-    }
-    let brand = views::brand::BrandKey::parse(brand)
-        .with_context(|| format!("unregistered Project brand {brand}"))?;
-    let canonical = crate::credentials::base_url(brand.staging_host());
-    if canonical == host {
-        return Ok(None);
-    }
-    if probe(canonical.clone()).await.is_err() {
-        return Ok(None);
-    }
-    Ok(Some(canonical))
+/// The Forgejo audience hold row.
+fn audience_hold_row(error: &anyhow::Error) -> Value {
+    json!({"status":"held","reason":"Forgejo Actions audience","error":format!("{error:#}")})
 }
 
 fn pin_at(dir: &Path, sha: &str) -> Result<String> {
@@ -1145,8 +1094,7 @@ async fn review(
             bump::recheck_sessions(dir, &targets.primary)?;
         }
         if let Err(error) = verify_forgejo_review_audience(dir, &head).await {
-            let proposed_host = canonical_staging_proposal(dir).await?;
-            return Ok(audience_hold_row(&error, proposed_host));
+            return Ok(audience_hold_row(&error));
         }
         publish(dir, targets, &topic, &head, &base, &base_sha).await?;
         let request = ReviewRequest {
@@ -1363,49 +1311,6 @@ mod tests {
         assert_eq!(row["status"], "needs scaffold resume");
         assert_eq!(row["reason"], "no tracked files on any branch");
         assert_eq!(row["resume"], "navigator project scaffold --resume sample");
-        Ok(())
-    }
-
-    /// ENG-1464 (B1): with a single configured audience, a verified canonical
-    /// staging host yields the rename proposal, and a failed verification
-    /// leaves the row a plain per-repository hold.
-    #[tokio::test]
-    async fn a_verified_canonical_staging_host_is_proposed_and_an_unverified_one_is_not(
-    ) -> Result<()> {
-        use wiremock::matchers::{body_json, method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        const CANONICAL: &str = "https://staging.vestaestateplanning.com";
-        let server = MockServer::start().await;
-        for (response, verified) in [(204, true), (409, false)] {
-            Mock::given(method("POST"))
-                .and(path("/auth/ci/forgejo/audience"))
-                .and(body_json(json!({"audience": server.uri()})))
-                .respond_with(ResponseTemplate::new(response))
-                .mount(&server)
-                .await;
-            let manifest = manifest::parse(
-                "version: \"1\"\nproject:\n  name: sample\n  host: https://staging-acme.vestaestateplanning.com\n  brand: vesta\n",
-            )
-            .map_err(anyhow::Error::msg)?;
-            let probe = |host: String| {
-                assert_eq!(host, CANONICAL, "only the registry canonical is verified");
-                let base = server.uri();
-                async move { probe_forgejo_audience(&base).await }
-            };
-            let proposal = canonical_staging_proposal_with(&manifest, probe).await?;
-            let error = anyhow::anyhow!(
-                "the Forgejo Actions audience does not match https://staging-acme.vestaestateplanning.com"
-            );
-            let row = audience_hold_row(&error, proposal);
-            if verified {
-                assert_eq!(row["status"], "held");
-                assert_eq!(row["proposed_host"], CANONICAL);
-            } else {
-                assert!(row.get("proposed_host").is_none());
-            }
-            server.reset().await;
-        }
         Ok(())
     }
 
@@ -2319,7 +2224,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fleet_run_refuses_an_unusable_staging_project_before_any_review() -> Result<()> {
-        let _login = crate::projects::test_login::signed_in("https://staging.example.test").await;
+        let _login = crate::projects::test_login::signed_in("https://www.neonlaw.com").await;
         let workspace = tempfile::tempdir()?;
         let root = workspace.path().canonicalize()?;
         let outside = tempfile::tempdir()?;
@@ -2346,7 +2251,7 @@ mod tests {
         );
         std::fs::write(
             staging.join("navigator.yaml"),
-            "project:\n  host: staging.example.test\n  name: canary\n",
+            "project:\n  host: www.neonlaw.com\n  name: canary\n",
         )?;
         assert!(run(Some(&root), "2.0.0", false, &staging, true).await?);
         let file = root.join("file");
@@ -2371,10 +2276,10 @@ mod tests {
         };
         let production = commit("project:\n  host: https://firm.example.test\n  name: sample\n")?;
         verify_forgejo_review_audience(dir, &production).await?;
-        let other = commit("project:\n  host: https://staging.example.test\n  name: other\n")?;
+        let other = commit("project:\n  host: https://www.neonlaw.com\n  name: other\n")?;
         std::fs::write(
             dir.join("navigator.yaml"),
-            "project:\n  host: https://staging.example.test\n  name: sample\n",
+            "project:\n  host: https://www.neonlaw.com\n  name: sample\n",
         )?;
         let error = verify_forgejo_review_audience(dir, &other)
             .await
@@ -2385,8 +2290,9 @@ mod tests {
         );
         std::fs::write(dir.join("navigator.yaml"), "project: sample\n")?;
         verify_forgejo_review_audience(dir, &other).await?;
-        assert!(staging_host("https://staging.example.test"));
-        assert!(!staging_host("not a url"));
+        assert!(staging_host_url("https://www.neonlaw.com"));
+        assert!(!staging_host_url("https://staging.example.test"));
+        assert!(!staging_host_url("not a url"));
         Ok(())
     }
 

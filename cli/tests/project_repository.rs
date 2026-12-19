@@ -114,7 +114,7 @@ fn write_repository_shell(dir: &Path, project_code: &str) {
     fs::write(
         dir.join("navigator.yaml"),
         format!(
-            "version: {FIXTURE_PIN}\nproject:\n  host: staging.neonlaw.com\n  name: {project_code}\n  lawyer_dri: lawyer@neonlaw.com\n  client_dri: client@example.com\n  private_slack_channel: https://slack.example.com/private\n  private_notion_page: https://notion.example.com/private\n"
+            "version: {FIXTURE_PIN}\nproject:\n  host: www.neonlaw.com\n  name: {project_code}\n  lawyer_dri: lawyer@neonlaw.com\n  client_dri: client@example.com\n  private_slack_channel: https://slack.example.com/private\n  private_notion_page: https://notion.example.com/private\n"
         ),
     )
     .unwrap();
@@ -463,7 +463,7 @@ fn the_flat_manifest_shape_is_read_with_a_deprecation_warning() {
     scaffold(dir.path(), "example-project");
     fs::write(
         dir.path().join("navigator.yaml"),
-        "host: staging.neonlaw.com\nproject: example-project\n",
+        "host: www.neonlaw.com\nproject: example-project\n",
     )
     .unwrap();
 

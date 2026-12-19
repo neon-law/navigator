@@ -1588,7 +1588,7 @@ known-good repositories as failures is a command nobody runs twice. The reposito
 carries:
 
 ```yaml
-host: staging.neonlaw.com
+host: www.neonlaw.com
 project: acme
 no_live_row: the matter closed in March; no row was opened
 ```

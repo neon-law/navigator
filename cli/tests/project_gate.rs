@@ -228,7 +228,7 @@ fn the_gate_the_action_runs_fails_a_project_template_with_an_unread_state() {
     let dir = TempDir::new().unwrap();
     fs::write(
         dir.path().join("navigator.yaml"),
-        "host: staging.neonlaw.com\nproject: acme\n",
+        "host: www.neonlaw.com\nproject: acme\n",
     )
     .unwrap();
     let templates = dir.path().join("templates");

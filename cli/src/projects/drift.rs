@@ -764,7 +764,7 @@ mod tests {
             std::fs::create_dir(&path).unwrap();
             std::fs::write(
                 path.join("navigator.yaml"),
-                format!("project:\n  host: staging.vestaestateplanning.com\n  name: {code}\n"),
+                format!("project:\n  host: www.vestaestateplanning.com\n  name: {code}\n"),
             )
             .unwrap();
         }
@@ -1330,7 +1330,7 @@ mod tests {
     #[test]
     fn the_drift_reader_deserializes_every_accepted_manifest_key() {
         let yaml = concat!(
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
             "project: acme\n",
             "no_live_row: the matter closed\n",
             "allowed_hosts:\n  www.w3.org: ns\n",
@@ -1338,7 +1338,7 @@ mod tests {
             "allowed_prefixes:\n  \"https://react.dev/errors/\": react\n",
         );
         let manifest = super::super::manifest::parse(yaml).unwrap();
-        assert_eq!(manifest.host.as_deref(), Some("staging.neonlaw.com"));
+        assert_eq!(manifest.host.as_deref(), Some("www.neonlaw.com"));
         assert_eq!(manifest.project.as_deref(), Some("acme"));
         assert_eq!(
             manifest.allowed_hosts.get("www.w3.org").map(String::as_str),

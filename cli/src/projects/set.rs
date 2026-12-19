@@ -559,12 +559,8 @@ fn ownership_diff(declared: &manifest::Manifest, firm: uuid::Uuid, brand: &str) 
         if registered == live {
             return None;
         }
-        let staging = views::brand::is_staging_host(name);
-        let new_host = live
-            .hosts()
-            .iter()
-            .find(|candidate| views::brand::is_staging_host(candidate) == staging)?;
-        Some((host.to_owned(), (*new_host).to_owned()))
+        let new_host = live.environment_host(views::brand::is_staging_host(name));
+        (new_host != name).then(|| (host.to_owned(), new_host.to_owned()))
     });
     OwnershipDiff {
         firm: (!firm_current).then(|| pair(declared_firm, &firm.to_string())),
@@ -1962,17 +1958,14 @@ mod tests {
     #[test]
     fn explicit_ownership_move_uses_the_target_brand_in_the_same_environment() {
         let firm = FIRM.parse().unwrap();
-        let yaml = manifest_on("staging.vestaestateplanning.com");
+        let yaml = manifest_on("www.vestaestateplanning.com");
         let parsed = crate::projects::manifest::parse(&yaml).unwrap();
         let mut changed = Vec::new();
         let updated =
             super::apply_ownership(&parsed, yaml, (firm, "daybridge"), false, &mut changed)
                 .unwrap();
         let declared = crate::projects::manifest::parse(&updated).unwrap();
-        assert_eq!(
-            declared.host.as_deref(),
-            Some("staging.daybridgedivorce.com")
-        );
+        assert_eq!(declared.host.as_deref(), Some("www.daybridgedivorce.com"));
         assert!(declared
             .check_live_ownership(Some(firm), Some("daybridge"))
             .is_ok());
@@ -1982,8 +1975,8 @@ mod tests {
     fn ownership_write_uses_practice_host_as_coordinate_and_keeps_general_transport() {
         let firm = FIRM.parse().unwrap();
         for (host, expect_explicit_pair) in [
-            ("staging.vestaestateplanning.com", false),
-            ("staging.neonlaw.com", true),
+            ("www.vestaestateplanning.com", false),
+            ("www.neonlaw.com", true),
         ] {
             let yaml = format!("{}  firm: {FIRM}\n  brand: vesta\n", manifest_on(host));
             let parsed = crate::projects::manifest::parse(&yaml).unwrap();
@@ -2013,22 +2006,19 @@ mod tests {
         };
         let firm: uuid::Uuid = FIRM.parse().unwrap();
         let drifted = parse(
-            "staging.neonlaw.com",
+            "www.neonlaw.com",
             &format!("  firm: {FIRM}\n  brand: neon\n"),
         );
         let diff = super::ownership_diff(&drifted, firm, "vesta");
         assert_eq!(diff.brand, Some(("neon".to_owned(), "vesta".to_owned())));
         assert_eq!(diff.firm, None, "an equal Firm is not a change");
         assert_eq!(
-            diff.host,
-            Some((
-                "staging.neonlaw.com".to_owned(),
-                "staging.vestaestateplanning.com".to_owned()
-            ))
+            diff.host, None,
+            "staging serves every Brand on its one host"
         );
         let production = parse(
-            "www.neonlaw.com",
-            &format!("  firm: {FIRM}\n  brand: neon\n"),
+            "www.daybridgedivorce.com",
+            &format!("  firm: {FIRM}\n  brand: daybridge\n"),
         );
         assert_eq!(
             super::ownership_diff(&production, firm, "vesta")

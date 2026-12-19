@@ -314,7 +314,7 @@ pub fn llms_for(materials: &[portal::WorkshopMaterial], key: BrandKey) -> portal
             let mark = views::brand::FIRM_BRAND.site_name;
             portal::LlmsTxt {
                 title: mark.to_string(),
-                summary: locales::neon_home(&views::brand::DEFAULT_BRANDING, None).meta_description,
+                summary: locales::neon_home(&views::brand::DEFAULT_BRANDING).meta_description,
                 introduction: Some(include_str!("llms-navigator.md")),
                 pages: indexed_pages(mark),
                 sections: [("Workshop Corpus", "workshops")]
@@ -352,7 +352,7 @@ fn indexed_pages(mark: &str) -> Vec<portal::LlmsTxtLink> {
         indexed_page(
             mark,
             "/",
-            &locales::neon_home(&views::brand::DEFAULT_BRANDING, None).meta_description,
+            &locales::neon_home(&views::brand::DEFAULT_BRANDING).meta_description,
         ),
         indexed_page(
             "Lawyers",

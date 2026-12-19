@@ -507,7 +507,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\n",
+            "host: www.neonlaw.com\nproject: acme\n",
         )
         .unwrap();
         let path = dir.path().join(relative);
