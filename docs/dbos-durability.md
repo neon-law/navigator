@@ -124,14 +124,21 @@ daily run, inventory gaps or a verified capture older than 26 hours. After a sch
 new capture with its actual observation time. Git LFS payloads, attachments and database state use their corresponding
 recovery mechanisms.
 
-## Forgejo owners
+## Forgejo membership
 
 When `NAVIGATOR_DBOS_FORGEJO_MEMBERSHIP_ENABLED=true`, `ForgejoMembership` runs at 09:00 UTC with one step per Firm that
-has a recorded Forgejo organization. It adds each active Admin's account, matched by email, to the organization's owners
-team. It removes an owner whose account email belongs to a Person who is no longer an active Admin. Owners that are no
-Person, such as the Firm's own account and service identities, stay. An Admin whose email matches no single account is
-counted as unmatched. Project-team access for Lawyers and Clerks stays with Project-team reconciliation. The journal
-carries Firm ids, logins, and counts.
+has a recorded Forgejo organization. Each step syncs two teams.
+
+- **Owners team.** It adds each active Admin's account, matched by email. It removes an owner whose account email
+  belongs to a Person who is no longer an active Admin.
+- **Project team.** When the Firm has an approved email domain and a recorded Project team, it adds the account of
+  each active Firm member, at any membership, whose primary email is on that domain. It removes a member whose account
+  email belongs to a Person who no longer qualifies. Record the team with
+  `navigator site firm provision-forgejo <firm-slug> --project-team <team-id>`. The team must be a selected-repository
+  read team. Project-team reconciliation keeps its repositories equal to the Firm's open and pitch Projects.
+
+Both teams retain the recorded owner and accounts with no matching Person, such as service identities. A Person counts
+as unmatched if their email matches zero or multiple Forgejo accounts. The journal records Firm IDs, logins, and counts.
 
 ## ProjectRecovery
 

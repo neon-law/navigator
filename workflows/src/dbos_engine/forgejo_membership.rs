@@ -1,10 +1,12 @@
-//! Nightly sync of each Firm's Forgejo owners team with its active Admins.
+//! Nightly sync of each Firm's Forgejo teams: the owners team with its
+//! active Admins, and the Project team with its active members on the Firm's
+//! approved email domain.
 use std::sync::Arc;
 
 use chrono::{NaiveTime, Utc};
 use dbos::DBOS;
 use serde::{Deserialize, Serialize};
-use store::firms::forgejo_membership::OwnersSync;
+use store::firms::forgejo_membership::FirmSync;
 use uuid::Uuid;
 
 const WORKFLOW: &str = "ForgejoMembership";
@@ -13,7 +15,7 @@ pub const ENABLED_ENV: &str = "NAVIGATOR_DBOS_FORGEJO_MEMBERSHIP_ENABLED";
 #[async_trait::async_trait]
 pub trait Source: Send + Sync {
     async fn firms(&self) -> anyhow::Result<Vec<Uuid>>;
-    async fn sync(&self, firm: Uuid) -> anyhow::Result<OwnersSync>;
+    async fn sync(&self, firm: Uuid) -> anyhow::Result<FirmSync>;
 }
 
 /// Whether this schedule is enabled. Only literal `true` opts in.
@@ -25,10 +27,10 @@ pub fn enabled(lookup: impl Fn(&str) -> Option<String>) -> Result<bool, super::S
 }
 
 #[derive(Debug, thiserror::Error, Serialize, Deserialize)]
-#[error("Forgejo owners sync failed")]
+#[error("Forgejo membership sync failed")]
 struct Failure;
 
-type Report = Vec<(Uuid, OwnersSync)>;
+type Report = Vec<(Uuid, FirmSync)>;
 type Workflow = dbos::WorkflowRef<(), Report, Failure>;
 
 fn register_workflow(dbos: &DBOS, source: Arc<dyn Source>) -> dbos::Result<Workflow> {
@@ -54,7 +56,7 @@ fn register_workflow(dbos: &DBOS, source: Arc<dyn Source>) -> dbos::Result<Workf
                     let source = source.clone();
                     async move {
                         source.sync(firm).await.map_err(|error| {
-                            tracing::warn!(%firm, error = %error, "Forgejo owners sync failed");
+                            tracing::warn!(%firm, error = %error, "Forgejo membership sync failed");
                             dbos::Error::Application(Failure)
                         })
                     }
@@ -63,11 +65,20 @@ fn register_workflow(dbos: &DBOS, source: Arc<dyn Source>) -> dbos::Result<Workf
                 if let Ok(synced) = synced {
                     tracing::info!(
                         %firm,
-                        added = synced.added.len(),
-                        removed = synced.removed.len(),
-                        unmatched = synced.unmatched,
+                        added = synced.owners.added.len(),
+                        removed = synced.owners.removed.len(),
+                        unmatched = synced.owners.unmatched,
                         "Forgejo owners synced"
                     );
+                    if let Some(members) = &synced.members {
+                        tracing::info!(
+                            %firm,
+                            added = members.added.len(),
+                            removed = members.removed.len(),
+                            unmatched = members.unmatched,
+                            "Forgejo Project team synced"
+                        );
+                    }
                     report.push((firm, synced));
                 } else {
                     failed = true;
@@ -115,11 +126,12 @@ pub(super) fn register(
 
 #[cfg(test)]
 mod tests {
-    use super::{enabled, register_workflow, OwnersSync, Source};
+    use super::{enabled, register_workflow, FirmSync, Source};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+    use store::firms::forgejo_membership::TeamSync;
     use uuid::Uuid;
 
     struct SyntheticSource {
@@ -133,12 +145,18 @@ mod tests {
             Ok(vec![self.firm])
         }
 
-        async fn sync(&self, firm: Uuid) -> anyhow::Result<OwnersSync> {
+        async fn sync(&self, firm: Uuid) -> anyhow::Result<FirmSync> {
             assert_eq!(firm, self.firm);
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(OwnersSync {
-                added: vec!["ada".into()],
-                ..OwnersSync::default()
+            Ok(FirmSync {
+                owners: TeamSync {
+                    added: vec!["ada".into()],
+                    ..TeamSync::default()
+                },
+                members: Some(TeamSync {
+                    added: vec!["bob".into()],
+                    ..TeamSync::default()
+                }),
             })
         }
     }
@@ -159,7 +177,10 @@ mod tests {
         store::test_support::with_postgres(async {
             let pg = store::postgres::PostgresDb::application().await.unwrap();
             let url = pg.pool().connect_options().to_url_lossy();
-            let dbos = dbos::DBOS::new(super::super::config(url.as_str(), "forgejo-owners-test"));
+            let dbos = dbos::DBOS::new(super::super::config(
+                url.as_str(),
+                "forgejo-membership-test",
+            ));
             let firm = Uuid::new_v4();
             let source = Arc::new(SyntheticSource {
                 firm,
@@ -180,7 +201,8 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(report.len(), 1);
-                assert_eq!(report[0].1.added, ["ada"]);
+                assert_eq!(report[0].1.owners.added, ["ada"]);
+                assert_eq!(report[0].1.members.as_ref().unwrap().added, ["bob"]);
             }
             dbos.shutdown().await;
             assert_eq!(source.calls.load(Ordering::SeqCst), 1);

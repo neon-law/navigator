@@ -40,6 +40,10 @@ pub struct ForgejoOrganization {
     /// The account the Firm's own access token authenticates, kept in the
     /// organization's owners team.
     pub owner_login: String,
+    /// The organization's selected-repository read team that holds the
+    /// Firm's active Project repositories. Members on the Firm's approved
+    /// email domain are kept in it ([`super::forgejo_membership`]).
+    pub project_team_id: Option<i64>,
     pub provisioned_at: DateTime<Utc>,
     pub reconciled_at: DateTime<Utc>,
 }
@@ -95,19 +99,38 @@ impl From<ForgeError> for ProvisionError {
 /// the Firm in PostgreSQL.
 ///
 /// A Library request uses the Firm's projection after recording the organization.
+/// A `project_team` is verified on the forge as a selected-repository read
+/// team of the organization, then recorded as the Firm's Project team.
 ///
 /// # Errors
-/// Any [`ProvisionError`] from reconciliation, recording, or Library verification.
+/// Any [`ProvisionError`] from reconciliation, recording, Project team
+/// verification, or Library verification.
 pub async fn provision(
     application_store: &ApplicationStore,
     pg: &PostgresDb,
     firm_id: Uuid,
     with_library: bool,
+    project_team: Option<i64>,
     kms: &dyn cloud::RuntimeKms,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<(Reconciled, ForgejoOrganization, Option<String>), ProvisionError> {
     let reconciled = reconcile(application_store, firm_id, kms, &lookup).await?;
-    let recorded = record(pg, &reconciled).await?;
+    let mut recorded = record(pg, &reconciled).await?;
+    if let Some(team_id) = project_team {
+        let root = lookup(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+            .ok_or_else(|| ProvisionError::Unavailable(NAVIGATOR_FORGEJO_ROOT_URL_ENV.into()))?;
+        let directory = lookup(FORGEJO_IDENTITY_DIR)
+            .ok_or_else(|| ProvisionError::Unavailable(FORGEJO_IDENTITY_DIR.into()))?;
+        ForgejoOrganizations::projected(
+            &root,
+            std::path::Path::new(&directory).join("provisioner"),
+        )?
+        .project_team(&recorded.organization, team_id)
+        .await?;
+        recorded = set_project_team(pg, firm_id, team_id)
+            .await?
+            .ok_or(ProvisionError::NotFound)?;
+    }
     let library_main = if with_library {
         let root = lookup(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
             .ok_or_else(|| ProvisionError::Unavailable(NAVIGATOR_FORGEJO_ROOT_URL_ENV.into()))?;
@@ -195,6 +218,7 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Result<ForgejoOrganization, sqlx::Er
         organization: row.try_get("organization")?,
         forgejo_id: row.try_get("forgejo_id")?,
         owner_login: row.try_get("owner_login")?,
+        project_team_id: row.try_get("project_team_id")?,
         provisioned_at: row.try_get("provisioned_at")?,
         reconciled_at: row.try_get("reconciled_at")?,
     })
@@ -217,7 +241,7 @@ pub async fn record(
          ON CONFLICT (firm_id) DO UPDATE SET forgejo_id=EXCLUDED.forgejo_id, \
          owner_login=EXCLUDED.owner_login, reconciled_at=now() \
          WHERE firm_forgejo_organization.organization=EXCLUDED.organization \
-         RETURNING firm_id,organization,forgejo_id,owner_login,provisioned_at,reconciled_at",
+         RETURNING firm_id,organization,forgejo_id,owner_login,project_team_id,provisioned_at,reconciled_at",
     )
     .bind(reconciled.firm_id)
     .bind(&reconciled.organization)
@@ -238,7 +262,7 @@ pub async fn find(
     firm_id: Uuid,
 ) -> Result<Option<ForgejoOrganization>, ProvisionError> {
     let row = sqlx::query(
-        "SELECT firm_id,organization,forgejo_id,owner_login,provisioned_at,reconciled_at \
+        "SELECT firm_id,organization,forgejo_id,owner_login,project_team_id,provisioned_at,reconciled_at \
          FROM firm_forgejo_organization WHERE firm_id=$1",
     )
     .bind(firm_id)
@@ -247,9 +271,31 @@ pub async fn find(
     Ok(row.as_ref().map(from_row).transpose()?)
 }
 
+/// Record `team_id` as the Firm's Project team. The caller verifies the
+/// team on the forge first. Returns `None` when the Firm has no recorded
+/// organization.
+///
+/// # Errors
+/// [`ProvisionError::Postgres`] for a database failure.
+pub async fn set_project_team(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+    team_id: i64,
+) -> Result<Option<ForgejoOrganization>, ProvisionError> {
+    let row = sqlx::query(
+        "UPDATE firm_forgejo_organization SET project_team_id=$2 WHERE firm_id=$1 \
+         RETURNING firm_id,organization,forgejo_id,owner_login,project_team_id,provisioned_at,reconciled_at",
+    )
+    .bind(firm_id)
+    .bind(team_id)
+    .fetch_optional(pg.pool())
+    .await?;
+    Ok(row.as_ref().map(from_row).transpose()?)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{find, record, Reconciled};
+    use super::{find, record, set_project_team, Reconciled};
     use crate::postgres::fixtures::{connect, fresh_schema};
     use uuid::Uuid;
 
@@ -295,7 +341,7 @@ mod tests {
         );
         assert_eq!(second.provisioned_at, first.provisioned_at);
         assert!(second.reconciled_at >= first.reconciled_at);
-        assert_eq!(find(&pg, firm_id).await.unwrap(), Some(second));
+        assert_eq!(find(&pg, firm_id).await.unwrap(), Some(second.clone()));
         let rows: i64 =
             sqlx::query_scalar("SELECT count(*) FROM firm_forgejo_organization WHERE firm_id=$1")
                 .bind(firm_id)
@@ -308,5 +354,17 @@ mod tests {
             record(&pg, &reconciled(firm_id, "another-org", 9)).await,
             Err(super::ProvisionError::RecordedElsewhere)
         ));
+
+        assert_eq!(second.project_team_id, None);
+        let teamed = set_project_team(&pg, firm_id, 12).await.unwrap().unwrap();
+        assert_eq!(teamed.project_team_id, Some(12));
+        let rerun = record(&pg, &reconciled(firm_id, "example-law-pc", 9))
+            .await
+            .unwrap();
+        assert_eq!(rerun.project_team_id, Some(12), "a re-run keeps the team");
+        assert!(set_project_team(&pg, Uuid::new_v4(), 12)
+            .await
+            .unwrap()
+            .is_none());
     }
 }

@@ -535,8 +535,28 @@ impl ForgejoOrganizations {
             return Err(ForgeError::InvalidConfig("Forgejo account login").into());
         }
         let owners = self.owners_team(name).await?;
-        let member = format!("{}/teams/{owners}/members/{login}", self.api_base);
-        let action = "reading the owners team membership";
+        let added = self.ensure_team_member(owners, login).await?;
+        if added {
+            tracing::info!("Forgejo organization owner added");
+        }
+        Ok(added)
+    }
+
+    /// Make sure `login` belongs to team `team_id`. Returns whether this call
+    /// added it.
+    ///
+    /// # Errors
+    /// [`OrganizationError::Forge`] for a malformed login or a forge failure.
+    pub async fn ensure_team_member(
+        &self,
+        team_id: i64,
+        login: &str,
+    ) -> Result<bool, OrganizationError> {
+        if !is_valid_login(login) {
+            return Err(ForgeError::InvalidConfig("Forgejo account login").into());
+        }
+        let member = format!("{}/teams/{team_id}/members/{login}", self.api_base);
+        let action = "reading the team membership";
         let response = request(&self.credential.read().await?, self.http.get(&member))
             .send()
             .await;
@@ -555,10 +575,87 @@ impl ForgejoOrganizations {
                 .header(reqwest::header::CONTENT_LENGTH, "0")
                 .send()
                 .await,
-            "adding the owners team member",
+            "adding the team member",
         )?;
-        tracing::info!("Forgejo organization owner added");
         Ok(true)
+    }
+
+    /// The logins in team `team_id`.
+    ///
+    /// # Errors
+    /// A forge failure.
+    pub async fn team_member_logins(&self, team_id: i64) -> Result<Vec<String>, OrganizationError> {
+        let action = "listing the team members";
+        let mut logins = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let url = format!(
+                "{}/teams/{team_id}/members?page={page}&limit={PAGE_LIMIT}",
+                self.api_base
+            );
+            let response = checked(
+                request(&self.credential.read().await?, self.http.get(url))
+                    .send()
+                    .await,
+                action,
+            )?;
+            let members: Vec<UserBody> = json(response, action).await?;
+            let last = members.len() < PAGE_LIMIT;
+            logins.extend(members.into_iter().map(|member| member.login));
+            if last {
+                break;
+            }
+        }
+        // A list cut at the read bound only misses removals; every addition
+        // is checked member by member.
+        Ok(logins)
+    }
+
+    /// Take `login` out of team `team_id`.
+    ///
+    /// # Errors
+    /// A malformed login or a forge failure.
+    pub async fn remove_team_member(
+        &self,
+        team_id: i64,
+        login: &str,
+    ) -> Result<(), OrganizationError> {
+        if !is_valid_login(login) {
+            return Err(ForgeError::InvalidConfig("Forgejo account login").into());
+        }
+        let member = format!("{}/teams/{team_id}/members/{login}", self.api_base);
+        checked(
+            request(&self.credential.read().await?, self.http.delete(&member))
+                .send()
+                .await,
+            "removing the team member",
+        )?;
+        Ok(())
+    }
+
+    /// The name of `organization`'s team `team_id`, when it is a
+    /// selected-repository read team: the only shape a Firm's Project team
+    /// may take.
+    ///
+    /// # Errors
+    /// [`OrganizationError::ProjectTeam`] for any other team, or a forge
+    /// failure.
+    pub async fn project_team(
+        &self,
+        organization: &str,
+        team_id: i64,
+    ) -> Result<String, OrganizationError> {
+        let org_url = Self::org_url(organization, &self.api_base)?;
+        self.project_team_rows::<ProjectTeam>(&format!("{org_url}/teams"))
+            .await?
+            .into_iter()
+            .find(|team| {
+                team.id == team_id && team.permission == "read" && !team.includes_all_repositories
+            })
+            .map(|team| team.name)
+            .ok_or_else(|| OrganizationError::ProjectTeam {
+                id: team_id,
+                organization: organization.to_owned(),
+            })
     }
 
     async fn owners_team(&self, name: &str) -> Result<i64, OrganizationError> {
@@ -586,29 +683,7 @@ impl ForgejoOrganizations {
     /// [`OrganizationError::NoOwnersTeam`] or a forge failure.
     pub async fn owner_logins(&self, name: &str) -> Result<Vec<String>, OrganizationError> {
         let owners = self.owners_team(name).await?;
-        let action = "listing the owners team members";
-        let mut logins = Vec::new();
-        for page in 1..=MAX_PAGES {
-            let url = format!(
-                "{}/teams/{owners}/members?page={page}&limit={PAGE_LIMIT}",
-                self.api_base
-            );
-            let response = checked(
-                request(&self.credential.read().await?, self.http.get(url))
-                    .send()
-                    .await,
-                action,
-            )?;
-            let members: Vec<UserBody> = json(response, action).await?;
-            let last = members.len() < PAGE_LIMIT;
-            logins.extend(members.into_iter().map(|member| member.login));
-            if last {
-                break;
-            }
-        }
-        // A list cut at the read bound only misses removals; every addition
-        // is checked member by member.
-        Ok(logins)
+        self.team_member_logins(owners).await
     }
 
     /// Take `login` out of the owners team of organization `name`.
@@ -621,13 +696,7 @@ impl ForgejoOrganizations {
             return Err(ForgeError::InvalidConfig("Forgejo account login").into());
         }
         let owners = self.owners_team(name).await?;
-        let member = format!("{}/teams/{owners}/members/{login}", self.api_base);
-        checked(
-            request(&self.credential.read().await?, self.http.delete(&member))
-                .send()
-                .await,
-            "removing the owners team member",
-        )?;
+        self.remove_team_member(owners, login).await?;
         tracing::info!("Forgejo organization owner removed");
         Ok(())
     }

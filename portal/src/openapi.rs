@@ -1865,7 +1865,9 @@ fn canonical_document(base: &str) -> Value {
             "parameters": [
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
               { "name": "library", "in": "query", "schema": { "type": "boolean", "default": false },
-                "description": "Initialize an empty Firm Library or verify the current main commit." }
+                "description": "Initialize an empty Firm Library or verify the current main commit." },
+              { "name": "project_team", "in": "query", "schema": { "type": "integer", "format": "int64", "minimum": 1 },
+                "description": "Verify this selected-repository read team on the organization and record it as the Firm's Project team." }
             ],
             "responses": {
               "200": { "description": "The organization as reconciled and recorded", "content": { "application/json": {
@@ -1880,6 +1882,7 @@ fn canonical_document(base: &str) -> Value {
                     "made_private": { "type": "boolean" },
                     "owner_added": { "type": "boolean" },
                     "library_main": { "type": "string", "description": "Verified Firm Library main commit when requested." },
+                    "project_team_id": { "type": ["integer", "null"], "format": "int64", "description": "The Firm's recorded Project team." },
                     "provisioned_at": { "type": "string", "format": "date-time" },
                     "reconciled_at": { "type": "string", "format": "date-time" }
                   } }
@@ -1887,7 +1890,7 @@ fn canonical_document(base: &str) -> Value {
               "401": { "description": "No authenticated session" },
               "403": { "description": "Caller is not Owner or Admin, or holds a scoped session" },
               "404": { "description": "Firm unavailable to this caller" },
-              "409": { "description": "The organization name is held by another account" },
+              "409": { "description": "The organization name is held by another account, or `project_team` is not a selected-repository read team of the organization" },
               "502": { "description": "Forgejo refused or failed the provisioning request" },
               "503": { "description": "PostgreSQL, the Forgejo root URL, the provisioning token, or the Firm's Forgejo token is not configured" }
             }
