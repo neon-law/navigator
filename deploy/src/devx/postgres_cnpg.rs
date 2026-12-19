@@ -76,7 +76,7 @@ pub(crate) trait Cluster {
     fn scale_statefulset(&mut self, name: &str, replicas: u32) -> Result<()>;
     /// `psql -At` as `postgres` on the pod's local socket, trimmed output.
     fn psql(&mut self, pod: &str, sql: &str) -> Result<String>;
-    /// Whether the source explicitly rejects an SSL SQL connection in pg_hba.
+    /// Whether the source explicitly rejects an SSL SQL connection in `pg_hba.conf`.
     fn source_rejects_tcp(&mut self) -> Result<bool>;
     /// Request a clean fast shutdown. Kubernetes restarts the container.
     fn restart_source(&mut self) -> Result<()>;
@@ -483,7 +483,7 @@ fn patch_source_config<C: Cluster>(
     cluster: &mut C,
     config: &Value,
     hba: &str,
-    annotations: Value,
+    annotations: &Value,
 ) -> Result<()> {
     let resource_version = required_string(
         &config["metadata"]["resourceVersion"],
@@ -545,7 +545,7 @@ fn fence_source<C: Cluster>(cluster: &mut C, config: &Value, uid: &str) -> Resul
             cluster,
             config,
             SOURCE_HBA_FENCE,
-            json!({
+            &json!({
                 (HBA_ORIGINAL): hba,
                 (FENCE_CLUSTER): uid,
             }),
@@ -706,6 +706,50 @@ fn require_no_logical_subscriptions<C: Cluster>(cluster: &mut C) -> Result<()> {
     Ok(())
 }
 
+fn replay_and_request_promotion<C: Cluster>(
+    cluster: &mut C,
+    pod: &str,
+    uid: &str,
+    replay_timeout: Duration,
+) -> Result<()> {
+    drain_source(cluster)?;
+    let fence = cluster.psql(STATEFULSET_POD, "SELECT pg_current_wal_insert_lsn()")?;
+    ensure!(
+        valid_lsn(&fence),
+        "unexpected WAL position {fence:?}; {STATEFULSET} stays fenced"
+    );
+    eprintln!("==> {STATEFULSET} fenced at {fence}");
+    let replayed = format!("SELECT pg_last_wal_replay_lsn() >= '{fence}'::pg_lsn");
+    wait_until(
+        cluster,
+        replay_timeout,
+        &format!(
+            "{CLUSTER} did not replay through {fence}; {STATEFULSET} stays fenced and \
+             {SERVICE} unchanged. `hudson ops postgres-cnpg abort` lifts the fence"
+        ),
+        |cluster| Ok(cluster.psql(pod, &replayed)? == "t"),
+    )?;
+    let config = source_config(cluster)?;
+    ensure!(
+        config["data"]["pg_hba.conf"] == SOURCE_HBA_FENCE
+            && config["metadata"]["annotations"][FENCE_CLUSTER] == uid,
+        "source admission changed while waiting for WAL replay; refusing promotion"
+    );
+    patch_source_config(
+        cluster,
+        &config,
+        SOURCE_HBA_FENCE,
+        &json!({(FENCE_REPLAYED): fence}),
+    )?;
+    eprintln!("==> {CLUSTER} replayed through {fence}; promoting");
+    let promotion = json!([
+        {"op": "test", "path": "/metadata/uid", "value": uid},
+        {"op": "test", "path": "/spec/replica/enabled", "value": true},
+        {"op": "replace", "path": "/spec/replica/enabled", "value": false},
+    ]);
+    cluster.patch("cluster", CLUSTER, "json", &promotion.to_string())
+}
+
 /// Fence, wait for replay, promote, move the Service, and stop the
 /// `StatefulSet`'s pod. A failure before the promotion leaves the `StatefulSet`
 /// fenced and the Service unchanged; `abort` lifts the fence.
@@ -762,42 +806,7 @@ pub(crate) fn switchover<C: Cluster>(
     }
     fence_source(cluster, &config, uid)?;
     if is_replica(&object) {
-        drain_source(cluster)?;
-        let fence = cluster.psql(STATEFULSET_POD, "SELECT pg_current_wal_insert_lsn()")?;
-        ensure!(
-            valid_lsn(&fence),
-            "unexpected WAL position {fence:?}; {STATEFULSET} stays fenced"
-        );
-        eprintln!("==> {STATEFULSET} fenced at {fence}");
-        let replayed = format!("SELECT pg_last_wal_replay_lsn() >= '{fence}'::pg_lsn");
-        wait_until(
-            cluster,
-            replay_timeout,
-            &format!(
-                "{CLUSTER} did not replay through {fence}; {STATEFULSET} stays fenced and \
-                 {SERVICE} unchanged. `hudson ops postgres-cnpg abort` lifts the fence"
-            ),
-            |cluster| Ok(cluster.psql(pod, &replayed)? == "t"),
-        )?;
-        let config = source_config(cluster)?;
-        ensure!(
-            config["data"]["pg_hba.conf"] == SOURCE_HBA_FENCE
-                && config["metadata"]["annotations"][FENCE_CLUSTER] == uid,
-            "source admission changed while waiting for WAL replay; refusing promotion"
-        );
-        patch_source_config(
-            cluster,
-            &config,
-            SOURCE_HBA_FENCE,
-            json!({(FENCE_REPLAYED): fence}),
-        )?;
-        eprintln!("==> {CLUSTER} replayed through {fence}; promoting");
-        let promotion = json!([
-            {"op": "test", "path": "/metadata/uid", "value": uid},
-            {"op": "test", "path": "/spec/replica/enabled", "value": true},
-            {"op": "replace", "path": "/spec/replica/enabled", "value": false},
-        ]);
-        cluster.patch("cluster", CLUSTER, "json", &promotion.to_string())?;
+        replay_and_request_promotion(cluster, pod, uid, replay_timeout)?;
     }
     wait_until(
         cluster,
@@ -865,14 +874,14 @@ pub(crate) fn abort<C: Cluster>(cluster: &mut C, dry_run: bool) -> Result<()> {
         eprintln!("DRY-RUN: would lift the fence on {STATEFULSET}");
         return Ok(());
     }
-    patch_source_config(cluster, &config, original, json!({}))?;
+    patch_source_config(cluster, &config, original, &json!({}))?;
     observe_source_hba(cluster, original, false)?;
     let restored = source_config(cluster)?;
     patch_source_config(
         cluster,
         &restored,
         original,
-        json!({
+        &json!({
             (HBA_ORIGINAL): null,
             (FENCE_CLUSTER): null,
             (FENCE_REPLAYED): null,
@@ -937,17 +946,22 @@ mod tests {
     const ORIGINAL_HBA: &str = "local all all peer\nhostssl all all all scram-sha-256\n";
     const CLUSTER_UID: &str = "replica-fixture";
 
+    #[derive(PartialEq, Eq)]
+    enum FixtureFault {
+        FirstApply,
+        AdmissionReload,
+        Restart,
+        ServiceMove,
+    }
+
     #[derive(Default)]
     struct FakeCluster {
         objects: BTreeMap<(String, String, String), Value>,
         psql: BTreeMap<String, VecDeque<String>>,
         calls: Vec<String>,
-        fail_first_apply: bool,
+        fault: Option<FixtureFault>,
         reject_after_reload: bool,
-        never_load_fence: bool,
         source_generation: u32,
-        never_restart: bool,
-        fail_service_once: bool,
     }
 
     impl FakeCluster {
@@ -1038,7 +1052,8 @@ mod tests {
 
         fn apply(&mut self, document: &str) -> Result<()> {
             self.calls.push(format!("apply {document}"));
-            if std::mem::take(&mut self.fail_first_apply) {
+            if self.fault == Some(FixtureFault::FirstApply) {
+                self.fault = None;
                 bail!("no matches for kind Certificate");
             }
             Ok(())
@@ -1047,7 +1062,8 @@ mod tests {
         fn patch(&mut self, kind: &str, name: &str, patch_type: &str, patch: &str) -> Result<()> {
             self.calls
                 .push(format!("patch {kind} {name} {patch_type} {patch}"));
-            if kind == "service" && std::mem::take(&mut self.fail_service_once) {
+            if kind == "service" && self.fault == Some(FixtureFault::ServiceMove) {
+                self.fault = None;
                 bail!("service patch interrupted");
             }
             let key = (NAMESPACE.into(), kind.into(), name.into());
@@ -1101,7 +1117,10 @@ mod tests {
                 }
                 None => String::new(),
             };
-            if sql == "SELECT pg_reload_conf()" && result == "t" && !self.never_load_fence {
+            if sql == "SELECT pg_reload_conf()"
+                && result == "t"
+                && self.fault != Some(FixtureFault::AdmissionReload)
+            {
                 self.reject_after_reload =
                     source_config(self)?["data"]["pg_hba.conf"] == SOURCE_HBA_FENCE;
             }
@@ -1118,7 +1137,7 @@ mod tests {
 
         fn restart_source(&mut self) -> Result<()> {
             self.calls.push("restart source".into());
-            if !self.never_restart {
+            if self.fault != Some(FixtureFault::Restart) {
                 self.source_generation += 1;
             }
             Ok(())
@@ -1173,7 +1192,7 @@ mod tests {
             ),
             (
                 FakeCluster {
-                    never_load_fence: true,
+                    fault: Some(FixtureFault::AdmissionReload),
                     ..FakeCluster::ready_replica()
                 },
                 "did not adopt",
@@ -1185,7 +1204,7 @@ mod tests {
             ),
             (
                 FakeCluster {
-                    never_restart: true,
+                    fault: Some(FixtureFault::Restart),
                     ..FakeCluster::ready_replica()
                 },
                 "did not restart",
@@ -1222,7 +1241,7 @@ mod tests {
     #[test]
     fn switchover_resumes_after_promotion_only_with_the_durable_fence() {
         let mut cluster = FakeCluster {
-            fail_service_once: true,
+            fault: Some(FixtureFault::ServiceMove),
             ..FakeCluster::ready_replica()
         };
         let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
@@ -1498,7 +1517,7 @@ mod tests {
             )
         };
         let mut fresh = healthy(FakeCluster {
-            fail_first_apply: true,
+            fault: Some(FixtureFault::FirstApply),
             ..FakeCluster::default()
         });
         operators(&mut fresh, &rendered, false).unwrap();
@@ -1518,7 +1537,7 @@ mod tests {
         // A webhook without its CA bundle stops the install before the
         // second apply.
         let mut uninjected = healthy(FakeCluster {
-            fail_first_apply: true,
+            fault: Some(FixtureFault::FirstApply),
             ..FakeCluster::default()
         })
         .with(
@@ -1566,18 +1585,16 @@ mod tests {
             .any(|c| c.contains("pg_last_wal_replay_lsn")));
     }
 
-    #[test]
-    #[ignore = "uses a disposable KIND replica and synthetic writer from spike.sh"]
-    fn kind_admission_fence_rehearsal() -> Result<()> {
+    fn kind_rehearsal_config() -> Result<ShipConfig> {
         let context = std::env::var("CNPG_SPIKE_CONTEXT")?;
         ensure!(
             context.starts_with("kind-"),
             "a disposable KIND context is required"
         );
-        let cfg = ShipConfig {
+        Ok(ShipConfig {
             name: "cnpg-rehearsal".into(),
             environment: store::DeploymentEnvironment::Dev,
-            capabilities: Default::default(),
+            capabilities: store::deployment::DeploymentCapabilities::default(),
             project_id: String::new(),
             location: String::new(),
             cluster: String::new(),
@@ -1590,18 +1607,25 @@ mod tests {
             primary_domain: String::new(),
             secret_name: String::new(),
             context,
-        };
-        let writer_counts = || -> Result<(usize, usize)> {
-            let mut command = kubectl(&cfg);
-            command.args(["logs", "deployment/navigator-pg-cutover-writer"]);
-            let log = KubectlCluster::run(command, None, "read synthetic writer observations")?;
-            Ok((
-                log.lines().filter(|line| line.starts_with("ok ")).count(),
-                log.lines()
-                    .filter(|line| line.starts_with("fenced "))
-                    .count(),
-            ))
-        };
+        })
+    }
+
+    fn writer_counts(cfg: &ShipConfig) -> Result<(usize, usize)> {
+        let mut command = kubectl(cfg);
+        command.args(["logs", "deployment/navigator-pg-cutover-writer"]);
+        let log = KubectlCluster::run(command, None, "read synthetic writer observations")?;
+        Ok((
+            log.lines().filter(|line| line.starts_with("ok ")).count(),
+            log.lines()
+                .filter(|line| line.starts_with("fenced "))
+                .count(),
+        ))
+    }
+
+    #[test]
+    #[ignore = "uses a disposable KIND replica and synthetic writer from spike.sh"]
+    fn kind_admission_fence_rehearsal() -> Result<()> {
+        let cfg = kind_rehearsal_config()?;
         let mut cluster = KubectlCluster { cfg: &cfg };
         require_not_moved(&mut cluster)?;
         let source = source_config(&mut cluster)?;
@@ -1616,9 +1640,9 @@ mod tests {
             &mut cluster,
             Duration::from_secs(60),
             "writer never committed before the fence",
-            |_| Ok(writer_counts()?.0 > 0),
+            |_| Ok(writer_counts(&cfg)?.0 > 0),
         )?;
-        let before = writer_counts()?;
+        let before = writer_counts(&cfg)?;
         with_postgres_operation(&cfg, false, "postgres-cnpg", || {
             let competing = with_postgres_operation::<()>(&cfg, false, "ship", || {
                 panic!("concurrent ship entered the PostgreSQL mutation section")
@@ -1634,11 +1658,11 @@ mod tests {
             &mut cluster,
             Duration::from_secs(60),
             "writer did not reach the source fence",
-            |_| Ok(writer_counts()?.1 > before.1),
+            |_| Ok(writer_counts(&cfg)?.1 > before.1),
         )?;
-        let fenced = writer_counts()?;
+        let fenced = writer_counts(&cfg)?;
         cluster.sleep(POLL);
-        let rejected = writer_counts()?;
+        let rejected = writer_counts(&cfg)?;
         ensure!(
             rejected.0 == fenced.0 && rejected.1 > fenced.1,
             "source accepted a write after the active fence"
@@ -1661,9 +1685,9 @@ mod tests {
             &mut cluster,
             Duration::from_secs(60),
             "writer never committed after abort",
-            |_| Ok(writer_counts()?.0 > rejected.0),
+            |_| Ok(writer_counts(&cfg)?.0 > rejected.0),
         )?;
-        let aborted = writer_counts()?;
+        let aborted = writer_counts(&cfg)?;
         with_postgres_operation(&cfg, false, "postgres-cnpg", || {
             switchover(&mut cluster, Duration::from_secs(120), false)
         })?;
@@ -1672,9 +1696,9 @@ mod tests {
             &mut cluster,
             Duration::from_secs(60),
             "writer never committed after promotion",
-            |_| Ok(writer_counts()?.0 > aborted.0),
+            |_| Ok(writer_counts(&cfg)?.0 > aborted.0),
         )?;
-        let promoted = writer_counts()?;
+        let promoted = writer_counts(&cfg)?;
         ensure!(
             promoted.1 > aborted.1,
             "writer did not reach the switchover fence"
