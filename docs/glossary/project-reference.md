@@ -40,8 +40,8 @@ Each `reason` maps to the [Relationship Edge Kind](relationship-edge-kind.md) th
   `adverse_to`. The reason is a placeholder until that kind is recorded.
 - `registered_agent` → [`agent_of`](agent-of-edge.md), from the agent to the Entity it serves.
 - `signatory` → [`agent_of`](agent-of-edge.md), from the signatory to the party it signs for.
-- `government_official` names a Person who works at a government office, such as an auditor or inspector. It records
-  the reference alone.
+- `government_official` → [`employs`](employs-edge.md), from the government office Entity (an Entity of the
+  `Government Agency` type) to the official, such as an auditor or inspector.
 
 - `opposing_counsel`, `court`, `court_clerk`, `expert`, `witness`, `family`, `fiduciary` and `other_contact` are the
   matter's contacts: opposing counsel, the court and its clerk, experts and witnesses, the client's family, a fiduciary,
@@ -49,7 +49,7 @@ Each `reason` maps to the [Relationship Edge Kind](relationship-edge-kind.md) th
   other side, court, other) beside the client, and its Add contact form writes these reasons for a Person, found or
   created by email. Each Person may carry a [Contact Preference](contact-preference.md).
 
-`model::project_references::reason_edge` returns this mapping for the four reasons whose kind and direction the reason
+`model::project_references::reason_edge` returns this mapping for the five reasons whose kind and direction the reason
 alone fixes. Only `adverse_party` writes its edge today, through `navigator project adverse add`; the other reasons
 record the reference alone.
 

@@ -14,7 +14,8 @@ pub enum PersonCmd {
         /// Firm name or UUID. Requires Admin for that Firm, or Owner.
         #[arg(long, conflicts_with = "project")]
         firm: Option<String>,
-        /// Optional Project context. Grant access separately with project participant add.
+        /// Project code. The new Person joins it under the participation `--role` derives; a refused participation
+        /// exits non-zero and names the created Person.
         #[arg(long, conflicts_with = "firm")]
         project: Option<String>,
         #[arg(long, default_value = "client", value_parser = ["client", "clerk", "lawyer", "admin", "owner"])]
@@ -78,7 +79,8 @@ pub enum PersonCmd {
 
 #[derive(Subcommand)]
 pub enum PhoneCmd {
-    /// Add a labeled number to an existing Person and read it back.
+    /// Add a labeled number to an existing Person and read it back. A saved number reports the command that syncs
+    /// Member Contacts. `site person show` reads a Person's phones.
     Add {
         #[arg(long)]
         email: String,
@@ -302,7 +304,7 @@ async fn create_contact(
     };
     let response = reqwest::Client::new()
         .post(format!("{base}/app/api/people"))
-        .bearer_auth(token)
+        .bearer_auth(&token)
         .json(&serde_json::json!({"name":name,"email":email,"role":role,"project_id":project}))
         .send()
         .await
@@ -313,14 +315,26 @@ async fn create_contact(
     let id = person["id"]
         .as_str()
         .ok_or_else(|| anyhow!("Person response omitted its id"))?;
-    println!("{id}");
-    if code.is_some() {
-        eprintln!(
-            "Project access is assigned separately with `navigator project participant add {id}`."
-        );
-    }
+    let (Some(project), Some(code)) = (project, code) else {
+        println!("{id}");
+        return Ok(());
+    };
+    let person_id = uuid::Uuid::parse_str(id).context("Person response carried an invalid id")?;
+    let participation =
+        crate::projects::participant::post_participant(&base, &token, project, person_id)
+            .await
+            .with_context(|| {
+                format!(
+                    "created Person {id}, but the Project participation was not added; retry with \
+                 `navigator project participant add {id} --project {code}`"
+                )
+            })?;
+    println!("{participation}");
     Ok(())
 }
+
+/// The one command that carries a saved number to every firm member's Member Contacts now, ahead of the scheduled run.
+const MEMBER_CONTACTS_SYNC: &str = "navigator project setup --all";
 
 async fn add_phone(
     session: &(String, String),
@@ -361,7 +375,11 @@ async fn add_phone(
     } else {
         "already_present"
     };
-    Ok(serde_json::json!({ "outcome": outcome, "phone": phone }))
+    Ok(serde_json::json!({
+        "outcome": outcome,
+        "phone": phone,
+        "contacts_sync": MEMBER_CONTACTS_SYNC,
+    }))
 }
 
 pub(crate) async fn request_person(
@@ -463,6 +481,8 @@ mod tests {
         assert_eq!(saved["outcome"], "saved");
         assert_eq!(saved["phone"]["e164"], phone);
         assert_eq!(saved["phone"]["is_primary"], true);
+        assert_eq!(saved["contacts_sync"], "navigator project setup --all");
+        assert!(preview.get("contacts_sync").is_none());
     }
 
     fn host(server: &MockServer) -> HostOpt {
@@ -472,30 +492,80 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_contact_resolves_the_project_and_refuses_an_unknown_one() {
+    async fn create_contact_with_a_project_adds_the_participation_or_fails() {
         let project = uuid::Uuid::new_v4();
+        let person = uuid::Uuid::new_v4();
+        let refused = uuid::Uuid::new_v4();
         let (server, _login) = site(json!([{ "id": project, "code": "matter" }])).await;
+        for (email, id) in [("c@example.test", person), ("r@example.test", refused)] {
+            Mock::given(method("POST"))
+                .and(path("/app/api/people"))
+                .and(body_partial_json(
+                    json!({ "email": email, "role": "clerk", "project_id": project }),
+                ))
+                .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": id })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let participants = format!("/app/api/projects/{project}/participants");
         Mock::given(method("POST"))
-            .and(path("/app/api/people"))
-            .and(body_partial_json(
-                json!({ "email": "c@example.test", "project_id": project }),
-            ))
-            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "p-1" })))
+            .and(path(participants.as_str()))
+            .and(body_json(json!({ "person_id": person })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "person_id": person, "participation": "clerk",
+            })))
             .expect(1)
             .mount(&server)
             .await;
-        let create = |project: Option<&str>, firm: Option<&str>| PersonCmd::Create {
+        Mock::given(method("POST"))
+            .and(path(participants.as_str()))
+            .and(body_json(json!({ "person_id": refused })))
+            .respond_with(
+                ResponseTemplate::new(403).set_body_json(json!({ "message": "not permitted" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let create = |email: &str, project: Option<&str>, firm: Option<&str>| PersonCmd::Create {
             name: "Contact".into(),
-            email: "c@example.test".into(),
+            email: email.into(),
             firm: firm.map(str::to_owned),
             project: project.map(str::to_owned),
-            role: "client".into(),
+            role: "clerk".into(),
             host: host(&server),
         };
-        assert_eq!(run(create(Some("matter"), None)).await, ExitCode::SUCCESS);
-        assert_eq!(run(create(Some("other"), None)).await, ExitCode::FAILURE);
         assert_eq!(
-            run(create(Some("matter"), Some("Firm"))).await,
+            run(create("c@example.test", Some("matter"), None)).await,
+            ExitCode::SUCCESS
+        );
+        let error = super::create_contact(
+            Some(&server.uri()),
+            Some("matter"),
+            "Contact",
+            "r@example.test",
+            "clerk",
+        )
+        .await
+        .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains(&refused.to_string()), "{message}");
+        assert!(
+            message.contains("not permitted (HTTP 403 Forbidden)"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!(
+                "navigator project participant add {refused} --project matter"
+            )),
+            "{message}"
+        );
+        assert_eq!(
+            run(create("c@example.test", Some("other"), None)).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            run(create("c@example.test", Some("matter"), Some("Firm"))).await,
             ExitCode::FAILURE
         );
     }

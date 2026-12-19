@@ -14,8 +14,9 @@ country code is read as North American (ten digits, or eleven opening with the U
 primary designation. `--overwrite` also updates the label and primary flag of a matching number.
 
 `navigator site person phone add --email <email> --phone <number> --label mobile` adds a number to an existing Person.
-Use `--dry-run` to preview the addition. The command reads the number back after saving it. To see all saved numbers in
-primary-first order, run `navigator site person show --email <email>`.
+Use `--dry-run` to preview the addition. The command reads the number back after saving it and prints
+`navigator project setup --all`, the command that syncs Member Contacts before its scheduled run. To see all saved
+numbers in primary-first order, run `navigator site person show --email <email>`.
 
 Use the primary email for a Person a [Project Reference](project-reference.md) names on a Project where you participate
 as a lawyer.
