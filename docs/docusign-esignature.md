@@ -269,10 +269,10 @@ draft deleted in DocuSign.
 
 ## Onboarding letter PDFs
 
-Approving an onboarding letter renders it and files the review copy as `YYYY.MM.DD_engagement-letter.pdf`. The render
-runs before the notation leaves Lawyer Review: a letter that cannot render fails the approval with the reason and stays
-at review. A notation already parked at its render step without a PDF renders again on the next approval, or reports why
-it cannot.
+Approving an onboarding letter renders it onto the notation. The review PDF is not filed as `kind: onboarding`, and the
+matter stays a pitch until execution is verified. The render runs before the notation leaves Lawyer Review: a letter
+that cannot render fails the approval with the reason and stays at review. A notation already parked at its render step
+without a PDF renders again on the next approval, or reports why it cannot.
 
 The client signs every onboarding letter. A `kind: onboarding` Draft must draw a `{{client.signature}}` block and
 declare a `sent_for_signature` state; `navigator project gate` reports `N136` otherwise and the Draft does not publish.
