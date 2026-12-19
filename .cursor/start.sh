@@ -14,6 +14,9 @@ sudo tee /etc/profile.d/navigator-test-postgres.sh >/dev/null <<'EOF'
 export NAVIGATOR_TEST_POSTGRES_PORT=25432
 export NAVIGATOR_TEST_POSTGRES_DATABASE=smoke
 EOF
+sudo tee /etc/profile.d/navigator-kind-cloud.sh >/dev/null <<'EOF'
+export NAVIGATOR_KIND_NO_HOSTPORT=1
+EOF
 
 docker_ready() {
   sudo docker info >/dev/null 2>&1
