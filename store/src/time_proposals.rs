@@ -738,7 +738,7 @@ pub async fn list(
     if let Some(statuses) = entries {
         for row in sqlx::query(
             "SELECT t.id,t.performed_on,t.minutes,t.attorney_id,t.description,t.billing_status,
-             t.rate_cents_per_hour,t.billable,t.source,t.inserted_at,p.source_kind,p.source_id,
+             t.rate_cents_per_hour,t.rate_source,t.billable,t.source,t.inserted_at,p.source_kind,p.source_id,
              coalesce(p.backfilled, t.source='manual' AND t.performed_on < timezone('UTC',t.inserted_at)::date)
                AS backfilled
              FROM time_entry t LEFT JOIN time_entry_proposal p ON p.entry_id=t.id
@@ -764,7 +764,9 @@ pub async fn list(
                 source: source.map_or_else(|| row.try_get("source"), Ok)?,
                 rate_cents_per_hour: Some(rate),
                 amount_cents: Some(if billable { crate::time_entries::entry_amount_cents(minutes, rate) } else { 0 }),
-                rate_source: Some(if billable { "not_recorded" } else { "not_billable" }.to_string()),
+                rate_source: Some(row.try_get::<Option<String>, _>("rate_source")?.unwrap_or_else(|| {
+                    if billable || rate != 0 { "not_recorded" } else { "not_billable" }.to_owned()
+                })),
                 source_id: row.try_get("source_id")?,
                 entry_id: None,
                 recorded_at: Some(row.try_get("inserted_at")?), activity: None,
