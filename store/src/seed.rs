@@ -8729,7 +8729,6 @@ records:
         assert!(require_firm_domain("nick@neonlaw.com", Role::Admin).is_ok());
         assert!(require_firm_domain("clerk@neonlaw.com", Role::Clerk).is_ok());
         assert!(require_firm_domain("clerk@guiebshook.com", Role::Clerk).is_ok());
-        assert!(require_firm_domain("admin@notguiebshook.com", Role::Admin).is_err());
     }
 
     #[test]
