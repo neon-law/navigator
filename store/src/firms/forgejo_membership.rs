@@ -467,7 +467,7 @@ mod tests {
         .unwrap();
         for (name, email, membership) in [
             ("Ada Example", "ada@example.test", "lawyer"),
-            ("Bob Example", "bob@example.test", "clerk"),
+            ("Aries Example", "aries@example.test", "clerk"),
             ("Old Example", "old@legacy.test", "clerk"),
         ] {
             let person: Uuid =
@@ -593,7 +593,7 @@ mod tests {
                 removed: vec!["old".into()],
                 unmatched: 1,
             }),
-            "Bob has no account yet; the Firm's account and a service account stay"
+            "Aries has no account yet; the Firm's account and a service account stay"
         );
         assert_eq!(
             sync(&pg, Uuid::new_v4(), &organizations, &operator)
