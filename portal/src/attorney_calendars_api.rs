@@ -11,13 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use workflows::dbos_engine::project_calendar::MembershipHistory;
 
 use crate::api::{ApiError, ApiState, LawyerSession};
 use crate::integrations::IntegrationError;
@@ -432,9 +433,17 @@ pub(crate) struct ParticipantAccessRequest {
     apply: bool,
 }
 
+#[derive(Serialize)]
+struct ParticipantAccessRow {
+    #[serde(flatten)]
+    access: store::project_calendar::ParticipantCalendarAccess,
+    membership_job: serde_json::Value,
+}
+
 pub(crate) async fn participant_access_door(
     State(state): State<ApiState>,
     LawyerSession(session): LawyerSession,
+    history: Option<Extension<MembershipHistory>>,
     Json(request): Json<ParticipantAccessRequest>,
 ) -> Result<Response, ApiError> {
     let db = &state.application_store;
@@ -457,9 +466,10 @@ pub(crate) async fn participant_access_door(
     }
     let mut projects = Vec::with_capacity(assignments.len());
     for assignment in assignments {
+        let project_id = assignment.project_id;
         let calendar = state
             .integration_providers
-            .calendar(db, assignment.project_id)
+            .calendar(db, project_id)
             .await
             .ok();
         let row = store::project_calendar::participant_calendar_access(
@@ -474,12 +484,21 @@ pub(crate) async fn participant_access_door(
             store::project_calendar::ProjectCalendarError::NotFound => ApiError::NotFound,
             other => ApiError::Db(other.to_string()),
         })?;
-        projects.push(row);
+        let membership_job = if let Some(Extension(history)) = &history {
+            match history.latest(project_id, request.person_id).await {
+                Ok(Some(run)) => serde_json::json!(run),
+                Ok(None) => serde_json::json!({"state": "NOT_RUN"}),
+                Err(_) => serde_json::json!({"state": "UNAVAILABLE"}),
+            }
+        } else {
+            serde_json::json!({"state": "UNAVAILABLE"})
+        };
+        projects.push(ParticipantAccessRow {
+            access: row,
+            membership_job,
+        });
     }
-    let complete = !request.apply
-        || projects
-            .iter()
-            .all(store::project_calendar::ParticipantCalendarAccess::verified);
+    let complete = !request.apply || projects.iter().all(|row| row.access.verified());
     Ok(Json(serde_json::json!({"projects": projects, "complete": complete})).into_response())
 }
 
@@ -593,7 +612,7 @@ pub(crate) async fn register_door(
         _ => {
             return Err(ApiError::MalformedBody(
                 "kind is primary, freebusy, or booking".into(),
-            ))
+            ));
         }
     };
     if kind == CalendarKind::Booking {
@@ -993,7 +1012,7 @@ pub(crate) async fn project_events(
     {
         Ok(calendar) => calendar,
         Err(IntegrationError::NotConfigured(_) | IntegrationError::CredentialUnusable) => {
-            return Ok(Err("scope"))
+            return Ok(Err("scope"));
         }
         Err(error) => return Err(provider_status(error)),
     };
