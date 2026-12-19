@@ -6581,9 +6581,8 @@ workflow:
             .await;
             assert_eq!(events.len(), 1, "the workflow advanced exactly once");
 
-            let redirect = match super::resolve_walker_step(&state, notation, None).await {
-                Err(response) => response,
-                Ok(_) => panic!("a complete questionnaire leaves the step page"),
+            let Err(redirect) = super::resolve_walker_step(&state, notation, None).await else {
+                panic!("a complete questionnaire leaves the step page");
             };
             assert!(redirect.status().is_redirection(), "{redirect:?}");
             assert_eq!(
@@ -6614,9 +6613,8 @@ workflow:
             assert!(response.status().is_redirection(), "{response:?}");
             assert_eq!(notation_state(&db, notation).await, "lawyer_review");
 
-            let redirect = match super::resolve_walker_step(&state, notation, None).await {
-                Err(response) => response,
-                Ok(_) => panic!("a complete questionnaire leaves the step page"),
+            let Err(redirect) = super::resolve_walker_step(&state, notation, None).await else {
+                panic!("a complete questionnaire leaves the step page");
             };
             assert!(redirect.status().is_redirection(), "{redirect:?}");
             assert_eq!(
@@ -6626,9 +6624,8 @@ workflow:
                 format!("/app/lawyer/notations/{notation}/review")
             );
 
-            let json = match super::resolve_walker_step(&state, notation, Some("json")).await {
-                Err(response) => response,
-                Ok(_) => panic!("json stays on the machine surface"),
+            let Err(json) = super::resolve_walker_step(&state, notation, Some("json")).await else {
+                panic!("json stays on the machine surface");
             };
             assert_eq!(json.status(), StatusCode::OK);
             let body = axum::body::to_bytes(json.into_body(), 4096).await.unwrap();
