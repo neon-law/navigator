@@ -183,8 +183,8 @@ pub enum MailAction {
     },
     /// Print the Gmail API id a pasted Gmail link or id names, offline.
     ///
-    /// Decodes the browser's `FMfcgz…` token without a session, so the id can
-    /// be passed to any Gmail client that takes API ids.
+    /// Accepts a conversation URL or the intended message's Show original URL.
+    /// A browser-only reference prints guidance on where to find an API ID.
     Id {
         /// Gmail web link copied from the browser, or a Gmail id.
         reference: String,
@@ -1488,10 +1488,11 @@ fn project_draft_thread_warning(
 /// first message — the same reading the legacy hex URLs always had.
 fn gmail_message_id(reference: &str) -> Option<String> {
     let candidate = reference_id_segment(reference)?;
-    if let Some(GmailWebId::Decoded(id)) = gmail_web_id(&candidate) {
-        return Some(id);
+    match gmail_web_id(&candidate) {
+        Some(GmailWebId::Decoded(id)) => Some(id),
+        Some(GmailWebId::Opaque(_)) => None,
+        None => Some(candidate).filter(|id| is_gmail_id(id)),
     }
-    Some(candidate).filter(|id| is_gmail_id(id))
 }
 
 enum GmailThreadReference {
@@ -1502,29 +1503,31 @@ enum GmailThreadReference {
 fn gmail_thread_reference(reference: &str) -> Result<GmailThreadReference> {
     const EXPECTED: &str = "pass a Gmail API thread ID or a Gmail conversation URL";
     let segment = reference_id_segment(reference).context(EXPECTED)?;
-    anyhow::ensure!(
-        gmail_web_id(&segment) != Some(GmailWebId::Opaque),
-        "the Gmail web token contains no API thread ID; {EXPECTED}. Use navigator mail search to find the thread"
-    );
-    let id = gmail_message_id(reference).context(EXPECTED)?;
-    if web_id_kind(&segment).is_some_and(|kind| kind.starts_with("msg-")) {
+    let id =
+        gmail_message_id(reference).ok_or_else(|| unresolved_reference_or(reference, EXPECTED))?;
+    if is_message_reference(reference, &segment) {
         return Ok(GmailThreadReference::Message(id));
     }
     Ok(GmailThreadReference::Thread(id))
 }
 
-/// The id-shaped segment of a reference: the `th` query value or last
+/// The id-shaped segment of a reference: a Gmail query value or the last
 /// fragment segment of a Gmail web URL, or the reference itself. None for
 /// a URL on another host or with no id segment.
 fn reference_id_segment(reference: &str) -> Option<String> {
-    let Ok(url) = Url::parse(reference) else {
+    let Some(url) = Url::parse(reference)
+        .ok()
+        .filter(|url| !url.cannot_be_a_base())
+    else {
         return Some(reference.to_string());
     };
     if url.host_str() != Some("mail.google.com") {
         return None;
     }
-    if let Some((_, id)) = url.query_pairs().find(|(name, _)| name == "th") {
-        return Some(id.into_owned());
+    for key in ["permmsgid", "th"] {
+        if let Some((_, id)) = url.query_pairs().find(|(name, _)| name == key) {
+            return Some(id.into_owned());
+        }
     }
     let fragment = url.fragment()?;
     // `#inbox/<id>?projector=1` opens an attachment preview over the message.
@@ -1542,7 +1545,7 @@ enum GmailWebId {
     Decoded(String),
     /// A well-formed web id that carries no API id (`thread-a:r…`, the form
     /// Gmail uses for drafts and some sent mail).
-    Opaque,
+    Opaque(String),
 }
 
 /// Gmail's web ids re-encode `base64("<kind>:<decimal id>")` in a
@@ -1550,11 +1553,21 @@ enum GmailWebId {
 /// decode offline to the API's hex id. None when `token` is not a web id
 /// at all.
 fn gmail_web_id(token: &str) -> Option<GmailWebId> {
-    let (kind, value) = decode_web_id(token)?;
+    let (kind, value) = web_id_parts(token)?;
     match value.parse::<u64>() {
         Ok(number) if kind.ends_with('f') => Some(GmailWebId::Decoded(format!("{number:x}"))),
-        _ => Some(GmailWebId::Opaque),
+        _ => Some(GmailWebId::Opaque(format!("{kind}:{value}"))),
     }
+}
+
+/// Gmail's message-specific links can carry the decoded reference directly.
+fn web_id_parts(token: &str) -> Option<(String, String)> {
+    if let Some((kind @ ("f" | "thread-f" | "msg-f" | "thread-a" | "msg-a"), value)) =
+        token.split_once(':')
+    {
+        return Some((kind.to_string(), value.to_string()));
+    }
+    decode_web_id(token)
 }
 
 /// A browser web id's `(kind, value)` pair, both still text.
@@ -1599,15 +1612,13 @@ fn decode_web_id(token: &str) -> Option<(String, String)> {
 /// The error for a reference that names no message: a web id that cannot
 /// be decoded offline gets its own explanation, anything else `fallback`.
 fn unresolved_reference_or(reference: &str, fallback: &str) -> anyhow::Error {
-    if reference_id_segment(reference)
-        .and_then(|segment| gmail_web_id(&segment))
-        .is_some_and(|id| id == GmailWebId::Opaque)
+    if let Some(GmailWebId::Opaque(web_id)) =
+        reference_id_segment(reference).and_then(|segment| gmail_web_id(&segment))
     {
         return anyhow!(
-            "the reference carries a Gmail web id that names no API message id (Gmail uses \
-             this form for drafts and some sent mail): {reference}. Find its Gmail message id \
-             with `navigator mail search` and pass that, or copy the URL from a conversation \
-             view"
+            "Gmail web id {web_id:?} is a browser reference. Open the intended message in Gmail, \
+             choose Show original and copy its URL, or use the API ID from the Gmail connector. \
+             Run `navigator mail search` to find a conversation's API thread ID."
         );
     }
     anyhow!("{fallback}: {reference}")
@@ -3825,10 +3836,9 @@ async fn parse_command(
             "the reference is neither an existing file, a Gmail web URL, nor a Gmail message id",
         )
     })?;
-    let names_conversation = reference_names_conversation(reference);
     parse_gmail_message(
         &message_id,
-        names_conversation,
+        gmail_lookup_order(reference),
         flags,
         options.kind,
         options.body_receipt,
@@ -3843,28 +3853,48 @@ async fn parse_command(
 /// `thread-f:` web id, or the legacy hex and `?th=` forms). A bare id and a
 /// `msg-f:` web id name one message.
 fn reference_names_conversation(reference: &str) -> bool {
-    if Url::parse(reference).is_err() {
-        return false;
-    }
-    let Some(segment) = reference_id_segment(reference) else {
-        return false;
-    };
-    !web_id_kind(&segment).is_some_and(|kind| kind.starts_with("msg"))
+    gmail_lookup_order(reference) == GmailLookupOrder::ThreadFirst
 }
 
-/// The `<kind>` of a browser web id (`thread-f`, `msg-f`, `f`), or None
-/// when `token` is not one.
-fn web_id_kind(token: &str) -> Option<String> {
-    decode_web_id(token).map(|(kind, _)| kind)
+#[derive(PartialEq, Eq)]
+enum GmailLookupOrder {
+    ThreadFirst,
+    MessageFirst,
+    ExactMessage,
+}
+
+fn gmail_lookup_order(reference: &str) -> GmailLookupOrder {
+    let Some(segment) = reference_id_segment(reference) else {
+        return GmailLookupOrder::MessageFirst;
+    };
+    if is_message_reference(reference, &segment) {
+        GmailLookupOrder::ExactMessage
+    } else if Url::parse(reference).is_ok_and(|url| url.host_str() == Some("mail.google.com")) {
+        GmailLookupOrder::ThreadFirst
+    } else {
+        GmailLookupOrder::MessageFirst
+    }
+}
+
+fn is_message_reference(reference: &str, segment: &str) -> bool {
+    web_id_parts(segment).is_some_and(|(kind, _)| kind.starts_with("msg-"))
+        || Url::parse(reference).is_ok_and(|url| {
+            url.query_pairs()
+                .any(|(key, value)| key == "permmsgid" || (key == "view" && value == "om"))
+        })
 }
 
 async fn resolve_gmail_message<T>(
     gmail: &GmailClient,
     id: &str,
-    prefer_thread: bool,
+    order: GmailLookupOrder,
     read_message: impl AsyncFn(&str) -> Result<T>,
 ) -> Result<(String, T)> {
-    if prefer_thread {
+    if order == GmailLookupOrder::ExactMessage {
+        let message = read_message(id).await.context("read Gmail message ID")?;
+        return Ok((id.to_string(), message));
+    }
+    if order == GmailLookupOrder::ThreadFirst {
         match gmail.thread(id).await {
             Ok(thread) => return read_only_thread_message(&thread, &read_message).await,
             Err(error) if GmailResponseStatus::not_found(&error) => {}
@@ -3914,7 +3944,7 @@ async fn read_only_thread_message<T>(
 
 async fn parse_gmail_message(
     message_id: &str,
-    names_conversation: bool,
+    order: GmailLookupOrder,
     flags: ProjectFlags<'_>,
     kind: Option<&str>,
     body_receipt: receipt_body::Request<'_>,
@@ -3938,11 +3968,10 @@ async fn parse_gmail_message(
     }
     let gmail = connect().await?;
     let profile = gmail.profile().await?;
-    let (message_id, message) =
-        resolve_gmail_message(&gmail, message_id, names_conversation, async |id| {
-            Provider::message(&gmail, id).await
-        })
-        .await?;
+    let (message_id, message) = resolve_gmail_message(&gmail, message_id, order, async |id| {
+        Provider::message(&gmail, id).await
+    })
+    .await?;
     let message_id = message_id.as_str();
     anyhow::ensure!(
         !message.label_ids.iter().any(|label| label == "DRAFT"),
@@ -4623,7 +4652,7 @@ async fn save_message_command(
     let (message_id, raw_field) = resolve_gmail_message(
         &gmail,
         &message_id,
-        reference_names_conversation(reference),
+        gmail_lookup_order(reference),
         async |id| gmail.raw_message(id).await,
     )
     .await?;
@@ -5370,7 +5399,9 @@ mod tests {
             Some("112210f47de98115")
         );
         assert_eq!(
-            web_id_kind("CXKnWZngLGgrlKSJsQCLdJqbQBNrBFBFHmpvwkg").as_deref(),
+            web_id_parts("CXKnWZngLGgrlKSJsQCLdJqbQBNrBFBFHmpvwkg")
+                .map(|(kind, _)| kind)
+                .as_deref(),
             Some("msg-f")
         );
     }
@@ -5470,7 +5501,11 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
         assert_eq!(gmail_message_id(url), None);
         let message = unresolved_reference(url).to_string();
         assert!(message.contains("Gmail web id"), "{message}");
-        assert!(message.contains("navigator mail search"), "{message}");
+        assert!(
+            message.contains("thread-a:r-1234567890123456789"),
+            "{message}"
+        );
+        assert!(message.contains("Show original"), "{message}");
         let plain = unresolved_reference("notes/draft-body.txt").to_string();
         assert!(plain.contains("neither"), "{plain}");
     }
@@ -8339,7 +8374,7 @@ Can I sign electronically?\r\n\
         }
         let error = parse_gmail_message(
             "18fa3bc2d4e5f6a7",
-            false,
+            GmailLookupOrder::MessageFirst,
             none,
             None,
             receipt_body::Request::Skip,
@@ -8872,7 +8907,6 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             for input in [
                 "https://notmail.google.com/#inbox/112210f47de98115",
                 "https://mail.google.com/mail/u/0/#inbox",
-                "https://mail.google.com/mail/u/0/#inbox/NHgvNZFVxQXTwNcHKSTjlpstqzPvZvPhZjWmZXZGZnq",
                 "not-a-thread",
             ] {
                 let error = run_inner(
@@ -8886,6 +8920,22 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 assert!(error.to_string().contains("Gmail API thread ID"));
                 assert!(error.to_string().contains("Gmail conversation URL"));
             }
+        }
+
+        #[tokio::test]
+        async fn a_gmail_browser_only_message_link_reports_the_reference_without_connecting() {
+            let url =
+                "https://mail.google.com/mail/u/0/#sent/DRGVkzgsjnQVBmJnJSpfHvKhjPVWwwCRfTRqzPzQ";
+            let error = run_inner(
+                MailAction::Id {
+                    reference: url.into(),
+                },
+                &|| panic!("mail id must not connect to Gmail"),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("msg-a:r1234567890123456789"));
+            assert!(error.to_string().contains("Show original"));
         }
 
         #[tokio::test]
@@ -9287,7 +9337,8 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 .await
                 .unwrap();
 
-            desk.run(&["parse", url, "--project", PROJECT])
+            let original = "https://mail.google.com/mail/u/0/?view=om&th=message-02";
+            desk.run(&["parse", original, "--project", PROJECT])
                 .await
                 .unwrap();
 
@@ -9506,6 +9557,53 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("pass --name"), "{error}");
+        }
+
+        #[tokio::test]
+        async fn save_uses_the_exact_message_in_a_gmail_show_original_url() {
+            let desk = Desk::open().await;
+            let message_id = "112210f47de98115";
+            let link = "https://mail.google.com/mail/u/0/?view=om&permmsgid=msg-f%3A1234567890123456789&th=112210f47de98116";
+            desk.message(
+                message_id,
+                "raw",
+                json!({ "raw": encoded(FOLLOW_UP), "threadId": "thread-01", "labelIds": ["SENT"] }),
+            )
+            .await;
+            let dir = desk.dir.path().join("mail");
+            let dir = dir.to_str().unwrap();
+
+            let legacy_link = "https://mail.google.com/mail/u/0/?view=om&th=112210f47de98115";
+            for reference in [message_id, link, legacy_link] {
+                desk.run(&["save", reference, "--dir", dir]).await.unwrap();
+            }
+
+            assert_eq!(gmail_message_id(link).as_deref(), Some(message_id));
+            assert!(matches!(
+                gmail_thread_reference(link).unwrap(),
+                GmailThreadReference::Message(id) if id == message_id
+            ));
+            assert!(!reference_names_conversation(link));
+            let saved = Path::new(dir).join(conventional_mail_name("2026.10.30", "Follow-up"));
+            assert_eq!(std::fs::read(saved).unwrap(), FOLLOW_UP);
+            assert_eq!(
+                desk.sent("GET", &format!("/users/me/messages/{message_id}"))
+                    .await
+                    .len(),
+                3
+            );
+
+            let missing =
+                "https://mail.google.com/mail/u/0/?view=om&permmsgid=msg-f%3A1234567890123456790";
+            let error = desk
+                .run(&["save", missing, "--dir", dir])
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "read Gmail message ID");
+            assert!(desk
+                .sent("GET", "/users/me/threads/112210f47de98116")
+                .await
+                .is_empty());
         }
 
         #[tokio::test]
