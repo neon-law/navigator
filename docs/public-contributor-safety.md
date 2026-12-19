@@ -70,6 +70,11 @@ navigator project feedback-check --all-projects --range origin/main..HEAD \
   --git-private-terms-only --pr-title "$pr_title" --pr-body-file "$pr_body_file"
 ```
 
+In the Navigator source checkout, add `--public-brand-assets` to the authenticated Git check for the Guieb & Shook
+square logos. It scans the current branch and recognizes the public Brand key in the square-logo branch name, registered
+logo paths, and entries in the website asset registry. Matter content, general draft text, and explicit `--term` checks
+still protect the Brand key.
+
 Review the exact draft and outgoing patch for private facts that automated checks may miss. Look for matter narratives
 and combinations of details that could identify a client. Review binary files by hand. If a finding could identify a
 client, resolve it before sharing the material.

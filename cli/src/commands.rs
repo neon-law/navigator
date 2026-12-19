@@ -1250,6 +1250,9 @@ pub enum ProjectsCmd {
         /// fields still get the generic identifier check.
         #[arg(long)]
         git_private_terms_only: bool,
+        /// Check the branch and recognize registered public Firm branding in asset references.
+        #[arg(long, requires = "all_projects")]
+        public_brand_assets: bool,
         /// Also check this pull request title.
         #[arg(long)]
         pr_title: Option<String>,
@@ -3927,6 +3930,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             range,
             staged,
             git_private_terms_only,
+            public_brand_assets,
             pr_title,
             pr_body_file,
             terms,
@@ -3940,6 +3944,7 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     range,
                     staged,
                     git_private_terms_only,
+                    public_brand_assets,
                     pr_title,
                     pr_body_file,
                 },
