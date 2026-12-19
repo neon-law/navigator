@@ -2401,7 +2401,11 @@ mod tests {
             ),
             "A vendor\n"
         );
-        assert!(!root.path().join(CLAUDE_SKILLS).join("certified-mail").exists());
+        assert!(!root
+            .path()
+            .join(CLAUDE_SKILLS)
+            .join("certified-mail")
+            .exists());
     }
 
     #[test]
