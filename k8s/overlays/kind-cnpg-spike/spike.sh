@@ -9,6 +9,10 @@
 #   spike.sh verify      the restore-drill verify.sql report from navigator-pg
 #   spike.sh pitr        base backup, marker rows, PITR into navigator-pg-restore
 #   spike.sh cutover     pg_basebackup the legacy StatefulSet into a Cluster
+#   spike.sh replica     navigator-pg as a streaming replica of the StatefulSet,
+#                        plus a writer that commits through the Service
+#   spike.sh switchover  fence, wait for replay, promote, move the Service,
+#                        then prove every acknowledged write survived
 #   spike.sh down        delete the spike's Clusters and Secrets
 #
 # Every kubectl call names the KIND context explicitly and refuses any other:
@@ -166,6 +170,88 @@ cutover)
       echo "$database: row counts differ"; diff "$scratch/legacy.txt" "$scratch/cutover.txt" | head -20
     fi
   done
+  ;;
+replica)
+  # The writer's table, on the StatefulSet, before the replica clones it.
+  pod_psql navigator-postgres-0 -d navigator <<'SQL'
+DROP SCHEMA IF EXISTS cnpg_cutover CASCADE;
+CREATE SCHEMA cnpg_cutover AUTHORIZATION navigator_owner;
+CREATE TABLE cnpg_cutover.writes (id bigint PRIMARY KEY, at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE cnpg_cutover.writes OWNER TO navigator_owner;
+SQL
+  kn delete cluster navigator-pg --ignore-not-found --wait=true
+  k apply -k "$here/replica"
+  wait_cluster navigator-pg
+  pod_psql navigator-postgres-0 -d postgres -c \
+    "SELECT application_name, state, sync_state, replay_lag FROM pg_stat_replication"
+  kn scale deployment/navigator-pg-cutover-writer --replicas=1
+  kn rollout status deployment/navigator-pg-cutover-writer --timeout=5m
+  ;;
+switchover)
+  # 1. Fence the StatefulSet: new transactions are read-only and every open
+  #    client session ends. ALTER SYSTEM writes postgresql.auto.conf, which is
+  #    not WAL, so the replica does not inherit the fence. The replica's
+  #    walsender is not a client backend and keeps streaming.
+  pod_psql navigator-postgres-0 -d postgres -At <<'SQL'
+ALTER SYSTEM SET default_transaction_read_only = on;
+SELECT pg_reload_conf();
+SELECT pg_sleep(1);
+SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
+WHERE backend_type = 'client backend' AND pid <> pg_backend_pid();
+SQL
+  # 2. The last WAL position any acknowledged commit can occupy.
+  fence=$(pod_psql navigator-postgres-0 -d postgres -At -c "SELECT pg_current_wal_lsn()")
+  echo "fenced at $fence"
+  # 3. Promote only once the replica has replayed through it.
+  for _ in $(seq 1 120); do
+    replayed=$(pod_psql navigator-pg-1 -d postgres -At -c \
+      "SELECT pg_last_wal_replay_lsn() >= '$fence'::pg_lsn")
+    [ "$replayed" = t ] && break
+    sleep 1
+  done
+  [ "$replayed" = t ] || { echo "replica has not replayed $fence; the StatefulSet stays fenced" >&2; exit 1; }
+  echo "replica replayed through $fence"
+  kn patch cluster navigator-pg --type merge -p '{"spec":{"replica":{"enabled":false}}}'
+  for _ in $(seq 1 180); do
+    primary=$(pod_psql navigator-pg-1 -d postgres -At -c "SELECT NOT pg_is_in_recovery()" 2>/dev/null || true)
+    [ "$primary" = t ] && break
+    sleep 1
+  done
+  [ "$primary" = t ] || { echo "navigator-pg was not promoted" >&2; exit 1; }
+  # 4. The Service clients already use now selects the CNPG primary.
+  kn patch service navigator-postgres --type json -p '[
+    {"op":"replace","path":"/spec/selector","value":{"cnpg.io/cluster":"navigator-pg","cnpg.io/instanceRole":"primary"}},
+    {"op":"replace","path":"/spec/ports/0/targetPort","value":5432}]'
+  echo "navigator-postgres now selects the navigator-pg primary"
+  # A client that connected during the fence holds a read-only session on
+  # the StatefulSet; end it, then stop the pod. Its volume is retained.
+  pod_psql navigator-postgres-0 -d postgres -At -c "SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
+    WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()" > /dev/null
+  sleep 20
+  # 5. Every write the server acknowledged, before or after the switch, is on
+  #    the new primary.
+  kn logs deployment/navigator-pg-cutover-writer | awk '$1 == "ok" {print $2}' | sort > "$scratch/acked.txt"
+  kn logs deployment/navigator-pg-cutover-writer | awk '$1 == "fail"' | wc -l | tr -d ' ' > "$scratch/failed.txt"
+  pod_psql navigator-pg-1 -d navigator -At -c "SELECT id FROM cnpg_cutover.writes" | sort > "$scratch/stored.txt"
+  missing=$(comm -23 "$scratch/acked.txt" "$scratch/stored.txt" | wc -l | tr -d ' ')
+  before=$(pod_psql navigator-postgres-0 -d navigator -At -c "SELECT count(*) FROM cnpg_cutover.writes")
+  echo "acknowledged $(wc -l < "$scratch/acked.txt" | tr -d ' '), refused $(cat "$scratch/failed.txt"),"\
+    "stored on navigator-pg $(wc -l < "$scratch/stored.txt" | tr -d ' ') ($before before the fence), missing $missing"
+  [ "$missing" = 0 ] || { echo "acknowledged writes are missing" >&2; exit 1; }
+  # Every other table matches the fenced StatefulSet exactly.
+  for database in $(pod_psql navigator-postgres-0 -d postgres -At -c \
+      "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY 1"); do
+    table_counts navigator-postgres-0 "$database" | { grep -v '^cnpg_cutover\.' || true; } > "$scratch/legacy.txt"
+    table_counts navigator-pg-1 "$database" | { grep -v '^cnpg_cutover\.' || true; } > "$scratch/new.txt"
+    if diff "$scratch/legacy.txt" "$scratch/new.txt" > /dev/null; then
+      echo "$database: $(wc -l < "$scratch/legacy.txt" | tr -d ' ') tables, row counts match the fenced StatefulSet"
+    else
+      echo "$database: row counts differ"; diff "$scratch/legacy.txt" "$scratch/new.txt" | head -20; exit 1
+    fi
+  done
+  # As `hudson ops postgres-cnpg switchover` ends: the StatefulSet's pod
+  # stops and its volume stays.
+  kn scale statefulset/navigator-postgres --replicas=0
   ;;
 down)
   kn delete cluster navigator-pg navigator-pg-restore navigator-pg-cutover --ignore-not-found

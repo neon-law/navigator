@@ -1,0 +1,70 @@
+# A stand-in for the application during the switchover: one committed insert
+# at a time through the `navigator-postgres` Service, as navigator_owner over
+# verify-full, each on a new connection. It prints `ok <id>` only after the
+# server acknowledged the commit, so every `ok` line is a write that must
+# survive the switchover.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: navigator-pg-cutover-writer
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app: navigator-pg-cutover-writer
+  template:
+    metadata:
+      labels:
+        app: navigator-pg-cutover-writer
+        navigator.neonlaw.org/postgres-client: "true"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+      containers:
+        - name: writer
+          image: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:4ff1571095bbe735f0b34025b849485f31b7c1d879dcc6d449fdaae8a9676144
+          command:
+            - sh
+            - -c
+            - |
+              i=$(date +%s)000
+              while :; do
+                i=$((i + 1))
+                if psql --no-psqlrc -qAt -c "INSERT INTO cnpg_cutover.writes (id) VALUES ($i)" > /dev/null 2>&1
+                then echo "ok $i"; else echo "fail $i"; fi
+                sleep 0.1
+              done
+          env:
+            - name: PGHOST
+              value: navigator-postgres.navigator.svc.cluster.local
+            - name: PGDATABASE
+              value: navigator
+            - name: PGUSER
+              value: navigator_owner
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /etc/navigator/postgres/ca.crt
+            - name: PGCONNECT_TIMEOUT
+              value: "2"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: navigator-postgres-migrator
+                  key: password
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          volumeMounts:
+            - name: ca
+              mountPath: /etc/navigator/postgres
+              readOnly: true
+      volumes:
+        - name: ca
+          secret:
+            secretName: navigator-postgres-app
+            items:
+              - key: ca.crt
+                path: ca.crt

@@ -18,6 +18,9 @@ authority history. Explicit captured import and recovery commands retain their c
 Production renders the same objects as staging, data-claim size included; a manifest test holds the two equal. Render
 any overlay with `kubectl kustomize <overlay>`.
 
+[`postgres-cnpg.md`](postgres-cnpg.md) moves a deployment from this StatefulSet onto the CloudNativePG Cluster
+`navigator-pg` with `hudson ops postgres-cnpg`. After that switchover `hudson ops ship` skips the server stage above.
+
 ## Manual commands
 
 The public overlays carry the placeholder namespace `navigator`, in each object's `namespace:` and in the Service host
