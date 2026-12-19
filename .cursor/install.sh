@@ -3,8 +3,10 @@
 #
 # PostgreSQL is the storage authority. `.cursor/start.sh` runs the disposable
 # test server from the pinned `navigator/postgres` image. This script installs
-# Docker so that container can start, plus the Rust toolchain. It does not
-# install kind or helm, and it does not create a cluster.
+# Docker so that container can start, plus the Rust toolchain, KIND, Helm, the
+# wasm32 target, and the pinned Dioxus CLI. It does not create a KIND cluster;
+# agents start a task-owned tier with `hudson dev worktree-env up` when a
+# browser or local-dev loop needs one.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -48,6 +50,23 @@ if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
     curl -sSLo /tmp/kubectl "https://dl.k8s.io/release/${kver}/bin/linux/amd64/kubectl"
     sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl && rm -f /tmp/kubectl
   fi
+  # KIND v0.33.0 matches the pin in `.github/workflows/quickstart.yml`.
+  if ! command -v kind >/dev/null 2>&1 || ! kind version | grep -q 'kind v0.33.0 '; then
+    curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 \
+      https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 -o /tmp/kind
+    echo 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  /tmp/kind' | sha256sum -c -
+    chmod +x /tmp/kind
+    sudo mv /tmp/kind /usr/local/bin/kind
+  fi
+  # Helm 3 with OCI support; `dev up` documents helm as a prerequisite.
+  if ! command -v helm >/dev/null 2>&1 || ! helm version --short | grep -q '^v3.22.2'; then
+    curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors \
+      https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz -o /tmp/helm.tgz
+    echo 'ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd  /tmp/helm.tgz' | sha256sum -c -
+    tar -xzf /tmp/helm.tgz -C /tmp
+    sudo install -m 0755 /tmp/linux-amd64/helm /usr/local/bin/helm
+    rm -rf /tmp/helm.tgz /tmp/linux-amd64
+  fi
   if ! command -v docker >/dev/null 2>&1; then
     sudo install -m 0755 -d /etc/apt/keyrings
     if [ ! -f /etc/apt/keyrings/docker.gpg ]; then
@@ -83,6 +102,7 @@ fi
 #    plus the rustfmt and clippy components; invoking rustup here makes that
 #    install explicit and fails loudly instead of on the first cargo call.
 rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install
+rustup target add wasm32-unknown-unknown
 rustc --version
 cargo --version
 
@@ -94,6 +114,11 @@ if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
 export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_PROFILE_TEST_DEBUG=0
 export RUSTFLAGS="${RUSTFLAGS:--C link-arg=-fuse-ld=lld -C strip=symbols}"
+EOF
+  # Nested Docker on Cloud Agent VMs lacks xt_statistic / xt_multiport.
+  # hudson reads this and switches KIND kube-proxy to nftables.
+  sudo tee /etc/profile.d/navigator-kind-cloud.sh >/dev/null <<'EOF'
+export NAVIGATOR_KIND_NO_HOSTPORT=1
 EOF
 fi
 export CARGO_PROFILE_DEV_DEBUG=0
@@ -108,6 +133,29 @@ if ! cargo nextest --version >/dev/null 2>&1; then
     | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
 fi
 cargo nextest --version
+
+# 2b. Dioxus CLI 0.7.10 — `hudson dev build-webapp` refuses any other version.
+if ! command -v dx >/dev/null 2>&1 || ! dx --version | grep -q 'dioxus 0.7.10'; then
+  tools="$(mktemp -d)"
+  curl --fail --show-error --silent --location --retry 5 --retry-delay 2 --retry-all-errors \
+    https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-x86_64-unknown-linux-gnu.tar.gz \
+    --output "$tools/dx.tar.gz"
+  echo '4363e4ed2a3f1eb7f4d38d2d59aed59ce43271c44c16b425e92c89a64761fbe7'"  $tools/dx.tar.gz" | sha256sum --check --strict
+  python3 - "$tools" <<'PYTHON'
+import pathlib, sys, tarfile
+tools = pathlib.Path(sys.argv[1])
+with tarfile.open(tools / 'dx.tar.gz', 'r:gz') as archive:
+    members = archive.getmembers()
+    if len(members) != 1 or members[0].name != 'dx' or not members[0].isfile():
+        raise SystemExit('unexpected Dioxus CLI archive layout')
+    with (tools / 'dx').open('xb') as binary:
+        binary.write(archive.extractfile(members[0]).read())
+(tools / 'dx').chmod(0o700)
+PYTHON
+  sudo install -m 0755 "$tools/dx" /usr/local/bin/dx
+  rm -rf "$tools"
+fi
+dx --version
 
 # 3. Warm the dependency graph and compile the workspace so a booting agent
 #    starts on a ready target cache. Idempotent: a second run is up-to-date.

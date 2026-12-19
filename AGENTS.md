@@ -207,3 +207,12 @@ fixture](docs/test-database.md). A non-login shell exports the port before a Pos
 ```bash
 export NAVIGATOR_TEST_POSTGRES_PORT=25432
 ```
+
+Install also puts KIND, Helm, the `wasm32-unknown-unknown` target, and the pinned Dioxus CLI on `PATH`. Boot does not
+create a cluster. Login shells export `NAVIGATOR_KIND_NO_HOSTPORT=1` so nested Docker can program KIND `ClusterIP`
+through nftables kube-proxy. For a local KIND tier or browser E2E, start one with `hudson dev worktree-env up` as in
+[`kind-local-dev`](.agents/skills/kind-local-dev/SKILL.md). A non-login shell exports the flag before that command:
+
+```bash
+export NAVIGATOR_KIND_NO_HOSTPORT=1
+```
