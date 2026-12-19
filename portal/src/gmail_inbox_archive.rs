@@ -791,8 +791,48 @@ mod tests {
         .await
     }
 
+    async fn synthetic_filing_approval(
+        fixture: &ArchiveFixture,
+    ) -> store::inbox_triage::FilingApproval {
+        use store::inbox_triage::{
+            self, FilingApproval, NewInboxTriage, PrivilegeLabel, TriageDisposition,
+            RULES_ONLY_PROMPT,
+        };
+
+        let db = &fixture.state.application_store;
+        let message_id = fixture.target.messages[0].id;
+        let review = inbox_triage::record(
+            db,
+            &NewInboxTriage {
+                message_id,
+                firm_id: fixture.target.conversation.firm_id,
+                suggested_project_id: Some(fixture.project),
+                project_confidence: None,
+                privilege: PrivilegeLabel::Uncertain,
+                privilege_confidence: None,
+                rationale: None,
+                model_id: None,
+                prompt_version: RULES_ONLY_PROMPT.into(),
+                raw_output: None,
+                disposition: TriageDisposition::NeedsHuman,
+                labeled_example: false,
+            },
+        )
+        .await
+        .unwrap();
+        FilingApproval {
+            triage_id: review.id,
+            message_id,
+            project_id: fixture.project,
+            approved_by: fixture.owner,
+            review_revision: review.updated_at,
+            assignment_id: None,
+        }
+    }
+
     #[tokio::test]
-    async fn archive_rechecks_filing_then_records_provider_readback_and_replays() {
+    async fn gmail_archive_waits_for_approved_filing_and_survives_retry() {
+        use store::inbox_triage::{self, FilingApproval};
         use wiremock::{
             matchers::{body_json, method, path},
             Mock, ResponseTemplate,
@@ -806,12 +846,12 @@ mod tests {
                 .and(path("/users/me/threads/thread"))
                 .respond_with(move |_: &wiremock::Request| {
                     let count = reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let labels = if count < 3 { vec!["INBOX"] } else { vec![] };
+                    let labels = if count < 4 { vec!["INBOX"] } else { vec![] };
                     ResponseTemplate::new(200).set_body_json(serde_json::json!({
                         "id": "thread", "messages": [{"id": "verified", "labelIds": labels}],
                     }))
                 })
-                .expect(7)
+                .expect(8)
                 .mount(&server)
                 .await;
             Mock::given(method("POST"))
@@ -827,7 +867,58 @@ mod tests {
                 archive_synthetic(&fixture, &gmail).await,
                 Err(ArchiveError::Incomplete)
             ));
-            file_synthetic_message(&fixture).await;
+            let db = &fixture.state.application_store;
+            let approval = synthetic_filing_approval(&fixture).await;
+            let stale = FilingApproval {
+                review_revision: approval.review_revision - chrono::TimeDelta::seconds(1),
+                ..approval
+            };
+            let alternate = store::test_support::seed_project_on_firm(
+                db,
+                Some(fixture.target.conversation.firm_id),
+                "Synthetic Alternate Destination",
+            )
+            .await;
+            let wrong_destination = FilingApproval {
+                project_id: alternate.id,
+                ..approval
+            };
+            for rejected in [&stale, &wrong_destination] {
+                assert!(matches!(
+                    inbox_triage::file_approved_message(db, rejected).await,
+                    Err(store::inbox::InboxError::NotFound)
+                ));
+            }
+            assert!(store::communications::for_project(db, alternate.id)
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(matches!(
+                archive_synthetic(&fixture, &gmail).await,
+                Err(ArchiveError::Incomplete)
+            ));
+            assert!(store::communications::for_project(db, fixture.project)
+                .await
+                .unwrap()
+                .is_empty());
+            let filed = inbox_triage::file_approved_message(db, &approval)
+                .await
+                .unwrap();
+            assert_eq!(
+                inbox_triage::file_approved_message(db, &approval)
+                    .await
+                    .unwrap(),
+                filed
+            );
+            let communications = store::communications::for_project(db, fixture.project)
+                .await
+                .unwrap();
+            assert_eq!(communications.len(), 1);
+            assert_eq!(communications[0].id, filed);
+            assert_eq!(
+                communications[0].direction,
+                store::communications::direction::INTERNAL
+            );
             archive_synthetic(&fixture, &gmail).await.unwrap();
             archive_synthetic(&fixture, &gmail).await.unwrap();
             let recorded = filing::gmail_archive_target(
