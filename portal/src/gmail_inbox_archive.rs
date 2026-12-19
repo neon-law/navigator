@@ -21,18 +21,26 @@ const COOKIE: &str = "navigator_inbox_gmail_archive";
 const CALLBACK: &str = "/app/inbox/gmail/archive/callback";
 const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 
+const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
+const GMAIL_ROOT: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
+
 struct Config {
     client_id: String,
     client_secret: String,
     redirect_uri: url::Url,
+    token_endpoint: String,
+    gmail_root: String,
 }
 
 impl Config {
     fn from_env() -> Option<Self> {
-        let client_id = std::env::var("NAVIGATOR_GMAIL_ARCHIVE_CLIENT_ID").ok()?;
-        let client_secret = std::env::var("NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET").ok()?;
-        let redirect_uri = std::env::var("NAVIGATOR_GMAIL_ARCHIVE_REDIRECT_URI")
-            .ok()?
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let client_id = get("NAVIGATOR_GMAIL_ARCHIVE_CLIENT_ID")?;
+        let client_secret = get("NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET")?;
+        let redirect_uri = get("NAVIGATOR_GMAIL_ARCHIVE_REDIRECT_URI")?
             .parse::<url::Url>()
             .ok()?;
         if client_id.trim().is_empty()
@@ -48,6 +56,8 @@ impl Config {
             client_id,
             client_secret,
             redirect_uri,
+            token_endpoint: TOKEN_ENDPOINT.into(),
+            gmail_root: GMAIL_ROOT.into(),
         })
     }
 }
@@ -154,7 +164,9 @@ enum ArchiveError {
     Original,
     #[error("The filing pointers could not be verified on the Project repository’s main branch.")]
     Main,
-    #[error("Gmail confirmed the archive but Navigator could not record it. Retry to reconcile the result.")]
+    #[error(
+        "Gmail confirmed the archive but Navigator could not record it. Retry to reconcile the result."
+    )]
     Record,
 }
 
@@ -239,7 +251,7 @@ impl Gmail {
             .build()
             .map_err(|_| ArchiveError::Provider)?;
         let token: AccessToken = http
-            .post("https://oauth2.googleapis.com/token")
+            .post(&config.token_endpoint)
             .form(&[
                 ("grant_type", "authorization_code"),
                 ("code", code),
@@ -261,7 +273,7 @@ impl Gmail {
         }
         Ok(Self {
             http,
-            root: "https://gmail.googleapis.com/gmail/v1/users/me".into(),
+            root: config.gmail_root.clone(),
             token: token.access_token,
         })
     }
@@ -898,6 +910,8 @@ mod tests {
                     "https://example.test/app/inbox/gmail/archive/callback",
                 )
                 .unwrap(),
+                token_endpoint: TOKEN_ENDPOINT.into(),
+                gmail_root: GMAIL_ROOT.into(),
             };
             let mut session = SessionData::fresh("owner@example.test", store::persons::Role::Owner);
             session.person_id = Some(fixture.owner);
@@ -1009,5 +1023,330 @@ mod tests {
         };
         gmail.remove_inbox(&["verified".into()]).await.unwrap();
         gmail.remove_inbox(&[]).await.unwrap();
+    }
+
+    fn lookup(redirect: &str) -> impl Fn(&str) -> Option<String> + '_ {
+        move |key| match key {
+            "NAVIGATOR_GMAIL_ARCHIVE_CLIENT_ID" => Some("test-client".into()),
+            "NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET" => Some("test-only".into()),
+            "NAVIGATOR_GMAIL_ARCHIVE_REDIRECT_URI" => Some(redirect.into()),
+            _ => None,
+        }
+    }
+
+    /// Archive authorization runs only with a complete client and an HTTPS
+    /// redirect to the exact callback, with no query or fragment.
+    #[test]
+    fn archive_config_requires_a_client_and_the_exact_https_callback() {
+        let config = Config::from_lookup(lookup(
+            "https://example.test/app/inbox/gmail/archive/callback",
+        ))
+        .unwrap();
+        assert_eq!(config.client_id, "test-client");
+        assert_eq!(config.token_endpoint, TOKEN_ENDPOINT);
+        assert_eq!(config.gmail_root, GMAIL_ROOT);
+        for redirect in [
+            "http://example.test/app/inbox/gmail/archive/callback",
+            "https://example.test/app/inbox/other",
+            "https://example.test/app/inbox/gmail/archive/callback?next=1",
+            "https://example.test/app/inbox/gmail/archive/callback#top",
+            "not a url",
+        ] {
+            assert!(
+                Config::from_lookup(lookup(redirect)).is_none(),
+                "{redirect}"
+            );
+        }
+        let blank_secret = |key: &str| {
+            (key == "NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET")
+                .then(|| " ".to_string())
+                .or_else(|| lookup("https://example.test/app/inbox/gmail/archive/callback")(key))
+        };
+        assert!(Config::from_lookup(blank_secret).is_none());
+        assert!(Config::from_lookup(|_| None).is_none());
+    }
+
+    fn gmail_at(server: &wiremock::MockServer) -> Gmail {
+        Gmail {
+            http: reqwest::Client::new(),
+            root: format!("{}/users/me", server.uri()),
+            token: "synthetic".into(),
+        }
+    }
+
+    /// Provider reads accept only well-formed ids and the exact object
+    /// asked for; a refusal or an undecodable original is never trusted.
+    #[tokio::test]
+    async fn gmail_reads_check_ids_and_decode_the_original() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let body = |value: serde_json::Value| ResponseTemplate::new(200).set_body_json(value);
+        for (route, response) in [
+            (
+                "/users/me/threads/other",
+                body(serde_json::json!({"id": "else", "messages": []})),
+            ),
+            (
+                "/users/me/threads/badmsg",
+                body(serde_json::json!({"id": "badmsg", "messages": [{"id": "a b"}]})),
+            ),
+            ("/users/me/threads/down", ResponseTemplate::new(500)),
+            (
+                "/users/me/messages/swapped",
+                body(serde_json::json!({"id": "else", "raw": ""})),
+            ),
+            (
+                "/users/me/messages/garbled",
+                body(serde_json::json!({"id": "garbled", "raw": "*"})),
+            ),
+            (
+                "/users/me/messages/padded",
+                body(serde_json::json!({
+                    "id": "padded", "raw": general_purpose::URL_SAFE.encode(b"ab"),
+                })),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(response)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/users/me/messages/batchModify"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let gmail = gmail_at(&server);
+        for id in ["", "a/b", "other", "badmsg", "down"] {
+            assert!(
+                matches!(gmail.thread(id).await, Err(ArchiveError::Provider)),
+                "{id}"
+            );
+        }
+        assert!(matches!(
+            gmail.raw("a b").await,
+            Err(ArchiveError::Provider)
+        ));
+        assert!(matches!(
+            gmail.raw("swapped").await,
+            Err(ArchiveError::Provider)
+        ));
+        assert!(matches!(
+            gmail.raw("garbled").await,
+            Err(ArchiveError::Original)
+        ));
+        assert_eq!(gmail.raw("padded").await.unwrap(), b"ab");
+        assert!(matches!(
+            gmail.remove_inbox(&["verified".into()]).await,
+            Err(ArchiveError::Provider)
+        ));
+        assert!(!valid_id(&"a".repeat(129)));
+    }
+
+    /// The routes refuse a browser without a Navigator person, and the
+    /// callback refuses a browser that carries no signed consent.
+    #[tokio::test]
+    async fn archive_routes_refuse_requests_without_a_person_or_consent() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let fixture = archive_fixture(db).await;
+            let conversation = fixture.target.conversation.id;
+            let anonymous = start(
+                State(fixture.state.clone()),
+                None,
+                Cookies::default(),
+                Path(conversation),
+            )
+            .await;
+            assert_eq!(anonymous.status(), StatusCode::NOT_FOUND);
+            let personless = SessionData::fresh("owner@example.test", store::persons::Role::Owner);
+            let denied = start(
+                State(fixture.state.clone()),
+                Some(Extension(personless)),
+                Cookies::default(),
+                Path(conversation),
+            )
+            .await;
+            assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+            let mut session = SessionData::fresh("owner@example.test", store::persons::Role::Owner);
+            session.person_id = Some(fixture.owner);
+            if Config::from_env().is_none() {
+                let unconfigured = start(
+                    State(fixture.state.clone()),
+                    Some(Extension(session.clone())),
+                    Cookies::default(),
+                    Path(conversation),
+                )
+                .await;
+                assert_eq!(unconfigured.status(), StatusCode::SEE_OTHER);
+                assert!(unconfigured.headers()["location"]
+                    .to_str()
+                    .unwrap()
+                    .contains("error="));
+            }
+            for session in [None, Some(Extension(session))] {
+                let refused = callback(
+                    State(fixture.state.clone()),
+                    session,
+                    Cookies::default(),
+                    Query(Callback {
+                        code: Some("code".into()),
+                        state: "nonce".into(),
+                    }),
+                )
+                .await;
+                assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+            }
+        })
+        .await;
+    }
+
+    /// The code exchange must return exactly the Gmail modify scope before
+    /// any mailbox read, and only the mailbox owner can archive.
+    #[tokio::test]
+    async fn archive_exchanges_the_code_for_exactly_the_modify_scope() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, ResponseTemplate,
+        };
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let fixture = archive_fixture(db).await;
+            let (server, _) = synthetic_gmail().await;
+            Mock::given(method("GET"))
+                .and(path("/users/me/threads/thread"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "thread", "messages": [{"id": "verified", "labelIds": ["INBOX"]}],
+                })))
+                .mount(&server)
+                .await;
+            let scopes = std::sync::atomic::AtomicUsize::new(0);
+            Mock::given(method("POST"))
+                .and(path("/token"))
+                .respond_with(move |_: &wiremock::Request| {
+                    let scope = match scopes.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                        0 => return ResponseTemplate::new(400),
+                        1 => format!("{GMAIL_SCOPE} openid"),
+                        _ => GMAIL_SCOPE.to_string(),
+                    };
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "access_token": "synthetic", "scope": scope,
+                    }))
+                })
+                .mount(&server)
+                .await;
+            let config = Config {
+                client_id: "test-client".into(),
+                client_secret: "test-only".into(),
+                redirect_uri: url::Url::parse(
+                    "https://example.test/app/inbox/gmail/archive/callback",
+                )
+                .unwrap(),
+                token_endpoint: format!("{}/token", server.uri()),
+                gmail_root: format!("{}/users/me", server.uri()),
+            };
+            let consent = |actor: Uuid| Consent {
+                actor,
+                conversation: fixture.target.conversation.id,
+                nonce: "nonce".into(),
+                verifier: "verifier".into(),
+                expires: now_unix_secs() + 600,
+                authenticated_at_micros: 0,
+            };
+            assert!(matches!(
+                archive(&fixture.state, &config, &consent(Uuid::now_v7()), "code").await,
+                Err(ArchiveError::Account)
+            ));
+            let owner = consent(fixture.owner);
+            for expected in ["refused", "wider scope", "unfiled"] {
+                let result = archive(&fixture.state, &config, &owner, "code").await;
+                let matched = match expected {
+                    "unfiled" => matches!(result, Err(ArchiveError::Incomplete)),
+                    _ => matches!(result, Err(ArchiveError::Provider)),
+                };
+                assert!(matched, "{expected}");
+            }
+        })
+        .await;
+    }
+
+    /// The archive refuses another Gmail account, an original that differs
+    /// from Navigator's stored copy, and filing pointers it cannot read on
+    /// the Project repository's main branch.
+    #[tokio::test]
+    async fn archive_refuses_another_account_a_changed_original_and_unverified_pointers() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let fixture = archive_fixture(db).await;
+            let other = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/users/me/profile"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "emailAddress": "someone-else@example.test",
+                })))
+                .mount(&other)
+                .await;
+            assert!(matches!(
+                archive_synthetic(&fixture, &gmail_at(&other)).await,
+                Err(ArchiveError::Account)
+            ));
+
+            let (server, gmail) = synthetic_gmail().await;
+            Mock::given(method("GET"))
+                .and(path("/users/me/threads/thread"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "thread", "messages": [{"id": "verified", "labelIds": ["INBOX"]}],
+                })))
+                .mount(&server)
+                .await;
+            let key = fixture.target.messages[0].raw_storage_key.clone().unwrap();
+            fixture
+                .state
+                .storage
+                .put(
+                    &key,
+                    b"Subject: changed\r\n\r\nchanged\r\n",
+                    "message/rfc822",
+                )
+                .await
+                .unwrap();
+            assert!(matches!(
+                archive_synthetic(&fixture, &gmail).await,
+                Err(ArchiveError::Original)
+            ));
+
+            let id = store::test_support::seed_body_asset(
+                &fixture.state.application_store,
+                SYNTHETIC_EMAIL,
+            )
+            .await;
+            let asset = store::assets::find_by_id(&fixture.state.application_store, id)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut project =
+                store::projects::find_by_id(&fixture.state.application_store, fixture.project)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            for repository in [None, Some("https://forge.example.test/firm/archive.git")] {
+                project.repository_url = repository.map(str::to_owned);
+                let evidence = FilingEvidence {
+                    project: project.clone(),
+                    original: Some(asset.clone()),
+                    attachments: Vec::new(),
+                };
+                assert!(matches!(
+                    verify_main(&fixture.state, &evidence, &asset).await,
+                    Err(ArchiveError::Main)
+                ));
+            }
+        })
+        .await;
     }
 }

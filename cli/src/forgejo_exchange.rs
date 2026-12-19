@@ -197,7 +197,7 @@ async fn mint_once(
                     format!(
                         "the Git credential exchange for {host} returned an unreadable response"
                     ),
-                ))
+                ));
             }
         };
         let field = |name: &str| {
@@ -308,7 +308,12 @@ mod tests {
             .await
             .unwrap();
 
-        let stored = stored.lock().unwrap().clone();
+        let mut stored = stored.lock().unwrap().clone();
+        // The exchange reads its own clock, which may have ticked past `now`.
+        if let Some(entry) = stored.first_mut() {
+            assert!((now + 600..=now + 602).contains(&entry.3), "{}", entry.3);
+            entry.3 = now + 600;
+        }
         assert_eq!(
             stored,
             vec![(
@@ -384,6 +389,246 @@ mod tests {
             .unwrap();
         assert_eq!(report.len(), 1);
         assert_eq!(stored.lock().unwrap().len(), 1);
+    }
+
+    type Recorded = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn recording_store() -> (Recorded, impl Fn(&str, &str, &str, i64) -> Result<()>) {
+        let stored = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let store = {
+            let stored = stored.clone();
+            move |host: &str, _: &str, _: &str, _: i64| {
+                stored.lock().unwrap().push(host.to_owned());
+                Ok(())
+            }
+        };
+        (stored, store)
+    }
+
+    async fn door_answers(site: &MockServer, response: ResponseTemplate) {
+        Mock::given(method("POST"))
+            .and(path(GIT_CREDENTIAL_PATH))
+            .respond_with(response)
+            .mount(site)
+            .await;
+    }
+
+    async fn exchange_error(site: &str) -> String {
+        let (stored, store) = recording_store();
+        let hosts = BTreeSet::from([FORGE_A.to_owned()]);
+        let error = exchange(site, "test-token", &hosts, |_| None, store)
+            .await
+            .unwrap_err();
+        assert!(stored.lock().unwrap().is_empty(), "nothing is stored");
+        format!("{error:#}")
+    }
+
+    /// An answer that names no forge login or no credential is a terminal
+    /// refusal: the door answered, and retrying would mint the same gap.
+    #[tokio::test]
+    async fn a_mint_without_a_login_or_credential_is_refused_without_retry() {
+        for (body, reason) in [
+            (
+                json!({ "password": "x", "ttl_seconds": 600 }),
+                "no forge login",
+            ),
+            (
+                json!({ "login": "synthetic-lawyer", "password": " ", "ttl_seconds": 600 }),
+                "no credential",
+            ),
+        ] {
+            let site = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path(GIT_CREDENTIAL_PATH))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+                .mount(&site)
+                .await;
+            let error = exchange_error(&site.uri()).await;
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    /// An unusable lifetime or an unreadable body is transient: the mint is
+    /// retried every attempt and then reports the last failure.
+    #[tokio::test]
+    async fn transient_mint_failures_exhaust_the_retries_with_the_last_reason() {
+        let site = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(GIT_CREDENTIAL_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "login": "synthetic-lawyer",
+                "password": "x",
+                "ttl_seconds": 0,
+            })))
+            .expect(u64::from(MINT_ATTEMPTS))
+            .mount(&site)
+            .await;
+        let error = exchange_error(&site.uri()).await;
+        assert!(error.contains("no usable lifetime"), "{error}");
+
+        let site = MockServer::start().await;
+        door_answers(
+            &site,
+            ResponseTemplate::new(200).set_body_string("not json"),
+        )
+        .await;
+        let error = exchange_error(&site.uri()).await;
+        assert!(error.contains("unreadable response"), "{error}");
+    }
+
+    /// A site that never answers is retried as transient and then named.
+    #[tokio::test]
+    async fn an_unreachable_site_is_retried_then_reported() {
+        // Port 1 is never a listening service here; a freed mock-server port
+        // could be reused by a parallel test.
+        let uri = "http://127.0.0.1:1";
+        let error = exchange_error(uri).await;
+        assert!(error.contains(GIT_CREDENTIAL_PATH), "{error}");
+    }
+
+    /// A cached credential inside the push reserve is spent and replaced, and
+    /// a failed store names the git credential helper step.
+    #[tokio::test]
+    async fn an_expiring_cached_credential_is_replaced_and_a_store_failure_is_named() {
+        let site = MockServer::start().await;
+        mount_door(&site, FORGE_A, &minted_password(&site)).await;
+        let hosts = BTreeSet::from([FORGE_A.to_owned()]);
+        let now = chrono::Utc::now().timestamp();
+        let (stored, store) = recording_store();
+        let report = exchange(&site.uri(), "test-token", &hosts, |_| Some(now + 60), store)
+            .await
+            .unwrap();
+        assert_eq!(*stored.lock().unwrap(), [FORGE_A.to_owned()]);
+        assert!(
+            report[0].contains("push-ready for 600 seconds"),
+            "{report:?}"
+        );
+
+        let site = MockServer::start().await;
+        mount_door(&site, FORGE_A, &minted_password(&site)).await;
+        let error = exchange(
+            &site.uri(),
+            "test-token",
+            &hosts,
+            |_| None,
+            |_, _, _, _| Err(anyhow!("helper refused")),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("git credential approve"),
+            "{error:#}"
+        );
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// The checkout's `origin` fetch and push URLs both name forge hosts; a
+    /// directory that is not a checkout, or one without `origin`, names none.
+    #[test]
+    fn checkout_origin_fetch_and_push_urls_name_the_forge_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(forge_hosts_from_checkout(dir.path()).unwrap().is_empty());
+        git(dir.path(), &["init", "--quiet"]);
+        assert!(forge_hosts_from_checkout(dir.path()).unwrap().is_empty());
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "upstream",
+                "https://forge-c.example.test/org/repo.git",
+            ],
+        );
+        assert!(forge_hosts_from_checkout(dir.path()).unwrap().is_empty());
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://forge-a.example.test/org/repo.git",
+            ],
+        );
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                "git@forge-b.example.test:org/repo.git",
+            ],
+        );
+        assert_eq!(forge_hosts_from_checkout(dir.path()).unwrap(), hosts());
+    }
+
+    fn stored_session(
+        base: &str,
+        expires_at: i64,
+    ) -> (crate::test_paths::Override, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("navigator.json");
+        let mut creds = credentials::Credentials::default();
+        creds.set(
+            base,
+            credentials::HostCredential {
+                token: "test-token".into(),
+                person_email: None,
+                role: None,
+                expires_at,
+            },
+        );
+        credentials::save(&path, &creds).unwrap();
+        (
+            crate::test_paths::Override::new(&crate::test_paths::CREDENTIALS, path),
+            dir,
+        )
+    }
+
+    /// `navigator forgejo login` outside a checkout with no `--forge` names
+    /// the remedy; without a current session and no terminal it names the
+    /// sign-in instead of opening a browser.
+    #[tokio::test]
+    async fn login_needs_a_session_and_at_least_one_forge_origin() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::login_needs_a_session_and_at_least_one_forge_origin"
+        )) {
+            return;
+        }
+        let base = "https://site.example.test";
+        let outside = tempfile::tempdir().unwrap();
+        let previous = std::env::current_dir().unwrap();
+        std::env::set_current_dir(outside.path()).unwrap();
+        let far = chrono::Utc::now().timestamp() + 3600;
+        let result = {
+            let _session = stored_session(base, far);
+            run(Some(base), &[]).await
+        };
+        let expired = if io::stdin().is_terminal() {
+            None
+        } else {
+            let _session = stored_session(base, 0);
+            Some(run(Some(base), &[]).await)
+        };
+        std::env::set_current_dir(previous).unwrap();
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("no Forgejo origins to exchange"), "{error}");
+        if let Some(expired) = expired {
+            let error = format!("{:#}", expired.unwrap_err());
+            assert!(error.contains("no current Navigator session"), "{error}");
+        }
     }
 
     /// The stored session must outlast the exchange before any browser opens.

@@ -65,7 +65,10 @@ pub(crate) async fn run(action: FormCmd) -> ExitCode {
                 crate::form_washoe_d4::run(&project, source, answers, out.as_deref())
             }
             (true, _, _) => Err(anyhow!("Washoe D-4 requires --source and --answers-file")),
-            (false, None, None) => fill(&form, &project, out.as_deref()).await,
+            (false, None, None) => match std::env::current_dir() {
+                Ok(current) => fill(&current, &form, &project, out.as_deref()).await,
+                Err(error) => Err(error.into()),
+            },
             (false, _, _) => Err(anyhow!(
                 "--source and --answers-file are available for Washoe D-4"
             )),
@@ -114,7 +117,7 @@ enum FormerRepresentation {
     Attorney,
 }
 
-fn project_context(project: &str) -> Result<(String, FormMatter)> {
+fn project_context(current: &Path, project: &str) -> Result<(String, FormMatter)> {
     ensure!(
         !project.is_empty()
             && project
@@ -122,7 +125,6 @@ fn project_context(project: &str) -> Result<(String, FormMatter)> {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
         "supply a Project code"
     );
-    let current = std::env::current_dir()?;
     let manifest = current
         .ancestors()
         .map(|dir| dir.join("navigator.yaml"))
@@ -157,12 +159,12 @@ fn project_context(project: &str) -> Result<(String, FormMatter)> {
     Ok((host, matter))
 }
 
-async fn fill(form: &str, project: &str, out: Option<&Path>) -> Result<String> {
+async fn fill(current: &Path, form: &str, project: &str, out: Option<&Path>) -> Result<String> {
     ensure!(
         matches!(form, "mc-050" | MC050),
         "no Project-backed fill for form `{form}`"
     );
-    let (host, matter) = project_context(project)?;
+    let (host, matter) = project_context(current, project)?;
     let client = crate::remote::DocumentClient::connect(Some(&host), project).await?;
     let counsel = crate::counsel::fetch_block(client.base(), client.token(), "CA").await?;
     let answers = required_answers(&matter, &counsel)?;
@@ -576,12 +578,12 @@ mod tests {
 
     #[test]
     fn project_context_needs_a_lowercase_project_code() {
-        let empty = match project_context("") {
+        let empty = match project_context(Path::new("."), "") {
             Err(error) => error.to_string(),
             Ok(_) => panic!("empty Project code"),
         };
         assert!(empty.contains("Project code"), "{empty}");
-        let mixed = match project_context("Sample Matter") {
+        let mixed = match project_context(Path::new("."), "Sample Matter") {
             Err(error) => error.to_string(),
             Ok(_) => panic!("uppercase Project code"),
         };
@@ -590,7 +592,7 @@ mod tests {
 
     #[tokio::test]
     async fn fill_and_run_refuse_a_form_without_a_project_backed_renderer() {
-        let error = fill("fl-100", "sample-matter", None)
+        let error = fill(Path::new("."), "fl-100", "sample-matter", None)
             .await
             .unwrap_err()
             .to_string();
@@ -612,5 +614,158 @@ mod tests {
         })
         .await;
         assert_eq!(check, ExitCode::FAILURE);
+    }
+
+    const FACTS: &str = "matter:
+  case_number: 00CV1
+  parties:
+    - name: Ada Client
+      role: Petitioner
+court_record:
+  county: Sample
+  branch: Downtown
+  street: 1 Court Way
+  mailing_address: PO Box 1
+  city_zip: Sampleton 90000
+representation:
+  party: Ada Client
+  case_name: Client v. Other
+  former: self_represented
+";
+
+    fn checkout(host: &str, facts: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!("project:\n  name: sample-matter\n  host: {host}\n{facts}"),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn context_error(current: &Path, project: &str) -> String {
+        match project_context(current, project) {
+            Ok(_) => panic!("{project} resolved"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn project_context_reads_the_nearest_matching_manifest_and_its_form_facts() {
+        let dir = checkout("www.example.test", FACTS);
+        let nested = dir.path().join("drafts/letters");
+        std::fs::create_dir_all(&nested).unwrap();
+        let (host, matter) = project_context(&nested, "sample-matter").unwrap();
+        assert_eq!(host, "www.example.test");
+        assert_eq!(matter.matter.case_number, "00CV1");
+        assert_eq!(matter.court_record.branch, "Downtown");
+        assert_eq!(matter.representation.party, "Ada Client");
+        assert!(matches!(
+            matter.representation.former,
+            FormerRepresentation::SelfRepresented
+        ));
+
+        let missing = checkout(
+            "www.example.test",
+            &FACTS.replace("court_record:", "court_notes:"),
+        );
+        assert!(context_error(missing.path(), "sample-matter")
+            .contains("missing required key `court_record`"));
+        let malformed = checkout(
+            "www.example.test",
+            &FACTS.replace("former: self_represented", "former: unknown"),
+        );
+        assert!(context_error(malformed.path(), "sample-matter")
+            .contains("check the matter, court_record, and representation"));
+        assert!(context_error(dir.path(), "sample-absent-matter-7f3c")
+            .contains("read the Project's navigator.yaml"));
+    }
+
+    #[tokio::test]
+    async fn fill_refuses_a_blank_that_differs_from_the_pinned_official_form() {
+        use crate::projects::test_login::{answer, site};
+        let (server, _login) = site(serde_json::json!([
+            {"id": Uuid::now_v7(), "code": "sample-matter"}
+        ]))
+        .await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/counsel/CA",
+            200,
+            serde_json::to_value(counsel(
+                CredentialStatus::Active,
+                Some(office()),
+                "Pat Sample",
+            ))
+            .unwrap(),
+        )
+        .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(format!(
+                "/app/api/forms/{MC050}/blank"
+            )))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_bytes(b"%PDF-1.7 synthetic".to_vec()),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = checkout(&server.uri(), FACTS);
+        let out = dir.path().join("mc-050.pdf");
+        assert!(fill(dir.path(), "mc-050", "sample-matter", Some(&out))
+            .await
+            .is_err());
+        assert!(!out.exists());
+    }
+
+    #[tokio::test]
+    async fn fill_routes_source_and_answers_only_to_the_washoe_d4_review_fill() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(subcommand)]
+            form: FormCmd,
+        }
+        let parse = |args: &[&str]| {
+            <Cli as clap::Parser>::try_parse_from(
+                std::iter::once("form").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .form
+        };
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("blank.pdf");
+        let answers = scratch.path().join("answers.yaml");
+        let (source, answers) = (source.to_str().unwrap(), answers.to_str().unwrap());
+        for args in [
+            vec!["fill", "washoe-d4", "--project", "sample-matter"],
+            vec![
+                "fill",
+                "mc-050",
+                "--project",
+                "sample-matter",
+                "--source",
+                source,
+                "--answers-file",
+                answers,
+            ],
+            vec![
+                "fill",
+                "washoe-d4",
+                "--project",
+                "sample-matter",
+                "--source",
+                source,
+                "--answers-file",
+                answers,
+            ],
+        ] {
+            assert_eq!(run(parse(&args)).await, ExitCode::FAILURE, "{args:?}");
+        }
+        assert!(!scratch.path().join("blank.pdf").exists());
+        assert_eq!(
+            run(parse(&["wa-plan", "--children"])).await,
+            ExitCode::SUCCESS
+        );
     }
 }

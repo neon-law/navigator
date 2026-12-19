@@ -755,8 +755,9 @@ async fn sync_one(storage: &dyn StorageService, item: &SyncItem) -> anyhow::Resu
 #[cfg(test)]
 mod tests {
     use super::{
-        assets_lookup, bucket_without_object_store, items_from_registry, load_reauthor_map,
-        print_fields, questionnaire_states, reauthor, reauthor_bytes, sync_all, sync_one,
+        assets_lookup, bucket_without_object_store, fetch_official_blank, items_from_registry,
+        load_reauthor_map, print_fields, questionnaire_states, reauthor, reauthor_bytes,
+        reauthor_source, run_fields, run_reauthor, run_sync, run_verify_source, sync_all, sync_one,
         tracked_manifest, verify_source_all, with_assets_storage_from, workspace_root, SyncItem,
         SyncOutcome,
     };
@@ -1666,5 +1667,210 @@ mod tests {
         // The pinned bytes themselves still verify — the drift is in the
         // blank, not the pin.
         forms::verify_sha256(&forms::sha256_hex(&blank), &blank).unwrap();
+    }
+
+    /// Stage the official source copy of the first registry form under
+    /// `root`: its bytes in `sources/`, its `.source.sha256` pin, and the
+    /// sibling notation declaring `entity__company`.
+    fn stage_source(
+        root: &std::path::Path,
+        source: &[u8],
+    ) -> (forms::FormMeta, std::path::PathBuf) {
+        let form = forms::registry().unwrap().remove(0);
+        let local_blank = working_copy(root, form.object_path);
+        std::fs::create_dir_all(local_blank.parent().unwrap()).unwrap();
+        std::fs::write(
+            local_blank.with_extension("source.sha256"),
+            format!("{}\n", forms::sha256_hex(source)),
+        )
+        .unwrap();
+        std::fs::write(
+            working_copy(root, &form.object_path.replace(".pdf", ".md")),
+            "---\nquestionnaire:\n  BEGIN: {}\n  entity__company: {}\n  END: {}\n---\n",
+        )
+        .unwrap();
+        let path = root.join(format!("{}-official.pdf", form.code));
+        std::fs::write(&path, source).unwrap();
+        (form, path)
+    }
+
+    #[test]
+    fn reauthoring_from_a_pinned_source_applies_the_field_map() {
+        let root = tempfile::tempdir().unwrap();
+        let source = pdf::blank_acroform(&["1 Name of Entity", "City"]);
+        let (form, path) = stage_source(root.path(), &source);
+        let local_blank = working_copy(root.path(), form.object_path);
+        std::fs::write(
+            local_blank.with_extension("fields.toml"),
+            "form_code = \"x\"\n[[field]]\nname = \"1 Name of Entity\"\n\
+             question = \"entity__company.name\"\n",
+        )
+        .unwrap();
+
+        reauthor_source(root.path(), form.code, &path).expect("re-author from source");
+        let manifest = std::fs::read_to_string(local_blank.with_extension("fields")).unwrap();
+        assert_eq!(manifest, "entity__company.name\nunmapped__City\n");
+
+        std::fs::write(&path, b"a different revision").unwrap();
+        assert!(reauthor_source(root.path(), form.code, &path).is_err());
+        let unknown = reauthor_source(root.path(), "zz__not_a_form", &path).unwrap_err();
+        assert!(
+            unknown.to_string().contains("not in the vendored"),
+            "{unknown:#}"
+        );
+    }
+
+    #[test]
+    fn reauthoring_from_a_source_layout_positions_declared_fields_only() {
+        let root = tempfile::tempdir().unwrap();
+        let (form, path) = stage_source(root.path(), &pdf::blank_acroform(&[]));
+        let local_blank = working_copy(root.path(), form.object_path);
+        let layout = |code: &str, name: &str| {
+            std::fs::write(
+                local_blank.with_extension("layout.toml"),
+                format!(
+                    "form_code = \"{code}\"\n[[field]]\nname = \"{name}\"\npage = 1\n\
+                     rect = [40.0, 550.0, 200.0, 570.0]\n"
+                ),
+            )
+            .unwrap();
+        };
+
+        layout("zz__other", "entity__company.name");
+        let other = reauthor_source(root.path(), form.code, &path).unwrap_err();
+        assert_eq!(
+            other.to_string(),
+            "the layout declares a different form code"
+        );
+
+        layout(form.code, "person__client.name");
+        let undeclared = reauthor_source(root.path(), form.code, &path).unwrap_err();
+        assert!(
+            undeclared
+                .to_string()
+                .contains("`person__client.name` needs a declared questionnaire state"),
+            "{undeclared:#}"
+        );
+        assert!(!local_blank.exists(), "a refused layout writes nothing");
+
+        layout(form.code, "entity__company.name");
+        reauthor_source(root.path(), form.code, &path).expect("positioned re-author");
+        let reauthored = std::fs::read(&local_blank).unwrap();
+        assert_eq!(
+            pdf::field_names(&reauthored).unwrap(),
+            ["entity__company.name"]
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_refuses_an_official_source_that_fails_its_pin_before_any_upload() {
+        let storage = fs_storage("sync-sources").await;
+        let root = tempfile::tempdir().unwrap();
+        let (form, path) = stage_source(root.path(), &pdf::blank_acroform(&["City"]));
+        let sources = path.parent().unwrap();
+        let selected = [form.code.to_string()];
+
+        let unknown = sync_all(
+            &storage,
+            root.path(),
+            &["zz__not_a_form".into()],
+            Some(sources),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unknown.to_string(), "unknown form code `zz__not_a_form`");
+
+        std::fs::write(&path, b"a different revision").unwrap();
+        let error = sync_all(&storage, root.path(), &selected, Some(sources))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().starts_with(&format!(
+                "official revision for `{}` failed its source pin",
+                form.code
+            )),
+            "{error:#}"
+        );
+        assert!(!storage.exists(form.object_path).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_official_blank_fetch_requires_a_successful_pdf_response() {
+        use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let blank = pdf::blank_acroform(&["City"]);
+        Mock::given(matchers::path("/typed.pdf"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(b"bytes".to_vec(), "application/pdf"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(matchers::path("/sniffed"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(blank.clone(), "application/octet-stream"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(matchers::path("/challenge"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(b"<html>".to_vec(), "text/html"))
+            .mount(&server)
+            .await;
+        let form = forms::registry().unwrap().remove(0);
+        let at = |path: &str| forms::FormMeta {
+            origin_url: Box::leak(format!("{}{path}", server.uri()).into_boxed_str()),
+            ..form.clone()
+        };
+
+        assert_eq!(
+            fetch_official_blank(&at("/typed.pdf")).await.unwrap(),
+            b"bytes"
+        );
+        assert_eq!(fetch_official_blank(&at("/sniffed")).await.unwrap(), blank);
+        let html = fetch_official_blank(&at("/challenge")).await.unwrap_err();
+        assert!(
+            html.to_string().ends_with("returned non-PDF content"),
+            "{html:#}"
+        );
+        let missing = fetch_official_blank(&at("/gone")).await.unwrap_err();
+        assert!(
+            missing.to_string().ends_with("returned 404 Not Found"),
+            "{missing:#}"
+        );
+        let unreachable = forms::FormMeta {
+            origin_url: "http://127.0.0.1:9/blank.pdf",
+            ..form.clone()
+        };
+        let refused = fetch_official_blank(&unreachable).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("--sources <dir>"),
+            "{refused:#}"
+        );
+    }
+
+    #[test]
+    fn the_command_entry_points_refuse_bad_input_before_touching_storage() {
+        let sources = tempfile::tempdir().unwrap();
+        let missing = sources.path().join("absent.pdf");
+        assert_eq!(
+            run_reauthor("zz__not_a_form", None, Some(&missing)),
+            ExitCode::from(2)
+        );
+        // Every pinned form in the checkout needs its official copy here.
+        let verified = run_verify_source(Some(sources.path()));
+        assert!(
+            [ExitCode::SUCCESS, ExitCode::from(1)].contains(&verified),
+            "{verified:?}"
+        );
+        if std::env::var_os("NAVIGATOR_STORAGE_BACKEND").is_some() {
+            return;
+        }
+        // Without a storage backend no command opens the assets bucket.
+        let bucket = Some("example-assets");
+        assert_eq!(run_sync(bucket, &[], None), ExitCode::from(2));
+        assert_eq!(run_fields("zz__not_a_form", bucket), ExitCode::from(2));
+        assert_eq!(
+            run_reauthor("zz__not_a_form", bucket, None),
+            ExitCode::from(2)
+        );
     }
 }

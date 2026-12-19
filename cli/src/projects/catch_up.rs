@@ -395,7 +395,10 @@ async fn verify_gates(root: &Path, host: &str, code: &str) -> Result<()> {
     );
     // The document check can repair its copy. The working change stays untouched.
     let proposed = command(temporary.path(), "git", &["status", "--porcelain"]).await?;
-    ensure!(proposed.is_empty(), "live document check proposes repairs; run `navigator project gate --check` in the checkout to review them");
+    ensure!(
+        proposed.is_empty(),
+        "live document check proposes repairs; run `navigator project gate --check` in the checkout to review them"
+    );
     Ok(())
 }
 #[cfg(test)]
@@ -446,23 +449,23 @@ mod tests {
             .is_err());
     }
 
-    #[tokio::test]
-    async fn moves_work_accepts_pointer_supersets_and_keeps_genuine_conflicts() {
-        let root = tempfile::tempdir().unwrap();
+    /// Route `jj` through a wrapper that pins a synthetic identity, or `None`
+    /// when Jujutsu is unavailable.
+    async fn jj_fixture(root: &Path) -> Option<crate::test_paths::Override> {
         if std::env::var_os("NAVIGATOR_TEST_JJ_BIN").is_none()
-            && command(root.path(), "jj", &["--version"]).await.is_err()
+            && command(root, "jj", &["--version"]).await.is_err()
         {
             eprintln!("Jujutsu is unavailable; skipping the local checkout fixture");
-            return;
+            return None;
         }
-        let config = root.path().join("jj-config");
+        let config = root.join("jj-config");
         fs::create_dir(&config).unwrap();
         fs::write(
             config.join("fixture.toml"),
             "[user]\nname = \"Synthetic\"\nemail = \"synthetic@example.test\"\n[signing]\nbehavior = \"drop\"\n",
         )
         .unwrap();
-        let jj = root.path().join("fixture-jj");
+        let jj = root.join("fixture-jj");
         fs::write(
             &jj,
             r#"#!/bin/sh
@@ -474,7 +477,15 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
         )
         .unwrap();
         fs::set_permissions(&jj, fs::Permissions::from_mode(0o755)).unwrap();
-        let _jj = crate::test_paths::Override::new(&crate::test_paths::JJ, jj);
+        Some(crate::test_paths::Override::new(&crate::test_paths::JJ, jj))
+    }
+
+    #[tokio::test]
+    async fn moves_work_accepts_pointer_supersets_and_keeps_genuine_conflicts() {
+        let root = tempfile::tempdir().unwrap();
+        let Some(_jj) = jj_fixture(root.path()).await else {
+            return;
+        };
         let source = root.path().join("source");
         fs::create_dir(&source).unwrap();
         init_git(&source).await;
@@ -545,5 +556,190 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
                 .unwrap(),
             updated
         );
+    }
+
+    const MANIFEST: &str = "project:\n  name: sample-matter\n  host: www.example.test\n";
+
+    #[tokio::test]
+    async fn an_open_project_whose_checkout_fails_verification_needs_review() {
+        let (server, login) = crate::projects::test_login::site(serde_json::json!([
+            {"code": "sample-matter", "status": "open"},
+            {"code": "proposed-matter", "status": "draft"},
+        ]))
+        .await;
+        let workspace = tempfile::tempdir().unwrap();
+        for code in ["sample-matter", "proposed-matter"] {
+            fs::create_dir(workspace.path().join(code)).unwrap();
+        }
+        fs::write(
+            workspace.path().join("sample-matter/navigator.yaml"),
+            MANIFEST,
+        )
+        .unwrap();
+        assert!(!catch_up(Some(workspace.path()), Some(&server.uri()))
+            .await
+            .unwrap());
+        drop((server, login));
+
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"code": "Not A Code", "status": "pitch"},
+        ]))
+        .await;
+        assert!(catch_up(Some(workspace.path()), Some(&server.uri()))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("invalid Project code"));
+    }
+
+    #[tokio::test]
+    async fn a_checkout_must_be_its_own_colocated_jujutsu_root_for_its_project() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let host = crate::credentials::base_url("www.example.test");
+        let root = base.join("sample-matter");
+        fs::create_dir(&root).unwrap();
+        let refusal = |root: PathBuf, host: String, code: &'static str| async move {
+            format!(
+                "{:#}",
+                verify_checkout(&root, &host, code).await.unwrap_err()
+            )
+        };
+        let linked = base.join("linked");
+        std::os::unix::fs::symlink(&root, &linked).unwrap();
+        assert!(refusal(linked, host.clone(), "sample-matter")
+            .await
+            .contains("resolves outside its assigned directory"));
+        assert!(refusal(root.clone(), host.clone(), "sample-matter")
+            .await
+            .contains("names another Project or host"));
+        fs::write(root.join("navigator.yaml"), MANIFEST).unwrap();
+        assert!(refusal(root.clone(), host.clone(), "other-matter")
+            .await
+            .contains("names another Project or host"));
+        assert!(refusal(root.clone(), host.clone(), "sample-matter")
+            .await
+            .contains("colocated Jujutsu checkout is required"));
+
+        let Some(_jj) = jj_fixture(&base).await else {
+            return;
+        };
+        let (_, root) = checkout_of(&base, "colocated", MANIFEST).await;
+        verify_checkout(&root, &host, "sample-matter")
+            .await
+            .unwrap();
+        let error = format!(
+            "{:#}",
+            verify_gates(&root, &host, "other-matter")
+                .await
+                .unwrap_err()
+        );
+        assert!(
+            error.contains("rebased manifest names another Project"),
+            "{error}"
+        );
+    }
+
+    /// A colocated clone of a fresh origin whose `navigator.yaml` is `manifest`.
+    async fn checkout_of(base: &Path, name: &str, manifest: &str) -> (PathBuf, PathBuf) {
+        let source = base.join(format!("{name}-origin"));
+        fs::create_dir(&source).unwrap();
+        init_git(&source).await;
+        fs::write(source.join("navigator.yaml"), manifest).unwrap();
+        commit(&source, "Base").await;
+        fixture_command(
+            base,
+            "git",
+            &["clone", "-q", "--", source.to_str().unwrap(), name],
+        )
+        .await;
+        let checkout = base.join(name).canonicalize().unwrap();
+        fixture_command(&checkout, "jj", &["git", "init", "--colocate"]).await;
+        (source, checkout)
+    }
+
+    #[tokio::test]
+    async fn a_current_checkout_reports_its_state_without_rebasing() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let Some(_jj) = jj_fixture(&base).await else {
+            return;
+        };
+        let (_, idle) = checkout_of(&base, "idle", MANIFEST).await;
+        assert_eq!(
+            rebase_working_copy(&idle).await.unwrap(),
+            Outcome::NothingLeft
+        );
+        let (_, working) = checkout_of(&base, "working", MANIFEST).await;
+        fs::write(working.join("notes.md"), "Local work.\n").unwrap();
+        assert_eq!(
+            rebase_working_copy(&working).await.unwrap(),
+            Outcome::AlreadyCurrent
+        );
+        let (_, described) = checkout_of(&base, "described", MANIFEST).await;
+        fixture_command(&described, "jj", &["describe", "-m", "Named work"]).await;
+        assert!(rebase_working_copy(&described)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("single, unnamed change"));
+    }
+
+    #[tokio::test]
+    async fn a_manifest_conflict_takes_the_side_that_changed_its_meaning() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let Some(_jj) = jj_fixture(&base).await else {
+            return;
+        };
+        let quoted = MANIFEST.replace("www.example.test", "\"www.example.test\"");
+        let staging = MANIFEST.replace("www.example.test", "staging.example.test");
+        let review = MANIFEST.replace("www.example.test", "review.example.test");
+        // (local edit, main edit, outcome, manifest after catch-up)
+        let cases = [
+            (
+                "restyled",
+                &quoted,
+                &staging,
+                Outcome::NothingLeft,
+                &staging,
+            ),
+            ("retargeted", &staging, &quoted, Outcome::Moved, &staging),
+            (
+                "contested",
+                &staging,
+                &review,
+                Outcome::NeedsReview(vec!["navigator.yaml".to_owned()]),
+                &staging,
+            ),
+        ];
+        for (name, local, main, expected, _) in &cases {
+            let (source, checkout) = checkout_of(&base, name, MANIFEST).await;
+            fs::write(checkout.join("navigator.yaml"), local).unwrap();
+            fs::write(source.join("navigator.yaml"), main).unwrap();
+            commit(&source, "Main edit").await;
+            let main_commit = command(&source, "git", &["rev-parse", "HEAD"])
+                .await
+                .unwrap();
+            assert_eq!(
+                &rebase_working_copy(&checkout).await.unwrap(),
+                expected,
+                "{name}"
+            );
+            assert_eq!(
+                checkout_commit(&checkout, "parents(@)").await.unwrap(),
+                main_commit.trim(),
+                "{name}"
+            );
+        }
+        for (name, _, _, expected, manifest) in &cases {
+            if !matches!(expected, Outcome::NeedsReview(_)) {
+                let text = fs::read_to_string(base.join(name).join("navigator.yaml")).unwrap();
+                assert!(
+                    text.contains(manifest.lines().nth(2).unwrap().trim()),
+                    "{name}: {text}"
+                );
+            }
+        }
     }
 }

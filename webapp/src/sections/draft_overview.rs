@@ -356,8 +356,186 @@ mod server {
             assert_eq!(overview.outline[0].detail, "2 open");
             assert_eq!(overview.outline[1].detail, "1 open");
         }
+
+        fn finding(marker: Marker) -> Finding {
+            Finding { line: 1, marker }
+        }
+
+        #[test]
+        fn each_open_item_names_who_answers_it() {
+            let form: Questionnaire = serde_yaml::from_str(
+                "prompts:\n  fee: What fee?\naudiences:\n  fee: lawyer\n  venue: opposing\nquestionnaire:\n  custom_text__fee: {}\n  venue: {}\n",
+            )
+            .unwrap();
+            let placeholder = |state: &str| finding(Marker::Placeholder(state.into()));
+            assert_eq!(
+                describe(&placeholder("custom_text__fee"), &form),
+                ("What fee?".into(), "Lawyer answer needed".into())
+            );
+            assert_eq!(
+                describe(&placeholder("venue"), &form),
+                ("venue".into(), "Counsel to determine who answers".into())
+            );
+            for (marker, label) in [
+                (Marker::Bracket("[NAME]".into()), "[NAME]"),
+                (Marker::Note("check venue".into()), "check venue"),
+                (Marker::Instruction("Drafter".into()), "Drafter"),
+                (Marker::Blank, "Unresolved drafting item"),
+                (Marker::Service, "Unresolved drafting item"),
+            ] {
+                assert_eq!(
+                    describe(&finding(marker), &form),
+                    (label.into(), "Lawyer review needed".into())
+                );
+            }
+            let answered = BTreeSet::from(["venue"]);
+            assert!(!unresolved(&placeholder("venue"), &form, &answered));
+            assert!(unresolved(
+                &placeholder("custom_text__fee"),
+                &form,
+                &answered
+            ));
+            assert!(!unresolved(
+                &placeholder("firm.legal_name"),
+                &form,
+                &answered
+            ));
+            assert!(unresolved(&finding(Marker::Blank), &form, &answered));
+        }
+
+        #[test]
+        fn claims_and_defenses_are_recognized_as_whole_words() {
+            assert!(starts_claim_or_defense("First Cause of Action"));
+            assert!(starts_claim_or_defense("Affirmative Defenses"));
+            assert!(starts_claim_or_defense("Claim for relief"));
+            assert!(!starts_claim_or_defense("Claimant background"));
+        }
+
+        #[test]
+        fn a_draft_without_frontmatter_lists_facts_but_no_outline() {
+            let mut overview = DraftOverview::default();
+            derive(
+                &Draft {
+                    name: "Engagement letter",
+                    text: "# I. First Claim\n\n[INSERT FEE]\n",
+                    source_href: None,
+                },
+                &BTreeSet::new(),
+                &mut overview,
+            );
+            assert_eq!(overview.facts.len(), 1);
+            assert_eq!(overview.facts[0].source, "Engagement letter line 3");
+            assert!(overview.facts[0].href.is_none());
+            assert!(overview.outline.is_empty());
+        }
+
+        fn project(repository_url: Option<&str>) -> store::projects::Project {
+            serde_json::from_value(serde_json::json!({
+                "id": uuid::Uuid::nil(), "code": "example", "name": "Example", "status": "open",
+                "brand": "neon", "entity_id": uuid::Uuid::nil(), "repository_url": repository_url,
+                "inserted_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+            }))
+            .unwrap()
+        }
+
+        #[test]
+        fn a_source_link_needs_a_plain_web_repository_and_a_commit() {
+            assert_eq!(
+                source_href(
+                    &project(Some("https://forge.example.com/firm/example.git")),
+                    "abc123",
+                    "drafts/complaint.md"
+                )
+                .as_deref(),
+                Some(
+                    "https://forge.example.com/firm/example/src/commit/abc123/drafts/complaint.md"
+                )
+            );
+            for refused in [
+                None,
+                Some("not a url"),
+                Some("ssh://forge.example.com/firm/example"),
+                Some("https://user:secret@forge.example.com/firm/example"),
+            ] {
+                assert!(source_href(&project(refused), "abc123", "a.md").is_none());
+            }
+            assert!(source_href(
+                &project(Some("https://forge.example.com/firm/example")),
+                "main",
+                "a.md"
+            )
+            .is_none());
+        }
     }
 }
 
 #[cfg(feature = "server")]
 pub(super) use server::load;
+
+#[cfg(test)]
+mod tests {
+    use super::{DraftFinding, DraftOverview, DraftOverviewSection, DraftOverviewSectionProps};
+
+    fn render(view: DraftOverview, outline: bool) -> String {
+        dioxus_ssr::render_element(DraftOverviewSection(DraftOverviewSectionProps {
+            view,
+            outline,
+        }))
+    }
+
+    fn finding(label: &str, href: Option<&str>) -> DraftFinding {
+        DraftFinding {
+            label: label.into(),
+            source: "complaint.md line 4".into(),
+            href: href.map(Into::into),
+            detail: "Client answer needed".into(),
+        }
+    }
+
+    #[test]
+    fn each_section_lists_its_own_rows_with_their_source_lines() {
+        let view = DraftOverview {
+            facts: vec![
+                finding("Which city?", Some("https://forge.example.com/a#L4")),
+                finding("[INSERT DATE]", None),
+            ],
+            outline: vec![finding("I. First Cause of Action", None)],
+            unavailable: false,
+        };
+        let facts = render(view.clone(), false);
+        assert!(facts.contains(r#"data-section="open_facts""#), "{facts}");
+        assert!(
+            facts.contains(r#"<a href="https://forge.example.com/a#L4">complaint.md line 4</a>"#),
+            "{facts}"
+        );
+        assert!(
+            facts.contains("<span>complaint.md line 4</span>"),
+            "{facts}"
+        );
+        assert!(!facts.contains("First Cause of Action"), "{facts}");
+        let outline = render(view, true);
+        assert!(outline.contains("Claims and defenses"), "{outline}");
+        assert!(outline.contains("I. First Cause of Action"), "{outline}");
+        assert!(!outline.contains("Which city?"), "{outline}");
+    }
+
+    #[test]
+    fn an_empty_section_says_so_unless_a_draft_could_not_be_verified() {
+        let empty = render(DraftOverview::default(), false);
+        assert!(
+            empty.contains("No open facts in the reviewed Drafts."),
+            "{empty}"
+        );
+        let empty = render(DraftOverview::default(), true);
+        assert!(empty.contains("No claims or defenses in the reviewed Drafts."));
+        let unverified = render(
+            DraftOverview {
+                unavailable: true,
+                ..DraftOverview::default()
+            },
+            false,
+        );
+        assert!(unverified.contains("Some Drafts could not be verified."));
+        assert!(!unverified.contains("No open facts"), "{unverified}");
+    }
+}

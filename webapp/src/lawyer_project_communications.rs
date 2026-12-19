@@ -640,10 +640,150 @@ mod tests {
         assert!(!second.contains("Note 27"), "{second}");
     }
 
+    /// Every channel reads in plain words in the dialog title, and an undated or
+    /// unparsable timestamp prints as stored.
+    #[test]
+    fn each_channel_reads_in_plain_words() {
+        let rows: Vec<CommunicationRow> = [
+            ("sms_inbound", "inbound", "Text received"),
+            ("sms_outbound", "outbound", "Text sent"),
+            ("call", "outbound", "Call · outbound"),
+            ("portal_message", "inbound", "portal message · inbound"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (channel, direction, _))| CommunicationRow {
+            id: format!("c{index}"),
+            channel: channel.into(),
+            direction: direction.into(),
+            author_name: Some("Aries Attorney".into()),
+            body: "Body text".into(),
+            occurred_at: "yesterday".into(),
+            ..CommunicationRow::default()
+        })
+        .collect();
+        let view = LawyerDetailView {
+            communications: rows,
+            communications_total: 4,
+            ..LawyerDetailView::default()
+        };
+        let html = dioxus_ssr::render_element(communications_tab(&view));
+        for label in [
+            "Text received",
+            "Text sent",
+            "Call · outbound",
+            "portal message · inbound",
+        ] {
+            assert!(
+                html.contains(&format!("{label} · yesterday")),
+                "{label}: {html}"
+            );
+        }
+        // No counterparty: the line falls back to the author's name.
+        assert!(html.contains("<b>Aries Attorney</b>"), "{html}");
+        // No subject: the line's button names the kind instead.
+        assert!(html.contains(">Text received</button>"), "{html}");
+    }
+
+    /// A note without an author is Navigator's; a message with neither a
+    /// counterparty nor an author is too.
+    #[test]
+    fn an_unattributed_entry_reads_as_navigator() {
+        let mut note = note_row("Unsigned");
+        note.author_name = None;
+        let mut email = note.clone();
+        email.id = "e".into();
+        email.channel = "email_inbound".into();
+        email.subject = None;
+        let view = LawyerDetailView {
+            communications: vec![note.clone(), email],
+            notes: vec![note],
+            ..LawyerDetailView::default()
+        };
+        let html = dioxus_ssr::render_element(communications_tab(&view));
+        assert_eq!(html.matches("<b>Navigator</b>").count(), 4, "{html}");
+        let notes = dioxus_ssr::render_element(notes_tab(&view));
+        assert!(notes.contains("Navigator"), "{notes}");
+    }
+
     #[test]
     fn the_communications_tab_empty_state_says_emails_need_no_call() {
         let view = LawyerDetailView::default();
         let html = dioxus_ssr::render_element(communications_tab(&view));
         assert!(html.contains("with or without a call"), "{html}");
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::{communication_views, READER_CHARS};
+    use std::collections::HashMap;
+    use store::communications::Communication;
+
+    fn communication(channel: &str, source_ref: Option<&str>) -> Communication {
+        serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::now_v7(), "project_id": uuid::Uuid::nil(), "channel": channel,
+            "direction": "inbound", "author_person_id": null, "counterparty": "counsel@example.com",
+            "counterparty_role": null, "subject": "Subject", "body": "Body", "source_ref": source_ref,
+            "occurred_at": "2026-12-03T12:00:00Z", "agreements": [],
+            "inserted_at": "2026-12-03T20:00:00Z", "updated_at": "2026-12-04T20:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    fn asset(filename: Option<&str>, source_message_id: Option<&str>) -> store::assets::Asset {
+        serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::now_v7(), "storage_key": "blobs/example", "content_type": "application/pdf",
+            "byte_size": 1, "sha256_hex": "0".repeat(64), "filename": filename, "visibility": "internal",
+            "source_message_id": source_message_id,
+            "inserted_at": "2026-12-03T20:00:00Z", "updated_at": "2026-12-03T20:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_thread_splits_into_notes_and_correspondence_with_their_documents() {
+        let author = uuid::Uuid::now_v7();
+        let mut note = communication("note", None);
+        note.author_person_id = Some(author);
+        note.body = "x".repeat(READER_CHARS + 5);
+        let raw = asset(None, None);
+        let attached = asset(Some("Order.pdf"), Some("message-1"));
+        let filed = asset(Some("Exhibit.pdf"), Some("-a-b.example.com-"));
+        let mut inbox = communication("email_inbound", Some("inbox:message-1"));
+        inbox.asset_id = Some(raw.id);
+        let eml = communication("email_inbound", Some("eml:<a@b.example.com>"));
+        let meeting_id = uuid::Uuid::now_v7();
+        let meeting = communication("notion_meeting", Some(&meeting_id.to_string()));
+        let summary = communication("meeting_summary", Some(&meeting.id.to_string()));
+        let rows = [note, inbox, eml, meeting.clone(), summary];
+        let (notes, correspondence) = communication_views(
+            &rows,
+            &[raw.clone(), attached, filed],
+            &HashMap::from([(author, "Aries Attorney".to_string())]),
+        );
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].author_name.as_deref(), Some("Aries Attorney"));
+        assert_eq!(notes[0].body.chars().count(), READER_CHARS + 1);
+        assert!(notes[0].body.ends_with('…'));
+        assert_eq!(correspondence.len(), 4);
+        assert_eq!(
+            correspondence[0].documents,
+            vec![
+                (raw.id.to_string(), "Document".to_string()),
+                (correspondence[0].documents[1].0.clone(), "Order.pdf".into()),
+            ]
+        );
+        assert_eq!(correspondence[1].documents.len(), 1);
+        assert_eq!(correspondence[1].documents[0].1, "Exhibit.pdf");
+        let shown = &correspondence[2];
+        assert_eq!(
+            shown.meeting_url.as_deref(),
+            Some(format!("https://www.notion.so/{}", meeting_id.simple()).as_str())
+        );
+        assert!(shown.summary_shared);
+        assert_eq!(shown.body, meeting.updated_at.to_rfc3339());
+        assert!(correspondence[3].meeting_url.is_none());
+        assert_eq!(correspondence[3].body, "Body");
     }
 }

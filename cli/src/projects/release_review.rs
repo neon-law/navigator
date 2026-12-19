@@ -2687,4 +2687,728 @@ mod tests {
         assert_eq!(remote_topic()?, advanced, "refused advances never pushed");
         Ok(())
     }
+
+    #[tokio::test]
+    async fn a_transient_forge_answer_is_retried_and_a_terminal_one_is_not() -> Result<()> {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/flaky"))
+            .respond_with(ResponseTemplate::new(503))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/flaky"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/refused"))
+            .respond_with(ResponseTemplate::new(403))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let get = |route: &str| {
+            let url = format!("{}{route}", server.uri());
+            async move {
+                let response = reqwest::get(url).await?.error_for_status()?;
+                Ok::<_, anyhow::Error>(response.status().as_u16())
+            }
+        };
+        assert_eq!(read_with_backoff(|| get("/flaky")).await?, 200);
+        assert!(read_with_backoff(|| get("/refused")).await.is_err());
+        server.verify().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unexpected_audience_answer_leaves_the_audience_unverified() -> Result<()> {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/auth/ci/forgejo/audience"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let error = probe_forgejo_audience(&server.uri()).await.unwrap_err();
+        assert!(
+            error.to_string().contains("is unverified (500"),
+            "{error:#}"
+        );
+        Ok(())
+    }
+
+    /// ENG-1464: only a staging brand alias whose canonical staging host
+    /// differs is probed; an unregistered brand is refused.
+    #[tokio::test]
+    async fn only_a_staging_brand_alias_probes_its_canonical_host() -> Result<()> {
+        let probes = std::cell::Cell::new(0);
+        let probe = |_: String| {
+            probes.set(probes.get() + 1);
+            std::future::ready(Ok(()))
+        };
+        for manifest in [
+            "project:\n  name: sample\n  host: https://staging-acme.vestaestateplanning.com\n",
+            "project:\n  name: sample\n  host: https://www.vestaestateplanning.com\n  brand: vesta\n",
+            "project:\n  name: sample\n  host: https://staging.vestaestateplanning.com\n  brand: vesta\n",
+        ] {
+            let manifest = manifest::parse(manifest).map_err(anyhow::Error::msg)?;
+            assert_eq!(
+                canonical_staging_proposal_with(&manifest, probe).await?,
+                None
+            );
+        }
+        assert_eq!(probes.get(), 0);
+        let unregistered = manifest::parse(
+            "project:\n  name: sample\n  host: https://staging.example.test\n  brand: nobody\n",
+        )
+        .map_err(anyhow::Error::msg)?;
+        let error = canonical_staging_proposal_with(&unregistered, probe)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("unregistered Project brand"));
+        Ok(())
+    }
+
+    /// An unsigned checkout of a bare origin whose `main` carries `manifest`.
+    fn pinned_origin(root: &Path, manifest: &str) -> Result<(std::path::PathBuf, String)> {
+        let dir = root.join("sample");
+        let origin = root.join("origin.git");
+        git_text(
+            root,
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                origin.to_str().unwrap(),
+            ],
+        )?;
+        git_text(root, &["init", "-q", "-b", "main", dir.to_str().unwrap()])?;
+        git_identity(&dir)?;
+        std::fs::write(dir.join("navigator.yaml"), manifest)?;
+        git_text(&dir, &["add", "navigator.yaml"])?;
+        git_text(&dir, &["commit", "-qm", "base"])?;
+        git_text(&dir, &["push", "-q", origin.to_str().unwrap(), "main"])?;
+        Ok((dir, origin.to_str().unwrap().to_owned()))
+    }
+
+    #[tokio::test]
+    async fn a_review_without_a_topic_reports_a_pinned_base_or_names_the_missing_change(
+    ) -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (dir, primary) = pinned_origin(temp.path(), "version: '2.0.0'\nproject: sample\n")?;
+        let targets = Targets { primary };
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let source = source("example/sample", false, true, true);
+        let row = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source,
+            Mode::Prepared { land: false },
+            &mut Progress::default(),
+        )
+        .await?;
+        assert_eq!(row["status"], "base_pinned");
+        assert_eq!(row["base"], "main");
+        let error = review(
+            &dir,
+            "3.0.0",
+            &targets,
+            &forge,
+            &source,
+            Mode::Prepared { land: false },
+            &mut Progress::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("prepare the signed change on release/3.0.0"),
+            "{error:#}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_missing_default_branch_beside_other_branches_is_not_an_empty_repository(
+    ) -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (dir, primary) = pinned_origin(temp.path(), "version: '2.0.0'\nproject: sample\n")?;
+        git_text(&dir, &["push", "-q", &primary, "main:refs/heads/other"])?;
+        git_text(
+            Path::new(&primary),
+            &["update-ref", "-d", "refs/heads/main"],
+        )?;
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let error = review(
+            &dir,
+            "2.0.0",
+            &Targets { primary },
+            &forge,
+            &source("example/sample", false, true, true),
+            Mode::Bump { draft: true },
+            &mut Progress::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("repository has branches"),
+            "{error:#}"
+        );
+        Ok(())
+    }
+
+    /// A base already pinned to the tag with the Forgejo gate is current only
+    /// once its exact commit deployed.
+    #[tokio::test]
+    async fn an_already_pinned_base_is_current_only_after_its_deployment() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (dir, primary) = pinned_origin(temp.path(), "version: '2.0.0'\nproject: sample\n")?;
+        let gate = dir.join(super::super::repository::FORGEJO_GATE_WORKFLOW);
+        std::fs::create_dir_all(gate.parent().unwrap())?;
+        std::fs::write(&gate, "on: [push]\n")?;
+        git_text(&dir, &["add", "-A"])?;
+        git_text(&dir, &["commit", "-qm", "gate"])?;
+        git_text(&dir, &["push", "-q", &primary, "main"])?;
+        let base = git_text(&dir, &["rev-parse", "HEAD"])?;
+        let targets = Targets { primary };
+        let server = MockServer::start().await;
+        let repo = "/api/v1/repos/example/sample";
+        get_json(
+            &server,
+            &format!("{repo}/actions/tasks"),
+            json!({"workflow_runs":[]}),
+        )
+        .await;
+        let runs = |status: &str| {
+            json!({"workflow_runs":[{"id":1,"index_in_repo":1,"commit_sha":base,
+                "workflow_id":"cd.yml","event":"push",
+                "html_url":"https://forge.example.test/runs/1","status":status}]})
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/actions/runs")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(runs("failure")))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        get_json(&server, &format!("{repo}/actions/runs"), runs("success")).await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let source = source("example/sample", false, true, true);
+        let attempt = || async {
+            review(
+                &dir,
+                "2.0.0",
+                &targets,
+                &forge,
+                &source,
+                Mode::Bump { draft: true },
+                &mut Progress::default(),
+            )
+            .await
+        };
+        let error = attempt().await.unwrap_err();
+        assert!(
+            error.to_string().contains("needs a verified deployment"),
+            "{error:#}"
+        );
+        let row = attempt().await?;
+        assert_eq!(row, json!({"status":"already_current","base_sha":base}));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn publication_reuses_the_same_remote_topic_and_refuses_a_moved_base() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (dir, primary) = pinned_origin(temp.path(), "version: '1.0.0'\nproject: sample\n")?;
+        let base_sha = git_text(&dir, &["rev-parse", "HEAD"])?;
+        git_text(&dir, &["commit", "-q", "--allow-empty", "-m", "topic"])?;
+        let head = git_text(&dir, &["rev-parse", "HEAD"])?;
+        let targets = Targets {
+            primary: primary.clone(),
+        };
+        let (topic, base) = ("refs/heads/release/2.0.0", "refs/heads/main");
+        publish(&dir, &targets, topic, &head, base, &base_sha).await?;
+        assert_eq!(
+            remote_ref(&dir, &primary, topic).await?.as_deref(),
+            Some(head.as_str())
+        );
+        // Republishing the same signed head leaves the remote topic alone.
+        publish(&dir, &targets, topic, &head, base, &base_sha).await?;
+        let error = publish(&dir, &targets, topic, &base_sha, base, &base_sha)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("divergent release topic"));
+        let error = publish(&dir, &targets, topic, &head, base, &head)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("default branch moved"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_landing_refuses_a_changed_merge_and_an_unconfirmed_deployment() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let head = signed_topic(temp.path(), &dir, &origin)?;
+        let merge = squash_merged_main(&dir, origin.to_str().unwrap())?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+        };
+        let review = ReviewRef {
+            number: 1,
+            head_sha: head.clone(),
+            url: "https://example.test/pull/1".into(),
+        };
+        let server = MockServer::start().await;
+        let repo = "/api/v1/repos/example/sample";
+        get_json(
+            &server,
+            &format!("{repo}/pulls/1"),
+            json!({
+                "number":1,"html_url":review.url,"head":{"sha":head,"ref":"release/2.0.0"},
+                "base":{"sha":"base","ref":"main"},"draft":false,"merged":true,
+                "merge_commit_sha":merge,"mergeable":false
+            }),
+        )
+        .await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/runs"),
+            json!({"workflow_runs":[]}),
+        )
+        .await;
+        get_json(
+            &server,
+            &format!("{repo}/actions/tasks"),
+            json!({"workflow_runs":[]}),
+        )
+        .await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let mut progress = Progress::default();
+        progress.receipt.merge = Some("0".repeat(40));
+        let error = landed(&dir, &targets, &forge, &review, "main", &mut progress)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("differs from saved release progress"),
+            "{error:#}"
+        );
+        let mut progress = Progress::default();
+        let error = landed_for(
+            &dir,
+            &targets,
+            &forge,
+            &review,
+            "main",
+            &mut progress,
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("remains unverified"),
+            "{error:#}"
+        );
+        assert_eq!(progress.receipt.merge.as_deref(), Some(merge.as_str()));
+        assert!(!progress.receipt.verified);
+        Ok(())
+    }
+
+    /// A resumed signed review reports its draft state in a draft bump,
+    /// names a check that cannot run, and never lands a draft.
+    #[tokio::test]
+    async fn a_resumed_review_reports_its_draft_state_and_never_lands_a_draft() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let head = signed_topic(temp.path(), &dir, &origin)?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+        };
+        let saved = ReviewRef {
+            number: 1,
+            url: "https://forge.example.test/pull/1".into(),
+            head_sha: head.clone(),
+        };
+        let server = MockServer::start().await;
+        let repo = "/api/v1/repos/example/sample";
+        let pull = |draft: bool, base: &str| {
+            json!({
+                "number":1,"html_url":saved.url,"draft":draft,"title":"WIP: Update Navigator to 2.0.0",
+                "head":{"sha":head,"ref":"release/2.0.0"},"base":{"sha":"base","ref":base},
+                "merged":false,"mergeable":false
+            })
+        };
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let source = source("example/sample", false, true, true);
+        let resume = |mode| {
+            let mut progress = Progress::default();
+            progress.receipt.head = Some(head.clone());
+            progress.receipt.review = Some(saved.clone());
+            let (dir, targets, forge, source) = (&dir, &targets, &forge, &source);
+            async move { review(dir, "2.0.0", targets, forge, source, mode, &mut progress).await }
+        };
+
+        get_json(&server, &format!("{repo}/pulls/1"), pull(true, "main")).await;
+        let row = resume(Mode::Bump { draft: true }).await?;
+        assert_eq!(row["status"], "draft");
+        assert_eq!(row["head"], head);
+
+        server.reset().await;
+        get_json(&server, &format!("{repo}/pulls/1"), pull(false, "main")).await;
+        let row = resume(Mode::Bump { draft: true }).await?;
+        assert_eq!(row["error"], "the existing review is already ready");
+
+        server.reset().await;
+        get_json(&server, &format!("{repo}/pulls/1"), pull(true, "other")).await;
+        let row = resume(Mode::Prepared { land: false }).await?;
+        assert!(
+            row["error"].as_str().is_some_and(|error| error
+                .starts_with(&format!("required checks for {head}"))
+                && error.contains("review base changed")),
+            "{row}"
+        );
+
+        server.reset().await;
+        get_json(&server, &format!("{repo}/pulls/1"), pull(true, "main")).await;
+        get_json(
+            &server,
+            repo,
+            json!({"allow_squash_merge":true,"allow_merge_commits":false,"allow_rebase":false,
+                "allow_rebase_explicit":false,"allow_fast_forward_only_merge":false}),
+        )
+        .await;
+        get_json(
+            &server,
+            &format!("{repo}/branch_protections/main"),
+            json!({
+                "enable_status_check":true,
+                "status_check_contexts":[model::forgejo_governance::REQUIRED_CHECK_CONTEXT],
+                "require_signed_commits":true,"apply_to_admins":true,"enable_push":false,
+                "enable_push_whitelist":false
+            }),
+        )
+        .await;
+        get_json(&server, &format!("{repo}/commits/{head}/status"), json!({
+            "sha":head,
+            "statuses":[{"id":1,"context":model::forgejo_governance::REQUIRED_CHECK_CONTEXT,"status":"success"}]
+        }))
+        .await;
+        let row = resume(Mode::Prepared { land: true }).await?;
+        assert_eq!(row["checks"], "passed");
+        assert_eq!(
+            row["error"],
+            "mark the draft ready through the authoritative review"
+        );
+        assert!(row.get("delivery").is_none());
+        Ok(())
+    }
+
+    /// A saved review whose signed head is no longer local is read back from
+    /// the forge's review ref before it is verified.
+    #[tokio::test]
+    async fn a_saved_review_head_is_read_back_from_the_forge() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let head = signed_topic(temp.path(), &dir, &origin)?;
+        let primary = origin.to_str().unwrap();
+        git_text(
+            &dir,
+            &["push", "-q", primary, &format!("{head}:refs/pull/1/head")],
+        )?;
+        git_text(&dir, &["branch", "-D", "release/2.0.0"])?;
+        git_text(&dir, &["reflog", "expire", "--expire=now", "--all"])?;
+        git_text(&dir, &["gc", "--quiet", "--prune=now"])?;
+        assert!(git_text(&dir, &["cat-file", "-t", &head]).is_err());
+        let saved = ReviewRef {
+            number: 1,
+            url: "https://forge.example.test/pull/1".into(),
+            head_sha: head.clone(),
+        };
+        let server = MockServer::start().await;
+        get_json(
+            &server,
+            "/api/v1/repos/example/sample/pulls/1",
+            json!({
+                "number":1,"html_url":saved.url,"draft":true,
+                "head":{"sha":head,"ref":"release/2.0.0"},"base":{"sha":"base","ref":"main"},
+                "merged":false,"mergeable":false
+            }),
+        )
+        .await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let mut progress = Progress::default();
+        progress.receipt.head = Some(head.clone());
+        progress.receipt.review = Some(saved);
+        let row = review(
+            &dir,
+            "2.0.0",
+            &Targets {
+                primary: primary.into(),
+            },
+            &forge,
+            &source("example/sample", false, true, true),
+            Mode::Bump { draft: true },
+            &mut progress,
+        )
+        .await?;
+        assert_eq!(row["status"], "draft");
+        assert_eq!(git_text(&dir, &["cat-file", "-t", &head])?, "commit");
+        Ok(())
+    }
+
+    #[test]
+    fn an_archive_state_needs_the_private_main_repository_it_names() {
+        assert!(!source("example/sample", false, true, true)
+            .archive_state("example/sample")
+            .unwrap());
+        assert!(source("example/sample", true, true, true)
+            .archive_state("example/sample")
+            .unwrap());
+        for (candidate, reason) in [
+            (
+                source("example/other", false, true, true),
+                "identity differs",
+            ),
+            (
+                source("example/sample", false, false, true),
+                "must be private",
+            ),
+            (
+                Source {
+                    default_branch: "trunk".into(),
+                    ..source("example/sample", false, true, true)
+                },
+                "differs from main",
+            ),
+        ] {
+            let error = candidate.archive_state("example/sample").unwrap_err();
+            assert!(error.to_string().contains(reason), "{error:#}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_checkout_without_a_brand_alias_proposes_no_staging_host() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        std::fs::write(
+            temp.path().join("navigator.yaml"),
+            "project:\n  name: sample\n  host: https://staging.example.test\n",
+        )?;
+        assert_eq!(canonical_staging_proposal(temp.path()).await?, None);
+        assert!(canonical_staging_proposal(&temp.path().join("absent"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("missing checkout manifest"));
+        Ok(())
+    }
+
+    /// An approved advance never moves a review the forge already merged.
+    #[tokio::test]
+    async fn an_approved_head_never_advances_a_merged_review() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let head = signed_topic(temp.path(), &dir, &origin)?;
+        let approved = git_text(&dir, &["rev-parse", "main"])?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+        };
+        let saved = ReviewRef {
+            number: 1,
+            url: "https://forge.example.test/pull/1".into(),
+            head_sha: head.clone(),
+        };
+        let server = MockServer::start().await;
+        get_json(
+            &server,
+            "/api/v1/repos/example/sample/pulls/1",
+            json!({
+                "number":1,"html_url":saved.url,"draft":false,
+                "head":{"sha":head,"ref":"release/2.0.0"},"base":{"sha":"base","ref":"main"},
+                "merged":true,"merge_commit_sha":approved,"mergeable":false
+            }),
+        )
+        .await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let topic = "refs/heads/release/2.0.0";
+
+        let mut merged = Progress::default();
+        merged.receipt.merge = Some(approved.clone());
+        let error = advance_review(
+            &dir,
+            &targets,
+            &forge,
+            topic,
+            &saved,
+            &approved,
+            &mut merged,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("already merged"), "{error:#}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        let mut progress = Progress::default();
+        progress.receipt.head = Some(head.clone());
+        progress.receipt.review = Some(saved.clone());
+        progress.approved_head = Some(approved);
+        let error = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source("example/sample", false, true, true),
+            Mode::Bump { draft: true },
+            &mut progress,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("already merged"), "{error:#}");
+        assert_eq!(progress.receipt.review.unwrap().head_sha, head);
+        Ok(())
+    }
+
+    async fn protected_main(server: &MockServer, repo: &str) {
+        get_json(
+            server,
+            repo,
+            json!({"allow_squash_merge":true,"allow_merge_commits":false,"allow_rebase":false,
+                "allow_rebase_explicit":false,"allow_fast_forward_only_merge":false}),
+        )
+        .await;
+        get_json(
+            server,
+            &format!("{repo}/branch_protections/main"),
+            json!({
+                "enable_status_check":true,
+                "status_check_contexts":[model::forgejo_governance::REQUIRED_CHECK_CONTEXT],
+                "require_signed_commits":true,"apply_to_admins":true,"enable_push":false,
+                "enable_push_whitelist":false
+            }),
+        )
+        .await;
+    }
+
+    /// A landing bump marks its saved draft ready under protection, and a
+    /// check result for another commit leaves the row in attention.
+    #[tokio::test]
+    async fn a_landing_bump_marks_the_saved_draft_ready_before_its_checks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let head = signed_topic(temp.path(), &dir, &origin)?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+        };
+        let saved = ReviewRef {
+            number: 1,
+            url: "https://forge.example.test/pull/1".into(),
+            head_sha: head.clone(),
+        };
+        let server = MockServer::start().await;
+        let repo = "/api/v1/repos/example/sample";
+        protected_main(&server, repo).await;
+        let pull = |draft: bool| {
+            json!({
+                "number":1,"html_url":saved.url,"draft":draft,"title":"WIP: Update Navigator to 2.0.0",
+                "head":{"sha":head,"ref":"release/2.0.0"},"base":{"sha":"base","ref":"main"},
+                "merged":false,"mergeable":false
+            })
+        };
+        get_json(&server, &format!("{repo}/pulls/1"), pull(true)).await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("{repo}/pulls/1")))
+            .and(wiremock::matchers::body_json(
+                json!({"title":"Update Navigator to 2.0.0"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(pull(false)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        get_json(
+            &server,
+            &format!("{repo}/commits/{head}/status"),
+            json!({"sha":"stale","statuses":[]}),
+        )
+        .await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let mut progress = Progress::default();
+        progress.receipt.head = Some(head.clone());
+        progress.receipt.review = Some(saved.clone());
+        let row = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source("example/sample", false, true, true),
+            Mode::Bump { draft: false },
+            &mut progress,
+        )
+        .await?;
+        assert_eq!(row["draft"], false);
+        assert!(
+            row["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("another commit")),
+            "{row}"
+        );
+        assert!(row.get("delivery").is_none());
+        server.verify().await;
+        Ok(())
+    }
+
+    /// A fresh landing run finds no merged review, publishes the signed
+    /// topic, opens a draft, and leaves marking it ready to the review.
+    #[tokio::test]
+    async fn a_fresh_landing_opens_a_draft_and_leaves_it_for_review() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("sample");
+        let origin = temp.path().join("origin.git");
+        let head = signed_topic(temp.path(), &dir, &origin)?;
+        let targets = Targets {
+            primary: origin.to_str().unwrap().into(),
+        };
+        let server = MockServer::start().await;
+        mock_review(&server, "/api/v1", &head, false).await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let source = forge.source().await?;
+        let mut progress = Progress::default();
+        let row = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source,
+            Mode::Prepared { land: true },
+            &mut progress,
+        )
+        .await?;
+        assert_eq!(row["draft"], true);
+        assert_eq!(row["checks"], "passed");
+        assert_eq!(
+            row["error"],
+            "mark the draft ready through the authoritative review"
+        );
+        assert_eq!(
+            git_text(&origin, &["rev-parse", "refs/heads/release/2.0.0"])?,
+            head
+        );
+        assert_eq!(progress.receipt.review.unwrap().head_sha, head);
+        server.verify().await;
+        Ok(())
+    }
 }

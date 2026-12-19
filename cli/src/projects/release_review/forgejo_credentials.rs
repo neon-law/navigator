@@ -89,12 +89,12 @@ async fn verify(root: &str, orgs: &BTreeSet<String>, token: &str) -> Result<Stri
                         "{login} is not a member of {org} on {root}; ask an owner of {org} to add \
                          {login}, then re-run"
                     ),
-                ))
+                ));
             }
             status => {
                 return Err(unreachable(format!(
                     "the {org} membership read answered {status}"
-                )))
+                )));
             }
         }
     }

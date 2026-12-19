@@ -329,4 +329,324 @@ mod tests {
             ["moved.pdf", "revised.pdf"]
         );
     }
+
+    const PDF: &[u8] = b"%PDF-synthetic File-Ready";
+    const MAIN: &str = "refs/heads/main";
+
+    fn pointer_for(asset: uuid::Uuid, sha256: &str, size: usize, placement: &str) -> String {
+        format!(
+            "kind: pleading\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {sha256}\n  size_bytes: {size}\ncheckout_path: '{placement}'\n"
+        )
+    }
+
+    /// A Firm-owned Project with a recorded private Slack channel, one live
+    /// asset whose bytes are in storage, and a journaled main push.
+    struct Scene {
+        pipeline: JjPushPipeline,
+        receipt: ForgejoPushReceipt,
+        journal: Arc<store::postgres::PostgresDb>,
+        storage: Arc<dyn cloud::StorageService>,
+        project: store::projects::Project,
+        asset: uuid::Uuid,
+        sha256: String,
+        forgejo: MockServer,
+        slack: MockServer,
+    }
+
+    use std::sync::Arc;
+    use store::postgres::forgejo_push_webhook_journal::{self as journal, ReceiptStatus};
+
+    async fn scene(owner_override: Option<&str>) -> Scene {
+        let db = store::application_store::ApplicationStore::uninitialized();
+        store::test_support::seed_compiled_brands_postgres(&db).await;
+        let brand = format!(
+            "fileready{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, &brand).await;
+        let slug = store::firms::find_by_id(&db, firm)
+            .await
+            .unwrap()
+            .unwrap()
+            .slug;
+        let project =
+            store::test_support::seed_project_on_firm(&db, Some(firm), "File Ready matter").await;
+        store::projects::set_internal_slack_channel(
+            &db,
+            project.id,
+            "G1FILEREADY",
+            &cloud::slack_channel_url("G1FILEREADY"),
+        )
+        .await
+        .unwrap();
+        let storage = crate::test_support::fs_storage().await;
+        let sha256 = store::assets::sha256_hex(PDF);
+        let key = format!("blobs/{sha256}-{}", uuid::Uuid::new_v4().simple());
+        storage.put(&key, PDF, "application/pdf").await.unwrap();
+        let asset = uuid::Uuid::now_v7();
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        sqlx::query(
+            "INSERT INTO asset (id,storage_key,content_type,byte_size,sha256_hex,visibility,project_id) \
+             VALUES ($1,$2,'application/pdf',$3,$4,'internal',$5)",
+        )
+        .bind(asset)
+        .bind(&key)
+        .bind(i64::try_from(PDF.len()).unwrap())
+        .bind(&sha256)
+        .bind(project.id)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let journal = Arc::new(pg);
+        let owner = owner_override.unwrap_or(&slug);
+        let receipt = journal::journal_verified_push(
+            &journal,
+            &journal::NewPushReceipt {
+                delivered_at: chrono::Utc::now(),
+                repo_full_name: format!("{owner}/{}", project.code),
+                ref_updates: json!([{"ref": MAIN, "before": "0".repeat(40), "after": "landed"}]),
+                payload: "{}".into(),
+            },
+        )
+        .await
+        .unwrap();
+        let forgejo = MockServer::start().await;
+        let slack = MockServer::start().await;
+        let pipeline = JjPushPipeline::with_credentials(
+            journal.clone(),
+            db,
+            storage.clone(),
+            Arc::new(super::super::FixedPushCredentials {
+                forgejo_token: "fake-forgejo-token".into(),
+                slack_bot_token: Some("xoxb-fake".into()),
+            }),
+            Some(forgejo.uri()),
+            Some(slack.uri()),
+        );
+        Scene {
+            pipeline,
+            receipt,
+            journal,
+            storage,
+            project,
+            asset,
+            sha256,
+            forgejo,
+            slack,
+        }
+    }
+
+    impl Scene {
+        fn repo(&self, endpoint: &str) -> String {
+            format!("/api/v1/repos/{}/{endpoint}", self.receipt.repo_full_name)
+        }
+
+        async fn landed(&self, entries: Value, pointer: &str) {
+            Mock::given(method("GET"))
+                .and(path(self.repo("contents/blobs")))
+                .and(query_param("ref", "landed"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(entries))
+                .mount(&self.forgejo)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(self.repo("contents/blobs/nested")))
+                .and(query_param("ref", "landed"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .mount(&self.forgejo)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(self.repo("raw/blobs/motion.yaml")))
+                .and(query_param("ref", "landed"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(pointer.to_owned()))
+                .mount(&self.forgejo)
+                .await;
+        }
+
+        async fn private_channel(&self, is_private: bool) {
+            Mock::given(method("GET"))
+                .and(path("/conversations.info"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "ok": true,
+                    "channel": {"id": "G1FILEREADY", "name": "synthetic-project", "is_private": is_private,
+                        "is_archived": false, "is_shared": false,
+                        "is_ext_shared": false, "is_pending_ext_shared": false}
+                })))
+                .mount(&self.slack)
+                .await;
+        }
+
+        fn ready_pointer(&self) -> String {
+            pointer_for(
+                self.asset,
+                &self.sha256,
+                PDF.len(),
+                "motion/File-Ready/motion.pdf",
+            )
+        }
+
+        async fn deliver(&self) -> Result<(), String> {
+            self.pipeline
+                .deliver_file_ready(&self.receipt, &self.receipt.ref_updates[0])
+                .await
+        }
+
+        async fn status(&self) -> ReceiptStatus {
+            journal::by_event_key(&self.journal, &self.receipt.event_key)
+                .await
+                .unwrap()
+                .unwrap()
+                .status
+        }
+    }
+
+    fn listing() -> Value {
+        json!([
+            {"name": "motion.yaml", "sha": "1", "type": "file"},
+            {"name": "nested", "sha": "2", "type": "dir"},
+            {"name": "link.yaml", "sha": "3", "type": "symlink"},
+            {"name": "notes.txt", "sha": "4", "type": "file"}
+        ])
+    }
+
+    #[tokio::test]
+    async fn a_main_push_shares_the_landed_file_ready_documents_in_slack() {
+        store::test_support::with_postgres(async {
+            let scene = scene(None).await;
+            scene.landed(listing(), &scene.ready_pointer()).await;
+            scene.private_channel(true).await;
+            Mock::given(method("POST"))
+                .and(path("/files.getUploadURLExternal"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "ok": true, "file_id": "F1", "upload_url": format!("{}/upload", scene.slack.uri())
+                })))
+                .expect(1)
+                .mount(&scene.slack)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/upload"))
+                .and(wiremock::matchers::body_bytes(PDF.to_vec()))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&scene.slack)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/files.completeUploadExternal"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+                .expect(1)
+                .mount(&scene.slack)
+                .await;
+            scene.deliver().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_pointer_that_does_not_match_its_asset_or_blob_is_refused() {
+        store::test_support::with_postgres(async {
+            let mismatched = scene(None).await;
+            mismatched
+                .landed(
+                    listing(),
+                    &pointer_for(
+                        mismatched.asset,
+                        &"f".repeat(64),
+                        PDF.len(),
+                        "motion/File-Ready/motion.pdf",
+                    ),
+                )
+                .await;
+            mismatched.private_channel(true).await;
+            let error = mismatched.deliver().await.unwrap_err();
+            assert!(error.contains("does not match a live asset"), "{error}");
+
+            let tampered = scene(None).await;
+            tampered.landed(listing(), &tampered.ready_pointer()).await;
+            tampered.private_channel(true).await;
+            let key = store::assets::find_by_id(
+                &store::application_store::ApplicationStore::uninitialized(),
+                tampered.asset,
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .storage_key;
+            tampered
+                .storage
+                .put(&key, b"other bytes entirely!!!!!", "application/pdf")
+                .await
+                .unwrap();
+            let error = tampered.deliver().await.unwrap_err();
+            assert_eq!(error, "A File-Ready Blob did not match its pointer");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_channel_that_is_not_private_receives_nothing() {
+        store::test_support::with_postgres(async {
+            let scene = scene(None).await;
+            scene.landed(listing(), &scene.ready_pointer()).await;
+            scene.private_channel(false).await;
+            let error = scene.deliver().await.unwrap_err();
+            assert!(error.starts_with("Could not verify"), "{error}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_push_with_nothing_file_ready_or_no_project_is_skipped() {
+        store::test_support::with_postgres(async {
+            let drafts = scene(None).await;
+            let draft = pointer_for(
+                drafts.asset,
+                &drafts.sha256,
+                PDF.len(),
+                "motion/Drafts/motion.pdf",
+            );
+            drafts.landed(listing(), &draft).await;
+            drafts.deliver().await.unwrap();
+            assert_eq!(drafts.status().await, ReceiptStatus::Skipped);
+
+            let mut unknown = scene(None).await;
+            unknown.receipt.repo_full_name = "synthetic/no-such-project".into();
+            unknown.deliver().await.unwrap();
+            assert_eq!(unknown.status().await, ReceiptStatus::Skipped);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_push_outside_the_projects_firm_or_configuration_fails() {
+        store::test_support::with_postgres(async {
+            let foreign = scene(Some("another-firm")).await;
+            assert_eq!(
+                foreign.deliver().await.unwrap_err(),
+                "The push repository does not belong to the Project's Firm"
+            );
+
+            let mut scene = scene(None).await;
+            let error = scene
+                .pipeline
+                .deliver_file_ready(&scene.receipt, &json!({"ref": MAIN}))
+                .await
+                .unwrap_err();
+            assert_eq!(error, "The main push has no destination commit");
+
+            scene.pipeline.forgejo_root_url = None;
+            assert_eq!(
+                scene.deliver().await.unwrap_err(),
+                "The Forgejo origin is unconfigured"
+            );
+
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let unowned = store::test_support::seed_project_on_firm(&db, None, "Unowned").await;
+            scene.receipt.repo_full_name = format!("synthetic/{}", unowned.code);
+            assert_eq!(
+                scene.deliver().await.unwrap_err(),
+                "The Project has no owning Firm"
+            );
+            assert_ne!(scene.project.id, unowned.id);
+        })
+        .await;
+    }
 }

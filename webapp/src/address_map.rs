@@ -50,7 +50,11 @@ mod server {
     use reqwest::Url;
     use sha2::{Digest as _, Sha256};
     use std::{
-        collections::HashMap, fmt::Write as _, path::PathBuf, sync::LazyLock, time::Duration,
+        collections::HashMap,
+        fmt::Write as _,
+        path::{Path, PathBuf},
+        sync::LazyLock,
+        time::Duration,
     };
     use store::addresses::{Address, AddressPoint};
 
@@ -190,10 +194,13 @@ mod server {
             .then(|| base64::engine::general_purpose::STANDARD.encode(png))
     }
 
-    fn preview(point: AddressPoint) -> Option<AddressMap> {
-        let directory = std::env::var_os("NAVIGATOR_OSM_DIRECTORY")?;
+    fn osm_directory() -> Option<PathBuf> {
+        std::env::var_os("NAVIGATOR_OSM_DIRECTORY").map(PathBuf::from)
+    }
+
+    fn preview(directory: &Path, point: AddressPoint) -> Option<AddressMap> {
         let (column, row, x, y) = tile(point)?;
-        let png = read_png(PathBuf::from(directory).join(format!("{ZOOM}/{column}/{row}.png")))?;
+        let png = read_png(directory.join(format!("{ZOOM}/{column}/{row}.png")))?;
         Some(AddressMap { png, x, y })
     }
 
@@ -206,7 +213,7 @@ mod server {
         };
         PostalAddress {
             lines: address.postal_lines(),
-            map: point.and_then(preview),
+            map: point.and_then(|point| preview(&osm_directory()?, point)),
         }
     }
 
@@ -214,34 +221,158 @@ mod server {
     /// offline point in the same local map corpus. Exact text keys prevent an
     /// edited location from reusing its previous map.
     pub fn from_lines(lines: Vec<String>) -> PostalAddress {
+        let map = osm_directory().and_then(|directory| lines_map(&directory, &lines));
+        PostalAddress { lines, map }
+    }
+
+    fn lines_map(directory: &Path, lines: &[String]) -> Option<AddressMap> {
         use std::io::Read as _;
 
-        let map = (|| {
-            let directory = std::env::var_os("NAVIGATOR_OSM_DIRECTORY")?;
-            let key = Sha256::digest(lines.join("\n").as_bytes());
-            let mut filename = String::new();
-            for byte in key {
-                write!(filename, "{byte:02x}").ok()?;
-            }
-            let path = PathBuf::from(directory).join("addresses").join(filename);
-            let mut text = String::new();
-            std::fs::File::open(path)
-                .ok()?
-                .take(128)
-                .read_to_string(&mut text)
-                .ok()?;
-            let (longitude, latitude) = text.trim().split_once(',')?;
-            preview(AddressPoint::new(
-                longitude.parse().ok()?,
-                latitude.parse().ok()?,
-            )?)
-        })();
-        PostalAddress { lines, map }
+        let key = Sha256::digest(lines.join("\n").as_bytes());
+        let mut filename = String::new();
+        for byte in key {
+            write!(filename, "{byte:02x}").ok()?;
+        }
+        let path = directory.join("addresses").join(filename);
+        let mut text = String::new();
+        std::fs::File::open(path)
+            .ok()?
+            .take(128)
+            .read_to_string(&mut text)
+            .ok()?;
+        let (longitude, latitude) = text.trim().split_once(',')?;
+        preview(
+            directory,
+            AddressPoint::new(longitude.parse().ok()?, latitude.parse().ok()?)?,
+        )
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\nexample";
+
+        fn scratch(name: &str) -> PathBuf {
+            let directory = std::env::temp_dir().join(format!(
+                "webapp-address-map-{name}-{}",
+                uuid::Uuid::now_v7()
+            ));
+            std::fs::create_dir_all(&directory).unwrap();
+            directory
+        }
+
+        fn address(line1: &str, postal_code: &str, country: &str) -> Address {
+            Address {
+                id: uuid::Uuid::now_v7(),
+                person_id: None,
+                entity_id: None,
+                line1: line1.into(),
+                line2: None,
+                city: "Example City".into(),
+                region: "NV".into(),
+                postal_code: postal_code.into(),
+                country: country.into(),
+                point: None,
+                inserted_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            }
+        }
+
+        #[test]
+        fn a_point_lands_on_its_zoom_tile_and_polar_points_have_none() {
+            let origin = AddressPoint::new(0.0, 0.0).unwrap();
+            assert_eq!(tile(origin), Some((32_768, 32_768, 0, 0)));
+            let (column, row, _, _) = tile(AddressPoint::new(-115.0, 36.0).unwrap()).unwrap();
+            assert!(column < 32_768 && row < 32_768);
+            assert!(tile(AddressPoint::new(0.0, 89.0).unwrap()).is_none());
+        }
+
+        #[test]
+        fn only_a_bounded_png_file_becomes_a_preview() {
+            let directory = scratch("png");
+            let origin = AddressPoint::new(0.0, 0.0).unwrap();
+            assert!(preview(&directory, origin).is_none());
+            let tile_path = directory.join("16/32768/32768.png");
+            std::fs::create_dir_all(tile_path.parent().unwrap()).unwrap();
+            std::fs::write(&tile_path, b"not a png").unwrap();
+            assert!(preview(&directory, origin).is_none());
+            let mut oversized = PNG.to_vec();
+            oversized.resize(512 * 1024 + 1, 0);
+            std::fs::write(&tile_path, &oversized).unwrap();
+            assert!(preview(&directory, origin).is_none());
+            std::fs::write(&tile_path, PNG).unwrap();
+            let map = preview(&directory, origin).unwrap();
+            assert_eq!(
+                map.png,
+                base64::engine::general_purpose::STANDARD.encode(PNG)
+            );
+            assert_eq!((map.x, map.y), (0, 0));
+            std::fs::remove_dir_all(directory).unwrap();
+        }
+
+        #[test]
+        fn address_text_finds_its_provisioned_point_by_exact_key() {
+            let directory = scratch("lines");
+            let lines = vec!["12 Main St".to_string(), "Example City".to_string()];
+            assert!(lines_map(&directory, &lines).is_none());
+            let tile_path = directory.join("16/32768/32768.png");
+            std::fs::create_dir_all(tile_path.parent().unwrap()).unwrap();
+            std::fs::write(&tile_path, PNG).unwrap();
+            let mut key = String::new();
+            for byte in Sha256::digest(lines.join("\n").as_bytes()) {
+                write!(key, "{byte:02x}").unwrap();
+            }
+            std::fs::create_dir_all(directory.join("addresses")).unwrap();
+            std::fs::write(directory.join("addresses").join(&key), "not a point").unwrap();
+            assert!(lines_map(&directory, &lines).is_none());
+            std::fs::write(directory.join("addresses").join(&key), "0,0\n").unwrap();
+            assert!(lines_map(&directory, &lines).is_some());
+            let edited = vec!["14 Main St".to_string(), "Example City".to_string()];
+            assert!(lines_map(&directory, &edited).is_none());
+            std::fs::remove_dir_all(directory).unwrap();
+        }
+
+        #[tokio::test]
+        async fn an_address_that_cannot_name_one_house_is_not_geocoded() {
+            for candidate in [
+                address("Main St", "00001", "US"),
+                address("Twelve Main St", "00001", "US"),
+                address("12/3 Main St", "00001", "US"),
+                address("12 ", "00001", "US"),
+                address("12 Main St", "", "US"),
+                address("12 Main St", "00001", "USA"),
+                // A well-formed address still needs a configured private geocoder.
+                address("12 Main St", "00001", "US"),
+            ] {
+                assert!(resolve(&candidate).await.is_none(), "{}", candidate.line1);
+            }
+            let unplaced = from_address(address("Main St", "00001", "US")).await;
+            assert!(!unplaced.lines.is_empty() && unplaced.map.is_none());
+            let mut placed = address("12 Main St", "00001", "US");
+            placed.point = AddressPoint::new(0.0, 0.0);
+            assert!(from_address(placed).await.map.is_none());
+            assert!(from_lines(vec!["Example".into()]).map.is_none());
+        }
+
+        #[test]
+        fn only_a_cluster_or_loopback_geocoder_is_searched() {
+            assert_eq!(
+                private_search("http://127.0.0.1:8080/nominatim/")
+                    .unwrap()
+                    .as_str(),
+                "http://127.0.0.1:8080/nominatim/search"
+            );
+            for refused in [
+                "not a url",
+                "ftp://geo.maps.svc.cluster.local",
+                "http://geo.maps.svc.cluster.local/?q=1",
+                "http://geo.maps.svc.cluster.local/#top",
+                "http://user:secret@127.0.0.1",
+            ] {
+                assert!(private_search(refused).is_none(), "{refused}");
+            }
+        }
 
         #[test]
         fn geocoding_is_private_and_requires_one_house_match() {
@@ -251,30 +382,26 @@ mod server {
             let mut with_credentials = Url::parse(endpoint).unwrap();
             with_credentials.set_username("example").unwrap();
             assert!(private_search(with_credentials.as_str()).is_none());
-            assert!(matching_point(&[], "12", "Example Lane", "00001", "us").is_none());
+            assert!(matching_point(&[], "12", "Main St", "00001", "us").is_none());
             let candidate = || Candidate {
                 lat: "36".into(),
                 lon: "-115".into(),
                 address: [
                     ("house_number", "12"),
-                    ("road", "Example Lane"),
+                    ("road", "Main St"),
                     ("postcode", "00001"),
                     ("country_code", "us"),
                 ]
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .into(),
             };
-            assert!(matching_point(
-                &[candidate(), candidate()],
-                "12",
-                "Example Lane",
-                "00001",
-                "us"
-            )
-            .is_none());
-            assert!(matching_point(&[candidate()], "13", "Example Lane", "00001", "us").is_none());
+            assert!(
+                matching_point(&[candidate(), candidate()], "12", "Main St", "00001", "us")
+                    .is_none()
+            );
+            assert!(matching_point(&[candidate()], "13", "Main St", "00001", "us").is_none());
             assert_eq!(
-                matching_point(&[candidate()], "12", "Example Lane", "00001", "us"),
+                matching_point(&[candidate()], "12", "Main St", "00001", "us"),
                 AddressPoint::new(-115.0, 36.0)
             );
         }
@@ -283,3 +410,37 @@ mod server {
 
 #[cfg(feature = "server")]
 pub(crate) use server::{from_address, from_lines};
+
+#[cfg(test)]
+mod tests {
+    use super::{AddressDisplay, AddressDisplayProps, AddressMap, PostalAddress};
+
+    fn render(address: PostalAddress) -> String {
+        dioxus_ssr::render_element(AddressDisplay(AddressDisplayProps { address }))
+    }
+
+    #[test]
+    fn an_address_renders_its_lines_and_an_attributed_inline_map() {
+        let lines = vec!["12 Main St".to_string(), "Example City".to_string()];
+        let plain = render(PostalAddress {
+            lines: lines.clone(),
+            map: None,
+        });
+        assert!(plain.contains("12 Main St") && plain.contains("Example City"));
+        assert!(!plain.contains("<img"), "{plain}");
+        let mapped = render(PostalAddress {
+            lines,
+            map: Some(AddressMap {
+                png: "UE5H".into(),
+                x: 125,
+                y: 500,
+            }),
+        });
+        assert!(
+            mapped.contains(r#"src="data:image/png;base64,UE5H""#),
+            "{mapped}"
+        );
+        assert!(mapped.contains("left:12.5%;top:50%"), "{mapped}");
+        assert!(mapped.contains("OpenStreetMap contributors"), "{mapped}");
+    }
+}

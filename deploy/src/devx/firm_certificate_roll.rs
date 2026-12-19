@@ -1177,4 +1177,246 @@ mod tests {
             .to_string();
         assert!(missing.contains("no deployment"), "{missing}");
     }
+
+    /// A `kubectl` on `PATH` that serves objects from files, records every
+    /// call, and fails while a `fail` marker exists.
+    struct FakeKubectl {
+        dir: tempfile::TempDir,
+        previous_path: Option<std::ffi::OsString>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    impl FakeKubectl {
+        fn install() -> Self {
+            use std::os::unix::fs::PermissionsExt as _;
+            let lock = PATH_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join("kubectl");
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\nd='{}'\necho \"$*\" >> \"$d/log\"\nshift 4\n\
+                     if [ \"$1\" = apply ]; then cat > \"$d/applied\"; fi\n\
+                     if [ -f \"$d/fail\" ]; then echo 'example failure' >&2; exit 1; fi\n\
+                     if [ \"$1\" = get ]; then\n  if [ \"$3\" = -o ]; then cat \"$d/names\"; exit 0; fi\n  \
+                     f=\"$d/$2-$3.json\"; if [ -f \"$f\" ]; then cat \"$f\"; fi\nfi\nexit 0\n",
+                    dir.path().display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(dir.path().join("names"), "").unwrap();
+            let previous_path = std::env::var_os("PATH");
+            let inherited = previous_path
+                .as_deref()
+                .map(std::ffi::OsStr::to_string_lossy)
+                .unwrap_or_default();
+            std::env::set_var("PATH", format!("{}:{inherited}", dir.path().display()));
+            Self {
+                dir,
+                previous_path,
+                _lock: lock,
+            }
+        }
+
+        fn object(&self, kind: &str, name: &str, value: &serde_json::Value) {
+            std::fs::write(
+                self.dir.path().join(format!("{kind}-{name}.json")),
+                value.to_string(),
+            )
+            .unwrap();
+        }
+
+        fn names(&self, names: &[&str]) {
+            let listing: String = names.iter().fold(String::new(), |mut listing, name| {
+                use std::fmt::Write as _;
+                writeln!(listing, "managedcertificate.networking.gke.io/{name}").unwrap();
+                listing
+            });
+            std::fs::write(self.dir.path().join("names"), listing).unwrap();
+        }
+
+        fn fail(&self) {
+            std::fs::write(self.dir.path().join("fail"), "").unwrap();
+        }
+
+        fn read(&self, file: &str) -> String {
+            std::fs::read_to_string(self.dir.path().join(file)).unwrap_or_default()
+        }
+    }
+
+    impl Drop for FakeKubectl {
+        fn drop(&mut self) {
+            match &self.previous_path {
+                Some(path) => std::env::set_var("PATH", path),
+                None => std::env::remove_var("PATH"),
+            }
+        }
+    }
+
+    fn ship_config() -> ShipConfig {
+        ShipConfig {
+            name: "example-deployment".into(),
+            environment: store::DeploymentEnvironment::Dev,
+            capabilities: store::deployment::DeploymentCapabilities::default(),
+            project_id: "example-project".into(),
+            location: "example-region".into(),
+            cluster: "navigator".into(),
+            registry: "registry.example/navigator".into(),
+            namespace: NAMESPACE.into(),
+            web_image_name: "neon-server".into(),
+            public_host: "navigator.example.invalid".into(),
+            asset_base_url: "https://navigator.example.invalid/assets".into(),
+            google_service_account_id: "navigator-web".into(),
+            primary_domain: "navigator.example.invalid".into(),
+            secret_name: "navigator-web-secrets".into(),
+            context: "example-context".into(),
+        }
+    }
+
+    fn live_ingress(kubectl: &FakeKubectl, attached: &str) {
+        kubectl.object(
+            "ingress",
+            INGRESS_NAME,
+            &serde_json::json!({
+                "metadata": {"annotations": {MANAGED_CERTIFICATES_ANNOTATION: attached}}
+            }),
+        );
+    }
+
+    #[test]
+    fn begin_requests_through_kubectl_and_keeps_the_serving_certificate_in_the_render() {
+        let kubectl = FakeKubectl::install();
+        let cfg = ship_config();
+        let desired = firm_certificate_hosts(&cfg.public_host);
+        let target = firm_certificate_name(&desired);
+        live_ingress(&kubectl, "navigator-web,navigator-firm");
+        kubectl.object(
+            "managedcertificate",
+            "navigator-firm",
+            &certificate("navigator-firm", &["navigator.example.invalid"]),
+        );
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("ingress")).unwrap();
+        std::fs::write(
+            root.path().join(INGRESS_FILE),
+            format!("metadata:\n  annotations:\n    {MANAGED_CERTIFICATES_ANNOTATION}: navigator-web,{target}\n"),
+        )
+        .unwrap();
+
+        let roll = begin(&cfg, root.path(), false).unwrap();
+        assert_eq!(
+            roll,
+            Roll::Issuing {
+                keep: vec!["navigator-firm".into()]
+            }
+        );
+        let applied = kubectl.read("applied");
+        assert!(applied.contains(&format!("name: {target}")), "{applied}");
+        assert!(applied.contains("- navigator.example.invalid"), "{applied}");
+        let rendered = std::fs::read_to_string(root.path().join(INGRESS_FILE)).unwrap();
+        assert!(
+            rendered.contains(&format!("navigator-web,navigator-firm,{target}")),
+            "{rendered}"
+        );
+        assert!(kubectl
+            .read("log")
+            .starts_with("--context example-context -n navigator get managedcertificate"));
+    }
+
+    #[test]
+    fn finish_deletes_every_replaced_firm_certificate_through_kubectl() {
+        let kubectl = FakeKubectl::install();
+        let cfg = ship_config();
+        let target = firm_certificate_name(&firm_certificate_hosts(&cfg.public_host));
+        kubectl.names(&["navigator-firm", &target, "navigator-web"]);
+
+        finish(&cfg, &Roll::Serving, 1, true).unwrap();
+        assert_eq!(kubectl.read("log"), "", "a dry run calls nothing");
+        finish(&cfg, &Roll::Serving, 1, false).unwrap();
+        let log = kubectl.read("log");
+        assert!(
+            log.contains("delete managedcertificate navigator-firm --ignore-not-found=true"),
+            "{log}"
+        );
+        assert!(
+            !log.contains(&format!("delete managedcertificate {target}")),
+            "{log}"
+        );
+        assert!(
+            !log.contains("delete managedcertificate navigator-web"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_live_pre_roll_attaches_the_target_and_stops_when_it_disappears() {
+        let kubectl = FakeKubectl::install();
+        let cfg = ship_config();
+        let desired = firm_certificate_hosts(&cfg.public_host);
+        let target = firm_certificate_name(&desired);
+        live_ingress(&kubectl, "navigator-web");
+        let error = pre_roll_with(
+            &mut live_cluster(&cfg),
+            NAMESPACE,
+            &desired,
+            Duration::ZERO,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("disappeared mid-roll"),
+            "{error}"
+        );
+        let log = kubectl.read("log");
+        assert!(
+            log.contains(&format!(
+                "annotate ingress {INGRESS_NAME} {MANAGED_CERTIFICATES_ANNOTATION}=navigator-web,{target} --overwrite"
+            )),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_failing_kubectl_stops_each_cluster_call() {
+        let kubectl = FakeKubectl::install();
+        kubectl.fail();
+        let cfg = ship_config();
+        let mut cluster = live_cluster(&cfg);
+        let error = |result: Result<()>| result.unwrap_err().to_string();
+        assert_eq!(
+            cluster
+                .list_names("managedcertificate")
+                .unwrap_err()
+                .to_string(),
+            "kubectl get managedcertificate failed: example failure"
+        );
+        assert_eq!(
+            error(cluster.delete("managedcertificate", "navigator-firm")),
+            "kubectl delete managedcertificate navigator-firm failed"
+        );
+        assert_eq!(
+            error(cluster.annotate_ingress(INGRESS_NAME, "example", "value")),
+            format!("kubectl annotate ingress {INGRESS_NAME} failed")
+        );
+        assert_eq!(
+            error(cluster.apply("kind: ManagedCertificate\n")),
+            "kubectl apply of the Firm certificate failed"
+        );
+        assert_eq!(kubectl.read("applied"), "kind: ManagedCertificate\n");
+        assert!(cluster.get_json("ingress", INGRESS_NAME).is_err());
+    }
+
+    #[test]
+    fn the_live_tls_check_fails_closed_and_the_clock_is_wall_time() {
+        let cfg = ship_config();
+        let mut cluster = live_cluster(&cfg);
+        assert!(!cluster.tls_trusted("127.0.0.1:9", Duration::from_secs(1)));
+        cluster.sleep(Duration::from_millis(1));
+        assert!(cluster.elapsed() >= Duration::from_millis(1));
+    }
 }
