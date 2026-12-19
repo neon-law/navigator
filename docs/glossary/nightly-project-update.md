@@ -13,9 +13,10 @@ DBOS parent journals the roster and runs a DAG of DAGs with one child per applic
 
 After journaling the roster, both the Restate parent and its opt-in DBOS twin reconcile the folder tree and separate
 [Client Submissions](client-submissions.md) root for every open Project, before Slack configuration admission or
-posting. A blocked provider or failed Project produces a bounded outcome and the pass continues. This nightly pass
-covers the whole open-Project roster. Startup also performs a bounded warmup of at most 100 Projects within 20 seconds.
-Closed and archived Projects retain the lifecycle behavior below.
+posting. A blocked provider or failed Project produces a bounded outcome and the pass continues. The DBOS completion
+report counts verified, skipped, blocked, and failed Drive checks across the open-Project roster. Startup also performs
+a bounded warmup of at most 100 Projects within 20 seconds. Closed and archived Projects retain the lifecycle behavior
+below.
 
 The diagrams show the full composition. Each open Project gets its own set of child DAGs.
 
