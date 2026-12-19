@@ -93,13 +93,11 @@ fn the_release_wasm_client_build_strips_debug_symbols() {
         let path = images_dir().join(&file);
         let image =
             fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        // Anchor on the RUN line, not any line mentioning the command: the
-        // comment block above it explains dx's tool staging and says `dx build`
-        // in prose.
-        let dx_build = image
-            .lines()
-            .find(|line| line.starts_with("RUN") && line.contains("dx build"))
-            .unwrap_or_else(|| panic!("{} has no `RUN … dx build` line", path.display()));
+        // Anchor on the RUN instruction, not any line mentioning the command:
+        // the comment block above it explains dx's tool staging and says
+        // `dx build` in prose.
+        let dx_build = dx_build_run(&image)
+            .unwrap_or_else(|| panic!("{} has no `RUN … dx build` instruction", path.display()));
         assert!(
             dx_build.contains(FLAG),
             "{} must build the release bundle with `{FLAG}`, or it publishes an \
@@ -774,6 +772,31 @@ fn locked_crate_version(crate_name: &str) -> String {
 }
 
 /// The Containerfiles that shell `dx build` — the wasm-bundling host images.
+/// Each `RUN` instruction with its `\` continuation lines joined into one.
+fn run_instructions(containerfile: &str) -> Vec<String> {
+    let mut runs = Vec::new();
+    let mut current: Option<String> = None;
+    for line in containerfile.lines() {
+        if let Some(run) = current.as_mut() {
+            run.push(' ');
+            run.push_str(line.trim().trim_end_matches('\\').trim_end());
+        } else if line.starts_with("RUN") {
+            current = Some(line.trim_end_matches('\\').trim_end().to_string());
+        }
+        if current.is_some() && !line.trim_end().ends_with('\\') {
+            runs.extend(current.take());
+        }
+    }
+    runs
+}
+
+/// The `RUN` instruction that invokes `dx build`.
+fn dx_build_run(containerfile: &str) -> Option<String> {
+    run_instructions(containerfile)
+        .into_iter()
+        .find(|run| run.contains("dx build"))
+}
+
 fn containerfiles_running_dx_build() -> Vec<(String, String)> {
     let dir = images_dir();
     let mut out = Vec::new();
@@ -818,8 +841,12 @@ fn containerfiles_running_dx_build() -> Vec<(String, String)> {
 #[test]
 fn every_dx_build_takes_its_tooling_from_pinned_binaries_not_the_network() {
     for (name, body) in containerfiles_running_dx_build() {
+        // The variable may lead a wrapper such as `flock`, which passes its
+        // environment on to `dx`.
+        let run = dx_build_run(&body).unwrap_or_default();
+        let invocation = &run[..run.find("dx build").unwrap_or(0)];
         assert!(
-            body.contains("NO_DOWNLOADS=1 dx build"),
+            invocation.contains("NO_DOWNLOADS=1 "),
             "images/{name} must invoke `dx build` with `NO_DOWNLOADS=1` so dioxus-cli \
              resolves wasm-bindgen, esbuild, and wasm-opt from PATH instead of \
              downloading them in the final, never-cached layer (#935)"
