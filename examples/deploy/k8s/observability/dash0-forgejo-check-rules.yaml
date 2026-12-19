@@ -53,7 +53,7 @@ spec:
     - name: forgejo-runner-controller-missed
       interval: 1m
       rules:
-        # The controller ticks every 20 seconds and zero-starts the series at
+        # The controller ticks every 5 seconds and zero-starts the series at
         # boot, so five minutes with no successful tick means it stopped,
         # crash-loops, or cannot reach Forgejo or the Kubernetes API.
         - alert: ForgejoRunnerControllerMissed

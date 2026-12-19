@@ -1059,8 +1059,8 @@ controller up, see [Run Actions on disposable, isolated runners](#run-actions-on
 
    The runner's success does not mean the gate passed. Read that result from the run itself.
 5. **`cd` runs on the merge commit through the same steps.** After Forgejo's signed squash merge, a `cd` run for the
-   merge commit queues and passes through steps 2 to 4 with its `documents`, `seeds` and `notify` jobs. `navigator jj
-   push` returns when that run concludes.
+   merge commit queues and passes through steps 2 to 4 as one job with `documents`, `seeds` and notify steps.
+   `navigator jj push` returns when that run concludes.
 
 When a push waits on the gate and no runner picks it up, check in this order:
 

@@ -519,7 +519,7 @@ hudson ops forgejo logs example-firm/sample-litigation --run 12 \
   --url https://forge.example.test/ --context <context>
 ```
 
-The `cd` run's `notify` job posts the main-push notice to the Project's private Slack channel, linking the merged commit
+The `cd` run's notify step posts the main-push notice to the Project's private Slack channel, linking the merged commit
 and its pull request. Document YAML points to Navigator-managed objects. Keep legal-document bytes in that object store
 rather than adding them to Git or LFS.
 

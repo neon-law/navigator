@@ -698,8 +698,9 @@ pub enum SiteCmd {
         dry_run: bool,
         /// Exchange a Forgejo Actions OIDC token for a project-scoped seed session
         ///
-        /// Requires `--host`. Does not read or write `~/.navigator.json`.
-        #[arg(long, requires = "host")]
+        /// Uses `--host`, or else the host this checkout's `navigator.yaml`
+        /// names. Does not read or write `~/.navigator.json`.
+        #[arg(long)]
         ci: bool,
         /// Plan under the scoped-session rules CI carries, for the Project
         /// this checkout's `navigator.yaml` names, so the plan says whether
@@ -969,9 +970,18 @@ fn run_site(action: SiteCmd) -> ExitCode {
             host,
         } => {
             let credential = if ci {
-                remote::SeedCredential::Ci {
-                    host: host.host.expect("clap requires --host with --ci"),
-                }
+                let manifest_host = || {
+                    crate::projects::manifest::read(Path::new("."))
+                        .and_then(|manifest| manifest.host)
+                        .and_then(|host| crate::projects::manifest::non_empty(Some(&host)))
+                };
+                let Some(host) = host.host.or_else(manifest_host) else {
+                    eprintln!(
+                        "navigator: --ci needs --host or a navigator.yaml that names project.host"
+                    );
+                    return ExitCode::from(2);
+                };
+                remote::SeedCredential::Ci { host }
             } else {
                 remote::SeedCredential::Stored { host: host.host }
             };
@@ -7853,6 +7863,14 @@ pub fn print_error_recap(errors: &[GateError]) {
 #[cfg(test)]
 mod gate_helpers_tests {
     use super::*;
+
+    /// A Forgejo workflow's seeds step is one line: `--ci` takes its host
+    /// from `navigator.yaml` when `--host` is absent.
+    #[test]
+    fn site_import_ci_parses_without_host() {
+        assert!(Cli::try_parse_from(["navigator", "site", "import", "--ci"]).is_ok());
+        assert!(Cli::try_parse_from(["navigator", "site", "import", "--dry-run", "--ci"]).is_ok());
+    }
 
     #[test]
     fn attorney_rate_commands_parse_both_scopes() {
