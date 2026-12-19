@@ -14,6 +14,14 @@
 # binary except build scripts counts as heavy. RUSTC_HEAVY_LOCK names the lock
 # file, which every Cargo process on the machine must share. Needs util-linux
 # `flock`, so it is Linux-only.
+#
+# RUSTC_HEAVY_PEER_LOCK, when set, names a second lock that a heavy crate takes
+# exclusively before the first. A parallel job whose memory peak is not a rustc
+# (the wasm bundle's wasm-bindgen and wasm-opt) holds it shared for its whole
+# run, so a heavy crate waits for that job to finish: the rustc lock alone let
+# `portal` start while wasm-opt still ran, and the two peaks OOM-killed rustc
+# (release run 50466310617). Taking the peer lock first means a heavy crate
+# never holds the rustc lock while it waits.
 set -eu
 
 rustc=$1
@@ -39,4 +47,8 @@ case $crate in
   *) [ -n "$binary" ] && mode=--exclusive ;;
 esac
 
-exec flock "$mode" "${RUSTC_HEAVY_LOCK:-${TMPDIR:-/tmp}/rustc-heavy.lock}" "$rustc" "$@"
+lock=${RUSTC_HEAVY_LOCK:-${TMPDIR:-/tmp}/rustc-heavy.lock}
+if [ "$mode" = --exclusive ] && [ -n "${RUSTC_HEAVY_PEER_LOCK:-}" ]; then
+  exec flock --exclusive "$RUSTC_HEAVY_PEER_LOCK" flock --exclusive "$lock" "$rustc" "$@"
+fi
+exec flock "$mode" "$lock" "$rustc" "$@"
