@@ -34,6 +34,7 @@ async fn intake(
     sender: &str,
     subject: &str,
     body: &str,
+    raw_storage_key: Option<&str>,
 ) -> IngestedInbound {
     inbox::ingest_inbound(
         db,
@@ -47,12 +48,12 @@ async fn intake(
             channel: inbox::channel::EMAIL,
             provider_account: "intake@example.test",
             provider_message_id: id,
-            provider_thread_ref: None,
+            provider_thread_ref: Some(id),
             external_address: sender,
             external_name: None,
             subject: Some(subject),
             body,
-            raw_storage_key: None,
+            raw_storage_key,
             source_page: None,
             source_channel: None,
             matter_consent: false,
@@ -97,7 +98,10 @@ fn court_sender() -> String {
 }
 
 async fn inbox_app(db: ApplicationStore, jev: Option<typesafe::JevClient>) -> Router {
-    let mut state = portal::test_support::app_state(db).await;
+    inbox_router(portal::test_support::app_state(db).await, jev)
+}
+
+fn inbox_router(mut state: portal::AppState, jev: Option<typesafe::JevClient>) -> Router {
     state.policy = portal::policy::PolicyClient::embedded().unwrap();
     let api = portal::api::ApiState {
         application_store: state.application_store.clone(),
@@ -117,6 +121,7 @@ async fn inbox_app(db: ApplicationStore, jev: Option<typesafe::JevClient>) -> Ro
         jev,
     };
     portal::gated(&state, portal::api::routes().with_state(api))
+        .layer(tower_cookies::CookieManagerLayer::new())
 }
 
 async fn post(
@@ -177,6 +182,7 @@ async fn court_matches_precede_jev_and_only_unresolved_mail_gets_scoped_choices(
             &sender,
             "Exact notice",
             FEDERAL_NOTICE,
+            None,
         )
         .await;
         let unresolved = intake(
@@ -185,7 +191,8 @@ async fn court_matches_precede_jev_and_only_unresolved_mail_gets_scoped_choices(
             "unmatched@example.test",
             &sender,
             "Activity in Case 0:00-cv-00002 Synthetic notice",
-            "Synthetic notice with a docket number absent from the database.",
+            &FEDERAL_NOTICE.replace(FEDERAL_DOCKET, "0:00-cv-00002"),
+            None,
         )
         .await;
         let closed = inbox_app(db.clone(), None).await;
@@ -195,10 +202,9 @@ async fn court_matches_precede_jev_and_only_unresolved_mail_gets_scoped_choices(
             row_for(&rows, exact.message_id)["decision"]["project_id"],
             json!(matched.id)
         );
-        assert_eq!(
-            row_for(&rows, unresolved.message_id)["steps"][2]["reason"],
-            "jev_gate_closed"
-        );
+        let refused = row_for(&rows, unresolved.message_id);
+        let last_step = refused["steps"].as_array().unwrap().last().unwrap();
+        assert_eq!(last_step["reason"], "jev_gate_closed", "{refused}");
 
         let model = MockServer::start().await;
         let option = matched.id.to_string();
@@ -279,17 +285,43 @@ async fn federal_notice_filing_replays_the_same_docket_entry() {
         .await
         .unwrap()
         .id;
+        store::projects::add_participation(
+            &db,
+            project.id,
+            actor,
+            store::projects::participation_for_role(Role::Owner),
+        )
+        .await
+        .unwrap();
         let case = open_case(&db, project.id, FEDERAL_FORUM, FEDERAL_DOCKET).await;
+        let sender = court_sender();
+        let raw = format!(
+            "From: {sender}\r\nTo: intake@example.test\r\n\
+             Date: Thu, 01 Jan 2026 12:00:00 +0000\r\n\
+             Message-ID: <docket@example.test>\r\n\
+             Subject: Notice of Electronic Filing\r\n\r\n{}\r\n",
+            FEDERAL_NOTICE.replace('\n', "\r\n"),
+        );
+        let state = portal::test_support::app_state(db.clone()).await;
+        let raw_digest = store::assets::sha256_hex(raw.as_bytes());
+        let key = format!("mail/{raw_digest}.eml");
+        state
+            .storage
+            .put(&key, raw.as_bytes(), "message/rfc822")
+            .await
+            .unwrap();
         let delivery = intake(
             &db,
             firm,
             "docket@example.test",
-            &court_sender(),
+            &sender,
             "Notice of Electronic Filing",
             FEDERAL_NOTICE,
+            Some(&key),
         )
         .await;
-        let app = inbox_app(db.clone(), None).await;
+        let storage = state.storage.clone();
+        let app = inbox_router(state, None);
         let request = json!({"message": delivery.message_id, "apply": true});
         let (status, before_approval) =
             post(&app, (actor, Role::Owner), "process", request.clone()).await;
@@ -303,6 +335,7 @@ async fn federal_notice_filing_replays_the_same_docket_entry() {
         let (status, filed) = post(&app, (actor, Role::Owner), "process", request.clone()).await;
         assert_eq!(status, StatusCode::OK, "{filed}");
         assert_eq!(filed["nef"]["outcome"], "filed");
+        assert_eq!(filed["nef"]["filed_documents"], 1);
         let (status, replayed) = post(&app, (actor, Role::Owner), "process", request).await;
         assert_eq!(status, StatusCode::OK, "{replayed}");
         assert_eq!(replayed["nef"]["outcome"], "already_recorded");
@@ -310,6 +343,10 @@ async fn federal_notice_filing_replays_the_same_docket_entry() {
         let entries = cases::docket(&db, case.id).await.unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(json!(entries[0].id), filed["nef"]["entry_id"]);
+        let originals = store::assets::for_project(&db, project.id).await.unwrap();
+        assert_eq!(originals.len(), 1);
+        let object = storage.get(&originals[0].storage_key).await.unwrap();
+        assert_eq!(object.bytes, raw.as_bytes());
     })
     .await;
 }
@@ -366,6 +403,12 @@ async fn forwarded_copies_follow_the_receiving_envelope_and_wait_for_project_rev
         )
         .await
         .unwrap();
+
+        for (reviewer, mailbox_id) in [(actor, mailbox.id), (other_actor, other_mailbox.id)] {
+            inbox::mailboxes::set_mailbox_grant(reviewer, mailbox_id, reviewer, None, true)
+                .await
+                .unwrap();
+        }
 
         // Both copies carry a Project instruction and a To header naming the
         // second mailbox. The configured transport envelope owns delivery.
