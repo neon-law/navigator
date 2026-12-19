@@ -794,7 +794,9 @@ fn add_assign_matches_operation(document: &mut Value) {
         {"type": "object", "required": ["decision", "reason"],
          "properties": {"decision": {"const": "left_in_inbox"},
                         "reason": {"enum": ["no_sender_person", "no_match", "ambiguous"],
-                                   "description": "no_sender_person: the From address resolves to no Person row; no_match: identifying addresses named no open Project; ambiguous: more than one open Project matched."}}}
+                                   "description": "no_sender_person: the From address resolves to no Person row; no_match: identifying addresses named no open Project; ambiguous: more than one open Project matched."}}},
+        {"type": "object", "required": ["decision", "project_id"],
+         "properties": {"decision": {"const": "already_filed"}, "project_id": {"type": "string", "format": "uuid"}}}
     ]});
     let thread = json!({
         "type": "object", "required": ["message", "conversation_id", "from", "decision", "steps", "applied"],
@@ -808,20 +810,22 @@ fn add_assign_matches_operation(document: &mut Value) {
                       "items": {"type": "object",
                                 "required": ["step", "outcome", "reason", "project_id", "jurisdiction", "court", "sender_rule"],
                                 "properties": {
-                                    "step": {"enum": ["address_match", "jev_full"]},
-                                    "outcome": {"enum": ["assigned", "proposed", "left_in_inbox", "continue"]},
+                                    "step": {"enum": ["already_filed", "sender_rule", "case_lookup", "jev_scoped", "address_match", "jev_full"]},
+                                    "outcome": {"enum": ["assigned", "proposed", "left_in_inbox", "continue", "already_filed"]},
                                     "reason": {"type": ["string", "null"]},
                                     "project_id": {"type": ["string", "null"], "format": "uuid"},
                                     "jurisdiction": {"type": ["string", "null"], "description": "Null until a court rule tags it."},
                                     "court": {"type": ["string", "null"]},
                                     "sender_rule": {"type": ["string", "null"]}}}},
+            "copy_of": {"type": "string", "format": "uuid", "description": "The first copy of this original in the current page, when this row is a later mailbox copy."},
+            "archive": {"type": "boolean", "description": "True when the original is already filed and the message can leave the inbox with no new filing."},
             "applied": {"const": false, "description": "The preview does not apply the proposal."}
         }
     });
     document["paths"]["/app/api/inbox/assign-matches"] = json!({"post": {
         "operationId": "assignInboxMatches", "tags": ["Inbox"],
         "summary": "Preview Inbox Project matches",
-        "description": "Requires lawyer-tier access. Each page considers up to 50 unprocessed, unattributed email messages visible to the caller in oldest-first order and proposes assignments by matching its From/To/Cc addresses against the Person CRM and same-Firm open Project participations. Shared inboxes are non-identifying. The preview leaves the Inbox and Projects unchanged. Each proposed filing requires individual lawyer confirmation. The learned Jev method is unreachable until the zero-data-retention gate confirms. Scheduled previews require the configured actor and use only address matches in the configured mailbox, Firm, and Brand. They omit sender and subject.",
+        "description": "Requires lawyer-tier access. Each page considers up to 50 unprocessed, unattributed email messages visible to the caller in oldest-first order. The first step looks up the RFC 5322 Message-ID, then the original SHA-256, against filed Communications and the Inbox. An already filed original decides already_filed and sets archive. A later copy of a message in this page attaches to the first copy's decision. Otherwise the preview proposes assignments by matching From/To/Cc addresses against the Person CRM and same-Firm open Project participations. Shared inboxes are non-identifying. The preview leaves the Inbox and Projects unchanged. Each proposed filing requires individual lawyer confirmation. The learned Jev method is unreachable until the zero-data-retention gate confirms. Scheduled previews require the configured actor and use only address matches in the configured mailbox, Firm, and Brand. They omit sender and subject.",
         "requestBody": {"required": true, "content": {"application/json": {"schema": {
             "type": "object", "additionalProperties": false,
             "properties": {"apply": {"const": false, "default": false, "description": "An older client requesting true receives a confirmation-required error."},
