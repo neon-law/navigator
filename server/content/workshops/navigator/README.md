@@ -528,6 +528,64 @@ rather than adding them to Git or LFS.
 Find the run that `navigator jj push` followed, read its log, and find the notice in the Project channel. Do not upload
 a legal document to a pull request or paste it into a notification.
 
+## Reach the firm workspace over Tailscale
+
+### Why the workspace needs the tailnet
+
+On staging and production, the firm workspace at `/app` admits requests only from the Firm's fixed egress addresses.
+Cloud Armor answers every other source with HTTP 403. Clients keep using `/portal` from anywhere.
+
+- **Egress nodes**: `hudson ops gcp egress` runs one Tailscale VM per site, each with a reserved public address.
+- **Tailnet policy**: decides which people may route through those nodes.
+- **Navigator**: still checks your session and Project participation after Cloud Armor admits the request.
+
+---
+
+The tailnet decides where your traffic comes from. Navigator still decides what you may do. A lawyer needs both.
+
+### Check your machine
+
+Install one Tailscale app, sign in with your Firm account, and list the exit nodes:
+
+```bash
+tailscale version
+tailscale status
+tailscale exit-node list
+```
+
+`status` lists the egress nodes as `offers exit node`. If `exit-node list` prints `no exit nodes found`, check two
+things:
+
+- **The tailnet policy names a different login.** Ask a Firm admin to add the account `status` shows to the policy group
+  that may use the egress.
+- **The CLI drives a second, signed-out Tailscale app.** Keep one app in `/Applications` and run `tailscale status`
+  again.
+
+---
+
+Have each attendee run `tailscale exit-node list`. An empty list almost always means the policy group names another
+email address for that person.
+
+### Route through an egress node
+
+Pick an egress node from the list, then confirm your public address matches its reserved address:
+
+```bash
+tailscale set --exit-node=<egress-node>
+curl -s https://ifconfig.me
+```
+
+Open `/app` on the staging host and sign in. To go back to direct routing:
+
+```bash
+tailscale set --exit-node=
+```
+
+---
+
+Show the address change on screen. Each site has its own reserved address, so switching nodes changes it. Keep node
+names and addresses in the Firm's private inventory, not on a slide.
+
 ## Open a real Project
 
 Every exercise so far works the one seeded matter. Opening a *new* Project is a different, less-worked path — walk it
