@@ -1,0 +1,51 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The unchanged `roles.sql` Job, pointed at the CNPG Cluster. Managed roles set
+# each login's attributes and password; this Job still converges ownership,
+# grants, the AGE preload, and extension updates, which need the superuser.
+namespace: navigator
+nameSuffix: -cnpg
+
+resources:
+  - ../../../postgres/access
+
+patches:
+  - target:
+      kind: Job
+      name: navigator-postgres-roles
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0
+        value:
+          name: PGHOST
+          value: navigator-pg-rw.navigator.svc.cluster.local
+      - op: replace
+        path: /spec/template/spec/containers/0/env/4
+        value:
+          name: PGSSLROOTCERT
+          value: /etc/navigator/postgres/cnpg-ca/ca.crt
+      - op: replace
+        path: /spec/template/spec/containers/0/env/6
+        value:
+          name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: navigator-pg-superuser
+              key: password
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: cnpg-ca
+          mountPath: /etc/navigator/postgres/cnpg-ca
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: cnpg-ca
+          secret:
+            secretName: navigator-pg-ca
+            defaultMode: 0444
+            items:
+              - key: ca.crt
+                path: ca.crt

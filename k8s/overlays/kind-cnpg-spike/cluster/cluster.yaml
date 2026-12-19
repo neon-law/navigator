@@ -1,0 +1,161 @@
+# CloudNativePG spike (ENG-1564): one instance on Navigator's own PostgreSQL
+# image, beside the hand-rolled `navigator-postgres` StatefulSet, which this
+# overlay leaves untouched. `spike.sh` creates the basic-auth Secrets the
+# managed roles read, copying each password from the tier's existing login
+# Secret so a client could move over without new credentials.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: navigator-pg
+spec:
+  instances: 1
+  # CNPG reads the major version from the tag; the digest pins the content.
+  imageName: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:4ff1571095bbe735f0b34025b849485f31b7c1d879dcc6d449fdaae8a9676144
+  # The image derives from the Debian `postgres` image, whose user is 999;
+  # CNPG defaults to 26 for its own Red Hat-based images.
+  postgresUID: 999
+  postgresGID: 999
+  # roles.sql still runs as the superuser: CREATE EXTENSION age and the
+  # ag_catalog grants need it, and managed roles cover only role attributes.
+  enableSuperuserAccess: true
+  superuserSecret:
+    name: navigator-pg-superuser
+  certificates:
+    # Clients connect with verify-full to the namespace-qualified name they use
+    # today, so the operator-issued server certificate carries it too.
+    serverAltDNSNames:
+      - navigator-postgres
+      - navigator-postgres.navigator.svc
+      - navigator-postgres.navigator.svc.cluster.local
+      # KIND only: `spike.sh` reaches the Cluster through a port-forward.
+      - localhost
+  postgresql:
+    parameters:
+      max_slot_wal_keep_size: 4GB
+    pg_hba:
+      - hostssl replication navigator_backup all scram-sha-256
+      # CNPG's trailing default accepts plain `host` connections; the current
+      # server refuses anything without TLS.
+      - hostnossl all all 0.0.0.0/0 reject
+      - hostnossl all all ::/0 reject
+  bootstrap:
+    initdb:
+      database: navigator
+      owner: navigator_owner
+      secret:
+        name: navigator-pg-owner
+  managed:
+    roles:
+      - name: navigator_owner
+        ensure: present
+        login: true
+        connectionLimit: 5
+        passwordSecret:
+          name: navigator-pg-owner
+      - name: navigator_app
+        ensure: present
+        login: true
+        connectionLimit: 40
+        passwordSecret:
+          name: navigator-pg-app
+      - name: navigator_backup
+        ensure: present
+        login: true
+        replication: true
+        connectionLimit: 4
+        passwordSecret:
+          name: navigator-pg-backup
+      - name: navigator_dbos
+        ensure: present
+        login: true
+        connectionLimit: 30
+        passwordSecret:
+          name: navigator-pg-dbos
+      - name: navigator_archive
+        ensure: present
+        login: true
+        connectionLimit: 4
+        inRoles:
+          - pg_read_all_data
+        passwordSecret:
+          name: navigator-pg-archive
+  storage:
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: navigator-pg-backups
+---
+# Extensions the server ships, declared instead of created by a superuser Job.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: navigator-pg-navigator
+spec:
+  cluster:
+    name: navigator-pg
+  name: navigator
+  owner: navigator_owner
+  extensions:
+    - name: age
+      ensure: present
+    - name: vector
+      ensure: present
+      schema: public
+    - name: postgis
+      ensure: present
+      schema: public
+    - name: citext
+      ensure: present
+    - name: pg_trgm
+      ensure: present
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: navigator-pg-daily
+spec:
+  schedule: "0 30 9 * * *"
+  cluster:
+    name: navigator-pg
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+  backupOwnerReference: self
+---
+# Same client rule as the current server: only pods labeled as PostgreSQL
+# clients reach port 5432. The operator also reaches each instance's status
+# port, and instances replicate among themselves.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: navigator-pg
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: navigator-pg
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              navigator.neonlaw.org/postgres-client: "true"
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: navigator-pg
+      ports:
+        - port: 5432
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - port: 8000

@@ -1,0 +1,38 @@
+# Cutover rehearsal: clone the live `navigator-postgres` StatefulSet into a
+# CNPG Cluster with pg_basebackup over its existing REPLICATION login and
+# verify-full TLS. The pods carry the PostgreSQL client label because the
+# current server's NetworkPolicy admits only labeled clients.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: navigator-pg-cutover
+spec:
+  instances: 1
+  imageName: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:4ff1571095bbe735f0b34025b849485f31b7c1d879dcc6d449fdaae8a9676144
+  postgresUID: 999
+  postgresGID: 999
+  enableSuperuserAccess: true
+  inheritedMetadata:
+    labels:
+      navigator.neonlaw.org/postgres-client: "true"
+  storage:
+    size: 1Gi
+  bootstrap:
+    pg_basebackup:
+      source: legacy
+      # Without these CNPG adds its default `app` database and owner.
+      database: navigator
+      owner: navigator_owner
+  externalClusters:
+    - name: legacy
+      connectionParameters:
+        host: navigator-postgres.navigator.svc.cluster.local
+        user: navigator_backup
+        dbname: postgres
+        sslmode: verify-full
+      sslRootCert:
+        name: navigator-postgres-app
+        key: ca.crt
+      password:
+        name: navigator-postgres-backup
+        key: password

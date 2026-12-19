@@ -1,0 +1,43 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The stock `navigator-migrate` Job, pointed at the CNPG Cluster over
+# verify-full with the operator-issued CA. `spike.sh migrate` builds the
+# binary into a local image and loads it into KIND.
+namespace: navigator
+nameSuffix: -cnpg
+
+resources:
+  - ../../../postgres/migrate
+
+images:
+  - name: navigator-migrate
+    newName: navigator-migrate
+    newTag: cnpg-spike
+
+patches:
+  - target:
+      kind: Job
+      name: navigator-migrate
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0
+        value:
+          name: NAVIGATOR_POSTGRES_HOST
+          value: navigator-pg-rw.navigator.svc.cluster.local
+      - op: replace
+        path: /spec/template/spec/containers/0/env/6
+        value:
+          name: NAVIGATOR_POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: navigator-pg-owner
+              key: password
+      - op: replace
+        path: /spec/template/spec/volumes/0/secret
+        value:
+          secretName: navigator-pg-ca
+          defaultMode: 0444
+          items:
+            - key: ca.crt
+              path: ca.crt
