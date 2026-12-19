@@ -10,8 +10,8 @@
 //!   immediately commit the Project + role + Notation, redirect to
 //!   `/app/lawyer/notations/:id/step`.
 //! - `GET /app/lawyer/notations/:id/step` — render the current
-//!   question (read from the journal + spec) or redirect when the
-//!   questionnaire reaches END.
+//!   question (read from the journal + spec) or redirect to lawyer
+//!   review when the questionnaire reaches END.
 //! - `POST /app/lawyer/notations/:id/step` — write the respondent's
 //!   answer (`answers` row + journal entry), signal the runtime,
 //!   and either redirect for the next question or — on END —
@@ -954,7 +954,8 @@ async fn person_choices(
 ///
 /// - `?format=json` — the narrow machine surface the site intake flow
 ///   CLI walks. HTML scraping is brittle, so it stays a branch on this path.
-/// - the questionnaire is complete — a redirect to `/app/lawyer`.
+/// - the questionnaire is complete — a redirect to
+///   `/app/lawyer/notations/:id/review`.
 /// - the notation is gone — a `404`; a runtime failure — a `500`.
 pub(crate) async fn resolve_walker_step(
     state: &AdminState,
@@ -979,7 +980,7 @@ pub(crate) async fn resolve_walker_step(
     let question = match step {
         Ok(NextStep::NeedsAnswer { question }) => question,
         Ok(NextStep::QuestionnaireComplete) => {
-            return Err(Redirect::to("/app/lawyer").into_response());
+            return Err(back_to_review(notation_id));
         }
         Err(NotationSessionError::NotationNotFound(_)) => {
             return Err((StatusCode::NOT_FOUND, "notation not found").into_response());
@@ -6485,6 +6486,151 @@ workflow:
             .await;
             assert!(response.status().is_redirection(), "{response:?}");
             assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+        })
+        .await;
+    }
+
+    /// LAW-465: the bundled catalog mutual NDA reaches lawyer review when its
+    /// last answer is filed through the walker. Filed answers stay readable,
+    /// a retried fill does not advance a second time, and the completed step
+    /// page lands on lawyer review.
+    #[tokio::test]
+    async fn the_last_lawyer_answer_advances_the_catalog_mutual_nda_to_review() {
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, lawyer) = onboarding_matter(&state, &db).await;
+            let notation = open_notation(&state, &db, "mutual_nda", client, project).await;
+            assert_eq!(notation_state(&db, notation).await, "BEGIN");
+
+            let people = [
+                ("p0_name", "Avery Example"),
+                ("p0_email", "avery@example.com"),
+                ("p1_name", "Jordan Example"),
+                ("p1_email", "jordan@example.com"),
+            ];
+            let scalar_steps: &[(&str, &str)] = &[
+                ("entity__company", "Example Research LLC"),
+                ("entity__other_party", "Jordan Example"),
+                ("custom_datetime__effective_date", "2026-01-01"),
+                ("custom_text__business_purpose", "a software prototype"),
+                ("custom_text__business_term", "one year"),
+                ("custom_text__business_survival", "three years"),
+                ("jurisdiction__law", "Nevada"),
+                ("jurisdiction__seat", "Nevada"),
+            ];
+            for (code, value) in scalar_steps {
+                let response = post_step(
+                    &state,
+                    notation,
+                    lawyer,
+                    &[("value", value), ("_nav_question_code", code)],
+                )
+                .await;
+                assert!(response.status().is_redirection(), "`{code}`: {response:?}");
+                assert_eq!(
+                    notation_state(&db, notation).await,
+                    "BEGIN",
+                    "`{code}` stays at BEGIN until the last answer"
+                );
+            }
+
+            let mut notice_fields = people.to_vec();
+            notice_fields.push(("_nav_question_code", "people__notices"));
+            let response = post_step(&state, notation, lawyer, &notice_fields).await;
+            assert!(response.status().is_redirection(), "{response:?}");
+            assert_eq!(notation_state(&db, notation).await, "BEGIN");
+
+            let mut signatory_fields = people.to_vec();
+            signatory_fields.push(("_nav_question_code", "people__signatories"));
+            let response = post_step(&state, notation, lawyer, &signatory_fields).await;
+            assert!(response.status().is_redirection(), "{response:?}");
+            assert_eq!(
+                response.headers()[axum::http::header::LOCATION]
+                    .to_str()
+                    .unwrap(),
+                format!("/app/lawyer/notations/{notation}/review")
+            );
+            assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+
+            let answers = store::answers::current_for_notation(&db, project, notation)
+                .await
+                .unwrap();
+            let filed: Vec<_> = answers
+                .iter()
+                .filter_map(|answer| answer.step.as_deref())
+                .collect();
+            for code in scalar_steps
+                .iter()
+                .map(|(code, _)| *code)
+                .chain(["people__notices", "people__signatories"])
+            {
+                assert!(
+                    filed.contains(&code),
+                    "missing filed answer `{code}`: {filed:?}"
+                );
+            }
+
+            let retry = post_step(&state, notation, lawyer, &[("_nav_action", "resume")]).await;
+            assert_ne!(retry.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+            let events = workflows::StateMachineRuntime::events(
+                state.workflow_runtime.as_ref(),
+                workflows::MachineKind::Workflow,
+                notation,
+            )
+            .await;
+            assert_eq!(events.len(), 1, "the workflow advanced exactly once");
+
+            let Err(redirect) = super::resolve_walker_step(&state, notation, None).await else {
+                panic!("a complete questionnaire leaves the step page");
+            };
+            assert!(redirect.status().is_redirection(), "{redirect:?}");
+            assert_eq!(
+                redirect.headers()[axum::http::header::LOCATION]
+                    .to_str()
+                    .unwrap(),
+                format!("/app/lawyer/notations/{notation}/review")
+            );
+        })
+        .await;
+    }
+
+    /// LAW-465: once the questionnaire is complete, GET `/step` continues to
+    /// the lawyer review page.
+    #[tokio::test]
+    async fn a_completed_questionnaire_step_page_redirects_to_review() {
+        store::test_support::with_postgres(async {
+            let (state, db) = postgres_walk_state().await;
+            let (project, client, lawyer) = onboarding_matter(&state, &db).await;
+            let notation = open_notation(&state, &db, "onboarding", client, project).await;
+            let response = post_step(
+                &state,
+                notation,
+                lawyer,
+                &[("value", "nevada"), ("_nav_question_code", GOVERNING_LAW)],
+            )
+            .await;
+            assert!(response.status().is_redirection(), "{response:?}");
+            assert_eq!(notation_state(&db, notation).await, "lawyer_review");
+
+            let Err(redirect) = super::resolve_walker_step(&state, notation, None).await else {
+                panic!("a complete questionnaire leaves the step page");
+            };
+            assert!(redirect.status().is_redirection(), "{redirect:?}");
+            assert_eq!(
+                redirect.headers()[axum::http::header::LOCATION]
+                    .to_str()
+                    .unwrap(),
+                format!("/app/lawyer/notations/{notation}/review")
+            );
+
+            let Err(json) = super::resolve_walker_step(&state, notation, Some("json")).await else {
+                panic!("json stays on the machine surface");
+            };
+            assert_eq!(json.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(json.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["complete"], true);
         })
         .await;
     }
