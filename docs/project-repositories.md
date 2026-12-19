@@ -870,6 +870,10 @@ session for every selected host before making changes. `--dry-run` lists the sel
 any required login commands. Repeat `--exclude <checkout-name>` to omit a checkout from session discovery, workspace
 sync, release preparation, review and deployment. Repeat the same command to resume.
 
+Before any review opens, the command reads each Project's live status. A closed or archived Project whose
+`navigator.yaml` does not declare `no_live_row` stays on its release: the preview and the run list it under `skipped`
+with the reason, and no review opens for it. No `--exclude` is needed.
+
 The command verifies the staging registry and lands the signed staging review before beginning fleet delivery. It
 prepares each release from the verified source in a disposable clone, runs the local and live document preflight, and
 signs the release topic. An open review resumes from its saved head. The command follows the required checks, the

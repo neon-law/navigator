@@ -52,7 +52,8 @@ async fn catch_up(workspace: Option<&Path>, host: Option<&str>) -> Result<bool> 
     let mut matched = false;
     let mut clean = true;
     for project in projects {
-        if !matches!(project.status.as_str(), "open" | "pitch")
+        let closed = matches!(project.status.as_str(), "closed" | "archived");
+        if !(closed || matches!(project.status.as_str(), "open" | "pitch"))
             || selected
                 .as_ref()
                 .is_some_and(|(code, _)| code != &project.code)
@@ -73,6 +74,13 @@ async fn catch_up(workspace: Option<&Path>, host: Option<&str>) -> Result<bool> 
             continue;
         }
         matched = true;
+        if closed {
+            println!(
+                "{}: skipped (the live Project is {}; its checkout stays on its release)",
+                project.code, project.status
+            );
+            continue;
+        }
         let result = async {
             verify_checkout(&root, &base, &project.code).await?;
             let origin = verified_project_origin(&project, &base, &token).await?;
@@ -103,7 +111,7 @@ async fn catch_up(workspace: Option<&Path>, host: Option<&str>) -> Result<bool> 
     }
     ensure!(
         matched,
-        "no existing active Project checkouts match the requested scope"
+        "no existing Project checkouts match the requested scope"
     );
     Ok(clean)
 }
@@ -409,6 +417,29 @@ mod tests {
     async fn commit(root: &Path, message: &str) {
         fixture_command(root, "git", &["add", "."]).await;
         fixture_command(root, "git", &["commit", "-qm", message]).await;
+    }
+
+    /// ENG-1418: a closed or archived Project's checkout is reported as
+    /// skipped, not as a failure, and its tree is left alone.
+    #[tokio::test]
+    async fn a_workspace_catch_up_skips_closed_projects() {
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"code": "closed-matter", "status": "closed"},
+            {"code": "archived-matter", "status": "archived"},
+            {"code": "absent-matter", "status": "open"},
+        ]))
+        .await;
+        let workspace = tempfile::tempdir().unwrap();
+        for code in ["closed-matter", "archived-matter"] {
+            fs::create_dir(workspace.path().join(code)).unwrap();
+        }
+        assert!(catch_up(Some(workspace.path()), Some(&server.uri()))
+            .await
+            .unwrap());
+        let empty = tempfile::tempdir().unwrap();
+        assert!(catch_up(Some(empty.path()), Some(&server.uri()))
+            .await
+            .is_err());
     }
 
     #[tokio::test]
