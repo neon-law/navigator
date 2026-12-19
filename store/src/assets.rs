@@ -455,17 +455,23 @@ pub async fn project_inbox_attachments(
     Ok(rows.into_iter().map(|(asset, _)| asset).collect())
 }
 
+/// The message-part index a mail attachment slug ends in, whichever form
+/// filed it: `mail/<message>/<index>`, `…/<index>.<ext>`, or the dated
+/// `…/<YYYY.MM.DD>_<name>-<index>.<ext>`. A slug with no index sorts last.
 fn mail_attachment_index(slug: Option<&str>) -> u64 {
-    slug.and_then(|slug| slug.rsplit('/').next())
-        .and_then(|index| index.parse().ok())
-        .unwrap_or(u64::MAX)
+    let Some(leaf) = slug.and_then(|slug| slug.rsplit('/').next()) else {
+        return u64::MAX;
+    };
+    let stem = leaf.rsplit_once('.').map_or(leaf, |(stem, _)| stem);
+    let digits = stem.len() - stem.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    stem[stem.len() - digits..].parse().unwrap_or(u64::MAX)
 }
 
 /// The attachments one Message filed onto a Project, in attachment order —
-/// the `mail/{message_id}/{index}` revisions stamped with
+/// the `mail/{message_id}/…` revisions stamped with
 /// [`crate::documents::MailProvenance`] (LAW-238 D1). Project-scoped: a
 /// matching `source_message_id` on another matter never enters the list.
-/// Ordering is by the slug's trailing index, numerically — a message with
+/// Ordering is by the slug's part index, numerically — a message with
 /// more than nine attachments still reads 1, 2, … 10, not 1, 10, 2.
 ///
 /// # Errors
@@ -2278,10 +2284,24 @@ pub async fn demote_superseded(
 
 #[cfg(test)]
 mod tests {
-    use super::{revisions_for_slugs, sha256_hex};
+    use super::{mail_attachment_index, revisions_for_slugs, sha256_hex};
+
     use crate::application_store::ApplicationStore;
 
     use uuid::Uuid;
+
+    #[test]
+    fn a_mail_attachment_sorts_by_its_part_index_in_every_slug_form() {
+        for (slug, index) in [
+            ("mail/m/10", 10),
+            ("mail/m/2.pdf", 2),
+            ("mail/m/2026.11.08_fixture-12.txt", 12),
+            ("mail/m/original", u64::MAX),
+        ] {
+            assert_eq!(mail_attachment_index(Some(slug)), index, "{slug}");
+        }
+        assert_eq!(mail_attachment_index(None), u64::MAX);
+    }
 
     #[tokio::test]
     async fn an_empty_revision_slug_batch_does_not_touch_the_database() {

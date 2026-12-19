@@ -314,7 +314,7 @@ fn validate_direction(direction: Option<&str>) -> Result<Option<&str>, ApiError>
 }
 
 /// The attachment set one row lists: the row's own asset first, then the
-/// provenance-linked assets the import filed (`mail/{message_id}/{index}`),
+/// provenance-linked assets the import filed (`mail/{message_id}/…`),
 /// deduped by asset id — the first attachment occupies both slots (AC8).
 fn attachment_views(
     primary: Option<store::assets::Asset>,

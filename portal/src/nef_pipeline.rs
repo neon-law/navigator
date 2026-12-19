@@ -295,7 +295,7 @@ async fn file_notice_documents(
 
     // The DKT documents: every attachment asset the message carries,
     // filed in message-part order as slugged revisions of
-    // `mail/<message id>/<index>` — the inbox lane's own provenance path.
+    // `mail/<message id>/…` — the inbox lane's own provenance path.
     let attachments = attachment_bytes(state, row).await?;
     if !attachments.is_empty() {
         let kinds: Vec<_> = attachments
@@ -437,7 +437,7 @@ pub(crate) async fn read_raw_source(
 /// from storage in message-part order.
 /// File an attributed inbox message's attachment assets onto its matter as
 /// internal documents of `kind` — any route, not only a court notice. Slugs
-/// follow the NEF lane (`mail/<message id>/<index>`) and each part files
+/// follow the NEF lane (`mail/<message id>/…`) and each part files
 /// exactly once, so a replayed apply converges. Returns how many it filed.
 pub(crate) async fn file_message_attachments(
     state: &crate::api::ApiState,
