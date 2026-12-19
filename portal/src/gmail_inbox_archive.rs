@@ -830,39 +830,44 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn gmail_archive_waits_for_approved_filing_and_survives_retry() {
-        use store::inbox_triage::{self, FilingApproval};
+    async fn mock_archive_after_filing(server: &wiremock::MockServer) {
         use wiremock::{
             matchers::{body_json, method, path},
             Mock, ResponseTemplate,
         };
 
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        Mock::given(method("GET"))
+            .and(path("/users/me/threads/thread"))
+            .respond_with(move |_: &wiremock::Request| {
+                let count = reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let labels = if count < 4 { vec!["INBOX"] } else { vec![] };
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "thread", "messages": [{"id": "verified", "labelIds": labels}],
+                }))
+            })
+            .expect(8)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/users/me/messages/batchModify"))
+            .and(body_json(
+                serde_json::json!({"ids":["verified"],"removeLabelIds":["INBOX"]}),
+            ))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn gmail_archive_waits_for_approved_filing_and_survives_retry() {
+        use store::inbox_triage::{self, FilingApproval};
+
         store::test_support::with_native_application_fixture(|db, _| async move {
             let fixture = archive_fixture(db).await;
             let (server, gmail) = synthetic_gmail().await;
-            let reads = std::sync::atomic::AtomicUsize::new(0);
-            Mock::given(method("GET"))
-                .and(path("/users/me/threads/thread"))
-                .respond_with(move |_: &wiremock::Request| {
-                    let count = reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let labels = if count < 4 { vec!["INBOX"] } else { vec![] };
-                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                        "id": "thread", "messages": [{"id": "verified", "labelIds": labels}],
-                    }))
-                })
-                .expect(8)
-                .mount(&server)
-                .await;
-            Mock::given(method("POST"))
-                .and(path("/users/me/messages/batchModify"))
-                .and(body_json(
-                    serde_json::json!({"ids":["verified"],"removeLabelIds":["INBOX"]}),
-                ))
-                .respond_with(ResponseTemplate::new(204))
-                .expect(1)
-                .mount(&server)
-                .await;
+            mock_archive_after_filing(&server).await;
             assert!(matches!(
                 archive_synthetic(&fixture, &gmail).await,
                 Err(ArchiveError::Incomplete)
