@@ -1170,6 +1170,7 @@ pub const INBOX_TRIAGE_STEP_ATTRIBUTE_KEYS: &[&str] = &[
     "jurisdiction",
     "court",
     "sender_rule",
+    "jev_options",
 ];
 
 /// Outcome values for [`ARCHIVES_RUN`].

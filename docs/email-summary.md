@@ -47,13 +47,15 @@ It leaves mail and Projects untouched. Review each proposal in Navigator and con
 Set `NAVIGATOR_INBOX_CLARK_WA_RECEIPT_SENDER` to the verified Clark County Superior Court receipt sender on the web
 service to recognize its e-filing receipts. Navigator reads the docket number from the attachment filenames and looks
 for one open Project with the matching Case. An interactive preview with no unique Case match limits the classifier to
-Washington Projects.
+Washington Projects. If the jurisdiction has no eligible open Projects, the message stays in the Inbox with
+`no_project_in_jurisdiction` and the classifier receives no request.
 
 Add `--explain` to print the decision-tree steps that ran for each message. Each step also writes one `inbox triage
 step` log inside the message's `inbox triage` span. The log carries `message_id`, `step`, `triage_method`, `outcome`,
-`reason`, `project_id`, `jurisdiction`, `court`, and `sender_rule`, so OpenObserve can count outcomes by jurisdiction
-and court and join a message's steps by trace ID. `jurisdiction` and `court` read `unknown` until a court rule tags
-them. No step log carries a sender address, subject, or case number.
+`reason`, `project_id`, `jurisdiction`, `court`, `sender_rule`, and `jev_options`, so OpenObserve can count outcomes by
+jurisdiction and court and join a message's steps by trace ID. `jurisdiction` and `court` read `unknown` until a court
+rule tags them. `jev_options` counts the choices offered to the classifier, or reads zero if the classifier received no
+question. No step log carries a sender address, subject, or case number.
 
 ## Testing
 

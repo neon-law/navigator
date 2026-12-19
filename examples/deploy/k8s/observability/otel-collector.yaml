@@ -263,6 +263,7 @@ data:
           - jurisdiction
           - court
           - sender_rule
+          - jev_options
           # --- bounded public-visit dimensions (no identifiers) ---
           - status_class
           - locale

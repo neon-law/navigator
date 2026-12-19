@@ -193,6 +193,8 @@ pub mod assign_match {
         JevUnavailable,
         /// The Firm's open Projects exceed the wire's 255-option ceiling.
         JevTooManyProjects,
+        /// No open Project in the jurisdiction tagged by an earlier step.
+        NoProjectInJurisdiction,
         /// Jev answered but carried no usable probability distribution.
         JevNoProbabilities,
         /// Jev's confidence sat under the proposal band.
@@ -270,6 +272,7 @@ pub mod assign_match {
                 Self::JevGateClosed => "jev_gate_closed",
                 Self::JevUnavailable => "jev_unavailable",
                 Self::JevTooManyProjects => "jev_too_many_projects",
+                Self::NoProjectInJurisdiction => "no_project_in_jurisdiction",
                 Self::JevNoProbabilities => "jev_no_probabilities",
                 Self::JevBelowThreshold => "jev_below_threshold",
                 Self::JevNotMatter => "jev_not_matter",
@@ -359,6 +362,9 @@ pub mod assign_match {
         pub jurisdiction: Option<&'static str>,
         pub court: Option<&'static str>,
         pub sender_rule: Option<&'static str>,
+        /// Number of offered choices, including `none`, when the model is called.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub jev_options: Option<usize>,
     }
 
     impl StepLog {
@@ -384,6 +390,7 @@ pub mod assign_match {
                 jurisdiction: None,
                 court: None,
                 sender_rule: None,
+                jev_options: None,
             }
         }
     }

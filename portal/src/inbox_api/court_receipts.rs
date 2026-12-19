@@ -142,6 +142,7 @@ impl ClarkDecision {
             jurisdiction: Some(JURISDICTION),
             court: Some(COURT),
             sender_rule: Some(RULE),
+            jev_options: None,
         };
         let mut steps = vec![
             StepLog {
@@ -160,7 +161,7 @@ impl ClarkDecision {
             TriageStep::CaseLookup
         };
         let mut conclusion = StepLog::concluding(concluding, last);
-        if jev_ran && !gate_open {
+        if jev_ran && !gate_open && conclusion.reason != Some(LeftReason::NoProjectInJurisdiction) {
             conclusion.reason = Some(LeftReason::JevGateClosed);
         }
         steps.push(StepLog {

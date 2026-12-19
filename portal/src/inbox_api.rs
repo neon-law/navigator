@@ -598,6 +598,7 @@ async fn assignment_addresses(
 struct JevFill {
     model_id: Option<String>,
     probabilities: Option<serde_json::Value>,
+    options: Option<usize>,
 }
 
 /// The Choice question's instruction — the Firm's model of the decision,
@@ -690,6 +691,7 @@ fn chosen_project(chosen: &str) -> Option<Uuid> {
 /// Jev never ran.
 async fn jev_step(
     jev: Option<&typesafe::JevClient>,
+    scoped_projects: Option<&[store::inbox::ProjectChoice]>,
     projects: impl std::future::Future<Output = Result<Vec<store::inbox::ProjectChoice>, ApiError>>,
     row: &store::inbox::UnprocessedRow,
     candidates: &[String],
@@ -701,20 +703,35 @@ async fn jev_step(
     ) {
         return Ok(None);
     }
+    if scoped_projects.is_some_and(<[_]>::is_empty) {
+        *outcome = store::inbox::assign_match::MatchOutcome::LeftInInbox {
+            reason: store::inbox::assign_match::LeftReason::NoProjectInJurisdiction,
+        };
+        return Ok(None);
+    }
     let Some(jev) = jev else {
         // Gate closed: the address-match reason stands; the fill alone
         // records that the model method was gated off.
         return Ok(Some(JevFill {
             model_id: None,
             probabilities: Some(serde_json::json!({ "jev": "gate_closed" })),
+            options: None,
         }));
     };
-    let Some(question) = choice_question(&projects.await?) else {
+    let all_projects;
+    let eligible = if let Some(scoped) = scoped_projects {
+        scoped
+    } else {
+        all_projects = projects.await?;
+        &all_projects
+    };
+    let Some(question) = choice_question(eligible) else {
         *outcome = store::inbox::assign_match::MatchOutcome::LeftInInbox {
             reason: store::inbox::assign_match::LeftReason::JevTooManyProjects,
         };
         return Ok(None);
     };
+    let options = Some(question.criteria.len());
     // Headers first; the body excerpt joins only when the headers-only
     // answer could not even propose. At most one retry: the second
     // answer's band decides whatever it says.
@@ -734,6 +751,7 @@ async fn jev_step(
                 return Ok(Some(JevFill {
                     model_id: Some(typesafe::MODEL_ID.to_owned()),
                     probabilities: Some(serde_json::json!({ "jev": "unavailable" })),
+                    options,
                 }));
             }
             Ok(answer) if !body_used && matches!(typesafe::band(&answer), JevOutcome::Leave(_)) => {
@@ -771,6 +789,7 @@ async fn jev_step(
     };
     Ok(Some(JevFill {
         model_id: Some(answer.model),
+        options,
         probabilities: Some(serde_json::json!({
             "chosen": answer.choice,
             "confidence": answer.confidence,
@@ -825,6 +844,7 @@ fn log_triage_step(message: Uuid, step: &store::inbox::assign_match::StepLog) {
         jurisdiction = step.jurisdiction.unwrap_or("unknown"),
         court = step.court.unwrap_or("unknown"),
         sender_rule = step.sender_rule.unwrap_or("none"),
+        jev_options = step.jev_options.unwrap_or_default(),
         "inbox triage step"
     );
 }
@@ -864,10 +884,13 @@ fn record_triage(
     court: Option<&court_receipts::ClarkDecision>,
 ) -> Vec<store::inbox::assign_match::StepLog> {
     let (address, last) = outcomes;
-    let steps = court.map_or_else(
+    let mut steps = court.map_or_else(
         || triage_steps_for(address, last, scheduled, gate_open),
         |court| court.steps(address, last, scheduled, gate_open),
     );
+    if let Some(last) = steps.last_mut() {
+        last.jev_options = jev.and_then(|fill| fill.options);
+    }
     for step in &steps {
         log_triage_step(message, step);
     }
@@ -1004,9 +1027,6 @@ pub(crate) async fn assign_matches(
             None
         } else {
             let projects = async {
-                if let Some(court) = &court {
-                    return Ok(court.choices.clone());
-                }
                 let choices = match choices_by_firm.entry(row.firm_id) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
@@ -1020,6 +1040,7 @@ pub(crate) async fn assign_matches(
             let jev_started = Instant::now();
             let fill = jev_step(
                 state.jev.as_ref(),
+                court.as_ref().map(|court| court.choices.as_slice()),
                 projects,
                 &row,
                 &candidates,
@@ -1229,6 +1250,7 @@ mod tests {
             let mut outcome = left(LeftReason::NoMatch);
             let fill = super::jev_step(
                 Some(&client),
+                None,
                 std::future::ready(Ok(vec![offered.clone()])),
                 &preview_row(),
                 &[],
@@ -1263,6 +1285,7 @@ mod tests {
         let mut outcome = left(LeftReason::NoMatch);
         let fill = super::jev_step(
             None,
+            None,
             std::future::poll_fn(|_| panic!("the closed gate must not load Projects")),
             &preview_row(),
             &[],
@@ -1292,6 +1315,7 @@ mod tests {
             let mut outcome = left(LeftReason::NoMatch);
             let fill = super::jev_step(
                 Some(&client),
+                None,
                 std::future::ready(Ok(vec![project(4)])),
                 &preview_row(),
                 &[],
@@ -1312,12 +1336,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tagged_inbox_message_offers_only_scoped_projects_plus_none() {
+        let server = MockServer::start().await;
+        let client = typesafe::JevClient::new(&server.uri(), "test-key");
+        let scoped = [project(4), project(5)];
+        let project_id = scoped[0].id;
+        let option = project_id.to_string();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "model": typesafe::MODEL_ID,
+                "answers": { typesafe::QUESTION_ID: {
+                    "type": "choice",
+                    "choice": option,
+                    "confidence": 0.95,
+                    "probabilities": { (option.as_str()): 0.95, "none": 0.05 },
+                }}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut outcome = left(LeftReason::NoMatch);
+        let fill = super::jev_step(
+            Some(&client),
+            Some(&scoped),
+            std::future::poll_fn(|_| panic!("scoped routing must not load the Firm roster")),
+            &preview_row(),
+            &[],
+            &mut outcome,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(outcome, MatchOutcome::Assigned { project_id });
+        assert_eq!(fill.options, Some(3));
+        let requests = server.received_requests().await.unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let options = request["questions"][typesafe::QUESTION_ID]["criteria"]
+            .as_object()
+            .unwrap();
+        assert_eq!(options.len(), 3);
+        assert!(scoped
+            .iter()
+            .all(|project| options.contains_key(&project.id.to_string())));
+        assert!(options.contains_key(typesafe::NONE_OPTION));
+    }
+
+    #[tokio::test]
+    async fn a_tagged_inbox_message_with_no_projects_never_calls_jev() {
+        let server = MockServer::start().await;
+        let client = typesafe::JevClient::new(&server.uri(), "test-key");
+        let mut outcome = left(LeftReason::NoMatch);
+        super::jev_step(
+            Some(&client),
+            Some(&[]),
+            std::future::poll_fn(|_| panic!("scoped routing must not load the Firm roster")),
+            &preview_row(),
+            &[],
+            &mut outcome,
+        )
+        .await
+        .unwrap();
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let MatchOutcome::LeftInInbox { reason } = outcome else {
+            panic!("the message must remain in the inbox");
+        };
+        assert_eq!(reason.as_str(), "no_project_in_jurisdiction");
+    }
+
+    #[tokio::test]
     async fn an_option_roster_over_the_ceiling_never_reaches_the_model() {
         let server = MockServer::start().await;
         let client = typesafe::JevClient::new(&server.uri(), "test-key");
         let mut outcome = left(LeftReason::NoMatch);
         let fill = super::jev_step(
             Some(&client),
+            None,
             std::future::ready(Ok((1..=255).map(project).collect())),
             &preview_row(),
             &[],
