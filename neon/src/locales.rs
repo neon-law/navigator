@@ -2713,4 +2713,70 @@ mod tests {
             &vesta[..vesta.len().min(2000)]
         );
     }
+
+    /// The world, team, free-resources, probate, and testimonial pages each read the mounted brand's own copy, and
+    /// a brand that does not ship a page gets none.
+    #[test]
+    fn brand_pages_read_the_mounted_brands_copy() {
+        for &key in BrandKey::ALL {
+            let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
+            let site = branding.firm.site_name;
+            let world = world(branding);
+            assert_eq!(world.head_title, format!("{site} | World"));
+            assert!(!world.intro.is_empty() && !world.intro.contains("{site_name}"));
+            assert!(!world.country_names.is_empty());
+            assert_eq!(
+                free_resources(branding).is_some(),
+                key.catalog_pages().contains(&"free-resources"),
+                "{key:?}"
+            );
+            assert_eq!(
+                daybridge_testimonial_invitation(branding).is_some(),
+                key == BrandKey::Daybridge,
+                "{key:?}"
+            );
+            let team = team(branding);
+            assert!(!team.head_title.contains("{site_name}"), "{key:?}");
+        }
+        let vesta = &views::brand::VESTA_BRANDING;
+        let resources = free_resources(vesta).expect("Vesta publishes free resources");
+        assert!(!resources.free_statement.is_empty());
+        let probate = probate(vesta);
+        assert!(!probate.bands.is_empty());
+    }
+
+    /// A page's YAML can carry a photo strip and a figures band; each reaches the rendered page with its copy.
+    #[test]
+    fn photo_and_stats_bands_render_from_yaml() {
+        let yaml = "head_title: \"{site_name} | Example\"\nmeta_description: Search line.\ntitle: Example\n\
+                    bands:\n  - kind: photos\n    items:\n      - asset_key: img/example.jpg\n        alt: An example office\n\
+                    \x20 - kind: stats\n    anchor: figures\n    overline: Results\n    heading: By the numbers\n\
+                    \x20   items:\n      - value: 7 weeks\n        label: Typical timeline\n        note: for many matters\n";
+        let page = marketing_page(
+            load(yaml, &views::brand::DEFAULT_BRANDING),
+            None,
+            &views::brand::DEFAULT_BRANDING,
+        );
+        let [RenderedBand::Photos(photos), RenderedBand::Stats {
+            anchor,
+            heading,
+            items,
+            ..
+        }] = page.bands.as_slice()
+        else {
+            panic!("a photo strip then a figures band");
+        };
+        assert_eq!(photos[0].alt, "An example office");
+        assert!(
+            photos[0].src.ends_with("img/example.jpg"),
+            "{}",
+            photos[0].src
+        );
+        assert_eq!(
+            (anchor.as_str(), heading.as_str()),
+            ("figures", "By the numbers")
+        );
+        assert_eq!(items[0].value, "7 weeks");
+        assert_eq!(items[0].note, "for many matters");
+    }
 }

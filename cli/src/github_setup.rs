@@ -5000,4 +5000,139 @@ mod tests {
             .iter()
             .all(|request| request.method == wiremock::http::Method::GET));
     }
+
+    /// A configured deployment adds its own organization to the governed set
+    /// once, and takes its host from the deployment.
+    #[test]
+    fn a_configured_deployment_governs_its_own_organization_too() {
+        let lookup = |organization: &'static str| {
+            move |key: &str| {
+                Some(match key {
+                    cloud::workspace::NAVIGATOR_GITHUB_ORG => organization.to_string(),
+                    cloud::workspace::NAVIGATOR_GIT_HOST => "forge.example".to_string(),
+                    cloud::workspace::NAVIGATOR_GCP_PROJECT_ID => "example-deployment".to_string(),
+                    _ => "example-value".to_string(),
+                })
+            }
+        };
+        let forge = GovernedForge::from_lookup(lookup("example-org")).unwrap();
+        assert_eq!(forge.host, "forge.example");
+        let mut expected = source_organizations();
+        expected.push("example-org".to_string());
+        assert_eq!(forge.organizations, expected);
+        let forge = GovernedForge::from_lookup(lookup("Neon-Law")).unwrap();
+        assert_eq!(forge.organizations, source_organizations());
+    }
+
+    /// Every planned action writes through its own door with the token's
+    /// bearer header, and an action naming state the policy does not hold
+    /// fails before any write.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One walk reaches every action's door.
+    async fn every_action_writes_through_its_own_github_door() {
+        let server = MockServer::start().await;
+        let target = RepositoryTarget {
+            slug: "acme/navigator".to_string(),
+            api_base: format!("{}/", server.uri()),
+            policy: NAVIGATOR_POLICY,
+        };
+        assert_eq!(target.to_string(), "acme/navigator");
+        let client = GitHubClient::with_token(&target, "synthetic-token").unwrap();
+        let repo = "/repos/acme/navigator";
+        for (verb, route, status) in [
+            ("PUT", format!("{repo}/contents/.github/CODEOWNERS"), 201),
+            ("PATCH", repo.to_string(), 200),
+            ("POST", format!("{repo}/rulesets"), 201),
+            ("PUT", format!("{repo}/rulesets/7"), 200),
+            ("DELETE", format!("{repo}/rulesets/7"), 204),
+            ("DELETE", format!("{repo}/rulesets/8"), 404),
+            ("DELETE", format!("{repo}/rulesets/9"), 500),
+        ] {
+            Mock::given(method(verb))
+                .and(path(route))
+                .and(header("authorization", "Bearer synthetic-token"))
+                .respond_with(ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let ids: HashMap<String, u64> = [
+            (BRANCH_RULESET_NAME.to_string(), 7),
+            (TAG_RULESET_NAME.to_string(), 8),
+            (REVIEW_RULESET_NAME.to_string(), 9),
+        ]
+        .into_iter()
+        .collect();
+        let run = |action| {
+            apply(
+                NAVIGATOR_POLICY,
+                TEST_ACTIONS_APP_ID,
+                &client,
+                &ids,
+                &[],
+                REQUIRED_CHECK,
+                action,
+            )
+        };
+        let name = |name: &str| name.to_string();
+        for action in [
+            Action::CreateCodeowners,
+            Action::UpdateRepositorySettings,
+            Action::CreateRuleset {
+                name: name(BRANCH_RULESET_NAME),
+            },
+            Action::UpdateRuleset {
+                name: name(BRANCH_RULESET_NAME),
+            },
+            Action::DeleteRuleset {
+                name: name(BRANCH_RULESET_NAME),
+            },
+            Action::DeleteRuleset {
+                name: name(TAG_RULESET_NAME),
+            },
+        ] {
+            run(action).await.unwrap();
+        }
+        for (action, refusal) in [
+            (
+                Action::DeleteRuleset {
+                    name: name(REVIEW_RULESET_NAME),
+                },
+                "returned 500",
+            ),
+            (
+                Action::UpdateRuleset {
+                    name: name("unknown"),
+                },
+                "no live id for ruleset unknown",
+            ),
+            (
+                Action::DeleteRuleset {
+                    name: name("unknown"),
+                },
+                "no live id for ruleset unknown",
+            ),
+            (
+                Action::CreateRuleset {
+                    name: name("unknown"),
+                },
+                "no desired ruleset named unknown",
+            ),
+            (
+                Action::CreateLabel {
+                    name: name("unknown"),
+                },
+                "no desired label named unknown",
+            ),
+            (
+                Action::UpdateLabel {
+                    name: name("unknown"),
+                },
+                "no desired label named unknown",
+            ),
+        ] {
+            let error = run(action).await.unwrap_err().to_string();
+            assert!(error.contains(refusal), "{error}");
+        }
+    }
 }

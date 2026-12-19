@@ -1151,6 +1151,379 @@ secrets = ["DECLARED"]
     }
 
     #[test]
+    fn parse_refuses_a_malformed_declaration_before_any_request() {
+        for (text, needle) in [
+            ("[audit]\ndata_read = [\"example.com\"]\n", "example.com"),
+            ("[secret_encryption]\nrotation_days = 0\n", "rotation_days"),
+            (
+                "[secret_encryption]\nrotation_days = 366\n",
+                "rotation_days",
+            ),
+            (
+                "[[reader]]\naccount_id = \"Bad_Id\"\ndisplay_name = \"x\"\n",
+                "Bad_Id",
+            ),
+            (
+                "[[reader]]\naccount_id = \"short\"\ndisplay_name = \"x\"\n",
+                "short",
+            ),
+            ("unknown = true\n", "unknown"),
+        ] {
+            let error = AccessFile::parse(text).unwrap_err();
+            assert!(error.to_string().contains(needle), "{text}: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_published_declaration_that_is_not_utf8_is_refused() {
+        let (server, client) = server().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1/projects/{PROJECT}/secrets/{ACCESS_SECRET}/versions/latest:access"
+            )))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"payload": {"data": "/w=="}})),
+            )
+            .mount(&server)
+            .await;
+        let error = read_published(&client, PROJECT).await.unwrap_err();
+        assert!(error.to_string().contains("UTF-8"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn publishing_refuses_an_invalid_declaration_without_a_request() {
+        let (server, client) = server().await;
+        assert!(
+            publish(&client, PROJECT, "[secret_encryption]\nrotation_days = 0\n")
+                .await
+                .is_err()
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    /// A project whose key exists on the wrong rotation, whose secrets span
+    /// two pages, and whose audit config already logs admin reads.
+    async fn existing_key_world(server: &MockServer, rotation: &str) {
+        let key = secret_key_name(PROJECT);
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/projects/{PROJECT}/secrets")))
+            .and(query_param("pageToken", "p2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"secrets": [
+                {"name": "projects/1/secrets/MANUAL", "replication": {"userManaged": {}}}
+            ]})))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/projects/{PROJECT}/secrets")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "nextPageToken": "p2",
+                "secrets": [
+                    {"name": "projects/1/secrets/ONKEY", "replication": {"automatic": {
+                        "customerManagedEncryption": {"kmsKeyName": key}
+                    }}},
+                    {"name": "projects/1/secrets/PLAIN", "replication": {"automatic": {}}}
+                ]
+            })))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/{key}")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"rotationPeriod": rotation})),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path_regex(":generateServiceIdentity$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"done": true})))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v3/projects/{PROJECT}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"name": "projects/123"})))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/{key}:getIamPolicy")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"bindings": [
+                    {"role": KEY_ROLE, "members": [secret_manager_agent("123")]}
+                ]})),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/projects/{PROJECT}:getIamPolicy")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"auditConfigs": [
+                {"service": "secretmanager.googleapis.com", "auditLogConfigs": [{"logType": "ADMIN_READ"}]},
+                {"service": "cloudkms.googleapis.com", "auditLogConfigs": [{"logType": "DATA_READ"}]}
+            ]})))
+            .mount(server)
+            .await;
+    }
+
+    fn encryption_only() -> AccessFile {
+        AccessFile::parse(
+            "[audit]\ndata_read = [\"secretmanager.googleapis.com\", \"cloudkms.googleapis.com\"]\n\
+             [secret_encryption]\nrotation_days = 90\n",
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_existing_key_is_rotated_and_only_unencrypted_automatic_secrets_move() {
+        let (server, client) = server().await;
+        existing_key_world(&server, "1s").await;
+        let key = secret_key_name(PROJECT);
+        Mock::given(method("PATCH"))
+            .and(path(format!("/v1/{key}")))
+            .and(body_partial_json(json!({"rotationPeriod": "7776000s"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/v1/projects/{PROJECT}/secrets/PLAIN")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/projects/{PROJECT}:setIamPolicy")))
+            .and(body_partial_json(json!({"policy": {"auditConfigs": [
+                {"service": "secretmanager.googleapis.com", "auditLogConfigs": [
+                    {"logType": "ADMIN_READ"}, {"logType": "DATA_READ"}
+                ]},
+                {"service": "cloudkms.googleapis.com", "auditLogConfigs": [{"logType": "DATA_READ"}]}
+            ]}})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let drift = reconcile(&client, PROJECT, &encryption_only(), Mode::Apply)
+            .await
+            .unwrap();
+        assert_eq!(
+            drift,
+            [
+                format!("set {key} rotation to 7776000s"),
+                "turn on Data Access (DATA_READ) logs for secretmanager.googleapis.com".into(),
+                "encrypt secret PLAIN with secret-manager".into(),
+                "cannot encrypt secret MANUAL with secret-manager: it uses user-managed replication"
+                    .into(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_secret_or_rotation_write_names_the_operation() {
+        let (server, client) = server().await;
+        existing_key_world(&server, "7776000s").await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/projects/{PROJECT}:setIamPolicy")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/v1/projects/{PROJECT}/secrets/PLAIN")))
+            .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+            .mount(&server)
+            .await;
+        let error = reconcile(&client, PROJECT, &encryption_only(), Mode::Apply)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("encrypt secret PLAIN"),
+            "{error}"
+        );
+
+        let (rotation, client) = self::server().await;
+        existing_key_world(&rotation, "1s").await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/v1/{}", secret_key_name(PROJECT))))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&rotation)
+            .await;
+        let error = reconcile(&client, PROJECT, &encryption_only(), Mode::Apply)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("set rotation"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn check_names_a_missing_key_and_agent_grant_without_writing() {
+        let (server, client) = server().await;
+        let key = secret_key_name(PROJECT);
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/projects/{PROJECT}/secrets")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"secrets": []})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/{key}")))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/projects/{PROJECT}:getIamPolicy")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        let file = AccessFile::parse("[secret_encryption]\nrotation_days = 1\n").unwrap();
+        let drift = reconcile(&client, PROJECT, &file, Mode::Check)
+            .await
+            .unwrap();
+        assert_eq!(drift.len(), 2, "{drift:?}");
+        assert!(drift[0].starts_with("create key"), "{drift:?}");
+        assert!(drift[1].contains("only roles/cloudkms"), "{drift:?}");
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.iter().all(|r| r.method.as_str() != "PATCH"));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_key_or_failed_key_creation_stops_the_run() {
+        for (read, ring, create, needle) in [
+            (500, 200, 200, "read key"),
+            (404, 500, 200, "create key ring"),
+            (404, 200, 500, "create key projects/"),
+        ] {
+            let (server, client) = server().await;
+            let key = secret_key_name(PROJECT);
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/projects/{PROJECT}/secrets")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/v1/{key}")))
+                .respond_with(ResponseTemplate::new(read))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path(format!(
+                    "/v1/projects/{PROJECT}/locations/global/keyRings"
+                )))
+                .respond_with(ResponseTemplate::new(ring))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path(format!(
+                    "/v1/projects/{PROJECT}/locations/global/keyRings/{KEY_RING}/cryptoKeys"
+                )))
+                .respond_with(ResponseTemplate::new(create))
+                .mount(&server)
+                .await;
+            let file = AccessFile::parse("[secret_encryption]\nrotation_days = 1\n").unwrap();
+            let error = reconcile(&client, PROJECT, &file, Mode::Apply)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(needle), "{needle}: {error}");
+        }
+    }
+
+    /// A reader whose account does not exist yet, against a project with no
+    /// secrets: `account` is the create response.
+    async fn new_reader_run(account: u16, mode: Mode) -> SetupResult<Vec<String>> {
+        let (server, client) = server().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/projects/{PROJECT}/secrets")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"secrets": [
+                {"name": "projects/1/secrets/DECLARED", "replication": {"automatic": {}}}
+            ]})))
+            .mount(&server)
+            .await;
+        let email = format!("example-reader@{PROJECT}.iam.gserviceaccount.com");
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1/projects/{PROJECT}/serviceAccounts/{email}"
+            )))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/projects/{PROJECT}/serviceAccounts")))
+            .and(body_partial_json(json!({"accountId": "example-reader"})))
+            .respond_with(ResponseTemplate::new(account))
+            .expect(u64::from(mode == Mode::Apply))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/projects/{PROJECT}:getIamPolicy")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/v1/projects/{PROJECT}/secrets/DECLARED:getIamPolicy"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path_regex(":setIamPolicy$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        reconcile(&client, PROJECT, &file(""), mode).await
+    }
+
+    #[tokio::test]
+    async fn a_missing_reader_account_is_created_and_a_conflict_counts_as_created() {
+        for status in [200, 409] {
+            let drift = new_reader_run(status, Mode::Apply).await.unwrap();
+            assert_eq!(
+                drift[0],
+                format!("create service account example-reader@{PROJECT}.iam.gserviceaccount.com")
+            );
+        }
+        let drift = new_reader_run(500, Mode::Check).await.unwrap();
+        assert!(drift[0].starts_with("create service account"), "{drift:?}");
+        let error = new_reader_run(500, Mode::Apply).await.unwrap_err();
+        assert!(
+            error.to_string().contains("create service account"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_reader_account_stops_the_run() {
+        let (server, client) = server().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/projects/{PROJECT}/secrets")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"secrets": [
+                {"name": "projects/1/secrets/DECLARED"}
+            ]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex("/serviceAccounts/"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+            .mount(&server)
+            .await;
+        let error = reconcile(&client, PROJECT, &file(""), Mode::Check)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("read service account"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn set_sole_member_removes_every_other_holder_and_adds_the_member() {
+        let mut policy = json!({"bindings": [
+            {"role": KEY_ROLE, "members": ["user:a@example.com", "user:b@example.com"]}
+        ]});
+        assert!(set_sole_member(&mut policy, KEY_ROLE, READER));
+        assert_eq!(
+            policy["bindings"],
+            json!([{"role": KEY_ROLE, "members": [READER]}])
+        );
+        assert!(!set_sole_member(&mut policy, KEY_ROLE, READER));
+    }
+
+    #[test]
     fn set_member_leaves_conditional_bindings_alone() {
         let condition = json!({"title": "t", "expression": "true"});
         let mut policy = json!({"bindings": [{"role": SECRET_ACCESSOR, "members": [READER], "condition": condition}]});

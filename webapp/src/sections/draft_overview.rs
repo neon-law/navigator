@@ -466,6 +466,85 @@ mod server {
             )
             .is_none());
         }
+
+        /// The matter's current Drafts feed the overview: answered states drop out, a pinned pleading adds its
+        /// claims, and a Draft whose body cannot be read marks the overview as unverified.
+        #[tokio::test]
+        async fn the_overview_reads_the_matters_current_drafts_and_their_answers() {
+            store::test_support::with_native_application_fixture(|db, _| async move {
+                let storage: Arc<dyn cloud::StorageService> =
+                    Arc::new(store::test_support::MemoryStorage::default());
+                let project = store::test_support::seed_project(&db, "Synthetic overview").await;
+                let person = store::test_support::dri_person(&db).await;
+                let empty = load(&db, &storage, &project).await.unwrap();
+                assert_eq!(empty, DraftOverview::default());
+
+                let text = "---\nkind: pleading\nprompts:\n  city: Which city?\naudiences:\n  city: client\n\
+                            questionnaire:\n  custom_text__city: {}\n  custom_text__venue: {}\n---\n\n\
+                            # I. First Cause of Action\n\n{{custom_text__city}} {{custom_text__venue}}\n";
+                let asset_id = store::assets::ingest_content(&db, &storage, text.as_bytes(), "text/markdown")
+                    .await
+                    .unwrap();
+                let complaint = store::templates::save_version(
+                    &db,
+                    Some(project.id),
+                    "synthetic-complaint",
+                    store::templates::Version {
+                        title: "Synthetic complaint".into(),
+                        respondent_type: "person".into(),
+                        asset_id: Some(asset_id),
+                        form_code: None,
+                        kind: Some("pleading".into()),
+                        source_commit_sha: Some(store::test_support::SYNTHETIC_COMMIT_SHA.into()),
+                    },
+                )
+                .await
+                .unwrap()
+                .into_model()
+                .id;
+                let overview = load(&db, &storage, &project).await.unwrap();
+                assert!(!overview.unavailable);
+                assert_eq!(overview.facts.len(), 2);
+                assert_eq!(overview.facts[0].source, "Synthetic complaint line 14");
+                assert_eq!(overview.outline[0].detail, "2 open");
+
+                let run = store::notations::create(
+                    &db,
+                    &store::notations::NewNotation::new(complaint, person, project.id, "BEGIN"),
+                )
+                .await
+                .unwrap();
+                let state = "custom_text__venue";
+                let question = store::questions::find_or_create(
+                    &db,
+                    &store::questions::NewQuestion::new(state, "Venue", "text"),
+                )
+                .await
+                .unwrap();
+                let answer = store::answers::NewAnswer::new(
+                    question.id,
+                    person,
+                    store::answers::primitive("Example County"),
+                )
+                .in_notation(run.id, state);
+                store::answers::record(&db, &answer).await.unwrap();
+                store::test_support::seed_unpinned_project_template(
+                    &db,
+                    project.id,
+                    "synthetic-unread",
+                    "Unread Draft",
+                    "person",
+                    None,
+                )
+                .await;
+                let overview = load(&db, &storage, &project).await.unwrap();
+                assert!(overview.unavailable);
+                assert_eq!(overview.facts.len(), 1);
+                assert_eq!(overview.facts[0].label, "Which city?");
+                assert_eq!(overview.outline[0].detail, "1 open");
+            })
+            .await;
+        }
     }
 }
 

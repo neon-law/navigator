@@ -217,3 +217,68 @@ fn list_filters_court_skills_by_metadata() {
     );
     assert!(parse_filter("vendor").is_err());
 }
+
+#[tokio::test]
+async fn the_list_command_prints_a_filtered_workspace_inventory() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        ".agents/skills/sample-county-ca-efiling/SKILL.md",
+        KERN,
+    );
+    write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
+    let list = |json, filters: Vec<(String, String)>, vendor: Option<&str>| SkillCommand::List {
+        dir: Some(root.path().to_path_buf()),
+        json,
+        filters,
+        vendor: vendor.map(str::to_owned),
+        county: Some("kern".into()),
+        jurisdiction: None,
+        efiling_system: None,
+    };
+    assert_eq!(
+        run(list(true, Vec::new(), Some("tyler"))).await,
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        run(list(
+            false,
+            vec![("kind".into(), "court-filing".into())],
+            None
+        ))
+        .await,
+        ExitCode::SUCCESS
+    );
+    // A workspace root that is a file cannot be inventoried.
+    let broken = SkillCommand::List {
+        dir: Some(root.path().join(".agents/skills/demo/SKILL.md")),
+        json: false,
+        filters: Vec::new(),
+        vendor: None,
+        county: None,
+        jurisdiction: None,
+        efiling_system: None,
+    };
+    assert_eq!(run(broken).await, ExitCode::FAILURE);
+}
+
+#[tokio::test]
+async fn the_move_command_refuses_a_skill_the_release_layer_owns() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        ".agents/skills/.navigator-owned",
+        "skill:demo\n",
+    );
+    write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
+    let move_to = |name: &str| SkillCommand::Move {
+        name: name.into(),
+        to: LayerTarget::Firm,
+        dir: Some(root.path().to_path_buf()),
+        firm: None,
+        host: None,
+        dry_run: true,
+    };
+    assert_eq!(run(move_to("demo")).await, ExitCode::FAILURE);
+    assert_eq!(run(move_to("Not A Slug")).await, ExitCode::FAILURE);
+}

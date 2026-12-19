@@ -8878,6 +8878,81 @@ mod gate_helpers_tests {
         };
         assert_eq!(run_github(action), ExitCode::from(2));
     }
+
+    /// `--check` reports each `skills:` pin the catalog cannot satisfy, and
+    /// stays silent outside a Project repository.
+    #[test]
+    fn unresolved_skill_pins_become_gate_errors_only_in_a_project_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut errors = Vec::new();
+        super::append_skill_pin_findings(dir.path(), &mut errors);
+        assert!(errors.is_empty());
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "host: www.example.com\nproject: acme\nskills:\n  - jurisdiction: ZZ\n    practice_area: nowhere\n    version: \"1\"\n  - jurisdiction: NV\n    practice_area: estates\n    version: \"999\"\n",
+        )
+        .unwrap();
+        super::append_skill_pin_findings(dir.path(), &mut errors);
+        let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(
+            messages[0].contains("is not in the catalog"),
+            "{messages:?}"
+        );
+        assert!(
+            messages[1].contains("but the catalog now carries version"),
+            "{messages:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_pointer_gate_on_an_unknown_reference_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_ne!(
+            super::run_changed_pointer_gate(dir.path(), "no-such-reference").await,
+            std::process::ExitCode::SUCCESS
+        );
+    }
+
+    /// A tracked build artifact is a P001 error; an allowlist entry that
+    /// permits nothing is reported but is not an error.
+    #[test]
+    fn the_snapshot_audit_reports_build_output_and_unused_allowlist_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowlist = dir.path().join(crate::snapshot_audit::ALLOWLIST);
+        std::fs::create_dir_all(allowlist.parent().unwrap()).unwrap();
+        std::fs::write(
+            &allowlist,
+            "[[allow]]\nclass = \"email\"\npaths = [\"docs/\"]\nreason = \"example\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("lcov.info"), "TN:\n").unwrap();
+        let errors = super::snapshot_audit_pass(dir.path()).unwrap();
+        assert_eq!(
+            errors.len(),
+            1,
+            "{:?}",
+            errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+        );
+        assert_eq!(errors[0].code.as_deref(), Some(crate::snapshot_audit::CODE));
+        assert!(
+            errors[0].location.starts_with("lcov.info:"),
+            "{}",
+            errors[0].location
+        );
+    }
+
+    #[test]
+    fn a_document_kind_or_folder_outside_the_vocabulary_is_refused_with_the_choices() {
+        assert_eq!(super::parse_asset_kind("letter").as_deref(), Ok("letter"));
+        let error = super::parse_asset_kind("scribble").unwrap_err();
+        assert!(
+            error.contains("`scribble` is not a document kind"),
+            "{error}"
+        );
+        assert!(error.contains("letter"), "{error}");
+        assert!(super::parse_matter_folder("../outside").is_err());
+    }
 }
 
 #[cfg(test)]
@@ -9346,5 +9421,116 @@ mod signed_out_dispatch_tests {
             dispatch(parse(&["navigator", "glossary", "list"])),
             ExitCode::SUCCESS
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::large_futures)]
+    async fn matter_lifecycle_and_packet_verbs_refuse_a_host_without_a_login() {
+        let _login = signed_out().await;
+        let p = ["--project", "sample-estate", "--host", HOST];
+        let commands: Vec<Vec<&str>> = vec![
+            with(&["project", "deadline", "review", "list"], &p),
+            with(&["project", "deadline", "defer", ID, "--to", "+3d"], &p),
+            vec!["project", "offboard", "--host", HOST],
+            vec![
+                "project",
+                "delete",
+                "sample-estate",
+                "--dry-run",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "project",
+                "surfaces",
+                "archive",
+                "--slack",
+                "sample-estate",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "project",
+                "feedback-check",
+                "--project",
+                "sample-estate",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "project",
+                "packet",
+                "clark",
+                "status",
+                "/nonexistent/packet",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "project",
+                "packet",
+                "clark",
+                "queue-dates",
+                "/nonexistent/packet",
+                "--file",
+                "/nonexistent/dates.json",
+                "--host",
+                HOST,
+            ],
+        ];
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            let Some(Command::Projects { action }) = cli.command else {
+                panic!("{args:?} is not a project verb");
+            };
+            assert_ne!(run_projects(action).await, ExitCode::SUCCESS, "{args:?}");
+        }
+    }
+
+    /// `site import` and the notation verbs refuse before writing when the
+    /// host has no login, `--ci` names no host, or `--as-ci` has no checkout.
+    #[test]
+    fn import_and_notation_verbs_refuse_without_a_login_or_a_checkout() {
+        let _login = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(signed_out());
+        let commands: Vec<Vec<&str>> = vec![
+            vec![
+                "site",
+                "import",
+                "Person",
+                "/nonexistent/people.yaml",
+                "--host",
+                HOST,
+            ],
+            vec!["site", "import", "--ci"],
+            vec!["site", "import", "--dry-run", "--as-ci", "--host", HOST],
+            vec![
+                "notation",
+                "review-draft",
+                "/nonexistent/engagement_letter.md",
+                "--project",
+                "sample-estate",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "notation", "envelope", "--host", HOST, "void", ID, "--reason", "typo",
+            ],
+            vec!["forgejo", "login", "--host", HOST],
+            vec![
+                "forgejo",
+                "release",
+                "mirror",
+                "--url",
+                "http://127.0.0.1:9/navigator.tar.gz",
+                "--version",
+                "26.12.19",
+                "--host",
+                HOST,
+            ],
+        ];
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            assert_ne!(dispatch(cli), ExitCode::SUCCESS, "{args:?}");
+        }
     }
 }

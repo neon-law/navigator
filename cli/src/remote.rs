@@ -15658,4 +15658,506 @@ mod tests {
         assert!(super::render_line(&stale)
             .ends_with("— stale: rendered on neon, not daybridge; supersede it and re-render"));
     }
+
+    async fn mount_acme_project(server: &MockServer) -> Uuid {
+        let project = Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project, "code": "acme"}
+            ])))
+            .mount(server)
+            .await;
+        project
+    }
+
+    /// The placements report reads the stored PDF and names every way the
+    /// provider's draft disagrees with it, in both JSON and text.
+    #[tokio::test]
+    async fn envelope_placements_compare_the_stored_pdf_with_the_provider_draft() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        let notation_id = Uuid::now_v7();
+        let pdf =
+            pdf::render("nlsig-client-signature-1 nlsig-client-date-1 nlsig-firm-signature-1")
+                .unwrap();
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/lawyer/notations/{notation_id}/documents/document"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(pdf))
+            .mount(&server)
+            .await;
+        let field = |role: Option<&str>, field: &str, anchor: Option<&str>| {
+            serde_json::json!({
+                "role": role, "field": field, "anchor": anchor,
+                "document_id": "1", "page": 1, "x": 80, "y": 180
+            })
+        };
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/notations/{notation_id}/signature")))
+            .and(query_param("placements", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "notation_id": notation_id,
+                "provider_placements": {
+                    "envelope_id": "synthetic-envelope",
+                    "fields": [
+                        field(Some("firm"), "signature", Some("nlsig-client-signature-1")),
+                        field(Some("client"), "date", Some("nlsig-client-date-1")),
+                        field(Some("client"), "date", Some("nlsig-client-date-1")),
+                        field(Some("client"), "initials", Some("nlsig-extra-1")),
+                        field(None, "note", None),
+                    ]
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        for json in [true, false] {
+            assert_eq!(
+                super::notation_envelope_placements(Some(&base), notation_id, json).await,
+                ExitCode::SUCCESS
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn envelope_void_refuses_a_notation_without_an_envelope_and_voids_one_with() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        let (unsent, sent, refused) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let envelope = Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/notations/{unsent}/signature")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "notation_id": unsent })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/notations/{sent}/signature")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "notation_id": sent, "signature_request_id": envelope.to_string()
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/notations/{refused}/signature")))
+            .respond_with(ResponseTemplate::new(403).set_body_string("forbidden"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/envelopes/{envelope}/void")))
+            .and(body_json(
+                serde_json::json!({ "reason": "client withdrew" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "envelope_id": envelope, "state": "voided"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let void = |id| super::notation_envelope_void(Some(&base), id, "client withdrew");
+        assert_eq!(void(unsent).await, ExitCode::FAILURE);
+        assert_eq!(void(refused).await, ExitCode::FAILURE);
+        assert_eq!(void(sent).await, ExitCode::SUCCESS);
+    }
+
+    #[tokio::test]
+    async fn supersede_requires_the_site_to_confirm_the_supersession() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        let (confirmed, unconfirmed, refused) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        for (id, response) in [
+            (
+                confirmed,
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "notation_id": confirmed.to_string(),
+                    "superseded_at": "2026-12-01T00:00:00Z"
+                })),
+            ),
+            (
+                unconfirmed,
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "notation_id": unconfirmed.to_string()
+                })),
+            ),
+            (
+                refused,
+                ResponseTemplate::new(409).set_body_string("already superseded"),
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(format!("/app/api/notations/{id}/supersession")))
+                .respond_with(response)
+                .mount(&server)
+                .await;
+        }
+        let supersede = |id| super::notation_supersede(Some(&base), id);
+        assert_eq!(supersede(confirmed).await, ExitCode::SUCCESS);
+        assert_eq!(supersede(unconfirmed).await, ExitCode::from(2));
+        assert_eq!(supersede(refused).await, ExitCode::from(2));
+    }
+
+    #[tokio::test]
+    async fn onboarding_agreements_list_each_reference_in_json_and_text() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        Mock::given(method("GET"))
+            .and(path("/app/api/onboarding-agreements"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"project": "acme", "title": "Engagement", "state": "sent",
+                 "notation_id": Uuid::now_v7(), "document_id": null, "envelope_id": null},
+                {"project": "acme", "title": "Retainer", "state": "signed",
+                 "notation_id": null, "document_id": Uuid::now_v7(), "envelope_id": null},
+                {"project": "acme", "title": "Waiver", "state": "draft",
+                 "notation_id": null, "document_id": null, "envelope_id": null}
+            ])))
+            .up_to_n_times(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/onboarding-agreements"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        for json in [true, false, false] {
+            assert_eq!(
+                super::onboarding_agreements(Some(&base), json).await,
+                ExitCode::SUCCESS
+            );
+        }
+    }
+
+    /// The pre-flight fails on never-started work, a stale review state, or
+    /// a stale template, and passes a board with none of them.
+    #[tokio::test]
+    async fn project_notations_preflight_fails_only_on_stale_or_unstarted_work() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        let project = mount_acme_project(&server).await;
+        let fresh = chrono::Utc::now().to_rfc3339();
+        let row = |state: &str, at: Option<&str>| super::ProjectNotationRow {
+            template_code: "retainer".into(),
+            notation_id: Some(Uuid::now_v7().to_string()),
+            current_state: Some(state.into()),
+            workflow_states: vec!["lawyer_review".into(), "signed".into()],
+            state_entered_at: [("lawyer_review".to_string(), "2026-12-01".to_string())]
+                .into_iter()
+                .collect(),
+            last_transition_at: at.map(str::to_owned),
+            ..Default::default()
+        };
+        let boards = [
+            (vec![row("signed", Some(&fresh))], ExitCode::SUCCESS),
+            (vec![row("lawyer_review", Some(&fresh))], ExitCode::SUCCESS),
+            (
+                vec![row("lawyer_review", Some("2020-01-01T00:00:00Z"))],
+                ExitCode::from(2),
+            ),
+            (vec![row("reask__client_1", None)], ExitCode::from(2)),
+            (
+                vec![super::ProjectNotationRow {
+                    template_code: "letter".into(),
+                    workflow_states: vec!["lawyer_review".into()],
+                    ..Default::default()
+                }],
+                ExitCode::from(2),
+            ),
+        ];
+        let stale_after = chrono::Duration::days(7);
+        for (rows, expected) in boards {
+            let mounted = Mock::given(method("GET"))
+                .and(path(format!(
+                    "/app/api/projects/{project}/notation-inventory"
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&rows))
+                .mount_as_scoped(&server)
+                .await;
+            for json in [false, true] {
+                assert_eq!(
+                    super::project_notations(Some(&base), "acme", stale_after, json).await,
+                    expected
+                );
+            }
+            drop(mounted);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_draft_review_opens_a_counsel_only_run_or_reports_the_refusal() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let draft = dir.path().join("engagement_letter.md");
+        std::fs::write(&draft, "# Engagement letter\n").unwrap();
+        Mock::given(method("POST"))
+            .and(path("/app/projects/acme/notations/draft"))
+            .and(body_json(serde_json::json!({
+                "slug": "engagement-letter", "code": "engagement_letter",
+                "source": "# Engagement letter\n", "counsel_only": true
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": Uuid::now_v7(), "path": "/app/lawyer/drafts/preview", "notation_id": null
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/projects/acme/notations/draft"))
+            .respond_with(
+                ResponseTemplate::new(422).set_body_string("missing title\nunknown field"),
+            )
+            .mount(&server)
+            .await;
+        let review = || super::review_local_notation_draft(&draft, Some("acme"), Some(&base));
+        assert_eq!(review().await, ExitCode::SUCCESS);
+        assert_eq!(review().await, ExitCode::from(2));
+        assert_eq!(
+            super::review_local_notation_draft(&draft, Some("Not A Code"), Some(&base)).await,
+            ExitCode::from(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn dropbox_sign_verification_sends_the_pdf_digest_and_refuses_a_non_pdf() {
+        #[derive(clap::Parser)]
+        struct Review {
+            #[command(flatten)]
+            review: crate::matter_site::DropboxSignReview,
+        }
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        let project = mount_acme_project(&server).await;
+        let asset = Uuid::now_v7();
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("signed.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7 synthetic").unwrap();
+        let text = dir.path().join("signed.txt");
+        std::fs::write(&text, b"not a pdf").unwrap();
+        let Review { review } = clap::Parser::parse_from([
+            "review",
+            "--request-id",
+            "synthetic-request",
+            "--account-email",
+            "firm@example.com",
+            "--client-email",
+            "client@example.com",
+            "--signed-on",
+            "2026-12-01",
+        ]);
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{project}/documents/{asset}/verify-dropbox-sign"
+            )))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "request_id": "synthetic-request",
+                "sha256": model::documents::sha256_hex(b"%PDF-1.7 synthetic"),
+            })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"verified": false})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let verify =
+            |file| super::document_verify_dropbox_sign(Some(&base), "acme", asset, file, &review);
+        assert_eq!(verify(&text).await, ExitCode::from(2));
+        assert_eq!(verify(&pdf).await, ExitCode::SUCCESS);
+    }
+
+    #[tokio::test]
+    async fn import_records_sums_the_counts_of_every_chunk() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        Mock::given(method("POST"))
+            .and(path("/app/api/seed"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "created": 1, "unchanged": 1
+            })))
+            .mount(&server)
+            .await;
+        let records = [
+            serde_json::json!({"name": "Example One"}),
+            serde_json::json!({"name": "Example Two"}),
+        ];
+        let counts = super::import_records(Some(&base), "Person", &["name"], &records)
+            .await
+            .unwrap();
+        assert_eq!((counts.created, counts.unchanged), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn matter_delete_dry_run_previews_without_deleting() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        let project = mount_acme_project(&server).await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project}/pitch-deletion")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "code": "acme", "closed_at": "2026-12-01T00:00:00Z", "deadlines": 0, "tasks": 1
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            super::matter_delete(Some(&base), "acme", true).await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[tokio::test]
+    async fn service_and_jurisdiction_use_the_project_doors() {
+        let server = MockServer::start().await;
+        let project = Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project}/service")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(format!("/app/api/projects/{project}/jurisdiction")))
+            .and(body_json(serde_json::json!({ "code": "us-nv" })))
+            .respond_with(ResponseTemplate::new(204))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(format!("/app/api/projects/{project}/jurisdiction")))
+            .respond_with(ResponseTemplate::new(422))
+            .mount(&server)
+            .await;
+        let client = DocumentClient::for_check_tests(server.uri(), project);
+        assert!(client.list_service().await.unwrap().is_empty());
+        client.put_jurisdiction("us-nv").await.unwrap();
+        assert!(client.put_jurisdiction("us-nv").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn firm_inventory_and_handoff_preview_read_their_project_doors() {
+        let server = MockServer::start().await;
+        let project = Uuid::now_v7();
+        let recipient = Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project}/documents")))
+            .and(query_param("firm_inventory", "true"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "documents": [] })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project}/handoffs")))
+            .and(query_param("recipient_person_id", recipient.to_string()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "documents": 2 })),
+            )
+            .mount(&server)
+            .await;
+        let client = DocumentClient::for_check_tests(server.uri(), project);
+        assert!(client.list_firm_documents().await.unwrap().is_empty());
+        assert_eq!(
+            client.handoff_preview(recipient).await.unwrap()["documents"],
+            2
+        );
+    }
+
+    /// A refused create or merge exits non-zero with the server's message.
+    #[tokio::test]
+    async fn person_create_and_merge_refusals_exit_nonzero() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _credentials = CredentialsEnv::new(&base);
+        let firm = Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path("/app/api/firms"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                { "id": firm, "name": "Example Practice" }
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{firm}/people")))
+            .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+                "message": "a Person already uses that email"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/people/merge"))
+            .respond_with(ResponseTemplate::new(422).set_body_string("not mergeable"))
+            .mount(&server)
+            .await;
+        let created = super::create_person(
+            Some(base.clone()),
+            "Example Practice",
+            "Example Person",
+            "person@example.com",
+            "lawyer",
+        )
+        .await;
+        assert_eq!(created, ExitCode::from(2));
+        let merged = super::merge_people(Some(base), "keep@example.com", "drop@example.com").await;
+        assert_eq!(merged, ExitCode::from(2));
+    }
+
+    #[test]
+    fn archiving_outside_a_repository_names_the_git_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = super::git_head_commit_sha(dir.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("git rev-parse HEAD failed"), "{error}");
+        let error = super::git_archive_zip(dir.path(), "0000000")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("git archive failed"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_directory_upload_of_a_missing_folder_files_nothing() {
+        let server = MockServer::start().await;
+        let missing = tempfile::tempdir().unwrap().path().join("missing");
+        let exit = super::document_upload_directory(
+            Some(&server.uri()),
+            "acme",
+            &missing,
+            "letter",
+            None,
+            None,
+            None,
+            None,
+            &DocumentExecution::default(),
+            None,
+        )
+        .await;
+        assert_eq!(exit, ExitCode::from(2));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 }

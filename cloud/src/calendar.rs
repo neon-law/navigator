@@ -6152,4 +6152,126 @@ mod tests {
             }
         ));
     }
+
+    /// A booking calendar is used only when it is the attorney's own private secondary calendar marked for this
+    /// deployment's bookings.
+    #[tokio::test]
+    async fn a_booking_calendar_must_be_the_attorneys_marked_private_calendar() {
+        let server = MockServer::start().await;
+        let group = |name: &str| format!("{name}@{}", "group.calendar.google.com");
+        let (id, public, foreign, unmarked) = (
+            group("booking"),
+            group("public"),
+            group("foreign"),
+            group("unmarked"),
+        );
+        let marker = "Navigator Booking Availability (production)";
+        for (calendar, description, owner, acl) in [
+            (id.as_str(), marker, "OWNER@calendar.test", "user"),
+            (public.as_str(), marker, "owner@calendar.test", "default"),
+            (foreign.as_str(), marker, "other@calendar.test", "user"),
+            (unmarked.as_str(), "Personal", "owner@calendar.test", "user"),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/calendars/{calendar}")))
+                .and(query_param("fields", "id,dataOwner,description"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": calendar, "description": description, "dataOwner": owner
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/calendars/{calendar}/acl")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "items": [{"role": "reader", "scope": {"type": acl, "value": "reader@example.test"}}]
+                })))
+                .mount(&server)
+                .await;
+        }
+        let google = google(&server);
+        google.verify_booking_calendar(&id).await.unwrap();
+        assert!(matches!(
+            google.verify_booking_calendar(&public).await,
+            Err(CalendarError::Api { status: 403, .. })
+        ));
+        for refused in [foreign.as_str(), unmarked.as_str(), "owner@calendar.test"] {
+            assert!(
+                matches!(
+                    google.verify_booking_calendar(refused).await,
+                    Err(CalendarError::UnverifiedCalendarMetadata)
+                ),
+                "{refused}"
+            );
+        }
+    }
+
+    /// A read invitation offers guest choice only on the caller's own live event, matches a confirmed event only
+    /// for an attendee who has not declined, and carries its comparison data.
+    #[test]
+    fn an_invitation_read_decides_guest_choice_and_confirmation_from_the_event() {
+        let now = DateTime::parse_from_rfc3339("2026-11-02T12:00:00Z").unwrap();
+        let read = |value: serde_json::Value| -> super::ProjectCalendarEvent {
+            serde_json::from_value(value).unwrap()
+        };
+        let own = read(serde_json::json!({
+            "id": "evt", "iCalUID": "uid@example.test", "summary": "Consultation",
+            "start": {"dateTime": "2026-11-03T17:00:00Z"}, "end": {"dateTime": "2026-11-03T18:00:00Z"},
+            "organizer": {"self": true}, "status": "confirmed", "created": "2026-11-01T00:00:00Z",
+            "sequence": 2, "reminders": {"useDefault": false, "overrides": [{"minutes": 30}]},
+            "attendees": [
+                {"email": "Client@Example.com", "responseStatus": "accepted"},
+                {"email": "declined@example.com", "responseStatus": "declined"}
+            ]
+        }));
+        assert!(own.can_choose_guests(&now));
+        let since = DateTime::parse_from_rfc3339("2026-10-31T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert!(own.is_own_confirmed_event_for("client@example.com", since));
+        assert!(!own.is_own_confirmed_event_for("declined@example.com", since));
+        assert!(
+            !own.is_own_confirmed_event_for("client@example.com", now.with_timezone(&chrono::Utc))
+        );
+        let evidence = own.invitation_evidence();
+        assert_eq!(evidence["uid"], "uid@example.test");
+        assert_eq!(evidence["sequence"], 2);
+        assert_eq!(evidence["reminders"]["overrides"][0]["minutes"], 30);
+
+        let all_day = read(serde_json::json!({
+            "id": "day", "start": {"date": "2026-11-03"}, "end": {"date": "2026-11-04"},
+            "organizer": {"self": true}
+        }));
+        assert!(all_day.can_choose_guests(&now));
+        for refused in [
+            serde_json::json!({"id": "locked", "locked": true, "organizer": {"self": true},
+                "start": {"date": "2026-11-03"}, "end": {"date": "2026-11-04"}}),
+            serde_json::json!({"id": "invited", "organizer": {"self": false},
+                "start": {"date": "2026-11-03"}, "end": {"date": "2026-11-04"}}),
+            serde_json::json!({"id": "cancelled", "status": "cancelled", "organizer": {"self": true},
+                "start": {"date": "2026-11-03"}, "end": {"date": "2026-11-04"}}),
+            serde_json::json!({"id": "past", "organizer": {"self": true},
+                "start": {"dateTime": "2026-11-01T17:00:00Z"}, "end": {"dateTime": "2026-11-01T18:00:00Z"}}),
+        ] {
+            assert!(!read(refused).can_choose_guests(&now));
+        }
+    }
+
+    #[test]
+    fn closing_project_guests_drops_every_invited_copy() {
+        let mut mirror = event();
+        mirror.set_project_guests([("a", "a@example.com"), ("b", "b@example.com")]);
+        mirror.close_project_guests();
+        assert_eq!(
+            mirror
+                .private_properties
+                .get(super::PROJECT_GUESTS)
+                .map(String::as_str),
+            Some("closed")
+        );
+        assert!(!mirror
+            .private_properties
+            .keys()
+            .any(|key| key.starts_with(super::INVITED_GUEST_PREFIX)));
+        assert!(mirror.private_properties.contains_key("deadline_id"));
+    }
 }

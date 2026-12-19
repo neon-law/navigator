@@ -1871,4 +1871,88 @@ mod tests {
         assert!(error.to_string().contains("resolve the selected change"));
         assert!(forge.opened.lock().expect("opened").is_empty());
     }
+
+    #[test]
+    fn the_document_preflight_refuses_any_difference_and_passes_a_match() {
+        use super::super::document_check::{CheckFailure, CheckFix, Outcome};
+        let dir = tempfile::tempdir().expect("temp");
+        git_sh(Some(dir.path()), &["init", "--quiet"]);
+        let clean = Outcome {
+            errors: Vec::new(),
+            fixes: Vec::new(),
+            warnings: vec![CheckFailure {
+                location: "blobs/a.pdf.yaml".into(),
+                message: "a later writer extended the chain".into(),
+            }],
+        };
+        super::report_document_preflight(dir.path(), &clean).expect("warnings never fail");
+        let drift = Outcome {
+            errors: vec![CheckFailure {
+                location: "blobs/b.pdf.yaml".into(),
+                message: "digest differs".into(),
+            }],
+            fixes: vec![CheckFix {
+                path: "blobs/c.pdf.yaml".into(),
+                action: "write".into(),
+                pointer_sha256: None,
+            }],
+            warnings: Vec::new(),
+        };
+        let error = super::report_document_preflight(dir.path(), &drift).unwrap_err();
+        assert!(error.to_string().contains("found differences"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_retry_with_nothing_to_commit_republishes_the_branch_and_opens_its_review() {
+        let checkout = TempCheckout::new().with_signing();
+        git_sh(
+            Some(checkout.path()),
+            &["checkout", "-b", "push/the-change"],
+        );
+        let forge = MockForge::green_after(1);
+        let report = super::run(
+            checkout.path(),
+            "main",
+            Some("push/the-change"),
+            "the change",
+            None,
+            false,
+            &forge,
+            instant_sleep,
+        )
+        .await
+        .expect("a retry lands");
+        assert_eq!(report.merge_commit, "merge111");
+        let opened = forge.opened.lock().expect("opened");
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].head_branch, "push/the-change");
+        assert!(super::git_text(checkout.path(), &["ls-remote", "origin"])
+            .unwrap()
+            .contains("refs/heads/push/the-change"));
+    }
+
+    #[tokio::test]
+    async fn without_a_branch_the_title_names_the_push_branch() {
+        let checkout = TempCheckout::new().with_signing();
+        std::fs::write(checkout.path().join("letter.md"), "# A change\n").expect("letter");
+        let forge = MockForge::green_after(1);
+        super::run(
+            checkout.path(),
+            "main",
+            None,
+            "File the synthetic letter",
+            None,
+            false,
+            &forge,
+            instant_sleep,
+        )
+        .await
+        .expect("lands");
+        let branch = super::git_text(checkout.path(), &["rev-parse", "--abbrev-ref", "HEAD"])
+            .expect("branch");
+        assert!(
+            branch.starts_with("push/") && branch.ends_with("-file-the-synthetic-letter"),
+            "{branch}"
+        );
+    }
 }

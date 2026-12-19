@@ -4259,6 +4259,16 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn the_tracked_files_gate_counts_every_finding() {
+        let root = tempfile::tempdir().unwrap();
+        scaffold_minimal(root.path());
+        assert_eq!(super::validate_tracked_files_only(root.path()), 0);
+        write_files(root.path(), &["notes/sample.txt", "LICENSE"]);
+        // A non-Markdown note and a root licence file are each an error.
+        assert_eq!(super::validate_tracked_files_only(root.path()), 2);
+    }
+
     /// The scaffold-shaped minimal tree is Markdown, YAML, and
     /// `.claude/settings.json`, and passes.
     #[test]
@@ -4753,6 +4763,24 @@ mod tests {
         assert!(root.path().join("documents/.gitignore").is_file());
     }
 
+    #[test]
+    fn a_local_gate_moves_the_legacy_layout_instead_of_warning() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("documents")).unwrap();
+        fs::write(
+            root.path().join("documents/.gitignore"),
+            "*\n!*/\n!*.yaml\n!.gitignore\n",
+        )
+        .unwrap();
+        let (mut errors, mut warnings) = (Vec::new(), Vec::new());
+        validate_documents_gitignore(root.path(), true, &mut errors, &mut warnings);
+        assert!(
+            errors.is_empty() && warnings.is_empty(),
+            "{errors:#?} {warnings:#?}"
+        );
+        assert!(!root.path().join("documents/.gitignore").exists());
+    }
+
     /// `Y014`: bytes left under `documents/mail/` warn, in CI and locally,
     /// and stay where they are for `project sync` to move.
     #[test]
@@ -5242,6 +5270,26 @@ mod tests {
                 .collect()
         };
         (messages(errors), messages(warnings))
+    }
+
+    #[test]
+    fn a_template_directory_holds_only_direct_markdown_blueprints() {
+        let dir = tempfile::tempdir().unwrap();
+        let (errors, _) = template_gate_findings(dir.path());
+        assert!(errors[0].starts_with("read templates:"), "{errors:?}");
+        std::fs::create_dir_all(dir.path().join("templates/nested")).unwrap();
+        std::fs::write(dir.path().join("templates/notes.txt"), "x").unwrap();
+        let (errors, _) = template_gate_findings(dir.path());
+        for expected in [
+            "must be direct `templates/<code>.md` files",
+            "only Markdown template blueprints",
+            "is present but empty",
+        ] {
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "{expected}: {errors:?}"
+            );
+        }
     }
 
     /// A Project checkout with one onboarding template that lacks

@@ -1324,27 +1324,6 @@ impl FakeDrive {
         Some(file)
     }
 
-    /// Move/rename a fixture file while preserving its provider identity and receipt.
-    #[must_use]
-    pub fn move_file(&self, file_id: &str, folder_id: &str, name: &str) -> bool {
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
-        if !state.folders.values().any(|folder| folder.id == folder_id)
-            || name.is_empty()
-            || matches!(name, "." | "..")
-            || name.contains(['/', '\\', '\0'])
-        {
-            return false;
-        }
-        let Some(file) = state.files.get_mut(file_id) else {
-            return false;
-        };
-        folder_id.clone_into(&mut file.folder_id);
-        name.clone_into(&mut file.file.name);
-        true
-    }
-
     /// Replace a file's bytes as a new Drive version, refreshing its receipt.
     pub fn replace_file(&self, file_id: &str, bytes: Vec<u8>, modified_time: Option<String>) {
         let mut state = self.state.lock().expect("fake drive mutex poisoned");
@@ -3167,6 +3146,109 @@ mod tests {
         assert!(matches!(
             drive.list_tree_folders(&root.id).await,
             Err(DriveError::TreeBoundary)
+        ));
+    }
+
+    /// A provider that leaves the tree, grant, and identity operations to the trait's defaults refuses them, and
+    /// reports isolation as blocked rather than done.
+    #[tokio::test]
+    async fn a_provider_without_tree_support_refuses_tree_operations() {
+        struct FolderOnly;
+
+        #[async_trait]
+        impl DriveService for FolderOnly {
+            async fn create_folder(&self, _: &str) -> Result<DriveFolder, DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+            async fn find_folder_by_name(
+                &self,
+                _: &str,
+            ) -> Result<Option<DriveFolder>, DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+            async fn list_folders(&self) -> Result<Vec<DriveFolder>, DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+            async fn is_ingest_folder(&self, _: &str) -> Result<bool, DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+            async fn list_files(&self, _: &str) -> Result<Vec<super::DriveFile>, DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+            async fn download_file(&self, _: &str) -> Result<super::DriveFileDownload, DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+            async fn set_member_permission(
+                &self,
+                _: &str,
+                _: &DriveMember,
+                _: DriveRole,
+            ) -> Result<(), DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+            async fn remove_member_permission(
+                &self,
+                _: &str,
+                _: &DriveMember,
+            ) -> Result<(), DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+            async fn move_to_archive(&self, _: &str) -> Result<(), DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+            async fn restore_from_archive(&self, _: &str) -> Result<(), DriveError> {
+                Err(DriveError::UnsupportedTree)
+            }
+        }
+
+        let drive = FolderOnly;
+        let unsupported = |result: Result<(), DriveError>| {
+            assert!(
+                matches!(result, Err(DriveError::UnsupportedTree)),
+                "{result:?}"
+            );
+        };
+        unsupported(drive.list_tree_items("root").await.map(drop));
+        unsupported(drive.list_tree_folders("root").await.map(drop));
+        unsupported(drive.item_permissions("item").await.map(drop));
+        unsupported(drive.allocate_folder_id().await.map(drop));
+        unsupported(drive.find_child_folder("root", "matter").await.map(drop));
+        unsupported(
+            drive
+                .ensure_child_folder_with_id("root", "matter", "id")
+                .await
+                .map(drop),
+        );
+        unsupported(drive.ensure_child_folder("root", "matter").await.map(drop));
+        unsupported(drive.list_tree("root").await.map(drop));
+        unsupported(drive.folder_access("folder").await.map(drop));
+        unsupported(drive.create_folder("matter").await.map(drop));
+        unsupported(drive.find_folder_by_name("matter").await.map(drop));
+        unsupported(drive.list_folders().await.map(drop));
+        unsupported(drive.is_ingest_folder("folder").await.map(drop));
+        unsupported(drive.list_files("folder").await.map(drop));
+        unsupported(drive.download_file("file").await.map(drop));
+        unsupported(drive.move_to_archive("folder").await);
+        unsupported(drive.restore_from_archive("folder").await);
+        let member = DriveMember {
+            kind: DriveMemberKind::User,
+            email: "member@example.com".into(),
+        };
+        unsupported(
+            drive
+                .ensure_direct_member_permission("folder", &member, DriveRole::Reader)
+                .await,
+        );
+        unsupported(
+            drive
+                .set_member_permission("folder", &member, DriveRole::Writer)
+                .await,
+        );
+        unsupported(drive.remove_member_permission("folder", &member).await);
+        assert!(drive.inherit_folder("folder").await.unwrap().is_none());
+        assert!(matches!(
+            drive.restrict_folder("folder").await.unwrap(),
+            DriveIsolationOutcome::Blocked(super::DriveIsolationBlock::Unsupported)
         ));
     }
 }

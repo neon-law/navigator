@@ -1509,4 +1509,74 @@ mod tests {
             "{unparsed:#}"
         );
     }
+
+    #[tokio::test]
+    async fn the_audit_fails_on_a_mismatch_and_resolve_posts_its_reason() {
+        let server = MockServer::start().await;
+        let (matter, other, cost) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let _login = test_login::signed_in(&server.uri()).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": matter, "code": PROJECT},
+                {"id": other, "code": "sample-other"}
+            ])))
+            .mount(&server)
+            .await;
+        let clean = serde_json::json!({"unbilled_matches": [], "unmatched_expense_lines": []});
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{matter}/costs/audit")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(clean))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{other}/costs/audit")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "unbilled_matches": [{"cost_id": cost}], "unmatched_expense_lines": []
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{matter}/costs/{cost}/resolve"
+            )))
+            .and(body_json(
+                serde_json::json!({"reason": "Absorbed by the firm"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": cost})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let host = server.uri();
+        let audit_of = |project: Option<&str>, all_projects: bool| CostCmd::Audit {
+            host: HostOpt {
+                host: Some(host.clone()),
+            },
+            project: project.map(str::to_owned),
+            all_projects,
+        };
+
+        // One clean matter passes; the whole firm holds a mismatch on another.
+        assert!(!audit(Some(&host), Some(PROJECT), false).await.unwrap());
+        assert_eq!(run(audit_of(Some(PROJECT), false)).await, ExitCode::SUCCESS);
+        assert!(audit(Some(&host), None, true).await.unwrap());
+        assert_eq!(run(audit_of(None, true)).await, ExitCode::FAILURE);
+        // A matter the site does not list cannot be audited.
+        assert_eq!(
+            run(audit_of(Some("sample-missing"), false)).await,
+            ExitCode::FAILURE
+        );
+
+        let resolve = |cost_id| CostCmd::Resolve {
+            host: HostOpt {
+                host: Some(host.clone()),
+            },
+            project: Some(PROJECT.to_owned()),
+            cost_id,
+            reason: "Absorbed by the firm".into(),
+        };
+        assert_eq!(run(resolve(cost)).await, ExitCode::SUCCESS);
+        // The site refuses an expense it does not hold.
+        assert_eq!(run(resolve(Uuid::now_v7())).await, ExitCode::FAILURE);
+    }
 }

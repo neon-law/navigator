@@ -1790,6 +1790,147 @@ By: {{client.signature}}
         server.verify().await;
     }
 
+    #[tokio::test]
+    async fn a_filed_offboarding_retires_only_a_begin_notation_before_closing() {
+        use wiremock::matchers::{method, path};
+        let project = uuid::Uuid::now_v7();
+        let notation = uuid::Uuid::now_v7();
+        let inventory = serde_json::json!([{"id": project, "code": "acme"}]);
+        let (server, _login) = crate::projects::test_login::site(inventory).await;
+        let host = server.uri();
+        let host = Some(host.as_str());
+        wiremock::Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project}/documents")))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "id": uuid::Uuid::now_v7(), "byte_size": 10, "sha256_hex": "00",
+                    "filename": "offboarding.pdf", "kind": "offboarding", "visibility": "client",
+                    "slug": "offboarding.pdf", "inserted_at": "2026-12-01T00:00:00Z",
+                }])),
+            )
+            .mount(&server)
+            .await;
+        let board = |state: &str| {
+            wiremock::Mock::given(method("GET"))
+                .and(path(format!(
+                    "/app/api/projects/{project}/notation-inventory"
+                )))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!([{
+                        "template_code": "offboarding__letter",
+                        "notation_id": notation,
+                        "current_state": state,
+                        "workflow_states": [state],
+                        "state_entered_at": {},
+                        "respondent_email": "client@example.com",
+                        "signature_request_id": null,
+                        "last_transition_at": null,
+                    }]),
+                ))
+                .mount_as_scoped(&server)
+        };
+        let retirement = wiremock::Mock::given(method("POST"))
+            .and(path(format!("/app/api/notations/{notation}/retirement")))
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .expect(1)
+            .mount_as_scoped(&server)
+            .await;
+        let root = tempfile::tempdir().unwrap();
+        init_project_repository(root.path(), OFFBOARDING);
+        let filed = super::OffboardOptions {
+            filed: true,
+            cancel: false,
+        };
+        let none = super::Disengagement::default();
+        let offboard = || super::offboard(host, root.path(), None, &none, &filed);
+        {
+            // A BEGIN notation the site will not retire stops the close.
+            let _begin = board("BEGIN").await;
+            assert_eq!(offboard().await, ExitCode::FAILURE);
+        }
+        drop(retirement);
+        // A signed notation is left alone; the close itself then fails
+        // against a site with no close door.
+        let _signed = board("completed").await;
+        assert_eq!(offboard().await, ExitCode::FAILURE);
+        // The disengagement flags belong to a Legal Plan matter only.
+        let flags = super::Disengagement {
+            status: true,
+            ..super::Disengagement::default()
+        };
+        assert_eq!(
+            super::offboard(
+                host,
+                root.path(),
+                None,
+                &flags,
+                &super::OffboardOptions::default()
+            )
+            .await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn a_legal_plan_offboarding_reports_status_and_drafts_the_disengagement_letter() {
+        use wiremock::matchers::{method, path};
+        let project = uuid::Uuid::now_v7();
+        let inventory = serde_json::json!([{"id": project, "code": "acme"}]);
+        let (server, _login) = crate::projects::test_login::site(inventory).await;
+        for (route, body) in [
+            (
+                "legal-plan-disengagement",
+                serde_json::json!({"delivered": false, "missing": ["the sent letter"]}),
+            ),
+            (
+                "legal-plan",
+                serde_json::json!({"plan_case_number": "4900000-001"}),
+            ),
+        ] {
+            wiremock::Mock::given(method("GET"))
+                .and(path(format!("/app/api/projects/{project}/{route}")))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let host = server.uri();
+        let host = Some(host.as_str());
+        let root = tempfile::tempdir().unwrap();
+        init_project_repository(root.path(), OFFBOARDING);
+        std::fs::write(
+            root.path().join("navigator.yaml"),
+            "project:\n  host: navigator.example.test\n  name: acme\n  client_dri: client@example.com\n  legal_plan: ARAG\n",
+        )
+        .unwrap();
+        let options = &super::OffboardOptions::default();
+        let dir = root.path();
+        let offboard = |flags: super::Disengagement| async move {
+            super::offboard(host, dir, None, &flags, options).await
+        };
+        let drafting = || super::Disengagement {
+            outcome: Some("The citation was dismissed.".into()),
+            no_obligations: true,
+            ..super::Disengagement::default()
+        };
+        let status = super::Disengagement {
+            status: true,
+            ..super::Disengagement::default()
+        };
+        assert_eq!(offboard(status).await, ExitCode::SUCCESS);
+        // An existing letter is edited, never drafted over.
+        assert_eq!(offboard(drafting()).await, ExitCode::FAILURE);
+        let template = template_path(root.path(), OFFBOARDING).unwrap();
+        std::fs::remove_file(&template).unwrap();
+        assert_eq!(offboard(drafting()).await, ExitCode::SUCCESS);
+        let letter = std::fs::read_to_string(&template).unwrap();
+        assert!(letter.contains("CaseAssist number 4900000-001"), "{letter}");
+        // An undelivered letter that is not yet on main cannot be opened.
+        assert_eq!(
+            offboard(super::Disengagement::default()).await,
+            ExitCode::FAILURE
+        );
+    }
+
     /// LAW-559: a voided envelope, or a completed one marked superseded,
     /// frees the matter for a replacement onboarding notation.
     #[tokio::test]

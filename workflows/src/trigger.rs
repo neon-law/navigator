@@ -579,6 +579,271 @@ mod tests {
 }
 
 #[cfg(test)]
+mod ingress_tests {
+    use super::*;
+    use chrono::TimeZone;
+    use serde_json::json;
+    use wiremock::matchers::{body_string, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn each_handoff_posts_its_body_to_its_own_route_with_the_bearer() {
+        let server = MockServer::start().await;
+        for route in [
+            "/internal/dbos/schedules",
+            "/internal/dbos/email-summary",
+            "/internal/dbos/inbound-message-alert",
+            "/internal/dbos/project-slack",
+            "/internal/dbos/email-summary/recover",
+        ] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .and(header("authorization", "Bearer worker-secret"))
+                .respond_with(ResponseTemplate::new(202))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path("/internal/dbos/deadline-slack-action"))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
+            .and(body_string("payload=%7B%7D"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let ingress = format!("{}/", server.uri());
+        let token = "worker-secret";
+        start_dbos_schedule(&ingress, token, "ExampleService", "slot")
+            .await
+            .unwrap();
+        start_dbos_email_summary(&ingress, token, &json!({}))
+            .await
+            .unwrap();
+        start_dbos_inbound_message_alert(&ingress, token, &json!({}))
+            .await
+            .unwrap();
+        start_dbos_project_slack(&ingress, token, &json!({}))
+            .await
+            .unwrap();
+        start_dbos_deadline_slack_action(&ingress, token, &[("payload", "{}")])
+            .await
+            .unwrap();
+        let receipt = uuid::Uuid::from_u128(7);
+        start_dbos_email_summary_recovery(
+            &ingress,
+            token,
+            &EmailSummaryRecoveryRequest {
+                operation_id: uuid::Uuid::from_u128(1),
+                from_recovery: None,
+                after_failed_result: None,
+                request: crate::EmailSummaryRequest {
+                    receipt_id: receipt,
+                    matter_project_id: None,
+                    project_id: "example-project".into(),
+                    channel_id: "C0EXAMPLE".into(),
+                    gemini: crate::email_summary::EmailSummaryRunConfig::new(
+                        crate::email_summary::SummaryProvider::Gemini,
+                        "example-model",
+                        "global",
+                        "v1",
+                        "0".repeat(64),
+                    )
+                    .unwrap(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    fn social_request() -> crate::SocialPublishRequest {
+        crate::SocialPublishRequest {
+            post_id: uuid::Uuid::from_u128(5),
+            publish_at: chrono::Utc
+                .timestamp_opt(1_793_577_600, 0)
+                .single()
+                .unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn social_status_reads_a_run_reports_a_missing_one_and_surfaces_refusals() {
+        let server = MockServer::start().await;
+        let status_path = format!(
+            "/internal/dbos/social-publisher/status/{}/1793577600",
+            uuid::Uuid::from_u128(5)
+        );
+        Mock::given(method("GET"))
+            .and(path(status_path.clone()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "workflow_id": "SocialPublisher:example", "state": "running", "failure": null
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(status_path.clone()))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(status_path.clone()))
+            .respond_with(ResponseTemplate::new(403))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(status_path))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let (uri, request) = (server.uri(), social_request());
+        let read = || read_dbos_social_publisher_status(&uri, "t", &request);
+        let status = read().await.unwrap().unwrap();
+        assert_eq!(
+            status.state,
+            crate::social_publish::SocialWorkflowState::Running
+        );
+        assert!(read().await.unwrap().is_none());
+        assert!(matches!(
+            read().await,
+            Err(TriggerError::Rejected { status }) if status.as_u16() == 403
+        ));
+        assert!(matches!(read().await, Err(TriggerError::Transport)));
+        assert!(matches!(
+            read_dbos_social_publisher_status("http://127.0.0.1:1", "t", &social_request()).await,
+            Err(TriggerError::Transport)
+        ));
+    }
+
+    #[test]
+    fn ingress_configuration_is_trimmed_and_both_values_are_required() {
+        let vars = |url: Option<&str>, token: Option<&str>| {
+            let url = url.map(str::to_owned);
+            let token = token.map(str::to_owned);
+            dbos_ingress(&move |key| match key {
+                DBOS_INGRESS_URL_ENV => url.clone(),
+                DBOS_INGRESS_TOKEN_ENV => token.clone(),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            vars(Some(" https://worker.example.com/ "), Some(" secret ")),
+            Ok(("https://worker.example.com".into(), "secret".into()))
+        );
+        assert_eq!(
+            vars(Some("  "), Some("secret")),
+            Err(ServiceTargetError::Missing(DBOS_INGRESS_URL_ENV))
+        );
+        assert_eq!(
+            vars(Some("https://worker.example.com"), None),
+            Err(ServiceTargetError::Missing(DBOS_INGRESS_TOKEN_ENV))
+        );
+        assert!(ServiceTargetError::Missing(DBOS_INGRESS_TOKEN_ENV)
+            .to_string()
+            .contains(DBOS_INGRESS_TOKEN_ENV));
+    }
+
+    /// One test owns the process environment: it walks the env-configured
+    /// doors from unconfigured to configured.
+    #[tokio::test]
+    async fn env_configured_doors_skip_refuse_or_post_to_the_worker() {
+        std::env::remove_var(DBOS_INGRESS_URL_ENV);
+        std::env::remove_var(DBOS_INGRESS_TOKEN_ENV);
+        std::env::remove_var(INBOX_ATTACHMENT_FILING_DBOS_ENABLED_ENV);
+        let message = uuid::Uuid::from_u128(8);
+        assert_eq!(optional_dbos_ingress_from_env(), Ok(None));
+        assert_eq!(start_inbound_triage(message).await, Ok(()));
+        assert!(!inbox_attachment_filing_enabled());
+        let approval = store::inbox_triage::FilingApproval {
+            triage_id: uuid::Uuid::from_u128(1),
+            message_id: message,
+            project_id: uuid::Uuid::from_u128(2),
+            approved_by: uuid::Uuid::from_u128(3),
+            review_revision: chrono::Utc
+                .timestamp_opt(1_793_577_600, 0)
+                .single()
+                .unwrap(),
+            assignment_id: None,
+        };
+        assert!(matches!(
+            start_approved_inbox_filing(&approval).await,
+            Err(TriggerError::Transport)
+        ));
+
+        let server = MockServer::start().await;
+        std::env::set_var(DBOS_INGRESS_URL_ENV, server.uri());
+        assert!(start_inbound_triage(message)
+            .await
+            .unwrap_err()
+            .contains(DBOS_INGRESS_TOKEN_ENV));
+        std::env::set_var(DBOS_INGRESS_TOKEN_ENV, "worker-secret");
+        std::env::set_var(INBOX_ATTACHMENT_FILING_DBOS_ENABLED_ENV, "true");
+        assert!(inbox_attachment_filing_enabled());
+        for (route, status) in [
+            ("/internal/dbos/inbound-triage", 202),
+            ("/internal/dbos/approved-inbox-filing", 202),
+            ("/internal/dbos/example-cron", 503),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .and(header("authorization", "Bearer worker-secret"))
+                .respond_with(ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        assert_eq!(start_inbound_triage(message).await, Ok(()));
+        start_approved_inbox_filing(&approval).await.unwrap();
+        let cron = run_dbos_cron(
+            "example-cron",
+            "ExampleCron",
+            "/internal/dbos/example-cron",
+            &json!({}),
+        )
+        .await
+        .unwrap_err();
+        assert!(cron.to_string().contains("503"), "{cron}");
+        std::env::remove_var(DBOS_INGRESS_URL_ENV);
+        std::env::remove_var(DBOS_INGRESS_TOKEN_ENV);
+        std::env::remove_var(INBOX_ATTACHMENT_FILING_DBOS_ENABLED_ENV);
+    }
+
+    #[test]
+    fn a_recovery_never_shares_an_id_with_the_delivery_it_repairs() {
+        let message = uuid::Uuid::from_u128(9);
+        let delivery = inbound_message_alert_workflow_id(message);
+        let first = inbound_message_alert_recovery_workflow_id(message, "t1");
+        let second = inbound_message_alert_recovery_workflow_id(message, "t2");
+        assert!(first.starts_with(&delivery) && first != delivery && first != second);
+
+        let receipt = uuid::Uuid::from_u128(3);
+        let operation = uuid::Uuid::from_u128(4);
+        assert_ne!(
+            email_summary_recovery_child(receipt, operation),
+            email_summary_workflow_id(receipt)
+        );
+        assert!(email_summary_recovery_id(operation).ends_with(&operation.to_string()));
+
+        let project = uuid::Uuid::from_u128(6);
+        assert_ne!(
+            project_slack_client_view_workflow_id(project),
+            project_slack_main_push_workflow_id(project, "abc1234", 1)
+        );
+        assert_ne!(
+            project_slack_main_push_workflow_id(project, "abc1234", 1),
+            project_slack_main_push_workflow_id(project, "abc1234", 2)
+        );
+        assert_ne!(
+            deadline_slack_action_workflow_id(project, "r1"),
+            deadline_slack_action_workflow_id(project, "r2")
+        );
+    }
+}
+
+#[cfg(test)]
 mod social_workflow_tests {
     use super::{social_publish_reconciler_workflow_id, social_publisher_workflow_id};
     use chrono::TimeZone;

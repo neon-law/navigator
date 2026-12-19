@@ -1592,6 +1592,104 @@ mod tests {
         assert_only_reads(&host).await;
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_checkout_without_a_project_explains_itself_under_the_banner() {
+        let host = MockServer::start().await;
+        let dir = checkout("Case timeline");
+        std::fs::write(dir.path().join("navigator.yaml"), "pages: [unclosed\n").unwrap();
+        std::fs::write(
+            dir.path().join("blobs/filed/broken.pdf.yaml"),
+            "visibility: [not a pointer\n",
+        )
+        .unwrap();
+        let app = router(Preview::new(
+            dir.path().to_path_buf(),
+            "h.example.com & 'staging'".to_string(),
+            ReadOnlyHost::new(host.uri(), "local-token".to_string()),
+            "draft-\"quoted\"".to_string(),
+            None,
+        ));
+        let (status, html, _) = get(&app, "/").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(html.contains("<h1>No Project</h1>"), "{html}");
+        assert!(html.contains("no <code>origin</code> remote"), "{html}");
+        assert!(
+            html.contains("h.example.com &amp; &#39;staging&#39;"),
+            "{html}"
+        );
+        assert!(html.contains("draft-&quot;quoted&quot;"), "{html}");
+        assert!(html.contains("class=\"draft-banner__error\""), "{html}");
+        assert!(
+            html.contains(
+                "Could not read section data from the host: navigator.yaml names no project"
+            ),
+            "{html}"
+        );
+        assert!(html.contains("data-code=\"Y003\""), "{html}");
+        assert!(
+            host.received_requests().await.unwrap().is_empty(),
+            "nothing is read without a Project"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_without_the_matter_leaves_live_sections_empty_with_a_note() {
+        let host = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                { "id": PROJECT_ID, "code": "other", "name": "Unrelated" }
+            ])))
+            .mount(&host)
+            .await;
+        let dir = checkout("Case timeline");
+        let app = preview(dir.path(), &host);
+        let (_, html, _) = get(&app, "/app/projects/acme/timeline").await;
+        assert!(
+            html.contains("The host has no live matter for this Project yet."),
+            "{html}"
+        );
+        assert_only_reads(&host).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refusing_host_is_named_in_the_banner() {
+        let host = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&host)
+            .await;
+        let dir = checkout("Case timeline");
+        let app = preview(dir.path(), &host);
+        let (_, html, _) = get(&app, "/app/projects/acme/timeline").await;
+        assert!(
+            html.contains(
+                "Could not read section data from the host: GET /app/api/projects answered 401"
+            ),
+            "{html}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_theme_stylesheets_are_served_and_others_are_not_found() {
+        let host = MockServer::start().await;
+        let dir = checkout("Case timeline");
+        let app = preview(dir.path(), &host);
+        let name = crate::notations_preview::PUBLIC_CSS
+            .files()
+            .next()
+            .expect("a bundled stylesheet")
+            .path()
+            .to_string_lossy()
+            .into_owned();
+        let (status, css, _) = get(&app, &format!("/public/css/{name}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!css.is_empty());
+        let (status, _, _) = get(&app, "/public/css/not-a-stylesheet.css").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
     /// The offline gate runs on each save and its findings sit under the
     /// banner; fixing the file clears them. The preview writes nothing.
     #[tokio::test(flavor = "multi_thread")]

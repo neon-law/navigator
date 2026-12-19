@@ -3932,4 +3932,67 @@ mod tests {
         );
         assert_eq!(field_names(&saved(&mut doc)).unwrap(), ["name"]);
     }
+
+    #[test]
+    fn flatten_round_trips_win_ansi_punctuation_outside_latin_one() {
+        let blank = blank_acroform(&["name"]);
+        let value = "Example \u{2014} \u{201C}Party\u{201D} \u{20AC}5";
+        let filled = fill_acroform(&blank, &fields(&[("name", value)])).unwrap();
+        let text = page_text(&flatten(&filled).unwrap()).unwrap();
+        assert!(text.contains(value), "{text}");
+    }
+
+    #[test]
+    fn reauthor_refuses_ambiguous_or_mismatched_field_plans() {
+        let reauthor_error = |blank: &[u8], spec: &ReauthorSpec| match reauthor(blank, spec) {
+            Err(PdfError::Reauthor(message)) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
+
+        let duplicate = blank_acroform(&["same", "same"]);
+        let message = reauthor_error(&duplicate, &spec_renaming(&[("same", "renamed")]));
+        assert!(message.contains("duplicate source field"), "{message}");
+
+        let blank = blank_acroform(&["name"]);
+        let message = reauthor_error(
+            &blank,
+            &ReauthorSpec {
+                renames: fields(&[("name", "entity__company.name")]),
+                literals: fields(&[("name", "Example LLC")]),
+                ..ReauthorSpec::default()
+            },
+        );
+        assert!(message.contains("more than one spec entry"), "{message}");
+
+        let mixed = blank_acroform_with(&[
+            FieldSpec::text("name"),
+            FieldSpec::Checkbox {
+                name: "agree".into(),
+                on_state: "Yes".into(),
+            },
+        ]);
+        let message = reauthor_error(
+            &mixed,
+            &ReauthorSpec {
+                radios: vec![RadioMergeSpec {
+                    name: "custom_single_choice__x".into(),
+                    members: vec![
+                        radio_member("name", "Yes", "text"),
+                        radio_member("agree", "Yes", "box"),
+                    ],
+                }],
+                ..ReauthorSpec::default()
+            },
+        );
+        assert!(message.contains("is not a kid-less checkbox"), "{message}");
+
+        let message = reauthor_error(
+            &mixed,
+            &spec_renaming(&[("name", "merged"), ("agree", "merged")]),
+        );
+        assert!(
+            message.contains("only kid-less text fields merge"),
+            "{message}"
+        );
+    }
 }

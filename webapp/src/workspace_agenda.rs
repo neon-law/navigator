@@ -2097,6 +2097,41 @@ pub(super) mod tests {
             )
             .await
             .unwrap();
+            let case = store::cases::open_case(
+                &db,
+                &store::cases::NewCase {
+                    project_id: matter.id,
+                    caption: "Example v. Sample",
+                    forum: None,
+                    jurisdiction: None,
+                    docket_number: None,
+                    judge: None,
+                    posture: "Plaintiff",
+                },
+            )
+            .await
+            .unwrap();
+            store::cases::record_entry(
+                &db,
+                &store::cases::NewDocketEntry {
+                    case_id: case.id,
+                    entry_number: None,
+                    kind: store::cases::EntryKind::Hearing,
+                    title: "Status conference",
+                    party: None,
+                    filed_or_served_on: None,
+                    scheduled_on: Some(
+                        chrono::DateTime::parse_from_rfc3339("2099-03-04T17:00:00Z")
+                            .unwrap()
+                            .with_timezone(&chrono::Utc),
+                    ),
+                    supersedes: None,
+                    document_asset_id: None,
+                    notation_id: None,
+                },
+            )
+            .await
+            .unwrap();
 
             let view = server_harness::serve(
                 ViewerRole::Admin,
@@ -2136,6 +2171,14 @@ pub(super) mod tests {
             assert!(hearing.slot.needs_time && hearing.slot.minutes == Some(90));
             assert!(hearing.time.is_some(), "a timed deadline shows its time");
             assert_eq!(hearing.deadline.as_ref().unwrap().owner, "Unassigned");
+            let court = view
+                .entries
+                .iter()
+                .find(|e| e.kind == "Court date")
+                .unwrap();
+            assert_eq!(court.title, "Status conference");
+            assert_eq!(court.href, format!("/app/projects/{}", matter.code));
+            assert_eq!(court.date, NaiveDate::from_ymd_opt(2099, 3, 4));
             let task = view.entries.iter().find(|e| e.kind == "Task").unwrap();
             assert!(task.mine && task.slot.item.as_deref().unwrap().starts_with("task:"));
             assert!(task.done_href.as_deref().unwrap().ends_with("/transition"));

@@ -1482,6 +1482,100 @@ mod tests {
         assert_eq!(cluster.deleted.lock().expect("deleted").len(), 2);
     }
 
+    static PATH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The operator-host cluster speaks `kubectl` on the selected context and
+    /// namespace: a fake `kubectl` on `PATH` records each call and answers
+    /// the reads, then refuses everything once a `fail` marker exists.
+    #[test]
+    fn the_operator_cluster_drives_kubectl_in_its_namespace_and_reports_refusals() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _lock = PATH_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bin = tempfile::tempdir().unwrap();
+        let d = bin.path().display();
+        let script = bin.path().join("kubectl");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nd='{d}'\necho \"$*\" >> \"$d/log\"\nshift 4\n\
+                 if [ -f \"$d/fail\" ]; then echo denied >&2; exit 1; fi\n\
+                 case \"$1 $2\" in\n\
+                 'create -f') cat > \"$d/created\" ;;\n\
+                 'get job') if [ -f \"$d/job.json\" ]; then cat \"$d/job.json\"; fi ;;\n\
+                 'get namespace') echo '{{\"metadata\":{{\"name\":\"example-runners\"}}}}' ;;\n\
+                 'get networkpolicies') echo '{{\"items\":[]}}' ;;\n\
+                 'get jobs') echo '{{\"items\":[{{\"metadata\":{{\"name\":\"forgejo-job-1\"}}}}]}}' ;;\n\
+                 esac\nexit 0\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let previous = std::env::var_os("PATH");
+        let inherited = previous
+            .as_deref()
+            .map(std::ffi::OsStr::to_string_lossy)
+            .unwrap_or_default();
+        std::env::set_var("PATH", format!("{d}:{inherited}"));
+
+        let kube = Kube::selected("example-context", "example-runners");
+        let cluster: &dyn Cluster = &kube;
+        assert_eq!(cluster.namespace(), "example-runners");
+        cluster.create(&json!({"kind": "Job"})).unwrap();
+        assert!(cluster.job("forgejo-job-1").unwrap().is_none());
+        std::fs::write(
+            bin.path().join("job.json"),
+            r#"{"status": {"succeeded": 1}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cluster.job("forgejo-job-1").unwrap().unwrap()["status"]["succeeded"],
+            1
+        );
+        cluster.unsuspend("forgejo-job-1").unwrap();
+        cluster.delete_job("forgejo-job-1").unwrap();
+        assert_eq!(
+            cluster.runner_namespace().unwrap()["metadata"]["name"],
+            "example-runners"
+        );
+        assert_eq!(cluster.network_policies().unwrap()["items"], json!([]));
+        assert_eq!(cluster.runner_jobs().unwrap().len(), 1);
+
+        std::fs::write(bin.path().join("fail"), "").unwrap();
+        let refused = cluster.create(&json!({})).unwrap_err().to_string();
+        assert!(refused.contains("resource creation failed"), "{refused}");
+        assert!(!refused.contains("denied"), "{refused}");
+        assert!(cluster.job("forgejo-job-1").is_err());
+
+        match previous {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(bin.path().join("created")).unwrap(),
+            r#"{"kind":"Job"}"#
+        );
+        let log = std::fs::read_to_string(bin.path().join("log")).unwrap();
+        assert!(
+            log.lines()
+                .all(|line| line
+                    .starts_with("--context example-context --namespace example-runners "))
+        );
+        assert!(
+            log.contains("patch job forgejo-job-1 --type=merge"),
+            "{log}"
+        );
+        assert!(
+            log.contains("delete job forgejo-job-1 --ignore-not-found --wait=true"),
+            "{log}"
+        );
+        assert!(
+            log.contains("get jobs -l navigator.neonlaw.org/forgejo-runner=true -o json"),
+            "{log}"
+        );
+    }
+
     fn runner_args() -> crate::ForgejoRunnerArgs {
         crate::ForgejoRunnerArgs {
             repository: "example/sample".into(),
