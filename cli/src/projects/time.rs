@@ -472,6 +472,9 @@ fn row_line(text: &mut String, row: &Value) -> std::fmt::Result {
             amount / 100,
             amount % 100
         )?;
+        if let Some(source) = row["rate_source"].as_str() {
+            write!(text, " · {} rate", source.replace('_', " "))?;
+        }
     }
     writeln!(text)
 }
@@ -709,6 +712,28 @@ mod tests {
         );
         assert_eq!(row["status"], "unbilled");
         assert_eq!(row["narrative"], "Drafted a letter");
+    }
+
+    #[test]
+    fn a_saved_entry_prints_its_frozen_rate_source_and_amount() {
+        let text = render_rows(&json!([{
+            "performed_on": "2026-03-05", "id": "entry", "minutes": 18, "status": "unbilled",
+            "source": "manual", "narrative": "Synthetic review",
+            "rate_cents_per_hour": 10_000, "amount_cents": 3_000, "rate_source": "matter",
+        }, {
+            "performed_on": "2026-03-06", "id": "pending", "minutes": 6, "status": "pending_review",
+            "source": "lawyer", "narrative": "Synthetic call",
+        }]))
+        .unwrap();
+        let mut lines = text.lines();
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .ends_with(" · $100.00/hour · $30.00 · matter rate"),
+            "{text}"
+        );
+        assert!(!lines.next().unwrap().contains("/hour"), "{text}");
     }
 
     #[test]

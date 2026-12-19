@@ -297,6 +297,10 @@ async fn insert_time_entry(
     rate_source: Option<&str>,
 ) -> Result<Uuid, TimeEntryError> {
     validate(input)?;
+    let rate_source = match rate_source {
+        Some(source) => Some(source.to_owned()),
+        None => frozen_rate_source(tx, project_id, input).await?,
+    };
     let id = Uuid::new_v4();
     set_audit_context(tx, actor_id, "created").await?;
     sqlx::query(
@@ -320,6 +324,51 @@ async fn insert_time_entry(
     .execute(&mut **tx)
     .await?;
     Ok(id)
+}
+
+/// Which Attorney Rate scope priced the entry: `matter` or `firm` when the governing rate for the date of service is the
+/// frozen rate and no contingency agreement sets the matter's hourly fee, `not_billable` for unpriced non-billable
+/// time, and none when another rate (a legal plan claim or a contingency fee) priced it.
+async fn frozen_rate_source(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    input: &NewTimeEntry,
+) -> Result<Option<String>, TimeEntryError> {
+    if !input.billable {
+        return Ok((input.rate_cents_per_hour == 0).then(|| "not_billable".to_owned()));
+    }
+    attorney_rate_source(
+        tx,
+        project_id,
+        input.attorney_id,
+        input.performed_on,
+        input.rate_cents_per_hour,
+    )
+    .await
+}
+
+async fn attorney_rate_source(
+    tx: &mut Transaction<'_, sqlx::Postgres>,
+    project_id: Uuid,
+    attorney_id: Uuid,
+    performed_on: NaiveDate,
+    rate_cents_per_hour: i32,
+) -> Result<Option<String>, TimeEntryError> {
+    Ok(sqlx::query_scalar(
+        "SELECT CASE WHEN rate.project_id IS NULL THEN 'firm' ELSE 'matter' END FROM (
+             SELECT project_id, hourly_rate_cents FROM attorney_rate
+             WHERE person_id=$2 AND (project_id=$1 OR project_id IS NULL) AND effective_on<=$3
+             ORDER BY project_id NULLS LAST, effective_on DESC, inserted_at DESC LIMIT 1
+         ) AS rate
+         WHERE rate.hourly_rate_cents=$4
+           AND NOT EXISTS (SELECT 1 FROM contingency_term WHERE project_id=$1 AND effective_on<=$3)",
+    )
+    .bind(project_id)
+    .bind(attorney_id)
+    .bind(performed_on)
+    .bind(rate_cents_per_hour)
+    .fetch_optional(&mut **tx)
+    .await?)
 }
 
 /// Log time on a Project. The Project must already be mirrored to PostgreSQL;
@@ -661,7 +710,8 @@ pub async fn edit(
     if before.billing_status != BillingStatus::Unbilled {
         return Err(TimeEntryError::Invalid("entry is no longer editable"));
     }
-    let rate = if change.billable && !before.billable {
+    let newly_billable = change.billable && !before.billable;
+    let rate = if newly_billable {
         match change.rate_when_newly_billable {
             Some(rate) if rate >= 0 => rate,
             _ => return Err(TimeEntryError::Invalid("rate")),
@@ -677,10 +727,25 @@ pub async fn edit(
     {
         return Err(TimeEntryError::Invalid("nothing changed"));
     }
+    let rate_source = if newly_billable {
+        attorney_rate_source(
+            &mut tx,
+            before.project_id,
+            before.attorney_id,
+            change.performed_on,
+            rate,
+        )
+        .await?
+    } else {
+        sqlx::query_scalar("SELECT rate_source FROM time_entry WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?
+    };
     set_audit_context(&mut tx, actor_id, "edited").await?;
     sqlx::query(
         "UPDATE time_entry SET performed_on=$2,minutes=$3,description=$4,activity=$5,billable=$6,\
-         rate_cents_per_hour=$7,updated_at=$8 WHERE id=$1",
+         rate_cents_per_hour=$7,updated_at=$8,rate_source=$9 WHERE id=$1",
     )
     .bind(id)
     .bind(change.performed_on)
@@ -690,6 +755,7 @@ pub async fn edit(
     .bind(change.billable)
     .bind(rate)
     .bind(Utc::now())
+    .bind(rate_source)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -746,6 +746,80 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn each_saved_entry_keeps_the_scope_its_rate_came_from() {
+            use crate::time_proposals::{list, StatusFilter};
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let jan = chrono::NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+            let mar = chrono::NaiveDate::from_ymd_opt(2026, 3, 5).unwrap();
+            set_hourly_rate(&pg, rate(seed.attorney, None, 60_000, jan))
+                .await
+                .unwrap();
+            set_hourly_rate(&pg, rate(seed.attorney, Some(seed.project_id), 10_000, mar))
+                .await
+                .unwrap();
+            let entry = |on, billable, rate_cents_per_hour| NewTimeEntry {
+                attorney_id: seed.attorney,
+                performed_on: on,
+                minutes: 18,
+                description: "Synthetic review".into(),
+                billable,
+                rate_cents_per_hour,
+                source: TimeEntrySource::Manual,
+                activity: None,
+            };
+            let mut expected = Vec::new();
+            for (input, source) in [
+                (entry(jan, true, 60_000), Some("firm")),
+                (entry(mar, true, 10_000), Some("matter")),
+                (entry(mar, false, 0), Some("not_billable")),
+                (entry(mar, true, 45_000), None),
+                (entry(mar, false, 0), Some("not_billable")),
+            ] {
+                let saved = create(&pg, seed.project_id, seed.attorney, &input)
+                    .await
+                    .unwrap();
+                expected.push((saved.id, source));
+            }
+            let unpriced = expected[2].0;
+            crate::time_entries::edit(
+                &pg,
+                unpriced,
+                seed.attorney,
+                &crate::time_entries::TimeEntryEdit {
+                    performed_on: mar,
+                    minutes: 18,
+                    description: "Synthetic review".into(),
+                    activity: None,
+                    billable: true,
+                    rate_when_newly_billable: Some(10_000),
+                },
+            )
+            .await
+            .unwrap();
+            expected[2].1 = Some("matter");
+            let rows = list(&pg, seed.project_id, Some(StatusFilter::Approved))
+                .await
+                .unwrap();
+            for (id, source) in expected {
+                let row = rows.iter().find(|row| row.id == id).unwrap();
+                assert_eq!(
+                    row.rate_source.as_deref(),
+                    Some(source.unwrap_or("not_recorded")),
+                    "{row:?}"
+                );
+            }
+            let firm = rows.iter().find(|row| row.performed_on == jan).unwrap();
+            assert_eq!(
+                (firm.rate_cents_per_hour, firm.amount_cents),
+                (Some(60_000), Some(18_000))
+            );
+        }
+
+        #[tokio::test]
         async fn the_flat_fee_is_the_matters_current_agreement() {
             let Some((options, database)) = fresh_schema().await else {
                 return;
