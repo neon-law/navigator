@@ -193,6 +193,10 @@ pub mod assign_match {
         JevUnavailable,
         /// The Firm's open Projects exceed the wire's 255-option ceiling.
         JevTooManyProjects,
+        /// No open Project in the jurisdiction tagged by an earlier step.
+        NoProjectInJurisdiction,
+        /// A PACER account notice has no open, in-scope administrative Project.
+        NoAdministrativeProject,
         /// Jev answered but carried no usable probability distribution.
         JevNoProbabilities,
         /// Jev's confidence sat under the proposal band.
@@ -270,6 +274,8 @@ pub mod assign_match {
                 Self::JevGateClosed => "jev_gate_closed",
                 Self::JevUnavailable => "jev_unavailable",
                 Self::JevTooManyProjects => "jev_too_many_projects",
+                Self::NoProjectInJurisdiction => "no_project_in_jurisdiction",
+                Self::NoAdministrativeProject => "no_administrative_project",
                 Self::JevNoProbabilities => "jev_no_probabilities",
                 Self::JevBelowThreshold => "jev_below_threshold",
                 Self::JevNotMatter => "jev_not_matter",
@@ -358,7 +364,13 @@ pub mod assign_match {
         pub project_id: Option<Uuid>,
         pub jurisdiction: Option<&'static str>,
         pub court: Option<&'static str>,
+        /// The state of a federal court, when known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub court_state: Option<&'static str>,
         pub sender_rule: Option<&'static str>,
+        /// Number of offered choices, including `none`, when the model is called.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub jev_options: Option<usize>,
     }
 
     impl StepLog {
@@ -383,7 +395,9 @@ pub mod assign_match {
                 project_id,
                 jurisdiction: None,
                 court: None,
+                court_state: None,
                 sender_rule: None,
+                jev_options: None,
             }
         }
     }
@@ -3001,6 +3015,7 @@ pub async fn court_assignment_projects(
     firm_id: Uuid,
     scope: Option<&MailboxPreviewScope>,
     jurisdiction: &str,
+    secondary: Option<&str>,
     forums: &[String],
     docket: Option<&str>,
 ) -> Result<(Vec<ProjectChoice>, Option<Uuid>), InboxError> {
@@ -3014,10 +3029,29 @@ pub async fn court_assignment_projects(
         firm_id,
         brand,
         jurisdiction,
+        secondary,
         forums,
         docket,
     )
     .await
+}
+
+/// A configured PACER destination must be open and within its receiving Firm
+/// and, for a scheduled preview, within the configured Brand.
+pub async fn pacer_assignment_project(
+    firm_id: Uuid,
+    scope: Option<&MailboxPreviewScope>,
+    project_id: Option<Uuid>,
+) -> Result<Option<Uuid>, InboxError> {
+    if scope.is_some_and(|scope| scope.firm_id != firm_id) {
+        return Err(InboxError::Denied);
+    }
+    let Some(project_id) = project_id else {
+        return Ok(None);
+    };
+    let pg = inbox_authority().await?;
+    let brand = scope.map(|scope| scope.brand_key.as_str());
+    crate::postgres::inbox::pacer_assignment_project_on(&pg, firm_id, brand, project_id).await
 }
 
 /// Shared transport handle for callers that dispatch after a request returns.
@@ -4641,7 +4675,7 @@ let world = world(&db).await;
             }
             let forums = ["clark county superior court".to_owned()];
             let (choices, matched) =
-                court_assignment_projects(world.firm, None, "WA", &forums, Some(docket))
+                court_assignment_projects(world.firm, None, "WA", None, &forums, Some(docket))
                     .await
                     .unwrap();
             assert_eq!(matched, Some(world.project));
@@ -4651,6 +4685,50 @@ let world = world(&db).await;
                     .map(|choice| choice.id)
                     .collect::<Vec<_>>(),
                 [world.project, world.other_project]
+            );
+            for (project_id, number) in [
+                (world.project, "0:00-cv-00001-ABC-XYZ"),
+                (world.other_project, "0:00-cv-00002"),
+                (world.foreign_project, "0:00-cv-00001"),
+            ] {
+                crate::cases::open_case(
+                    &db,
+                    &crate::cases::NewCase {
+                        project_id,
+                        caption: "Synthetic Federal Case",
+                        forum: Some("Northern District of California"),
+                        jurisdiction: None,
+                        docket_number: Some(number),
+                        judge: None,
+                        posture: "unknown",
+                    },
+                )
+                .await
+                .unwrap();
+            }
+            let federal_forums = ["northern district of california".into()];
+            let (_, federal_match) = court_assignment_projects(
+                world.firm,
+                None,
+                "US",
+                Some("CA"),
+                &federal_forums,
+                Some("0:00-CV-00001-ABC"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(federal_match, Some(world.project));
+            assert_eq!(
+                pacer_assignment_project(world.firm, None, Some(world.project))
+                    .await
+                    .unwrap(),
+                Some(world.project)
+            );
+            assert_eq!(
+                pacer_assignment_project(world.firm, None, Some(world.foreign_project))
+                    .await
+                    .unwrap(),
+                None
             );
             let wrong_firm = MailboxPreviewScope::new(
                 world.other_firm,
@@ -4663,6 +4741,7 @@ let world = world(&db).await;
                     world.firm,
                     Some(&wrong_firm),
                     "WA",
+                    None,
                     &forums,
                     Some(docket)
                 )

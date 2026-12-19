@@ -3051,21 +3051,28 @@ pub(crate) async fn court_assignment_projects_on(
     firm_id: Uuid,
     brand: Option<&str>,
     jurisdiction: &str,
+    secondary: Option<&str>,
     forums: &[String],
     docket: Option<&str>,
 ) -> Result<(Vec<inbox::ProjectChoice>, Option<Uuid>), InboxError> {
     use sqlx::Row;
     let rows = sqlx::query(
-        r#"SELECT p.id, p.code, p.name, p.description, EXISTS (
-               SELECT 1 FROM "case" c
+        r#"SELECT p.id, p.code, p.name, p.description, ARRAY(
+               SELECT c.docket_number FROM "case" c
                WHERE c.project_id = p.id AND lower(btrim(c.forum)) = ANY($4)
-                 AND btrim(c.docket_number) = $5
-                 AND COALESCE(NULLIF(btrim(c.jurisdiction), ''), j.code) = $3
-           ) AS matched
+                 AND (lower(btrim(c.docket_number)) = $5
+                      OR starts_with(lower(btrim(c.docket_number)), $5 || '-'))
+                 AND (NULLIF(btrim(c.jurisdiction), '') IS NULL
+                      OR btrim(c.jurisdiction) IN ($3, $6))
+           ) AS candidate_dockets
            FROM project p LEFT JOIN jurisdiction j ON j.id = p.jurisdiction_id
            WHERE p.firm_id = $1 AND ($2::text IS NULL OR p.brand = $2) AND lower(p.status) = 'open'
              AND (j.code = $3 OR EXISTS (
-                 SELECT 1 FROM "case" c WHERE c.project_id = p.id AND btrim(c.jurisdiction) = $3
+                 SELECT 1 FROM "case" c WHERE c.project_id = p.id
+                   AND (btrim(c.jurisdiction) = $3 OR (
+                       lower(btrim(c.forum)) = ANY($4)
+                       AND (NULLIF(btrim(c.jurisdiction), '') IS NULL OR btrim(c.jurisdiction) = $6)
+                   ))
              ))
            ORDER BY p.name, p.id"#,
     )
@@ -3073,7 +3080,8 @@ pub(crate) async fn court_assignment_projects_on(
     .bind(brand)
     .bind(jurisdiction)
     .bind(forums)
-    .bind(docket)
+    .bind(docket.map(crate::cases::canonical_docket_number))
+    .bind(secondary)
     .fetch_all(pg.pool())
     .await
     .map_err(db_error)?;
@@ -3081,7 +3089,12 @@ pub(crate) async fn court_assignment_projects_on(
     let mut choices = Vec::with_capacity(rows.len());
     for row in rows {
         let id = row.try_get("id").map_err(db_error)?;
-        if row.try_get("matched").map_err(db_error)? {
+        let candidates: Vec<String> = row.try_get("candidate_dockets").map_err(db_error)?;
+        if docket.is_some_and(|wanted| {
+            candidates
+                .iter()
+                .any(|candidate| crate::cases::same_docket_number(candidate, wanted))
+        }) {
             matches.push(id);
         }
         choices.push(inbox::ProjectChoice {
@@ -3096,6 +3109,24 @@ pub(crate) async fn court_assignment_projects_on(
         _ => None,
     };
     Ok((choices, project))
+}
+
+pub(crate) async fn pacer_assignment_project_on(
+    pg: &PostgresDb,
+    firm_id: Uuid,
+    brand: Option<&str>,
+    project_id: Uuid,
+) -> Result<Option<Uuid>, InboxError> {
+    sqlx::query_scalar(
+        "SELECT id FROM project WHERE id = $1 AND firm_id = $2 AND lower(status) = 'open' \
+         AND ($3::text IS NULL OR brand = $3)",
+    )
+    .bind(project_id)
+    .bind(firm_id)
+    .bind(brand)
+    .fetch_optional(pg.pool())
+    .await
+    .map_err(db_error)
 }
 
 /// Resolve a page's mailboxes and read live Project participation once per

@@ -49,11 +49,34 @@ service to recognize its e-filing receipts. Navigator reads the docket number fr
 for one open Project with the matching Case. An interactive preview with no unique Case match limits the classifier to
 Washington Projects.
 
+Set `NAVIGATOR_INBOX_WASHOE_EFLEX_SENDER` to the verified Washoe County eFlex sender. The rule reads the docket number
+from the last subject field or the notice's `RE:` line and looks for an open Nevada Project with that Case in the Second
+Judicial District Court. Conflicting numbers never decide a Case match.
+
+Set `NAVIGATOR_INBOX_ODYSSEY_EFILING_SENDER` to the verified Odyssey e-filing sender. Navigator reads California or
+Nevada from the notice's provider link or disclaimer, and the court from Filing Details. When the state is known and the
+court is unmapped, the decision log records `court=unmapped` and only the state's Projects are offered to the
+classifier.
+
+If the jurisdiction has no eligible open Projects, the message stays in the Inbox with `no_project_in_jurisdiction` and
+the classifier receives no request.
+
+CM/ECF notices from the registered Northern District of California and Delaware bankruptcy mailboxes use the NEF parser.
+Navigator tags the federal court and its state, and matches the docket number without the judge's initials. Confirm a
+matched message to file it through the usual NEF workflow. Set `NAVIGATOR_INBOX_PACER_ACCOUNT_SENDER` to the verified
+PACER account-notice sender. Set `NAVIGATOR_INBOX_PACER_ADMIN_PROJECTS` to a JSON object mapping each receiving Firm
+UUID to its administrative Project UUID. A recognized account notice with no valid administrative Project stays in the
+Inbox without a classifier request.
+
+Known court notices use the sender and Case before considering a classifier. Other messages use participant addresses,
+followed by the classifier if needed.
+
 Add `--explain` to print the decision-tree steps that ran for each message. Each step also writes one `inbox triage
 step` log inside the message's `inbox triage` span. The log carries `message_id`, `step`, `triage_method`, `outcome`,
-`reason`, `project_id`, `jurisdiction`, `court`, and `sender_rule`, so OpenObserve can count outcomes by jurisdiction
-and court and join a message's steps by trace ID. `jurisdiction` and `court` read `unknown` until a court rule tags
-them. No step log carries a sender address, subject, or case number.
+`reason`, `project_id`, `jurisdiction`, `court`, `court_state`, `sender_rule`, and `jev_options`, so OpenObserve can
+count outcomes by jurisdiction and court and join a message's steps by trace ID. `jurisdiction` and `court` read
+`unknown` until a court rule tags them. `jev_options` counts the choices offered to the classifier, or reads zero if the
+classifier received no question. No step log carries a sender address, subject, or case number.
 
 ## Testing
 
