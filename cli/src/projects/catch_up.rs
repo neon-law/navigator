@@ -198,7 +198,11 @@ async fn rebase_working_copy(root: &Path) -> Result<Outcome> {
     let candidates = paths_at(root, FORMAT_PATHS).await?;
     let format_paths: HashSet<PathBuf> = candidates
         .into_iter()
-        .filter(|path| path == "navigator.yaml" || path.starts_with("drafts/"))
+        .filter(|path| {
+            path == "navigator.yaml"
+                || path.starts_with("drafts/")
+                || path.starts_with("templates/")
+        })
         .map(|path| root.join(path))
         .collect();
     crate::source_format::apply_included(root, false, |path| format_paths.contains(path))?;
@@ -490,7 +494,13 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
             let checkout = root.path().join(name);
             fixture_command(&checkout, "jj", &["git", "init", "--colocate"]).await;
         }
-        fs::write(root.path().join("draft/draft.md"), "# Synthetic draft\n").unwrap();
+        let alias_draft = root.path().join("draft/templates/local-note.md");
+        fs::create_dir_all(alias_draft.parent().unwrap()).unwrap();
+        fs::write(
+            &alias_draft,
+            "---\nkind: memo\ntitle:   Synthetic draft\n---\n\nLocal work.\n",
+        )
+        .unwrap();
         fs::write(
             root.path().join("superset").join(pointer),
             "receipt: synthetic\nversion: 2\n",
@@ -504,7 +514,7 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
             .await
             .unwrap();
         for name in clones {
-            let checkout = root.path().join(name);
+            let checkout = root.path().join(name).canonicalize().unwrap();
             let outcome = rebase_working_copy(&checkout).await.unwrap();
             assert_eq!(
                 checkout_commit(&checkout, "parents(@)").await.unwrap(),
@@ -513,7 +523,9 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
             match name {
                 "draft" => {
                     assert_eq!(outcome, Outcome::Moved);
-                    assert!(checkout.join("draft.md").is_file());
+                    let draft = fs::read_to_string(&alias_draft).unwrap();
+                    assert!(draft.contains("title: Synthetic draft"), "{draft}");
+                    assert!(draft.ends_with("Local work.\n"), "{draft}");
                 }
                 "superset" => {
                     assert_eq!(outcome, Outcome::Moved);
