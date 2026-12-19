@@ -422,7 +422,7 @@ pub(crate) fn operators<C: Cluster>(cluster: &mut C, rendered: &str, dry_run: bo
             .unwrap_or_default();
         ensure!(
             image == ours,
-            "cert-manager already runs {image}; installing {ours} would replace it. \
+            "The existing cert-manager installation uses a different image and this command would replace it. \
              Install CloudNativePG and the Barman Cloud plugin by hand instead"
         );
     }
@@ -1488,7 +1488,10 @@ mod tests {
     fn operators_apply_twice_and_never_replace_another_cert_manager() {
         let rendered = render("operators").unwrap();
         let ours = bundled_cert_manager_image(&rendered).unwrap();
-        assert!(ours.contains("@sha256:"), "{ours}");
+        assert!(
+            ours.contains("@sha256:"),
+            "expected a pinned cert-manager controller image"
+        );
         let available = json!({"status": {"availableReplicas": 1}});
         let healthy = |c: FakeCluster| {
             c.with(
