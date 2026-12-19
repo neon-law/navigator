@@ -135,6 +135,34 @@ impl Fleet {
             forgejo_orgs,
         })
     }
+
+    /// Take each closed or archived Project out of the run before any review
+    /// opens, returning its reason by code. A Project whose live status cannot
+    /// be read stays in, for readiness to hold with its cause.
+    async fn skip_closed(&mut self) -> BTreeMap<String, String> {
+        let mut live = BTreeMap::new();
+        let mut skipped = BTreeMap::new();
+        for (code, dir) in &self.projects {
+            if let Ok(Some(reason)) = skip_reason(dir, &mut live).await {
+                skipped.insert(code.clone(), reason);
+            }
+        }
+        self.projects.retain(|code, _| !skipped.contains_key(code));
+        for codes in self
+            .hosts
+            .values_mut()
+            .chain(self.site_sessions.values_mut())
+            .chain(self.forgejo_sessions.values_mut())
+        {
+            codes.retain(|code| !skipped.contains_key(code));
+        }
+        self.site_sessions.retain(|_, codes| !codes.is_empty());
+        self.forgejo_sessions.retain(|_, codes| !codes.is_empty());
+        let hosts = &self.hosts;
+        self.production_hosts
+            .retain(|host| hosts.get(host).is_some_and(|codes| !codes.is_empty()));
+        skipped
+    }
 }
 
 fn staging_checkout(
@@ -406,7 +434,7 @@ async fn bump_approved(
         model::archive_receipts::valid_rollout_id(rollout_id),
         "rollout IDs are 3 to 96 lowercase letters, digits, '.', '_' or '-'"
     );
-    let fleet = Fleet::read(&workspace_root::selected(dir)?, excluded, staging_project)?;
+    let mut fleet = Fleet::read(&workspace_root::selected(dir)?, excluded, staging_project)?;
     if let Some(head) = approved_head {
         let object = format!("{head}^{{commit}}");
         let matching = std::iter::once(&fleet.staging)
@@ -427,6 +455,7 @@ async fn bump_approved(
         )
         .await?;
     }
+    let skipped = fleet.skip_closed().await;
     let credentials = credentials::load(&credentials::default_credentials_path())?;
     let now = chrono::Utc::now().timestamp();
     let sessions = sessions(&fleet.site_sessions, &credentials, now);
@@ -443,7 +472,8 @@ async fn bump_approved(
     .await;
     let ready = sites_ready && forgejo.values().all(|row| row.get("fix").is_none());
     if dry_run {
-        let plan = readiness(&fleet, tag, rollout_id, &sessions, &forgejo).await;
+        let mut plan = readiness(&fleet, tag, rollout_id, &sessions, &forgejo).await;
+        plan["skipped"] = json!(skipped);
         println!("{plan}");
         return Ok(plan["ready"] == true);
     }
@@ -452,7 +482,8 @@ async fn bump_approved(
             "{}",
             json!({"release":tag,"rollout_id":rollout_id,
             "sessions":sessions,"forgejo_credentials":forgejo,"ready":false,
-            "projects":fleet.projects.keys().collect::<Vec<_>>(),"excluded":excluded})
+            "projects":fleet.projects.keys().collect::<Vec<_>>(),"excluded":excluded,
+            "skipped":skipped})
         );
         return Ok(false);
     }
@@ -547,6 +578,7 @@ async fn bump_approved(
         json!({
             "release":tag,"rollout_id":rollout_id,"verified":verified,"drafts":drafts,
             "archive_receipts":receipts,"complete":complete,"attention":attention,
+            "skipped":skipped,
         })
     );
     Ok(attention.is_empty())
@@ -1645,6 +1677,53 @@ mod tests {
             run(Some(&root), "not-a-tag", false, true, &[], None, None).await,
             ExitCode::FAILURE
         );
+        Ok(())
+    }
+
+    /// ENG-1418: the run reads live status first and names each closed or
+    /// archived Project as skipped with its reason; open Projects, and a
+    /// Project whose status cannot be read, stay in the run.
+    #[tokio::test]
+    async fn a_bump_skips_closed_projects_by_name_before_any_review() -> Result<()> {
+        let (server, _login) = crate::projects::test_login::site(json!([
+            {"id": uuid::Uuid::new_v4(), "code": "canary", "status": "open"},
+            {"id": uuid::Uuid::new_v4(), "code": "open-matter", "status": "open"},
+            {"id": uuid::Uuid::new_v4(), "code": "quiet-matter", "status": "open"},
+            {"id": uuid::Uuid::new_v4(), "code": "closed-matter", "status": "closed"},
+            {"id": uuid::Uuid::new_v4(), "code": "archived-matter", "status": "archived"},
+        ]))
+        .await;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        checkout(&root, "canary", "staging.example.test")?;
+        for code in [
+            "open-matter",
+            "quiet-matter",
+            "closed-matter",
+            "archived-matter",
+        ] {
+            checkout(&root, code, &server.uri())?;
+        }
+        checkout(&root, "unlisted-matter", &server.uri())?;
+        let mut fleet = Fleet::read(&root, &[], None)?;
+        let skipped = fleet.skip_closed().await;
+        assert_eq!(
+            skipped.keys().collect::<Vec<_>>(),
+            ["archived-matter", "closed-matter"]
+        );
+        assert!(skipped["closed-matter"].contains("closed"));
+        assert!(skipped["archived-matter"].contains("archived"));
+        assert!(skipped.values().all(|reason| reason.contains("skipped")));
+        assert_eq!(
+            fleet.projects.keys().collect::<Vec<_>>(),
+            ["open-matter", "quiet-matter", "unlisted-matter"]
+        );
+        let host = credentials::base_url(&server.uri());
+        assert_eq!(fleet.hosts[&host].len(), 3);
+        assert!(fleet.site_sessions[&host]
+            .iter()
+            .all(|code| !skipped.contains_key(code)));
+        assert!(fleet.production_hosts.contains(&host));
         Ok(())
     }
 
