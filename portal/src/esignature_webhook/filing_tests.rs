@@ -1,11 +1,11 @@
-//! LAW-586 against PostgreSQL and object storage: a rendered onboarding
-//! letter files as a dated PDF, a completed envelope files one canonical
-//! signed copy and certificate however often it is delivered, and a missing
-//! signed copy is flagged. LAW-666: the completed copies record the
-//! retainer revision the letter pinned, and a later revision leaves them on it.
+//! LAW-586 against PostgreSQL and object storage: a completed envelope files
+//! one canonical signed copy and certificate however often it is delivered,
+//! and a missing signed copy is flagged. Rendering an onboarding letter for
+//! review keeps the PDF on the notation and files nothing as onboarding.
+//! LAW-666: the completed copies record the retainer revision the letter
+//! pinned, and a later revision leaves them on it.
 use std::sync::Arc;
 
-use chrono::Utc;
 use uuid::Uuid;
 
 use crate::signature::CompletedDocuments;
@@ -40,11 +40,12 @@ fn names(assets: &[store::assets::Asset]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_rendered_onboarding_letter_files_as_one_dated_pdf() {
+async fn rendering_an_onboarding_letter_for_review_files_no_onboarding_document() {
     store::test_support::with_postgres(async {
         let (db, storage, notation, project, _root) = onboarding_matter().await;
+        let storage_key = store::notations::document_pdf_storage_key(notation);
         let payload = workflows::DocumentPayload::Typst {
-            storage_key: store::notations::document_pdf_storage_key(notation),
+            storage_key: storage_key.clone(),
             typst_source: "Synthetic engagement letter for review".into(),
             letterhead_logo_base64: None,
         };
@@ -53,12 +54,34 @@ async fn a_rendered_onboarding_letter_files_as_one_dated_pdf() {
                 .await
                 .unwrap();
         }
-        let today = Utc::now().date_naive().format("%Y.%m.%d");
+        let stored = storage.get(&storage_key).await.unwrap();
+        assert!(stored.bytes.starts_with(b"%PDF"));
         let assets = store::assets::for_project(&db, project).await.unwrap();
-        assert_eq!(names(&assets), [format!("{today}_engagement-letter.pdf")]);
-        assert!(assets
-            .iter()
-            .all(|asset| asset.content_type == "application/pdf"));
+        assert!(
+            assets.is_empty(),
+            "review render filed {:?}",
+            names(&assets)
+        );
+        assert!(assets.iter().all(|asset| asset.slug.is_some()));
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let (opening, _) = store::onboarding::filed_documents(&pg, &[project])
+            .await
+            .unwrap();
+        assert!(
+            !opening.contains(&project),
+            "review render marked onboarding filed"
+        );
+        let code = store::projects::find_by_id(&db, project)
+            .await
+            .unwrap()
+            .unwrap()
+            .code;
+        assert_eq!(
+            store::projects::onboarding_status(&db, project, &code)
+                .await
+                .unwrap(),
+            store::projects::OnboardingStatus::Pitch
+        );
     })
     .await;
 }

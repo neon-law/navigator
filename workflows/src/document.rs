@@ -136,20 +136,25 @@ pub struct GeneratedPdfRef {
     pub byte_size: i64,
 }
 
-/// Produce the document, persist it, and file it into the matter as a
-/// content-addressed document `assets` row. The single side effect of a
-/// `generate_pdf` step; callers wrap it in `ctx.run` (worker) or call it
-/// inline (`DispatchingRuntime`) so it is journaled / idempotent on
-/// replay. Idempotent by construction: the same payload writes the same
-/// bytes to the same object key, and `ingest_bytes` dedups storage by
-/// SHA-256.
+/// Produce the document, persist it, and — except for an onboarding
+/// review render — file it into the matter as a content-addressed
+/// document `assets` row. The single side effect of a `generate_pdf`
+/// step; callers wrap it in `ctx.run` (worker) or call it inline
+/// (`DispatchingRuntime`) so it is journaled / idempotent on replay.
+/// Idempotent by construction: the same payload writes the same bytes
+/// to the same object key, and `ingest_bytes` dedups storage by SHA-256.
+///
+/// An onboarding letter rendered for review stays on the notation. Filing
+/// that unsigned PDF as `kind: onboarding` would mark the matter filed
+/// before execution. The executed onboarding document is filed from the
+/// completed envelope.
 ///
 /// Returns the JSON [`GeneratedPdfRef`] the caller records on the
 /// `generate_pdf` transition's `notation_events.payload` — so the audit
 /// trail links straight to the persisted intermediary PDF. When `db` is
-/// `None` (the render-only unit path) the asset write and the payload are
-/// skipped and this returns `None`; the object-storage PDF the signature
-/// step reads back is written either way.
+/// `None` (the render-only unit path) or the template is onboarding, the
+/// asset write and the payload are skipped and this returns `None`; the
+/// object-storage PDF the signature step reads back is written either way.
 ///
 /// The persisted asset's `kind` is the notation's pinned template's
 /// declared `kind:` — **not** a slug derived from the `generate_pdf__*`
@@ -229,6 +234,12 @@ pub async fn dispatch_generate_pdf(
         return Ok(None);
     };
 
+    // An onboarding review render stays on the notation. The completed
+    // envelope files the executed letter as `kind: onboarding`.
+    if kind == "onboarding" {
+        return Ok(None);
+    }
+
     // File the rendered bytes as a content-addressed document `assets`
     // row — the same lane the inbound `document_intake` step writes
     // through.
@@ -271,23 +282,18 @@ pub async fn dispatch_generate_pdf(
     Ok(Some(serde_json::to_string(&pdf_ref)?))
 }
 
-/// The name a rendered document is filed under. An engagement or closing
-/// letter is dated by its render (`YYYY.MM.DD_engagement-letter.pdf`), so
-/// each review copy is a dated PDF on the matter (LAW-586); other kinds keep
-/// the storage key's own name.
+/// The name a rendered document is filed under. A closing letter is dated
+/// by its render (`YYYY.MM.DD_closing-letter.pdf`); other kinds keep the
+/// storage key's own name. An onboarding review render is not filed.
 fn filed_name(kind: &str, storage_key: &str, rendered_on: chrono::NaiveDate) -> String {
-    let letter = match kind {
-        "onboarding" => "engagement-letter",
-        "offboarding" => "closing-letter",
-        _ => {
-            return storage_key
-                .rsplit('/')
-                .next()
-                .unwrap_or("document.pdf")
-                .to_owned()
-        }
-    };
-    format!("{}_{letter}.pdf", rendered_on.format("%Y.%m.%d"))
+    if kind == "offboarding" {
+        return format!("{}_closing-letter.pdf", rendered_on.format("%Y.%m.%d"));
+    }
+    storage_key
+        .rsplit('/')
+        .next()
+        .unwrap_or("document.pdf")
+        .to_owned()
 }
 
 /// Resolve a notation to the project it belongs to and its pinned
@@ -319,16 +325,12 @@ mod tests {
         let on = chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap();
         let key = "notations/00000000-0000-0000-0000-000000000001/document.pdf";
         assert_eq!(
-            filed_name("onboarding", key, on),
-            "2026.11.28_engagement-letter.pdf"
-        );
-        assert_eq!(
             filed_name("offboarding", key, on),
             "2026.11.28_closing-letter.pdf"
         );
         assert_eq!(filed_name("will", key, on), "document.pdf");
         assert!(rules::c004::is_conventional_filename(&filed_name(
-            "onboarding",
+            "offboarding",
             key,
             on
         )));
