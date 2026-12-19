@@ -195,6 +195,8 @@ pub mod forgejo_webhook;
 pub mod github_oidc;
 pub mod glossary;
 mod gmail_inbox_archive;
+mod gmail_inbox_draft;
+
 pub mod google_oauth;
 pub mod gov_forms;
 pub mod guieb_shook_site;
