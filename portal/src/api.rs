@@ -2893,12 +2893,25 @@ async fn project_forgejo_team_door(
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
     require_firm_administration(&state.application_store, &session, firm_id).await?;
-    let Ok(raw) = std::env::var(FORGEJO_PROJECT_TEAM_IDS) else {
-        return Ok(StatusCode::NO_CONTENT.into_response());
+    let pg = store::postgres::PostgresDb::from_env().await;
+    // The Firm's recorded Project team wins; the deployment map serves Firms
+    // whose team is not recorded yet.
+    let recorded = match &pg {
+        Ok(pg) => store::firms::forgejo_organization::find(pg, firm_id)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+            .and_then(|organization| organization.project_team_id),
+        Err(_) => None,
     };
-    let teams: std::collections::BTreeMap<Uuid, i64> = serde_json::from_str(&raw)
-        .map_err(|_| ApiError::ForgejoUnavailable(FORGEJO_PROJECT_TEAM_IDS.into()))?;
-    let Some(team_id) = teams.get(&firm_id).copied() else {
+    let configured = || -> Result<Option<i64>, ApiError> {
+        let Ok(raw) = std::env::var(FORGEJO_PROJECT_TEAM_IDS) else {
+            return Ok(None);
+        };
+        let teams: std::collections::BTreeMap<Uuid, i64> = serde_json::from_str(&raw)
+            .map_err(|_| ApiError::ForgejoUnavailable(FORGEJO_PROJECT_TEAM_IDS.into()))?;
+        Ok(teams.get(&firm_id).copied())
+    };
+    let Some(team_id) = recorded.map_or_else(configured, |team_id| Ok(Some(team_id)))? else {
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
     let root = crate::forgejo_push_pipeline::forgejo_root_url_from_env()
@@ -2911,9 +2924,7 @@ async fn project_forgejo_team_door(
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?
         .ok_or(ApiError::NotFound)?;
-    let pg = store::postgres::PostgresDb::from_env()
-        .await
-        .map_err(|error| ApiError::Db(error.to_string()))?;
+    let pg = pg.map_err(|error| ApiError::Db(error.to_string()))?;
     let mut active = std::collections::BTreeSet::new();
     let mut after = None;
     loop {

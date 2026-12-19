@@ -4006,8 +4006,14 @@ struct PersonEmailRef {
     email: String,
 }
 
+/// Staff email domains a seeded `owner`, `admin`, or `clerk` may use. The
+/// Firm's primary domain is `guiebshook.com`; `neonlaw.com` stays for
+/// existing seeded staff.
+const SEED_STAFF_DOMAINS: [&str; 2] = ["guiebshook.com", "neonlaw.com"];
+
 /// Firm-domain convention for seeded organization roles: any `owner`, `admin`,
-/// or `clerk` row must use a **lowercase** `@neonlaw.com` email. `lawyer` is a
+/// or `clerk` row must use a **lowercase** email on a [`SEED_STAFF_DOMAINS`]
+/// domain. `lawyer` is a
 /// licensed-lawyer tier, not an employment or email-domain assertion, so an
 /// outside lawyer's Lawyer seed may use their own domain. The
 /// lowercase requirement is exact-match: the seed is the canonical
@@ -4028,11 +4034,14 @@ fn require_firm_domain(email: &str, role: crate::persons::Role) -> anyhow::Resul
              (see docs/access-model.md)",
         );
     }
-    if !email.ends_with("@neonlaw.com") {
+    if !SEED_STAFF_DOMAINS
+        .iter()
+        .any(|domain| email.ends_with(&format!("@{domain}")))
+    {
         anyhow::bail!(
             "User.yaml: {role:?} seed for {email:?} violates the firm-domain \
-             convention — owner/admin/clerk records must use an @neonlaw.com email \
-             (see docs/access-model.md)",
+             convention — owner/admin/clerk records must use an @guiebshook.com or \
+             @neonlaw.com email (see docs/access-model.md)",
         );
     }
     Ok(())
@@ -8719,6 +8728,8 @@ records:
         assert!(require_firm_domain("owner@neonlaw.com", Role::Owner).is_ok());
         assert!(require_firm_domain("nick@neonlaw.com", Role::Admin).is_ok());
         assert!(require_firm_domain("clerk@neonlaw.com", Role::Clerk).is_ok());
+        assert!(require_firm_domain("clerk@guiebshook.com", Role::Clerk).is_ok());
+        assert!(require_firm_domain("admin@notguiebshook.com", Role::Admin).is_err());
     }
 
     #[test]
@@ -8829,7 +8840,7 @@ records:
         use crate::persons::Role;
         let err = require_firm_domain("libra@example.com", Role::Clerk).unwrap_err();
         assert!(
-            err.to_string().contains("@neonlaw.com"),
+            err.to_string().contains("@guiebshook.com"),
             "error should mention the firm domain, got: {err}",
         );
         assert!(require_firm_domain("aries@mail.example.org", Role::Admin).is_err());
