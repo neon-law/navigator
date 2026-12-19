@@ -3,10 +3,9 @@ title: "Counsel"
 description: "Counsel means an attorney."
 ---
 
-An **attorney** — spelled c-o-u-n-s-e-l. "Ethics counsel," "Senior Counsel," and "trial counsel" all use this
-spelling. Outside counsel working one of the firm's matters is a
-`lawyer` [Person](person.md), not a separate [Participation](participation.md) word. Distinct from [Council](council.md)
-(c-o-u-n-c-i-l), which is the *group*.
+An **attorney** — spelled c-o-u-n-s-e-l. "Ethics counsel," "Senior Counsel," and "trial counsel" all use this spelling.
+Outside counsel working one of the firm's matters is a `lawyer` [Person](person.md), not a separate
+[Participation](participation.md) word. Distinct from [Council](council.md) (c-o-u-n-c-i-l), which is the *group*.
 
 `navigator site whoami --host <host>` resolves the signed-in lawyer's Person, Firm, and Brand. With the same session,
 use `navigator counsel block --state <code> --host <host>` to print the lawyer's name, bar number from their

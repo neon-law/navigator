@@ -74,8 +74,8 @@ Review the signed terms, payer, coverage, approved time, prior claims, and invoi
 actual duration from the record or the attorney. Check for an existing entry. Search the sending mailbox for a carrier
 invoice or submission even when the Navigator invoice register is empty. Record 0.5 hour or more only for consultation
 time the evidence supports. Prepare the correct draft invoice or legal-plan claim for eligible services through the
-Firm's own provider skill. Verify amounts, supporting documents, and duplicate status. Ask before submitting, invoicing by
-email, or charging. The attorney sends all email personally.
+Firm's own provider skill. Verify amounts, supporting documents, and duplicate status. Ask before submitting, invoicing
+by email, or charging. The attorney sends all email personally.
 
 ## Handoff
 

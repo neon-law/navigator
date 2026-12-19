@@ -18,8 +18,8 @@ description: >-
 
 Read `navigator project legal-plan show` for the matched Project. For a plan letter, put the plan name and exact Plan
 Case Number in the letter's subject and the first sentence under fees. Compare both with the Project and the plan's
-authorization before the lawyer approves the letter. Follow the Firm's legal-plan
-workflow and provider skill to confirm coverage. Hold the letter for lawyer review if the payers or terms differ.
+authorization before the lawyer approves the letter. Follow the Firm's legal-plan workflow and provider skill to confirm
+coverage. Hold the letter for lawyer review if the payers or terms differ.
 
 ## Prepare the onboarding letter
 

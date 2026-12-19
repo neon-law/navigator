@@ -89,8 +89,8 @@ attachments, labels, archiving, and unsent drafts. Leave composed mail for lawye
   `served_document:` on the pleading and record the recipients on the committed document pointer with the `service:`
   list; the renderer composes the certificate under the declarant's perjury declaration. The final-document scan
   (`rules/src/final_document.rs` `SERVICE_SECTIONS`) raises a `Marker::Service` on any blank placeholder inside a
-  service heading, and the attorney of record's filing review checks relief parity across the application,
-  memorandum, declaration, stipulation, proposed order, and proof of service — never restate those mechanics here.
+  service heading, and the attorney of record's filing review checks relief parity across the application, memorandum,
+  declaration, stipulation, proposed order, and proof of service — never restate those mechanics here.
 
 Keep the actual date of mailing separate from the declarant's signing date. Keep the signed proof, signed return receipt
 for mailed small claims, and the Clerk's copy in the Project. The district profile has no reviewed DocuSign placements
