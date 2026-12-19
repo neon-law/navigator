@@ -2041,11 +2041,11 @@ mod tests {
     async fn delivery_pauses_every_later_repository_after_one_needs_attention() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
-        checkout(&root, "canary", "staging.example.test")?;
+        checkout(&root, "canary", "www.neonlaw.com")?;
         for code in ["alpha", "beta", "gamma"] {
             checkout(&root, code, "firm.example.test")?;
         }
-        let _login = sessions_for(&["https://staging.example.test"], 7_200).await;
+        let _login = sessions_for(&["https://www.neonlaw.com"], 7_200).await;
         let fleet = Fleet::read(&root, &[], None)?;
         let ledger = Ledger::open(temp.path(), "26.12.3")?;
         let earlier = json!({"status":"held","reason":"checkout sync"});
@@ -2255,7 +2255,7 @@ mod tests {
             .await;
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
-        checkout(&root, "canary", "staging.example.test")?;
+        checkout(&root, "canary", "www.neonlaw.com")?;
         let unreadable = root.join("unreadable");
         fs::create_dir(&unreadable)?;
         let mut fleet = bare_fleet(&root);
@@ -2377,7 +2377,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         fleet(&root)?;
-        let _login = sessions_for(&["https://staging.example.test"], 7_200).await;
+        let _login = sessions_for(&["https://www.neonlaw.com"], 7_200).await;
         assert!(!bump(Some(&root), "26.12.3", false, false, &[], None, ROLLOUT).await?);
         Ok(())
     }

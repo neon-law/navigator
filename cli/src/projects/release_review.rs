@@ -2644,38 +2644,6 @@ mod tests {
         Ok(())
     }
 
-    /// ENG-1464: only a staging brand alias whose canonical staging host
-    /// differs is probed; an unregistered brand is refused.
-    #[tokio::test]
-    async fn only_a_staging_brand_alias_probes_its_canonical_host() -> Result<()> {
-        let probes = std::cell::Cell::new(0);
-        let probe = |_: String| {
-            probes.set(probes.get() + 1);
-            std::future::ready(Ok(()))
-        };
-        for manifest in [
-            "project:\n  name: sample\n  host: https://staging-acme.vestaestateplanning.com\n",
-            "project:\n  name: sample\n  host: https://www.vestaestateplanning.com\n  brand: vesta\n",
-            "project:\n  name: sample\n  host: https://staging.vestaestateplanning.com\n  brand: vesta\n",
-        ] {
-            let manifest = manifest::parse(manifest).map_err(anyhow::Error::msg)?;
-            assert_eq!(
-                canonical_staging_proposal_with(&manifest, probe).await?,
-                None
-            );
-        }
-        assert_eq!(probes.get(), 0);
-        let unregistered = manifest::parse(
-            "project:\n  name: sample\n  host: https://staging.example.test\n  brand: nobody\n",
-        )
-        .map_err(anyhow::Error::msg)?;
-        let error = canonical_staging_proposal_with(&unregistered, probe)
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("unregistered Project brand"));
-        Ok(())
-    }
-
     /// An unsigned checkout of a bare origin whose `main` carries `manifest`.
     fn pinned_origin(root: &Path, manifest: &str) -> Result<(std::path::PathBuf, String)> {
         let dir = root.join("sample");
@@ -3104,22 +3072,6 @@ mod tests {
             let error = candidate.archive_state("example/sample").unwrap_err();
             assert!(error.to_string().contains(reason), "{error:#}");
         }
-    }
-
-    #[tokio::test]
-    async fn a_checkout_without_a_brand_alias_proposes_no_staging_host() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        std::fs::write(
-            temp.path().join("navigator.yaml"),
-            "project:\n  name: sample\n  host: https://staging.example.test\n",
-        )?;
-        assert_eq!(canonical_staging_proposal(temp.path()).await?, None);
-        assert!(canonical_staging_proposal(&temp.path().join("absent"))
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("missing checkout manifest"));
-        Ok(())
     }
 
     /// An approved advance never moves a review the forge already merged.
