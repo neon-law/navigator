@@ -4677,12 +4677,19 @@ mod tests {
 
     #[test]
     fn matter_page_bindings_follow_the_project_brand_and_require_a_verified_origin() {
-        let base = "https://www.neonlaw.com";
+        let base = "https://www.vestaestateplanning.com";
         let code = "sample-matter";
         let body = "Read {{project.matter_page_url}} on {{project.host}}.";
-        for (brand, host) in [
-            ("neon", "www.neonlaw.com"),
-            ("delete-your-data", "www.deleteyourdata.com"),
+        // Production frames each Brand on its own host; staging serves
+        // every Brand on its one host.
+        for (base, brand, host) in [
+            (base, "vesta", "www.vestaestateplanning.com"),
+            (base, "delete-your-data", "www.deleteyourdata.com"),
+            (
+                "https://www.neonlaw.com",
+                "delete-your-data",
+                "www.neonlaw.com",
+            ),
         ] {
             let (matter_url, matter_host) = super::matter_page_bindings(brand, code, base).unwrap();
             let context = BTreeMap::from([
@@ -4698,7 +4705,7 @@ mod tests {
         }
         assert!(super::matter_page_bindings("unknown", code, base).is_none());
         assert!(
-            super::matter_page_bindings("neon", code, "https://unknown.example.test").is_none()
+            super::matter_page_bindings("vesta", code, "https://unknown.example.test").is_none()
         );
         let empty = BTreeMap::new();
         assert!(matches!(
