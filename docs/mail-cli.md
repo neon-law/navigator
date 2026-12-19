@@ -387,10 +387,12 @@ makes for a whole thread, but for a single message the lawyer points at:
   messages, select one message ID. The CLI fetches its RFC 822 bytes and warns if participants differ from the Project
   contact.
 - **Local .eml.** A saved message files from its own MIME bytes. A Gmail save receipt supplies the source mailbox,
-  message ID, and SENT label. For other exports, pass `--mailbox` to identify the Firm mailbox. On a refile, verified
-  sender information can correct the direction of the existing Communication. Use `--visibility client` to share the
-  full original, including its embedded parts. The evidence source uses the saved Gmail thread ID, the `X-GM-THRID`
-  header, or the message reference. For an older saved copy, pass a verified `--gmail-thread-id`.
+  message ID, and SENT label. For other exports, pass `--mailbox` to identify the Firm mailbox. Without a Gmail receipt,
+  a message files as outbound when its From is that mailbox, one of the filing lawyer's own addresses or aliases, or an
+  address on a domain of the Project's Firm's Brands. On a refile, verified sender information can correct the direction
+  of the existing Communication. Use `--visibility client` to share the full original, including its embedded parts. The
+  evidence source uses the saved Gmail thread ID, the `X-GM-THRID` header, or the message reference. For an older saved
+  copy, pass a verified `--gmail-thread-id`.
 - **Other local files.** The path uploads as an internal document of kind `letter`. Use `--kind` to classify it.
 
 Both mail inputs file an internal original, a Communication, and one document per non-inline attachment. The Message-ID

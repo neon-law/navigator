@@ -411,6 +411,121 @@ pub async fn retire(
     Ok(authority::maybe(&pg, query).await?)
 }
 
+/// A lawyer's correction of an email's direction, as kept in the
+/// Communication's history.
+#[derive(Debug, serde::Deserialize, Serialize)]
+pub struct Correction {
+    pub id: Uuid,
+    pub communication_id: Uuid,
+    pub actor_person_id: Uuid,
+    pub reason: String,
+    pub before_state: serde_json::Value,
+    pub after_state: serde_json::Value,
+    pub occurred_at: DateTime<Utc>,
+}
+
+/// Correct a filed email's direction, and with it its channel and, when
+/// given, its counterparty. The earlier values, the actor, and the reason are
+/// kept as a [`Correction`]. `None` when no active Communication with that id
+/// is on the Project.
+///
+/// # Errors
+///
+/// Rejects a direction other than inbound or outbound, a non-email row, a row
+/// that already reads as asked, a blank or oversized reason, and a correction
+/// that would duplicate another filing of the same message; propagates
+/// storage errors.
+pub async fn correct(
+    project: Uuid,
+    id: Uuid,
+    actor: Uuid,
+    corrected_direction: &str,
+    counterparty: Option<&str>,
+    reason: &str,
+) -> Result<Option<Correction>, CommunicationError> {
+    let reason = reason.trim();
+    if reason.is_empty() || reason.len() > 2000 {
+        return Err(CommunicationError::Invalid(
+            "correction reason must contain 1 to 2000 bytes".into(),
+        ));
+    }
+    let corrected_channel = match corrected_direction {
+        direction::INBOUND => channel::EMAIL_INBOUND,
+        direction::OUTBOUND => channel::EMAIL_OUTBOUND,
+        _ => {
+            return Err(CommunicationError::Invalid(
+                "a corrected direction is inbound or outbound".into(),
+            ))
+        }
+    };
+    let pg = authority::authority().await?;
+    let Some(row) = find_pg(&pg, project, id).await? else {
+        return Ok(None);
+    };
+    if ![channel::EMAIL_INBOUND, channel::EMAIL_OUTBOUND].contains(&row.channel.as_str()) {
+        return Err(CommunicationError::Invalid(
+            "only an email Communication's direction can be corrected".into(),
+        ));
+    }
+    let counterparty = counterparty
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if row.channel == corrected_channel
+        && counterparty.is_none_or(|value| row.counterparty.as_deref() == Some(value))
+    {
+        return Err(CommunicationError::Invalid(format!(
+            "the Communication is already {corrected_direction}"
+        )));
+    }
+    let query = sqlx::query(
+        "WITH target AS (
+            SELECT id, channel, direction, counterparty FROM communication
+            WHERE id=$1 AND project_id=$2 AND retired_at IS NULL
+              AND channel IN ('email_inbound', 'email_outbound')
+            FOR UPDATE
+         ), changed AS (
+            UPDATE communication c
+            SET channel=$3, direction=$4, counterparty=COALESCE($5, t.counterparty), updated_at=now()
+            FROM target t
+            WHERE c.id=t.id
+              AND (t.channel, t.direction, t.counterparty)
+                IS DISTINCT FROM ($3, $4, COALESCE($5, t.counterparty))
+            RETURNING c.id, c.channel, c.direction, c.counterparty
+         ), logged AS (
+            INSERT INTO communication_correction
+                (id, communication_id, actor_person_id, reason, before_state, after_state)
+            SELECT $6, t.id, $7, $8,
+                jsonb_build_object('channel', t.channel, 'direction', t.direction,
+                    'counterparty', t.counterparty),
+                jsonb_build_object('channel', c.channel, 'direction', c.direction,
+                    'counterparty', c.counterparty)
+            FROM target t JOIN changed c ON c.id=t.id
+            RETURNING *
+         )
+         SELECT to_jsonb(logged) AS row FROM logged",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(corrected_channel)
+    .bind(corrected_direction)
+    .bind(counterparty)
+    .bind(Uuid::now_v7())
+    .bind(actor)
+    .bind(reason);
+    match authority::maybe(&pg, query).await {
+        Err(error)
+            if error.violates("communication_project_email_source_ref")
+                || error.violates("communication_channel_source_ref") =>
+        {
+            Err(CommunicationError::Invalid(
+                "another Communication already records this message in that direction; retire one of them"
+                    .into(),
+            ))
+        }
+        result => Ok(result?),
+    }
+}
+
 /// Find other active emails that could be copies of a hand-logged message.
 /// A time and counterparty match is evidence for review rather than a merge.
 ///

@@ -2534,6 +2534,22 @@ pub enum CommunicationCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Correct a filed email's direction; its channel follows, and the
+    /// earlier values stay in the Communication's history.
+    Correct {
+        id: uuid::Uuid,
+        #[arg(long, value_parser = ["inbound", "outbound"])]
+        direction: String,
+        /// The other party, when the misfiled row named the wrong one.
+        #[arg(long)]
+        counterparty: Option<String>,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Post an approved note to the Project's recorded private Slack channel.
     SlackNote {
         /// A new UUID for this note. Repeat this ID and file when retrying.
@@ -4066,6 +4082,24 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                     host.host.as_deref(),
                     project.as_deref(),
                     id,
+                    &reason,
+                )
+                .await
+            }
+            CommunicationCmd::Correct {
+                id,
+                direction,
+                counterparty,
+                reason,
+                project,
+                host,
+            } => {
+                projects::communication::correct(
+                    host.host.as_deref(),
+                    project.as_deref(),
+                    id,
+                    &direction,
+                    counterparty.as_deref(),
                     &reason,
                 )
                 .await
@@ -8881,6 +8915,19 @@ mod signed_out_dispatch_tests {
         let commands: Vec<Vec<&str>> = vec![
             with(
                 &["project", "communication", "retire", ID, "--reason", "typo"],
+                &p,
+            ),
+            with(
+                &[
+                    "project",
+                    "communication",
+                    "correct",
+                    ID,
+                    "--direction",
+                    "outbound",
+                    "--reason",
+                    "alias",
+                ],
                 &p,
             ),
             with(

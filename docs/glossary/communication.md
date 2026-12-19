@@ -27,6 +27,11 @@ Communication IDs for review. Use `navigator project communication retire <id> -
 entry from current views. The record retains its original content and documents together with the retirement reason,
 actor, and time.
 
+A lawyer corrects a misfiled email's direction with `navigator project communication correct <id> --direction
+<inbound|outbound> --reason <reason>`. The channel follows the direction, and `--counterparty` replaces the other party
+when the misfiled row named the wrong one. Each correction keeps the earlier values, the actor, the time, and the reason
+in the Communication's history.
+
 Use `navigator project communication create --channel sms` with `--direction inbound` or `--direction outbound` to log
 an existing text. The stored channel is `sms_inbound` or `sms_outbound`. The entry appears in the firm's Communication
 list. Use `--asset-id` to link a filed document from the same Project, such as a photo. A photo-only text can use an
@@ -36,5 +41,7 @@ empty `--body-file`.
   [`store/postgres/schema.sql`](../../store/postgres/schema.sql)
 
 The table is `communication`.
+
+The table is `communication_correction`.
 
 Schema: [`communication`](../../store/postgres/schema.sql).

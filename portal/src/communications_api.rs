@@ -915,6 +915,37 @@ pub(crate) async fn retire_communication(
         .ok_or(ApiError::NotFound)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CorrectCommunication {
+    direction: String,
+    counterparty: Option<String>,
+    reason: String,
+}
+
+/// `POST /app/api/projects/{id}/communications/{communication_id}/correct`
+pub(crate) async fn correct_communication(
+    State(state): State<ApiState>,
+    LawyerSession(session): LawyerSession,
+    Path((project, communication)): Path<(Uuid, Uuid)>,
+    Json(input): Json<CorrectCommunication>,
+) -> Result<Json<store::communications::Correction>, ApiError> {
+    require_participant(&state, session.person_id, session.role, project).await?;
+    let actor = session.person_id.ok_or(ApiError::NotFound)?;
+    store::communications::correct(
+        project,
+        communication,
+        actor,
+        input.direction.trim(),
+        input.counterparty.as_deref(),
+        &input.reason,
+    )
+    .await
+    .map_err(map_communication)?
+    .map(Json)
+    .ok_or(ApiError::NotFound)
+}
+
 /// `POST /app/api/projects/{id}/communications`
 pub(crate) async fn create_communication(
     State(state): State<ApiState>,

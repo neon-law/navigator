@@ -5506,6 +5506,38 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/projects/{id}/communications/{communication_id}/correct": {
+          "post": {
+            "summary": "Correct a filed email's direction",
+            "description": "Set an email Communication's direction, and with it its channel and optionally its counterparty. The earlier values, the actor, the time, and the reason stay in the Communication's correction history. Requires a firm-side Lawyer who can access the Project.",
+            "parameters": [
+              { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+              { "name": "communication_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+            ],
+            "requestBody": {
+              "required": true,
+              "content": {
+                "application/json": {
+                  "schema": {
+                    "type": "object",
+                    "required": ["direction", "reason"],
+                    "properties": {
+                      "direction": { "type": "string", "enum": ["inbound", "outbound"] },
+                      "counterparty": { "type": "string" },
+                      "reason": { "type": "string" }
+                    }
+                  }
+                }
+              }
+            },
+            "responses": {
+              "200": { "description": "The retained correction, with the values before and after" },
+              "400": { "description": "The direction, reason, or Communication cannot be corrected" },
+              "401": { "description": "No authenticated session" },
+              "404": { "description": "The Project or Communication is outside the caller's scope" }
+            }
+          }
+        },
         "/app/api/projects/{id}/communications/import-meetings": {
           "post": {
             "summary": "Import private Notion meetings for this Project",

@@ -368,6 +368,15 @@ erDiagram
         string subject
         datetime updated_at
     }
+    communication_correction {
+        uuid actor_person_id
+        json after_state
+        json before_state
+        uuid communication_id
+        uuid id
+        datetime occurred_at
+        string reason
+    }
     conflict_check {
         uuid actor_person_id
         datetime checked_at
@@ -2898,6 +2907,8 @@ erDiagram
     communication }o--|| communication : references
     person }o--|| communication : references
     project }o--|| communication : references
+    communication }o--|| communication_correction : references
+    person }o--|| communication_correction : references
     firm }o--|| conflict_check : references
     person }o--|| conflict_check : references
     person }o--|| contingency_term : references
