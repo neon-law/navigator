@@ -4227,6 +4227,92 @@ Inline raw-HTML tile: <div>![Team](img/thanks-apple/team-lunch.jpg)</div>\n";
         );
     }
 
+    /// `pull` and `orphans` honor the emulator endpoint: both read the same
+    /// listing, `orphans` reports without writing, and `pull` restores only
+    /// image variants under the output root.
+    #[test]
+    fn pull_and_orphans_read_the_bucket_at_the_configured_emulator() {
+        use wiremock::matchers::{path_regex, query_param};
+        let object = |name: &str| {
+            serde_json::json!({
+                "kind": "storage#object", "name": name, "bucket": "example-assets",
+                "selfLink": format!("http://example.com/{name}"),
+                "mediaLink": format!("http://example.com/{name}?alt=media"),
+                "id": format!("example-assets/{name}/1"), "generation": "1",
+                "metageneration": "1", "size": "4"
+            })
+        };
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/storage/v1/b/example-assets/o"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "kind": "storage#objects",
+                    "items": [object("img/unreferenced/old.avif"), object("img/notes.txt")]
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path_regex("^/storage/v1/b/example-assets/o/."))
+                .and(query_param("alt", "media"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(b"avif".to_vec()))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path_regex("^/storage/v1/b/example-assets/o/."))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(object("img/unreferenced/old.avif")),
+                )
+                .with_priority(2)
+                .mount(&server)
+                .await;
+            server
+        });
+        let previous = std::env::var_os("NAVIGATOR_STORAGE_ENDPOINT");
+        std::env::set_var("NAVIGATOR_STORAGE_ENDPOINT", server.uri());
+        let content = content_dir_referencing("img/demo/hero.png");
+        let out = TempDir::new().unwrap();
+        let orphans = run_orphans(content.path(), Some("example-assets".into()));
+        let pulled = run_pull(out.path(), Some("example-assets".into()));
+        match previous {
+            Some(value) => std::env::set_var("NAVIGATOR_STORAGE_ENDPOINT", value),
+            None => std::env::remove_var("NAVIGATOR_STORAGE_ENDPOINT"),
+        }
+        assert_eq!(orphans, ExitCode::SUCCESS);
+        assert_eq!(pulled, ExitCode::SUCCESS);
+        assert_eq!(
+            fs::read(out.path().join("unreferenced/old.avif")).unwrap(),
+            b"avif"
+        );
+        assert!(!out.path().join("notes.txt").exists());
+        drop(server_runtime);
+    }
+
+    #[test]
+    fn verify_and_stub_report_an_unreadable_tree_as_exit_two() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("no-such-content");
+        assert_eq!(
+            super::run_verify(&missing, Some("https://cdn.example.com".into())),
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            super::run_stub_referenced(&missing, dir.path()),
+            ExitCode::from(2)
+        );
+
+        // Every destination sits under a plain file, so no stub can be written.
+        let content = content_dir_referencing("img/demo/hero.png");
+        let blocked = dir.path().join("blocked");
+        fs::write(&blocked, b"not a directory").unwrap();
+        assert_eq!(
+            super::run_stub_referenced(content.path(), &blocked),
+            ExitCode::from(2)
+        );
+    }
+
     #[test]
     fn a_bucket_operation_without_a_bucket_name_is_refused_before_it_runs() {
         let ran = std::cell::Cell::new(false);

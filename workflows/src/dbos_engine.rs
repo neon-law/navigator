@@ -1245,6 +1245,23 @@ mod tests {
 mod schedule_ownership_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_manual_start_of_an_unregistered_or_unknown_workflow_starts_nothing() {
+        let manual = ManualSchedules::default();
+        for service in [
+            "BillingCanary",
+            "BillingDigest",
+            "NotationReset",
+            assistant_chat_purge::WORKFLOW,
+            "ExampleUnknown",
+        ] {
+            assert!(
+                !manual.start(service, "example-manual-run").await.unwrap(),
+                "{service}"
+            );
+        }
+    }
+
     #[test]
     fn combined_schedules_keep_worker_provider_and_timer_policy_and_application_only_contexts() {
         let provider: Arc<dyn crate::billing_canary::BillingCanaryProvider> =

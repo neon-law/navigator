@@ -1227,6 +1227,247 @@ mod tests {
         .unwrap();
         assert_eq!(saved, "Firm Mail Provider saved.");
     }
+
+    #[tokio::test]
+    async fn approved_email_domain_is_normalized_and_must_be_confirmed() {
+        use std::process::ExitCode;
+        let server = directory().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/firms/{SOURCE}")))
+            .and(body_json(json!({ "approved_email_domain": "example.com" })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "approved_email_domain": "example.com" })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/firms/{SOURCE}")))
+            .and(body_json(json!({ "approved_email_domain": "example.org" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        let domain = |domain| firm_args(["approved-email-domain", "example-duplicate", domain]);
+        assert_eq!(domain(" Example.COM ").await, ExitCode::SUCCESS);
+        assert_eq!(domain("example.org").await, ExitCode::FAILURE);
+    }
+
+    async fn firm_args<const N: usize>(args: [&str; N]) -> std::process::ExitCode {
+        firm(&args).await
+    }
+
+    #[tokio::test]
+    async fn outlook_settings_and_an_absent_admin_dri_reach_the_site_through_the_cli() {
+        use std::process::ExitCode;
+        let server = directory().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let tenant = "0192f0a0-0000-7000-8000-0000000000aa";
+        Mock::given(method("PUT"))
+            .and(path(format!("/app/api/firms/{SOURCE}/mail-provider")))
+            .and(body_json(json!({
+                "provider": "outlook", "tenant_id": tenant, "client_id": tenant
+            })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/firms/{SOURCE}/admin-dri")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "person_id": null })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let outlook = [
+            "mail-provider",
+            "example-duplicate",
+            "outlook",
+            "--tenant-id",
+            tenant,
+            "--client-id",
+            tenant,
+        ];
+        assert_eq!(firm(&outlook).await, ExitCode::SUCCESS);
+        assert_eq!(
+            firm(&["admin-dri", "example-duplicate"]).await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    /// A move names a Brand the target wears, never the retiring Firm itself.
+    #[tokio::test]
+    async fn retire_refuses_a_target_that_cannot_take_the_projects() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/firms"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "id": SOURCE, "name": "Example Duplicate", "slug": "example-duplicate",
+                  "brands": [] },
+                { "id": TARGET, "name": "Example Survivor", "slug": "example-survivor",
+                  "brands": ["example-one", "example-two"] }
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        let retire = |firm, brand| Action::Retire {
+            slug: "example-duplicate",
+            mode: super::RetireMode::MoveTo { firm, brand },
+            dry_run: true,
+        };
+        for (firm, brand, refusal) in [
+            ("example-duplicate", None, "into itself"),
+            (
+                "example-survivor",
+                Some("example-other"),
+                "does not wear Brand",
+            ),
+            ("example-survivor", None, "wears no single Brand"),
+        ] {
+            let error = run_at(&server.uri(), "t", retire(firm, brand))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(refusal), "{error}");
+        }
+        let plan = run_at(
+            &server.uri(),
+            "t",
+            retire("example-survivor", Some("example-two")),
+        )
+        .await
+        .unwrap();
+        assert!(plan.contains("would: delete Firm"), "{plan}");
+    }
+
+    /// `--close` closes each open Project, skips a closed one, and deletes the
+    /// Firm only after the directory stops listing it.
+    #[tokio::test]
+    async fn retire_close_closes_open_projects_then_deletes_the_firm() {
+        use std::process::ExitCode;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use wiremock::Request;
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let open_id = uuid::Uuid::now_v7();
+        let closed_id = uuid::Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": open_id, "code": "a-open", "firm_id": SOURCE, "status": "open"},
+                {"id": closed_id, "code": "b-closed", "firm_id": SOURCE, "status": "closed"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{open_id}/deadlines")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{open_id}/lifecycle")))
+            .and(body_json(
+                json!({ "transition": "close", "reason": "engagement_completed" }),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let deleted = Arc::new(AtomicBool::new(false));
+        let gone = Arc::clone(&deleted);
+        Mock::given(method("GET"))
+            .and(path("/app/api/firms"))
+            .respond_with(move |_: &Request| {
+                let mut firms = vec![json!({"id": TARGET, "name": "Example Survivor",
+                    "slug": "example-survivor", "brands": []})];
+                if !gone.load(Ordering::SeqCst) {
+                    firms.push(json!({"id": SOURCE, "name": "Example Duplicate",
+                        "slug": "example-duplicate", "brands": []}));
+                }
+                ResponseTemplate::new(200).set_body_json(firms)
+            })
+            .mount(&server)
+            .await;
+        // The first delete is answered but the Firm stays listed; the second
+        // takes it out of the directory.
+        Mock::given(method("DELETE"))
+            .and(path(format!("/app/api/firms/{SOURCE}")))
+            .respond_with(ResponseTemplate::new(204))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let flag = Arc::clone(&deleted);
+        Mock::given(method("DELETE"))
+            .and(path(format!("/app/api/firms/{SOURCE}")))
+            .respond_with(move |_: &Request| {
+                flag.store(true, Ordering::SeqCst);
+                ResponseTemplate::new(204)
+            })
+            .mount(&server)
+            .await;
+        let close = [
+            "retire",
+            "example-duplicate",
+            "--close",
+            "--reason",
+            "engagement_completed",
+            "--deadlines",
+            "keep",
+        ];
+        assert_eq!(firm(&close).await, ExitCode::FAILURE);
+        assert_eq!(firm(&close).await, ExitCode::SUCCESS);
+    }
+
+    /// A move whose Projects are still owned afterwards stops before deleting.
+    #[tokio::test]
+    async fn retire_move_stops_when_the_firm_still_owns_projects() {
+        use std::process::ExitCode;
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let project = uuid::Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path("/app/api/firms"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "id": SOURCE, "name": "Example Duplicate", "slug": "example-duplicate",
+                  "brands": [] },
+                { "id": TARGET, "name": "Example Survivor", "slug": "example-survivor",
+                  "brands": ["example-brand"] }
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": project, "code": "a-open", "firm_id": SOURCE, "status": "open"}
+            ])))
+            .mount(&server)
+            .await;
+        write(
+            &server,
+            "PATCH",
+            format!("/app/api/projects/{project}"),
+            200,
+        )
+        .await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let args = [
+            "retire",
+            "example-duplicate",
+            "--to",
+            "example-survivor",
+            "--brand",
+            "example-brand",
+        ];
+        assert_eq!(firm(&args).await, ExitCode::FAILURE);
+    }
 }
 
 use crate::{firm_forgejo, HostOpt};

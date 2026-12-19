@@ -1107,6 +1107,231 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_or_unreadable_create_names_the_resource() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/p/locations/us-west4/repositories"))
+            .and(query_param("repositoryId", "garbled"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/p/locations/us-west4/repositories"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("unavailable"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/p/serviceAccounts"))
+            .and(body_partial_json(json!({"accountId": "example-new"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/p/serviceAccounts"))
+            .and(body_partial_json(json!({"accountId": "example-old"})))
+            .respond_with(ResponseTemplate::new(409))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/p/serviceAccounts"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+            .mount(&server)
+            .await;
+        let client = client_for(&server, &[GcpService::ArtifactRegistry, GcpService::Iam]);
+
+        assert!(matches!(
+            ensure_repository(&client, "p", "us-west4", "garbled").await,
+            Err(SetupError::Json { .. })
+        ));
+        let error = ensure_repository(&client, "p", "us-west4", "navigator")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SetupError::BadStatus { status: 403, .. }),
+            "{error}"
+        );
+        assert!(error.to_string().contains("navigator"), "{error}");
+        let error = ensure_cleanup_policy(&client, "p", "us-west4", "navigator")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SetupError::BadStatus { status: 500, .. }),
+            "{error}"
+        );
+        assert_eq!(
+            ensure_ci_service_account(&client, "p", "example-new")
+                .await
+                .unwrap(),
+            EnsureOutcome::Created
+        );
+        assert_eq!(
+            ensure_ci_service_account(&client, "p", "example-old")
+                .await
+                .unwrap(),
+            EnsureOutcome::AlreadyExists
+        );
+        let error = ensure_ci_service_account(&client, "p", "example-denied")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("example-denied"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn long_running_iam_writes_surface_refusals_and_unreadable_operations() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/refused"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/garbled"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/v1/done"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"done": true})))
+            .mount(&server)
+            .await;
+        let client = client_for(&server, &[GcpService::Iam]);
+        let body = json!({});
+
+        let error = create_lro_or_conflict(
+            &client,
+            GcpService::Iam,
+            "/v1/refused",
+            &body,
+            "create pool",
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error, SetupError::BadStatus { status: 403, .. }),
+            "{error}"
+        );
+        assert!(matches!(
+            create_lro_or_conflict(
+                &client,
+                GcpService::Iam,
+                "/v1/garbled",
+                &body,
+                "create pool"
+            )
+            .await,
+            Err(SetupError::Json { .. })
+        ));
+        let error = patch_lro(
+            &client,
+            GcpService::Iam,
+            "/v1/refused",
+            &body,
+            "update provider",
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("update provider"), "{error}");
+        assert!(matches!(
+            patch_lro(
+                &client,
+                GcpService::Iam,
+                "/v1/garbled",
+                &body,
+                "update provider"
+            )
+            .await,
+            Err(SetupError::Json { .. })
+        ));
+        patch_lro(
+            &client,
+            GcpService::Iam,
+            "/v1/done",
+            &body,
+            "update provider",
+        )
+        .await
+        .unwrap();
+        let error = read_wif_provider(&client, "/v1/refused", "read provider")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SetupError::BadStatus { status: 403, .. }),
+            "{error}"
+        );
+        assert!(matches!(
+            read_wif_provider(&client, "/v1/garbled", "read provider").await,
+            Err(SetupError::Json { .. })
+        ));
+    }
+
+    #[test]
+    fn a_wif_condition_is_rewritten_only_when_every_grant_is_accounted_for() {
+        let main =
+            "assertion.repository == 'example/navigator' && assertion.ref == 'refs/heads/main'";
+        let refused = |original: &str, repo: &str, owner: &str| {
+            reconcile_wif_condition(original, repo, owner)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refused(main, "navigator", "example").contains("owner/repo"));
+        assert!(refused(main, "example/navigator", "bad owner").contains("valid GitHub owner"));
+        assert!(refused("(unbalanced", "example/navigator", "example").contains("unbalanced"));
+        assert!(refused(
+            &format!("{main} || ({main})"),
+            "example/navigator",
+            "example"
+        )
+        .contains("repeats"));
+        assert!(refused(
+            "assertion.repository == 'other/repo' && assertion.ref == 'refs/heads/main'",
+            "example/navigator",
+            "example"
+        )
+        .contains("unknown or uncovered"));
+        assert!(refused(
+            "assertion.repository_owner == 'example' && assertion.ref == 'refs/heads/main'",
+            "example/navigator",
+            "example"
+        )
+        .contains("does not contain the Navigator grant"));
+        let sibling =
+            "assertion.repository == 'example/sibling' && assertion.ref == 'refs/heads/main'";
+        let rewritten = reconcile_wif_condition(
+            &format!("({main}) || {sibling} || (assertion.repository_owner=='example' && assertion.ref=='refs/heads/main')"),
+            "example/navigator",
+            "example",
+        )
+        .unwrap();
+        assert_eq!(
+            rewritten,
+            format!(
+                "({}) || ({main})",
+                repository_owner_attribute_condition("example")
+            )
+        );
+    }
+
+    #[test]
+    fn cel_disjunctions_split_only_at_the_top_level_outside_strings() {
+        assert_eq!(
+            split_cel_disjunction("a || (b || c) || 'd || e'"),
+            Some(vec!["a", "(b || c)", "'d || e'"])
+        );
+        assert_eq!(
+            split_cel_disjunction(r"'it\'s' || x"),
+            Some(vec![r"'it\'s'", "x"])
+        );
+        for unbalanced in ["a)", "(a", "'open", "a || ", "|| a"] {
+            assert_eq!(split_cel_disjunction(unbalanced), None, "{unbalanced}");
+        }
+        assert_eq!(normalize_cel_clause("((a == 'x') )"), "a=='x'");
+        assert_eq!(normalize_cel_clause("(a) && (b)"), "(a)&&(b)");
+        assert_eq!(normalize_cel_clause(r"(s == '\')')"), r"s=='\')'");
+    }
+
+    #[tokio::test]
     async fn ensure_repository_treats_409_as_already_exists() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))

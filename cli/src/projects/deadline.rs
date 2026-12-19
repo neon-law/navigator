@@ -1632,6 +1632,22 @@ mod tests {
         assert!(!matches(json!({"due_at":"2030-07-17T04:00:00Z"})));
     }
 
+    #[test]
+    fn a_replayed_create_matches_only_its_own_saved_fields() {
+        let project = Uuid::now_v7();
+        let row = json!({"id": "saved", "project_id": project, "replay_key": "retry",
+            "status": "open", "due_at": "2030-07-17T04:00:00Z", "due_on": null,
+            "description": null, "source": "lawyer", "title": "Answer due", "reminder_minutes": [60]});
+        let matches = |body| super::matches_create(&row, project, "retry", &body);
+        assert!(matches(json!({"due_at": " 2030-07-17T04:00:00+00:00 ",
+            "description": "", "source": "", "title": "Answer due", "reminder_minutes": [60]})));
+        assert!(!matches(json!({"due_at": "not a time"})));
+        assert!(!matches(json!({"due_on": {"date": "2030-07-16"}})));
+        assert!(!matches(json!({"title": "Reply due"})));
+        assert!(!matches(json!({"reminder_minutes": [30]})));
+        assert!(!super::matches_create(&row, project, "other", &json!({})));
+    }
+
     async fn matter() -> (MockServer, crate::projects::test_login::Login, String) {
         let id = Uuid::new_v4();
         let (server, login) = site(json!([{"id": id, "code": CODE}])).await;
@@ -1984,6 +2000,199 @@ mod tests {
                 .await;
             assert_eq!(super::sync(Some(&host), Some(CODE), true).await, expected);
         }
+    }
+
+    /// Answer the mirror door: the write with `write`, the dry-run preview with `preview`.
+    async fn mirror(server: &MockServer, write: ResponseTemplate, preview: serde_json::Value) {
+        let door = "/app/api/integrations/calendar/deadline-mirror";
+        server.reset().await;
+        answer(
+            server,
+            "GET",
+            "/app/api/projects",
+            200,
+            json!([{"id": Uuid::new_v4(), "code": CODE}]),
+        )
+        .await;
+        Mock::given(method("POST"))
+            .and(path(door))
+            .and(body_json(
+                json!({"project_code": CODE, "all": false, "dry_run": false}),
+            ))
+            .respond_with(write)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(door))
+            .and(body_json(
+                json!({"project_code": CODE, "all": false, "dry_run": true}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(preview))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_lost_sync_response_is_verified_by_a_fresh_preview() {
+        let (server, _login, _door) = matter().await;
+        let host = server.uri();
+        let gateway = || ResponseTemplate::new(502);
+        let row = |extra: serde_json::Value| {
+            let mut row = json!({"project_code": CODE, "outcome": "mirrored"});
+            row.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({"results": [row]})
+        };
+        for (preview, expected) in [
+            (
+                row(json!({"calendar_recorded": true, "pending_changes": 0})),
+                ExitCode::SUCCESS,
+            ),
+            (
+                row(json!({"calendar_target": "personal", "pending_changes": 0})),
+                ExitCode::SUCCESS,
+            ),
+            (
+                row(json!({"calendar_recorded": true, "pending_changes": 3})),
+                ExitCode::FAILURE,
+            ),
+            (row(json!({"calendar_recorded": false})), ExitCode::FAILURE),
+            (row(json!({})), ExitCode::FAILURE),
+            (json!({"results": []}), ExitCode::FAILURE),
+        ] {
+            mirror(&server, gateway(), preview).await;
+            assert_eq!(super::sync(Some(&host), Some(CODE), false).await, expected);
+        }
+
+        // A missing calendar owner exits 2 with the site's message; any other
+        // refusal fails.
+        let owner = json!({"error": "calendar_owner_missing", "message": "Name a calendar owner"});
+        mirror(
+            &server,
+            ResponseTemplate::new(422).set_body_json(owner),
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            super::sync(Some(&host), Some(CODE), false).await,
+            ExitCode::from(2)
+        );
+        mirror(
+            &server,
+            ResponseTemplate::new(422).set_body_json(json!({"error": "other"})),
+            json!({}),
+        )
+        .await;
+        assert_eq!(
+            super::sync(Some(&host), Some(CODE), false).await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_prints_each_planned_calendar_event() {
+        let (server, _login, _door) = matter().await;
+        let host = server.uri();
+        let preview = json!({"results": [
+            {"project_code": CODE, "outcome": "planned", "calendar_target": "personal",
+             "event_review": [{"event_id": "evt-1", "verification": "matches",
+                               "deadline_id": "dl-1", "managed_guest_copies": 2}]},
+            {"project_code": CODE, "outcome": "skipped_closed", "calendar_recorded": false,
+             "provider_reason": "rate_limited", "provider_action": "listing events"},
+        ]});
+        mirror(&server, ResponseTemplate::new(500), preview).await;
+        assert_eq!(
+            super::sync(Some(&host), Some(CODE), true).await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[test]
+    fn reminders_read_as_minutes_largest_first() {
+        assert_eq!(
+            super::reminder_field("1w, 4d,1d,5h,30", false).unwrap(),
+            json!([10_080, 5_760, 1_440, 300, 30])
+        );
+        assert_eq!(super::reminder_field("NONE", false).unwrap(), json!([]));
+        assert_eq!(
+            super::reminder_field("default", true).unwrap(),
+            serde_json::Value::Null
+        );
+        for refused in ["default", "2 fortnights", "x", "5w", "1m,2m,3m,4m,5m,6m"] {
+            assert!(super::reminder_field(refused, false).is_err(), "{refused}");
+        }
+        assert!(super::reminder_field("999999999999999w", false)
+            .unwrap_err()
+            .to_string()
+            .contains("too large"));
+    }
+
+    #[tokio::test]
+    async fn a_close_plan_reads_open_rows_and_posts_only_the_chosen_transitions() {
+        use super::DeadlineChoice::{Cancel, Complete, Keep};
+        let id = Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": CODE}])).await;
+        let host = server.uri();
+        let door = format!("/app/api/projects/{id}/deadlines");
+        let (first, second, kept) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        answer(
+            &server,
+            "GET",
+            &door,
+            200,
+            json!([
+                {"id": first, "status": "open", "title": "Answer due"},
+                {"id": second, "status": "open", "title": ""},
+                {"id": kept, "status": "completed", "title": "Done"},
+                {"id": "not-a-uuid", "status": "open"},
+            ]),
+        )
+        .await;
+        let open = super::fetch_open_deadlines(Some(&host), CODE)
+            .await
+            .unwrap();
+        assert_eq!(
+            open.iter()
+                .map(|row| (row.id, row.title.as_str()))
+                .collect::<Vec<_>>(),
+            [(first, "Answer due"), (second, "Deadline")]
+        );
+        for (row, verb) in [(first, "complete"), (second, "cancel")] {
+            Mock::given(method("POST"))
+                .and(path(format!("{door}/{row}/{verb}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": row})))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        super::apply_deadline_plan(
+            Some(&host),
+            CODE,
+            &[(first, Complete), (second, Cancel), (kept, Keep)],
+        )
+        .await
+        .unwrap();
+        // Keeping every row needs no site at all.
+        super::apply_deadline_plan(Some("http://127.0.0.1:9"), CODE, &[(kept, Keep)])
+            .await
+            .unwrap();
+        assert_eq!(Complete.as_str(), "complete");
+        assert_eq!(Keep.as_str(), "keep");
+
+        server.reset().await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/projects",
+            200,
+            json!([{"id": id, "code": CODE}]),
+        )
+        .await;
+        answer(&server, "GET", &door, 200, json!({"rows": []})).await;
+        assert!(super::fetch_open_deadlines(Some(&host), CODE)
+            .await
+            .is_err());
     }
 
     #[test]

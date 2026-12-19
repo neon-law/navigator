@@ -62,6 +62,11 @@ impl LibreOffice {
             .unwrap_or_default()
             .into_iter()
             .chain(std::iter::once(PathBuf::from(MACOS_SOFFICE)));
+        Self::first_of(candidates)
+    }
+
+    /// The first candidate that is a file and reports itself as `LibreOffice`.
+    fn first_of(candidates: impl IntoIterator<Item = PathBuf>) -> Result<Self> {
         let program = candidates
             .into_iter()
             .find(|candidate| candidate.is_file())
@@ -501,6 +506,73 @@ mod tests {
             3,
             "the rest of the manifest stays"
         );
+    }
+
+    #[test]
+    fn the_first_installed_libreoffice_is_found_and_a_fork_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let missing = root.join("absent/soffice");
+        assert!(LibreOffice::first_of([missing.clone()])
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("brew install --cask libreoffice"));
+        let fork = crate::media_transcribe::tests::fake_tool(
+            root,
+            "fork-soffice",
+            "echo 'Collabora Office 24.04'",
+        );
+        assert!(LibreOffice::first_of([fork])
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("not LibreOffice"));
+        let real = crate::media_transcribe::tests::fake_tool(
+            root,
+            "soffice",
+            "echo 'LibreOffice 25.8.3.2 a1b2c3'",
+        );
+        let found = LibreOffice::first_of([missing, real.clone()]).unwrap();
+        assert_eq!(found.program, real);
+    }
+
+    #[test]
+    fn promotion_stamps_named_dates_and_records_them_in_the_packet() {
+        let dir = packet();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let hearing = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        let values = Values {
+            case_number: Some("00-0-00000-00".into()),
+            dates: vec![("hearing".into(), hearing)],
+        };
+        let outcomes = promote(dir.path(), &values, &Lines, today).unwrap();
+        assert!(outcomes
+            .iter()
+            .any(|(_, outcome)| matches!(outcome, Outcome::Promoted { .. })));
+        assert_eq!(
+            Manifest::read(dir.path()).unwrap().dates["hearing"],
+            hearing
+        );
+        // A second run finds its File-Ready copy already there and holds.
+        std::fs::write(
+            dir.path()
+                .join("Pre-Filing/2026.12.09_motion-to-modify.pdf"),
+            b"%PDF-1.4",
+        )
+        .unwrap();
+        let again = promote(dir.path(), &values, &Lines, today).unwrap();
+        assert!(again
+            .iter()
+            .any(|(paper, outcome)| paper.title == "motion-to-modify"
+                && matches!(outcome, Outcome::Held { .. })));
+    }
+
+    #[test]
+    fn the_verb_refuses_a_folder_that_is_not_a_packet() {
+        let dir = tempfile::tempdir().unwrap();
+        // A packet verb that cannot run exits 2, apart from a held paper.
+        assert_eq!(run(dir.path(), &Values::default()), ExitCode::from(2));
     }
 
     #[test]

@@ -2905,4 +2905,112 @@ mod tests {
         let date = paragraph_with(&document, "{{custom_datetime__signed_on}}");
         assert!(!date.contains("w:highlight"), "{date}");
     }
+
+    #[test]
+    fn a_stipulation_justifies_its_prose_and_breaks_before_the_proposed_order() {
+        let document = proposed_order(
+            "<!-- stipulation -->\n\nThe parties stipulate as follows.\n\n\
+             1. First term.\n\n<!-- proposed-order -->\n\nIT IS SO ORDERED.\n",
+            false,
+        );
+        let prose = paragraph_with(&document, "The parties stipulate");
+        assert!(
+            prose.contains(r#"<w:ind w:firstLine="720"/><w:jc w:val="both"/>"#),
+            "{prose}"
+        );
+        let term = paragraph_with(&document, "First term.");
+        assert!(term.contains("1.</w:t></w:r><w:r><w:tab/></w:r>"), "{term}");
+        let order = document
+            .find("[Proposed] Order")
+            .expect("proposed order heading");
+        let break_at = document[..order]
+            .rfind("<w:pageBreakBefore/>")
+            .expect("page break");
+        assert!(document[break_at..order].matches("<w:p>").count() <= 1);
+        assert!(order < document.find("IT IS SO ORDERED.").unwrap());
+    }
+
+    #[test]
+    fn deep_headings_rules_and_table_cell_breaks_keep_their_word_shapes() {
+        let source = "### Third\n\n#### Fourth\n\n##### Fifth\n\n###### Sixth\n\n---\n\n\
+                      | Party | Address |\n| --- | --- |\n| Example Party | One<br>Two |\n";
+        let bytes = render_notation(source, None, &RenderOptions::default()).unwrap();
+        let document = part(&bytes, "word/document.xml");
+        for (style, text) in [
+            ("Heading2", "Third"),
+            ("Heading3", "Fourth"),
+            ("Heading4", "Fifth"),
+            ("Heading5", "Sixth"),
+        ] {
+            let paragraph = paragraph_with(&document, text);
+            assert!(
+                paragraph.contains(&format!(r#"<w:pStyle w:val="{style}"/>"#)),
+                "{paragraph}"
+            );
+        }
+        assert!(document.contains("────────────────────────"), "{document}");
+        let cell = paragraph_with(&document, "One");
+        assert!(cell.contains("<w:br/>") && cell.contains("Two"), "{cell}");
+    }
+
+    #[test]
+    fn a_wide_wordmark_letterhead_sets_the_brand_face_address_and_bronze_rule() {
+        let header = |logo: &'static [u8]| {
+            let bytes = render_notation(
+                "Body.",
+                Some(&RenderLetterhead {
+                    name: "Example Brand",
+                    entity: "Example Brand",
+                    phone: "",
+                    email: "contact@examplefirm.test",
+                    web: "",
+                    postal_address: "1 Example Way\n\n Example City, NV 00000 ",
+                    font_family: "Example Serif",
+                    wide_wordmark: true,
+                    logo_png: logo,
+                }),
+                &RenderOptions::default(),
+            )
+            .unwrap();
+            part(&bytes, "word/header2.xml")
+        };
+        let drawn = header(b"png");
+        assert!(drawn.contains(r#"cx="2423160" cy="342984""#), "{drawn}");
+        assert!(!drawn.contains("EXAMPLE BRAND"), "{drawn}");
+        let typed = header(&[]);
+        assert!(
+            typed.contains("092039") && typed.contains("85714F"),
+            "{typed}"
+        );
+        assert!(
+            typed.contains(r#"<w:rFonts w:ascii="Example Serif" w:hAnsi="Example Serif"/>"#),
+            "{typed}"
+        );
+        assert!(typed.contains(">1 Example Way<") && typed.contains(">Example City, NV 00000<"));
+    }
+
+    /// A captioned office footer may centre its page number instead of printing "Page N of M" beside the title.
+    #[test]
+    fn an_office_footer_can_centre_its_page_number() {
+        let markdown = "```caption\ncourt: SUPERIOR COURT OF WASHINGTON, COUNTY OF SAMPLE\n\
+            parties: In re the Marriage of:\ncase: No. __________\noffice: SAMPLE LAW\n\
+            page_number_position: bottom_center\n```\n\n# NOTICE\n\nCounsel appears.\n";
+        let package = render_notation(
+            markdown,
+            None,
+            &RenderOptions {
+                pleading: Some(RAILED),
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+        let footer = part(&package, "word/footer1.xml");
+        let centred = footer.split("<w:tbl>").next().unwrap();
+        assert!(
+            centred.contains(r#"<w:jc w:val="center"/>"#) && centred.contains(" PAGE "),
+            "{footer}"
+        );
+        assert!(!footer.contains("Page "), "{footer}");
+        assert!(footer.contains("SAMPLE LAW"), "{footer}");
+    }
 }

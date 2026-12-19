@@ -1942,6 +1942,36 @@ mod subscription_tests {
             .await
             .is_err());
     }
+
+    #[tokio::test]
+    async fn checkout_and_subscription_reads_accept_only_the_requested_object_in_this_mode() {
+        let server = MockServer::start().await;
+        let purchase = Uuid::now_v7();
+        let mut foreign_session = session(purchase);
+        foreign_session["id"] = json!("cs_test_other");
+        let mut live_subscription = subscription();
+        live_subscription["livemode"] = json!(true);
+        for (route, body) in [
+            ("/v1/checkout/sessions/cs_test_checkout", session(purchase)),
+            ("/v1/checkout/sessions/cs_test_swapped", foreign_session),
+            ("/v1/subscriptions/sub_synthetic", subscription()),
+            ("/v1/subscriptions/sub_live", live_subscription),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let mut stripe = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
+        stripe.base = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
+        let checkout = stripe.checkout_session("cs_test_checkout").await.unwrap();
+        assert_eq!(checkout.client_reference_id, purchase.to_string());
+        assert!(stripe.checkout_session("cs_test_swapped").await.is_err());
+        let renewal = stripe.subscription("sub_synthetic").await.unwrap();
+        assert_eq!(renewal.customer, "cus_synthetic");
+        assert!(stripe.subscription("sub_live").await.is_err());
+    }
 }
 
 #[cfg(test)]
@@ -2343,6 +2373,302 @@ mod one_off_tests {
                 stripe.send_finalized(key, refused).await.is_err(),
                 "{refused}"
             );
+        }
+    }
+
+    /// Mount one paged `GET` read: the first page when no cursor is sent, the second after `cursor`.
+    async fn mount_pages(
+        server: &MockServer,
+        route: &str,
+        cursor: &str,
+        first: serde_json::Value,
+        second: serde_json::Value,
+    ) {
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path(route))
+            .and(matchers::query_param("starting_after", cursor))
+            .respond_with(ResponseTemplate::new(200).set_body_json(second))
+            .with_priority(1)
+            .mount(server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(first))
+            .with_priority(2)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn payment_charge_and_refund_reads_follow_every_page_and_refuse_foreign_rows() {
+        let server = MockServer::start().await;
+        let payment = |id: &str, invoice: &str| {
+            json!({"id": id, "amount_paid": 5000, "status_transitions": {"paid_at": 1_700_000_000},
+                "payment": {"type": "charge"}, "invoice": invoice, "livemode": false,
+                "currency": "usd", "status": "paid"})
+        };
+        mount_pages(
+            &server,
+            "/v1/invoice_payments",
+            "inpay_one",
+            json!({"has_more": true, "data": [payment("inpay_one", "in_synthetic")]}),
+            json!({"has_more": false, "data": [payment("inpay_two", "in_synthetic")]}),
+        )
+        .await;
+        let charge = |id: &str, invoice: &str| json!({"id": id, "amount_refunded": 0, "invoice": invoice, "livemode": false});
+        mount_pages(
+            &server,
+            "/v1/charges",
+            "ch_one",
+            json!({"has_more": true, "data": [charge("ch_one", "in_synthetic")]}),
+            json!({"has_more": false, "data": [charge("ch_two", "in_other")]}),
+        )
+        .await;
+        let refund = |id: &str| {
+            json!({"id": id, "amount": 100, "created": 1_700_000_000, "status": "succeeded",
+                "charge": "ch_one", "livemode": false, "balance_transaction": {"fee": 0}})
+        };
+        mount_pages(
+            &server,
+            "/v1/refunds",
+            "re_one",
+            json!({"has_more": true, "data": [refund("re_one")]}),
+            json!({"has_more": true, "data": []}),
+        )
+        .await;
+        let stripe = client(&server);
+
+        let payments = stripe.invoice_payments("in_synthetic").await.unwrap();
+        assert_eq!(
+            payments.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["inpay_one", "inpay_two"]
+        );
+        assert!(stripe.invoice_payments("in_other").await.is_err());
+        assert!(stripe.invoice_payments("../charges").await.is_err());
+
+        assert!(matches!(
+            stripe.invoice_charges("in_synthetic").await,
+            Err(BillingError::Provider(message)) if message.contains("does not match")
+        ));
+        assert!(stripe.invoice_charges("ch_one").await.is_err());
+
+        assert!(matches!(
+            stripe.charge_refunds("ch_one").await,
+            Err(BillingError::Provider(message)) if message.contains("did not advance")
+        ));
+        assert!(stripe.charge_refunds("in_synthetic").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_composed_draft_applies_only_an_active_promotion_code_in_this_mode() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/promotion_codes"))
+            .and(matchers::query_param("code", "WELCOME"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [
+                {"id": "promo_live", "livemode": true},
+                {"id": "promo_synthetic", "livemode": false}
+            ]})))
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/promotion_codes"))
+            .and(matchers::query_param("code", "EXPIRED"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": []})))
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/invoices"))
+            .and(matchers::body_string_contains(
+                "discounts%5B0%5D%5Bpromotion_code%5D=promo_synthetic",
+            ))
+            .and(matchers::body_string_contains("description=Reviewed+memo"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": "in_composed", "livemode": false})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/invoiceitems"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": "ii_synthetic", "livemode": false})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/invoices/in_composed"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "in_composed", "livemode": false, "auto_advance": false, "status": "draft",
+                "currency": "usd", "total": 4000, "subtotal": 5000
+            })))
+            .mount(&server)
+            .await;
+        let line = |description: &str, cents: i64| crate::InvoiceLine {
+            description: description.into(),
+            quantity: 1,
+            unit_amount_cents: cents,
+            account_code: "200".into(),
+            project_cost_id: None,
+            cost_source_reference: None,
+        };
+        let request = InvoiceRequest {
+            contact_id: None,
+            contact_name: "Example Client".into(),
+            contact_email: "client@example.com".into(),
+            reference: "example".into(),
+            issued_date: None,
+            due_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 31),
+            line_items: vec![line("Reviewed work", 6000), line("Courtesy credit", -1000)],
+        };
+        let draft = |code| ComposedDraft {
+            request: &request,
+            customer: "cus_synthetic",
+            promotion_code: Some(code),
+            memo: Some("Reviewed memo"),
+        };
+        let stripe = client(&server);
+        assert_eq!(
+            stripe
+                .create_composed_draft(Uuid::nil(), &draft("WELCOME"))
+                .await
+                .unwrap()
+                .0,
+            "in_composed"
+        );
+        for refused in ["EXPIRED", "", "not a code", &"A".repeat(65)] {
+            assert!(
+                stripe
+                    .create_composed_draft(Uuid::nil(), &draft(refused))
+                    .await
+                    .is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_an_invoice_voids_or_writes_it_off_only_as_stripe_confirms() {
+        let server = MockServer::start().await;
+        let key = Uuid::nil();
+        for (verb, status) in [("void", "void"), ("mark_uncollectible", "open")] {
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path(format!("/v1/invoices/in_synthetic/{verb}")))
+                .and(matchers::header("Idempotency-Key", format!("{key}/{verb}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(sent(status, 0)))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let stripe = client(&server);
+        stripe
+            .close_invoice(key, "in_synthetic", false)
+            .await
+            .unwrap();
+        assert!(stripe
+            .close_invoice(key, "in_synthetic", true)
+            .await
+            .is_err());
+        assert!(stripe.close_invoice(key, "../void", false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_customer_list_follows_its_cursor_and_refuses_repeated_rows() {
+        let server = MockServer::start().await;
+        let customer =
+            |id: &str| json!({"id": id, "livemode": false, "name": "Example", "email": null});
+        mount_pages(
+            &server,
+            "/v1/customers",
+            "cus_one",
+            json!({"has_more": true, "data": [customer("cus_one")]}),
+            json!({"has_more": false, "data": [customer("cus_two")]}),
+        )
+        .await;
+        let ids = client(&server)
+            .list_customers()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|customer| customer.id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["cus_one", "cus_two"]);
+
+        let repeated = MockServer::start().await;
+        mount_pages(
+            &repeated,
+            "/v1/customers",
+            "cus_one",
+            json!({"has_more": true, "data": [customer("cus_one")]}),
+            json!({"has_more": true, "data": [customer("cus_one")]}),
+        )
+        .await;
+        assert!(client(&repeated).list_customers().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_reads_only_the_named_usd_invoice_and_an_existing_customer_must_be_stripes()
+    {
+        let server = MockServer::start().await;
+        let mut euro = sent("draft", 0);
+        euro["id"] = json!("in_euro");
+        euro["currency"] = json!("eur");
+        for (id, body) in [("in_synthetic", sent("draft", 0)), ("in_euro", euro)] {
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path(format!("/v1/invoices/{id}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let stripe = client(&server);
+        assert_eq!(
+            stripe
+                .invoice_snapshot("in_synthetic")
+                .await
+                .unwrap()
+                .status,
+            "draft"
+        );
+        assert!(stripe.invoice_snapshot("in_euro").await.is_err());
+        assert!(stripe.invoice_snapshot("cus_synthetic").await.is_err());
+        let one_off = |customer| OneOffInvoice {
+            key: Uuid::nil(),
+            customer,
+            description: "Consultation",
+            amount_cents: 10_000,
+            days_until_due: 14,
+            metadata: ("navigator_purchase_id", Uuid::nil().to_string()),
+        };
+        assert!(stripe
+            .send_one_off_invoice(&one_off(InvoiceCustomer::Existing("acct_synthetic")))
+            .await
+            .is_err());
+        let free = OneOffInvoice {
+            amount_cents: 0,
+            ..one_off(InvoiceCustomer::Existing("cus_synthetic"))
+        };
+        assert!(stripe.send_one_off_invoice(&free).await.is_err());
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET"));
+        for (status, active) in [
+            ("needs_response", true),
+            ("under_review", true),
+            ("warning_under_review", true),
+            ("won", false),
+            ("lost", false),
+        ] {
+            let dispute = ChargeDispute {
+                id: "dp_synthetic".into(),
+                status: status.into(),
+            };
+            assert_eq!(dispute.is_active(), active, "{status}");
         }
     }
 }

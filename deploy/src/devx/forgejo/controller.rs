@@ -1719,6 +1719,116 @@ mod tests {
         drop(server_runtime);
     }
 
+    #[test]
+    fn launches_wait_until_every_pinned_release_is_mirrored() {
+        use wiremock::matchers::{method, path, path_regex, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/o/a/actions/runs"))
+                .respond_with(ResponseTemplate::new(500))
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/o/a/actions/runs"))
+                .and(query_param("status", "waiting"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"workflow_runs": [
+                        {"id": 1, "commit_sha": "aaa1"},
+                        {"id": 2, "commit_sha": "bbb2"},
+                        {"id": 3, "commit_sha": "ccc3"},
+                        {"id": 4, "commit_sha": "ddd4"},
+                        {"id": 5, "commit_sha": "eee5"},
+                        {"id": 6, "commit_sha": 7}
+                    ]})),
+                )
+                .with_priority(2)
+                .mount(&server)
+                .await;
+            for (sha, status, body) in [
+                ("aaa1", 200, "version: 26.11.5\n"),
+                ("bbb2", 404, ""),
+                ("ccc3", 500, ""),
+                ("ddd4", 200, "version: 26.11.6\n"),
+                ("eee5", 200, "version: 26.11.7\n"),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path("/api/v1/repos/o/a/raw/navigator.yaml"))
+                    .and(query_param("ref", sha))
+                    .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                    .mount(&server)
+                    .await;
+            }
+            Mock::given(method("GET"))
+                .and(path_regex(
+                    "^/api/packages/navigator/generic/navigator/26.11.7/",
+                ))
+                .respond_with(ResponseTemplate::new(200))
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path_regex("^/api/packages/"))
+                .respond_with(ResponseTemplate::new(503))
+                .with_priority(2)
+                .mount(&server)
+                .await;
+            server
+        });
+        let mut controller = idle_controller(&server.uri());
+        controller.deployed_release = Some("26.11.5".into());
+
+        controller.mirror_deployed_release();
+        assert!(
+            controller.mirrored.is_empty(),
+            "an unreachable registry mirrors nothing"
+        );
+        assert!(
+            !controller.mirror_pinned("o/a"),
+            "unreadable pins are not ready"
+        );
+        assert!(!controller.mirror_pinned("o/a"));
+        assert_eq!(
+            controller.mirrored.iter().collect::<Vec<_>>(),
+            ["26.11.7"],
+            "only the release the registry serves is ready"
+        );
+        controller.mirrored.insert("26.11.5".into());
+        controller.mirror_deployed_release();
+        assert!(
+            !controller.mirror_pinned("o/a"),
+            "26.11.6 still fails to mirror"
+        );
+        drop(controller);
+        drop(server_runtime);
+    }
+
+    /// `run` installs the process-wide telemetry subscriber, so one
+    /// invocation per test: two selected scopes are refused before any read.
+    #[test]
+    fn the_controller_refuses_an_ambiguous_scope_before_any_read() {
+        let options = Options {
+            url: "https://forge.example.test/".into(),
+            repository: Some("o/a".into()),
+            owner: Some("o".into()),
+            runner_namespace: "runners".into(),
+            context: Some("example-context".into()),
+            egress_host: vec!["forge.example.test".into()],
+            egress_ip: Vec::new(),
+            dns_ip: "169.254.20.10".into(),
+            interval: Duration::from_secs(1),
+            max_runners: 4,
+            once: true,
+        };
+        let error = run(&options).unwrap_err().to_string();
+        assert!(error.contains("select one private repository"), "{error}");
+    }
+
     fn idle_controller(origin: &str) -> Controller {
         Controller {
             cluster: Arc::new(LaunchCluster::default()),

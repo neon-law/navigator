@@ -2546,4 +2546,57 @@ mod tests {
         assert_eq!(drafts.len(), 1, "{drafts:?}");
         assert!(drafts[0].message.contains("notes/nope.md"));
     }
+
+    #[test]
+    fn comment_lines_survive_multiline_quotes_and_carriage_returns() {
+        // Quoted scalars span lines with escapes, doubled apostrophes, and
+        // CRLF endings; the comment after them is still on its own line.
+        let contents = "a: 'it''s\r\n  still quoted'\r\nb: \"line\\\r\n  next\\\"\r\n  more\"\r\nc: 'x\n  y'\nd: \"p\n  q\"\nr: \"\\\n\"\r# note\n";
+        assert_eq!(yaml_comment_lines(contents), [12]);
+        // A block scalar holds hashes until it dedents; a tab-indented line
+        // is still inside it; the header itself can carry a comment.
+        let block =
+            "pages: |  # header\n  # content\n  \t# tabbed\n\n  text\r\nnext: 1 # trailing\n";
+        assert_eq!(yaml_comment_lines(block), [1, 6]);
+        assert!(!is_block_scalar_header(b"|x", 0));
+        assert!(is_block_scalar_header(b"|2-", 0));
+        assert!(!is_block_scalar_header(b"a", 0));
+    }
+
+    #[test]
+    fn a_non_mapping_or_invalid_document_is_one_finding() {
+        let path = Path::new("navigator.yaml");
+        for (contents, expected) in [
+            ("[unclosed", "is not valid YAML"),
+            ("- a list\n", "non-mapping document"),
+            (
+                "version: \"1.0.0\"\nproject: sample-matter\n",
+                "must be a map with `host` and `name`",
+            ),
+            ("project: 7\n", "must be a Project code or a map"),
+            (
+                "version: \"1.0.0\"\nproject:\n  host: not a host\n  name: Not_Valid\n",
+                "is not a hostname",
+            ),
+        ] {
+            let findings = lint_contents(path, contents);
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.message.contains(expected)),
+                "{contents}: {findings:?}"
+            );
+        }
+        let findings = lint_contents(
+            path,
+            "version: \"1.0.0\"\nproject:\n  host: example.test\n  name: Not_Valid\n",
+        );
+        assert!(findings
+            .iter()
+            .any(|finding| finding.message.contains("is not a valid Project code")));
+        let findings = lint_contents(path, "version: \"1.0.0\"\nproject:\n  host: example.test\n");
+        assert!(findings
+            .iter()
+            .any(|finding| finding.message.contains("`project.name` is required")));
+    }
 }

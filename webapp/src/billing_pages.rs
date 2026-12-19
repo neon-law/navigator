@@ -1961,6 +1961,39 @@ mod tests {
             assert!(expenses.rows.is_empty());
             assert!(dioxus_ssr::render_element(expenses_body(&expenses))
                 .contains("No expenses recorded yet."));
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            for (project, payee) in [
+                (&hourly, "Example County Clerk"),
+                (&elsewhere, "Example Courier"),
+            ] {
+                let expense = store::project_costs::HandExpense {
+                    key: Uuid::now_v7(),
+                    occurred_on: today,
+                    payee,
+                    category: model::documents::ExpenseCategory::CourtFilingFee,
+                    description: "Synthetic filing fee",
+                    amount_cents: 27_000,
+                    filename: "receipt.pdf",
+                    content_type: "application/pdf",
+                    bytes: b"%PDF-1.4 synthetic receipt",
+                };
+                store::project_costs::create_hand_entered(
+                    &db, &storage, &pg, project.id, lawyer, &expense,
+                )
+                .await
+                .unwrap();
+            }
+            let expenses = as_lawyer!("", get_billing_expenses());
+            assert_eq!(expenses.show, "unbilled");
+            assert_eq!(
+                expenses.rows.len(),
+                1,
+                "only the lawyer's own matter's cost"
+            );
+            assert_eq!(expenses.rows[0].payee, "Example County Clerk");
+            assert_eq!(expenses.rows[0].code, hourly.code);
+            assert!(expenses.rows[0].receipt.is_some());
 
             let clerk = serve(
                 ViewerRole::Client,

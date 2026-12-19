@@ -10328,4 +10328,166 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         let rows = read_disposition_input(std::io::Cursor::new(r#"[{"Filed"}]"#)).unwrap();
         assert_eq!(rows, r#"[{"Filed"}]"#);
     }
+
+    /// The first-contact reply is saved once on the inbound thread, quoting
+    /// the member's message; every mismatch stops before a provider write.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One site per refused mismatch.
+    async fn plan_first_contact_saves_one_reply_and_refuses_every_mismatch() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let message = |from: &str| {
+            json!({
+                "id": "message-1", "threadId": "thread-1", "labelIds": ["INBOX"],
+                "payload": {
+                    "mimeType": "text/plain",
+                    "headers": [
+                        {"name": "From", "value": from},
+                        {"name": "Date", "value": "Mon, 9 Nov 2026 09:00:00 -0800"},
+                        {"name": "Subject", "value": "Plan question"},
+                        {"name": "Message-ID", "value": "<source@example.test>"}
+                    ],
+                    "body": {"data": GMAIL_BASE64URL.encode("Can we talk?")}
+                }
+            })
+        };
+        let id = uuid::Uuid::new_v4();
+        let draft_query = format!("rfc822msgid:<plan-first-contact.{id}@navigator.invalid>");
+        let site = |thread: serde_json::Value, drafts: serde_json::Value| {
+            let draft_query = draft_query.clone();
+            async move {
+                let server = MockServer::start().await;
+                for (route, body) in [
+                    (
+                        "/users/me/profile".to_string(),
+                        json!({"emailAddress": "lawyer@example.test"}),
+                    ),
+                    (
+                        "/users/me/threads".to_string(),
+                        json!({"threads": [{"id": "thread-1"}]}),
+                    ),
+                    ("/users/me/threads/thread-1".to_string(), thread),
+                    (
+                        "/users/me/settings/sendAs/lawyer@example.test".to_string(),
+                        json!({"sendAsEmail": "lawyer@example.test", "signature": "Example Lawyer"}),
+                    ),
+                ] {
+                    Mock::given(method("GET"))
+                        .and(path(route))
+                        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                        .mount(&server)
+                        .await;
+                }
+                Mock::given(method("GET"))
+                    .and(path("/users/me/drafts"))
+                    .and(query_param("q", draft_query))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(drafts))
+                    .mount(&server)
+                    .await;
+                Mock::given(method("POST"))
+                    .and(path("/users/me/drafts"))
+                    .respond_with(
+                        ResponseTemplate::new(200).set_body_json(json!({"id": "draft-new"})),
+                    )
+                    .mount(&server)
+                    .await;
+                server
+            }
+        };
+        let save = |server: &MockServer, source: &'static str, mailbox: &'static str| {
+            let gmail = super::GmailClient::with_base_url(
+                "synthetic".into(),
+                url::Url::parse(&server.uri()).unwrap(),
+            );
+            async move {
+                super::save_plan_first_contact_on(
+                    &gmail,
+                    id,
+                    source,
+                    "member@example.test",
+                    mailbox,
+                    "Book a time.",
+                )
+                .await
+            }
+        };
+        let thread = |from: &str| json!({"id": "thread-1", "messages": [message(from)]});
+        let member = "Member <member@example.test>";
+
+        let server = site(thread(member), json!({})).await;
+        let saved = save(&server, "<source@example.test>", "lawyer@example.test")
+            .await
+            .unwrap();
+        assert_eq!(saved, "draft-new");
+        let posted: Vec<_> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .collect();
+        assert_eq!(posted.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&posted[0].body).unwrap();
+        assert_eq!(body["message"]["threadId"], "thread-1");
+        let raw = GMAIL_BASE64URL
+            .decode(body["message"]["raw"].as_str().unwrap())
+            .unwrap();
+        let raw = String::from_utf8(raw).unwrap();
+        assert!(raw.starts_with(&format!(
+            "Message-ID: <plan-first-contact.{id}@navigator.invalid>\r\n"
+        )));
+        assert!(raw.contains("In-Reply-To: <source@example.test>"), "{raw}");
+
+        for (thread, drafts, source, mailbox, refusal) in [
+            (
+                thread(member),
+                json!({}),
+                "<>",
+                "lawyer@example.test",
+                "Message-ID is unavailable",
+            ),
+            (
+                thread(member),
+                json!({}),
+                "<source@example.test>",
+                "other@example.test",
+                "does not own this inbox message",
+            ),
+            (
+                thread(member),
+                json!({"drafts": [{"id": "d", "message": {"threadId": "elsewhere"}}]}),
+                "<source@example.test>",
+                "lawyer@example.test",
+                "needs lawyer reconciliation",
+            ),
+            (
+                thread("Someone <someone@example.test>"),
+                json!({}),
+                "<source@example.test>",
+                "lawyer@example.test",
+                "sender needs lawyer review",
+            ),
+            (
+                json!({"id": "thread-1", "messages": []}),
+                json!({}),
+                "<source@example.test>",
+                "lawyer@example.test",
+                "has no inbound message",
+            ),
+        ] {
+            let server = site(thread, drafts).await;
+            let error = save(&server, source, mailbox)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(refusal), "{error}");
+            assert!(server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|request| request.method.as_str() == "GET"));
+        }
+    }
 }

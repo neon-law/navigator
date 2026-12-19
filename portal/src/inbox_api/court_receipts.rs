@@ -146,14 +146,18 @@ fn washoe_notice(subject: &str, body: &str) -> CourtNotice {
     }
 }
 
+/// The deployment's sender and routing settings, by name.
+type Settings<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
+
 async fn court_notice(
     state: &ApiState,
     row: &UnprocessedRow,
+    settings: Settings<'_>,
 ) -> Result<Option<CourtNotice>, ApiError> {
     let subject = row.subject.as_deref().unwrap_or_default();
     let sender_matches = |setting| {
-        std::env::var(setting)
-            .is_ok_and(|sender| matches_sender(&row.channel, &row.external_address, &sender))
+        settings(setting)
+            .is_some_and(|sender| matches_sender(&row.channel, &row.external_address, &sender))
     };
     if sender_matches(WASHOE_SENDER_ENV) {
         return Ok(Some(washoe_notice(subject, &row.body)));
@@ -201,12 +205,21 @@ pub(super) async fn lookup(
     row: &UnprocessedRow,
     scope: Option<&store::inbox::MailboxPreviewScope>,
 ) -> Result<Option<CourtDecision>, ApiError> {
-    let Some(notice) = court_notice(state, row).await? else {
+    lookup_with(state, row, scope, &|setting| std::env::var(setting).ok()).await
+}
+
+async fn lookup_with(
+    state: &ApiState,
+    row: &UnprocessedRow,
+    scope: Option<&store::inbox::MailboxPreviewScope>,
+    settings: Settings<'_>,
+) -> Result<Option<CourtDecision>, ApiError> {
+    let Some(notice) = court_notice(state, row, settings).await? else {
         return Ok(None);
     };
     let pacer_account = notice.rule.name == federal::PACER.name;
     if pacer_account {
-        let settings = std::env::var(PACER_PROJECTS_ENV).unwrap_or_default();
+        let settings = settings(PACER_PROJECTS_ENV).unwrap_or_default();
         let project = store::inbox::pacer_assignment_project(
             row.firm_id,
             scope,
@@ -419,5 +432,110 @@ mod tests {
             one_docket_number(["Filing_00-3-00001-02.pdf", "00-2-00002-01_Receipt.pdf"]),
             None
         );
+    }
+
+    /// Each configured court sender routes its notice through its own rule, the receiving Firm's PACER project
+    /// setting decides the PACER account route, and an unconfigured sender or a non-email channel matches none.
+    #[tokio::test]
+    async fn configured_court_senders_route_their_notices_through_their_own_rules() {
+        use super::{
+            lookup_with, CLARK_SENDER_ENV, ODYSSEY_SENDER_ENV, PACER_PROJECTS_ENV,
+            PACER_SENDER_ENV, WASHOE_SENDER_ENV,
+        };
+
+        store::test_support::with_postgres(async {
+            let db = store::test_support::uninitialized_store();
+            let (firm, _) =
+                store::test_support::seed_firm_with_new_brand(&db, "court-receipts").await;
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let pacer_projects = format!(r#"{{"{firm}":"{}"}}"#, uuid::Uuid::from_u128(7));
+            let settings = move |key: &str| {
+                Some(match key {
+                    CLARK_SENDER_ENV => "clark@example.test".to_owned(),
+                    WASHOE_SENDER_ENV => "washoe@example.test".to_owned(),
+                    ODYSSEY_SENDER_ENV => "odyssey@example.test".to_owned(),
+                    PACER_SENDER_ENV => "pacer@example.test".to_owned(),
+                    PACER_PROJECTS_ENV => pacer_projects.clone(),
+                    _ => return None,
+                })
+            };
+            let row = |channel: &str, from: &str, subject: &str, body: &str| {
+                store::inbox::UnprocessedRow {
+                    id: uuid::Uuid::now_v7(),
+                    conversation_id: uuid::Uuid::now_v7(),
+                    firm_id: firm,
+                    project_id: None,
+                    channel: channel.into(),
+                    provider_message_id: None,
+                    external_address: from.into(),
+                    external_name: None,
+                    subject: Some(subject.into()),
+                    body: body.into(),
+                    occurred_at: "2026-12-01T00:00:00Z".into(),
+                    inserted_at: chrono::Utc::now(),
+                }
+            };
+            let decide = |row: store::inbox::UnprocessedRow| {
+                let state = &state;
+                let settings = &settings;
+                async move {
+                    lookup_with(state, &row, None, settings)
+                        .await
+                        .unwrap_or_else(|_| panic!("court lookup failed"))
+                }
+            };
+
+            let washoe = decide(row(
+                "email",
+                "washoe@example.test",
+                "NEF: Party A vs Party B: Motion: FV00-00000",
+                "",
+            ))
+            .await
+            .expect("a Washoe notice");
+            assert_eq!(washoe.rule.name, "washoe_eflex");
+            assert!(washoe.case_lookup && !washoe.pacer_account);
+            assert_eq!(washoe.choices.as_deref(), Some(&[][..]));
+            assert!(washoe.project.is_none());
+
+            let clark = decide(row(
+                "email",
+                "CLARK@example.test",
+                "Received E-filing 01/01/2000",
+                "",
+            ))
+            .await
+            .expect("a Clark receipt");
+            assert_eq!(clark.rule.name, "clark_wa_cccef");
+            assert_eq!(clark.kind, Some(ReceiptKind::Received));
+            assert!(!clark.case_lookup, "no attachment names a docket");
+
+            let odyssey = decide(row("email", "odyssey@example.test", "Accepted filing", ""))
+                .await
+                .expect("an Odyssey notice");
+            assert_eq!(odyssey.rule.name, "odyssey_efiling");
+            assert_eq!(odyssey.kind, Some(ReceiptKind::Accepted));
+            assert!(
+                odyssey.choices.is_none(),
+                "an unmapped court offers no matters"
+            );
+
+            let pacer = decide(row("email", "pacer@example.test", "Account notice", ""))
+                .await
+                .expect("a PACER account notice");
+            assert!(pacer.pacer_account && pacer.choices.is_none());
+            assert!(
+                pacer.project.is_none(),
+                "the configured project is not the Firm's"
+            );
+
+            assert!(decide(row("sms", "washoe@example.test", "FV00-00000", ""))
+                .await
+                .is_none());
+            assert!(decide(row("email", "someone@example.test", "Hello", ""))
+                .await
+                .is_none());
+        })
+        .await;
     }
 }

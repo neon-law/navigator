@@ -1037,6 +1037,100 @@ mod tests {
     }
 
     #[test]
+    fn every_forge_failure_kind_has_a_reason_without_the_repository_name() {
+        for (error, reason) in [
+            (
+                cloud::ForgeError::ForeignRepository {
+                    name: "client-code".into(),
+                },
+                "a repository in the organization does not match its listed identity",
+            ),
+            (
+                cloud::ForgeError::Authentication,
+                "Forgejo refused the Firm's credential",
+            ),
+            (
+                cloud::ForgeError::Api {
+                    action: "listing client-code",
+                    status: 500,
+                },
+                "the Forgejo inventory request failed",
+            ),
+        ] {
+            assert_eq!(inventory_failure(&anyhow::Error::from(error)), reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn inventory_sorts_each_project_and_counts_unreadable_firms_and_stray_repositories() {
+        let readable = Uuid::from_u128(1);
+        let unreadable = Uuid::from_u128(2);
+        let project = |id: u128, code: &str, remote: Option<&str>| projects::FirmProjectSource {
+            id: Uuid::from_u128(id),
+            code: code.into(),
+            status: "open".into(),
+            repository_url: remote.map(str::to_owned),
+        };
+        let repository = |id, empty| cloud::forgejo_forge::BackupRepository { id, empty };
+        let inventory = reconcile_inventory(
+            [readable, unreadable],
+            |firm| async move {
+                if firm == unreadable {
+                    return Err(anyhow::Error::from(cloud::ForgeError::Authentication));
+                }
+                Ok(Repositories::from([
+                    ("eligible".to_owned(), repository(7, false)),
+                    ("empty".to_owned(), repository(8, true)),
+                    (
+                        store::firm_library::REPOSITORY.to_owned(),
+                        repository(9, false),
+                    ),
+                    ("stray".to_owned(), repository(10, false)),
+                ]))
+            },
+            |firm, after, _limit| async move {
+                Ok(match (firm == readable, after) {
+                    (true, None) => vec![
+                        project(
+                            11,
+                            "eligible",
+                            Some("https://forgejo.example.com/x/eligible.git"),
+                        ),
+                        project(12, "empty", None),
+                        project(13, "unprovisioned", None),
+                        project(14, "imported", Some("git@github.com:example/imported.git")),
+                    ],
+                    (true, Some(_)) => vec![project(
+                        15,
+                        "elsewhere",
+                        Some("https://forgejo.example.com/y/elsewhere.git"),
+                    )],
+                    (false, None) => vec![project(16, "eligible", None)],
+                    (false, Some(_)) => vec![],
+                }
+                .into_iter()
+                .filter(|project| after.is_none_or(|after| project.id > after))
+                .collect())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(inventory.eligible.len(), 1);
+        assert_eq!(inventory.eligible[0].repository, 7);
+        assert_eq!(
+            (
+                inventory.empty,
+                inventory.unprovisioned,
+                inventory.github_source,
+                inventory.unavailable,
+                inventory.unexpected,
+                inventory.firm_library,
+            ),
+            (1, 1, 1, 3, 1, 1)
+        );
+    }
+
+    #[test]
     fn exactly_one_slot_per_utc_day_with_latest_slot_catchup() {
         let at = |day, hour| Utc.with_ymd_and_hms(2026, 12, day, hour, 0, 0).unwrap();
 

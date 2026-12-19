@@ -1190,6 +1190,39 @@ mod firm_connector_tests {
         assert_eq!(report.missing.len(), 1);
     }
 
+    #[test]
+    fn connector_sync_names_an_unusable_config_instead_of_rewriting_it() {
+        let sync = |root: &std::path::Path| {
+            let mut report = Report::default();
+            sync_firm_connector(root, "https://firm.example.test", false, false, &mut report)
+                .unwrap();
+            report.missing
+        };
+        for (config, expected) in [
+            ("not = [valid", "invalid TOML"),
+            ("mcp_servers = 7\n", "not a table"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir(root.path().join(".codex")).unwrap();
+            std::fs::write(root.path().join(".codex/config.toml"), config).unwrap();
+            let missing = sync(root.path());
+            assert!(missing[0].contains(expected), "{missing:?}");
+            assert_eq!(
+                std::fs::read_to_string(root.path().join(".codex/config.toml")).unwrap(),
+                config
+            );
+        }
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join(".codex"), "a file").unwrap();
+        assert!(sync(root.path())[0].contains("not a regular workspace file"));
+        // Only an https site with no credentials in its URL is registered.
+        let mut report = Report::default();
+        for host in ["http://firm.example.test", "https://user@firm.example.test"] {
+            sync_firm_connector(root.path(), host, false, false, &mut report).unwrap();
+        }
+        assert!(report.missing.is_empty() && report.changes.is_empty());
+    }
+
     /// A release whose canonical `.gitignore` adds `/.codex/config.toml`
     /// does not hold checkouts whose committed `.gitignore` predates it.
     #[test]

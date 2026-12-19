@@ -4514,4 +4514,121 @@ mod tests {
             "{error}"
         );
     }
+
+    #[test]
+    fn drive_local_skips_other_mounts_and_files_and_names_a_missing_mount_root() {
+        let cloud = tempfile::tempdir().unwrap();
+        let error = resolve_drive_local_in("shook-estate", &cloud.path().join("absent"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("no Google Drive for desktop mount"),
+            "{error}"
+        );
+        std::fs::create_dir_all(cloud.path().join("OneDrive-firm/shook-estate")).unwrap();
+        let mount = cloud.path().join("GoogleDrive-lawyer@example.com/My Drive");
+        std::fs::create_dir_all(&mount).unwrap();
+        std::fs::write(mount.join("shook-estate"), b"not a folder").unwrap();
+        let error = resolve_drive_local_in("shook-estate", cloud.path())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no folder named `shook-estate`"), "{error}");
+    }
+
+    #[test]
+    fn a_legacy_layout_is_one_ci_finding_and_moves_on_a_local_check() {
+        let dir = tempfile::tempdir().unwrap();
+        write_tree(dir.path(), "documents/.gitignore", "*\n");
+        let mut fixes = Vec::new();
+        let outcome = reconcile_legacy_layout(dir.path(), false, &mut fixes)
+            .unwrap()
+            .expect("CI names the legacy layout");
+        assert_eq!(outcome.errors.len(), 1);
+        assert!(outcome.errors[0].message.contains("blobs/ layout"));
+        assert!(fixes.is_empty());
+        assert!(reconcile_legacy_layout(dir.path(), true, &mut fixes)
+            .unwrap()
+            .is_none());
+        assert_eq!(fixes[0].action, MOVE_LEGACY_POINTERS);
+        assert!(reconcile_legacy_layout(dir.path(), false, &mut Vec::new())
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn every_entry_point_reads_the_manifest_host_with_the_stored_login() {
+        let project_id = Uuid::now_v7();
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": project_id, "code": "sample-matter"}
+        ]))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        write_tree(
+            dir.path(),
+            "navigator.yaml",
+            &format!("project: sample-matter\nhost: {}\n", server.uri()),
+        );
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/documents/integrity"
+            )))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"assets": []})),
+            )
+            .mount(&server)
+            .await;
+        let checked = run(dir.path(), false, false).await.unwrap();
+        assert!(!checked.rejects(false), "{checked:?}");
+        let preflight = publish_preflight(dir.path()).await.unwrap();
+        assert!(preflight.errors.is_empty(), "{preflight:?}");
+        // Outside a Git checkout, the narrow checks cannot diff a revision.
+        assert!(check_since(dir.path(), "main").await.is_err());
+        assert!(push_preflight(dir.path(), "HEAD").await.is_err());
+
+        write_tree(dir.path(), "navigator.yaml", "project: sample-matter\n");
+        for error in [
+            run(dir.path(), true, false).await.unwrap_err(),
+            publish_preflight(dir.path()).await.unwrap_err(),
+            push_preflight(dir.path(), "HEAD").await.unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("names no host"), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn a_storage_problem_names_the_size_or_hash_the_object_breaks() {
+        let row = |size: Option<i64>, hashed: Option<bool>| -> crate::remote::IntegrityAsset {
+            serde_json::from_value(serde_json::json!({
+                "asset_id": Uuid::now_v7(), "slug": "pleadings/summons.pdf", "filename": null,
+                "revision": null, "exists": true, "size_bytes": size, "recorded_size": 18,
+                "sha256_matches": hashed,
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            storage_problem(&row(None, None), false).unwrap(),
+            "stored size none does not match the recorded size 18"
+        );
+        assert!(storage_problem(&row(Some(17), None), false)
+            .unwrap()
+            .starts_with("stored size 17"));
+        assert!(storage_problem(&row(Some(18), Some(false)), false).is_none());
+        assert!(storage_problem(&row(Some(18), Some(false)), true)
+            .unwrap()
+            .contains("do not hash"));
+    }
+
+    #[test]
+    fn an_unreadable_pointer_is_indexed_as_unusable_with_its_error() {
+        let dir = tempfile::tempdir().unwrap();
+        write_tree(dir.path(), "blobs/pleadings/summons.pdf.yaml", "kind: [\n");
+        let mut errors = Vec::new();
+        let locals = index_pointers(dir.path(), &mut errors).unwrap();
+        assert!(matches!(
+            locals.get("pleadings/summons.pdf"),
+            Some(Local::Unusable { .. })
+        ));
+        assert_eq!(errors[0].location, "blobs/pleadings/summons.pdf.yaml");
+    }
 }

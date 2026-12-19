@@ -1538,6 +1538,62 @@ mod artifact_tests {
         assert!(error.to_string().contains("semantics or identity differ"));
     }
 
+    #[tokio::test]
+    async fn publication_refuses_bad_intervals_missing_bundles_and_unverified_sources() {
+        let manifest = crate::ephemeris_download::expected_manifest().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let source = parent.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        let dir = parent.path().join("reference");
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let publish_with =
+            |from, to, operation| publish(&source, &manifest, from, to, &dir, false, operation);
+        let error = publish_with(
+            day(1899, 12, 31),
+            day(1900, 1, 2),
+            TableOperation::Generate(None),
+        )
+        .await
+        .err()
+        .expect("interval");
+        assert!(error
+            .to_string()
+            .contains("invalid bounded reference interval"));
+        let error = publish_with(
+            day(1900, 1, 1),
+            day(1900, 1, 2),
+            TableOperation::Verify(None),
+        )
+        .await
+        .err()
+        .expect("promotion");
+        assert!(
+            error
+                .to_string()
+                .contains("promotion requires an existing complete bundle"),
+            "{error}"
+        );
+        let missing_tool = parent.path().join("duckdb");
+        assert!(publish_with(
+            day(1900, 1, 1),
+            day(1900, 1, 2),
+            TableOperation::Measure(&missing_tool)
+        )
+        .await
+        .is_err());
+        assert!(publish_with(
+            day(1900, 1, 1),
+            day(1900, 1, 2),
+            TableOperation::Generate(None)
+        )
+        .await
+        .is_err());
+        assert!(
+            !dir.exists(),
+            "nothing is published from an unverified source"
+        );
+    }
+
     #[test]
     fn a_replaced_source_size_is_not_read() {
         let parent = tempfile::tempdir().unwrap();
