@@ -51,6 +51,10 @@ const CNPG_KUBERNETES_ACCOUNT: &str = "navigator-pg";
 /// replaces it when the backup ends, so this one name under `cnpg/` may be
 /// replaced. Nothing else is.
 const CNPG_BACKUP_INFO_ROLE: &str = "roles/storage.objectUser";
+/// Barman checks the destination by reading the bucket's own metadata
+/// (`storage.buckets.get`), which no object role holds. This legacy role adds
+/// that and listing, and no object reads or writes.
+const CNPG_BUCKET_ROLE: &str = "roles/storage.legacyBucketReader";
 /// The restore drill's own Kubernetes service account: read and list only.
 const POSTGRES_RESTORE_KUBERNETES_ACCOUNT: &str = "navigator-postgres-restore-reader";
 const POSTGRES_RESTORE_ROLE: &str = "roles/storage.objectViewer";
@@ -332,11 +336,14 @@ pub async fn ensure_postgres_backup_access(
                 .iter()
                 .map(|role| (CNPG_KUBERNETES_ACCOUNT, *role, None)),
         )
-        .chain([(
-            CNPG_KUBERNETES_ACCOUNT,
-            CNPG_BACKUP_INFO_ROLE,
-            Some(backup_info.as_str()),
-        )]);
+        .chain([
+            (
+                CNPG_KUBERNETES_ACCOUNT,
+                CNPG_BACKUP_INFO_ROLE,
+                Some(backup_info.as_str()),
+            ),
+            (CNPG_KUBERNETES_ACCOUNT, CNPG_BUCKET_ROLE, None),
+        ]);
     // `gcloud ... add-iam-policy-binding` merges each binding into the current
     // bucket policy; rerunning setup therefore leaves an existing grant alone.
     for (account, role, condition) in grants {
@@ -536,7 +543,7 @@ mod tests {
             .collect();
         assert_eq!(
             commands.len(),
-            7,
+            8,
             "bucket bindings only, no GSA: {commands:?}"
         );
         let backup = "serviceAccount:example-prod.svc.id.goog[example-a/navigator-postgres-backup]";
@@ -557,6 +564,7 @@ mod tests {
             (4, cnpg, "roles/storage.objectCreator"),
             (5, cnpg, "roles/storage.objectViewer"),
             (6, cnpg, "roles/storage.objectUser"),
+            (7, cnpg, "roles/storage.legacyBucketReader"),
         ] {
             let command = &commands[index];
             assert!(
