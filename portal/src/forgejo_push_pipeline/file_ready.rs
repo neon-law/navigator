@@ -467,7 +467,7 @@ mod tests {
                 .and(path("/conversations.info"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                     "ok": true,
-                    "channel": {"id": "G1FILEREADY", "is_private": is_private,
+                    "channel": {"id": "G1FILEREADY", "name": "synthetic-project", "is_private": is_private,
                         "is_archived": false, "is_shared": false,
                         "is_ext_shared": false, "is_pending_ext_shared": false}
                 })))

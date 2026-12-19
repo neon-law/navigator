@@ -1044,6 +1044,13 @@ mod tests {
 
         async fn api_state(db: store::application_store::ApplicationStore) -> ApiState {
             let app = crate::test_support::app_state(db).await;
+            with_providers(app, None)
+        }
+
+        fn with_providers(
+            app: crate::AppState,
+            providers: Option<std::sync::Arc<dyn crate::integrations::IntegrationProviders>>,
+        ) -> ApiState {
             ApiState {
                 jev: None,
                 application_store: app.application_store,
@@ -1057,7 +1064,7 @@ mod tests {
                 forms_registry: app.forms_registry,
                 signature_provider: app.signature_provider,
                 contract_reviewer: app.contract_reviewer,
-                integration_providers: app.integration_providers,
+                integration_providers: providers.unwrap_or(app.integration_providers),
                 billing_provider: app.billing_provider,
                 canonical_base_url: None,
             }
@@ -1623,6 +1630,162 @@ mod tests {
                 let board = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
                 assert_eq!(board.unreadable_calendars, vec![s.project.code.clone()]);
                 assert_eq!(board.rows.len(), 1);
+            })
+            .await;
+        }
+
+        fn console_page() -> rules::pages::PageEntry {
+            let lens = |sections: &[&str]| sections.iter().map(|&name| name.to_owned()).collect();
+            rules::pages::PageEntry {
+                slug: "trial-prep".into(),
+                kind: "hearing_console".into(),
+                title: "Trial prep".into(),
+                draft: Some("drafts/trial_preparation.md".into()),
+                document_revision: None,
+                media: Vec::new(),
+                lenses: [
+                    (
+                        "lawyer".to_owned(),
+                        lens(&[
+                            "case_caption",
+                            "key_dates_strip",
+                            "stage_list",
+                            "authority_table",
+                            "boundary_note",
+                            "provenance_statement",
+                        ]),
+                    ),
+                    (
+                        "client".to_owned(),
+                        lens(&[
+                            "case_caption",
+                            "key_dates_strip",
+                            "boundary_note",
+                            "provenance_statement",
+                        ]),
+                    ),
+                ]
+                .into(),
+            }
+        }
+
+        #[tokio::test]
+        async fn the_board_adds_calendar_only_court_events_and_a_console_link() {
+            use cloud::calendar::{CalendarEvent, CalendarService, EventTiming};
+
+            store::test_support::with_postgres(async {
+                let mut s = scene().await;
+                let integrations = crate::integrations::FakeIntegrations::new();
+                let calendar = integrations.calendar.clone();
+                let app = crate::test_support::app_state(s.state.application_store.clone()).await;
+                s.state = with_providers(app, Some(std::sync::Arc::new(integrations)));
+                let db = &s.state.application_store;
+                let project_calendar = calendar
+                    .create_calendar(&s.project.code, "America/Los_Angeles")
+                    .await
+                    .unwrap();
+                store::projects::set_calendar_id(db, s.project.id, &project_calendar.id)
+                    .await
+                    .unwrap();
+                let start = Utc::now() + TimeDelta::days(4);
+                let recorded = s.hearing("Recorded hearing", start, None).await;
+                let event = CalendarEvent {
+                    summary: "Evidentiary hearing".into(),
+                    description: None,
+                    location: None,
+                    color_id: None,
+                    start: start.fixed_offset(),
+                    timing: EventTiming::Hearing(90),
+                    sequence: 0,
+                    cancelled: false,
+                    reminder_minutes: Vec::new(),
+                    private_properties: std::collections::BTreeMap::new(),
+                };
+                let mut mirror = event.clone();
+                mirror.summary = "Recorded hearing".into();
+                mirror.private_properties.insert(
+                    store::deadline_calendar::DEADLINE_ID_KEY.into(),
+                    recorded.id.to_string(),
+                );
+                let filing = CalendarEvent {
+                    summary: "Draft the hearing brief".into(),
+                    ..event.clone()
+                };
+                for (id, event) in [("court", event), ("mirror", mirror), ("filing", filing)] {
+                    calendar.put_event(&project_calendar.id, id, event);
+                }
+
+                let board = s.board(s.lawyer, Role::Lawyer, Filter::default()).await;
+                assert!(board.unreadable_calendars.is_empty());
+                assert_eq!(board.rows.len(), 2, "{:?}", board.rows);
+                let unrecorded = board
+                    .rows
+                    .iter()
+                    .find(|row| row.deadline_id.is_none())
+                    .unwrap();
+                assert_eq!(unrecorded.title, "Evidentiary hearing");
+                assert_eq!(unrecorded.duration_minutes, Some(90));
+
+                store::matter_pages::replace_for_project(db, s.project.id, &[console_page()])
+                    .await
+                    .unwrap();
+                let page = s
+                    .page(s.lawyer, ViewerRole::Lawyer, recorded.id)
+                    .await
+                    .unwrap();
+                let console = section(&page, "Bring and say")
+                    .facts
+                    .iter()
+                    .find(|fact| fact.label == "Hearing console")
+                    .unwrap();
+                assert_eq!(
+                    console.href.as_deref(),
+                    Some(format!("/app/projects/{}/trial-prep", s.project.code).as_str())
+                );
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_started_hearing_without_a_report_invites_the_report() {
+            store::test_support::with_postgres(async {
+                let s = scene().await;
+                let hearing = s
+                    .hearing("Started hearing", Utc::now() - TimeDelta::hours(1), None)
+                    .await;
+                let page = s
+                    .page(s.lawyer, ViewerRole::Lawyer, hearing.id)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    section(&page, "Objectives").prompt.as_deref(),
+                    Some("Add up to three outcomes to pursue at this hearing.")
+                );
+                let forms = page.forms.unwrap();
+                assert!(forms.can_report);
+                assert!(!forms.can_edit_objectives);
+                assert!(forms.coverage.is_none());
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn the_board_route_refuses_ci_sessions_and_non_lawyers() {
+            store::test_support::with_postgres(async {
+                let state =
+                    api_state(store::application_store::ApplicationStore::uninitialized()).await;
+                let mut ci = crate::SessionData::fresh("ci@example.com", Role::Lawyer);
+                ci.source = crate::session::SessionSource::Ci;
+                let clerk = crate::SessionData::fresh("clerk@example.com", Role::Clerk);
+                for session in [ci, clerk] {
+                    let refused = get(
+                        State(state.clone()),
+                        LawyerSession(session),
+                        Query(Filter::default()),
+                    )
+                    .await;
+                    assert!(matches!(refused, Err(ApiError::Forbidden)));
+                }
             })
             .await;
         }
