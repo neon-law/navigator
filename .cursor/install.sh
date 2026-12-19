@@ -4,9 +4,10 @@
 # PostgreSQL is the storage authority. `.cursor/start.sh` runs the disposable
 # test server from the pinned `navigator/postgres` image. This script installs
 # Docker so that container can start, plus the Rust toolchain, KIND, Helm, the
-# wasm32 target, and the pinned Dioxus CLI. It does not create a KIND cluster;
-# agents start a task-owned tier with `hudson dev worktree-env up` when a
-# browser or local-dev loop needs one.
+# wasm32 target, the pinned Dioxus CLI, and the pinned Chrome for Testing pair
+# the browser E2E harness uses. It does not create a KIND cluster; agents start
+# a task-owned tier with `hudson dev worktree-env up` when a browser or
+# local-dev loop needs one.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -37,6 +38,8 @@ if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
   command -v ld.lld >/dev/null 2>&1 || need_apt+=(lld)
   command -v fuse-overlayfs >/dev/null 2>&1 || need_apt+=(fuse3 fuse-overlayfs)
   command -v iptables >/dev/null 2>&1 || need_apt+=(iptables)
+  command -v unzip >/dev/null 2>&1 || need_apt+=(unzip)
+  command -v curl >/dev/null 2>&1 || need_apt+=(curl)
   if [ "${#need_apt[@]}" -gt 0 ]; then
     sudo apt-get update -qq
     sudo "${apt_env[@]}" "${apt_get[@]}" install -y -qq "${need_apt[@]}"
@@ -162,3 +165,50 @@ dx --version
 #    Cap parallelism on the small Cloud Agent VM; override with CARGO_BUILD_JOBS.
 cargo fetch --locked
 cargo build --workspace -j "${CARGO_BUILD_JOBS:-2}"
+
+# 4. Put the workspace CLIs on PATH. Agents and `navigator validate` call
+#    `navigator` and `hudson` directly; the copies come from this checkout's
+#    debug build so a later `cargo build` of the same tree stays current only
+#    after install is re-run. Login shells already search `/usr/local/bin`.
+if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+  sudo install -m 0755 "$repo_root/target/debug/navigator" /usr/local/bin/navigator
+  sudo install -m 0755 "$repo_root/target/debug/hudson" /usr/local/bin/hudson
+else
+  mkdir -p "$HOME/.local/bin"
+  install -m 0755 "$repo_root/target/debug/navigator" "$HOME/.local/bin/navigator"
+  install -m 0755 "$repo_root/target/debug/hudson" "$HOME/.local/bin/hudson"
+fi
+navigator --version
+hudson --version
+
+# 5. Cache the same Chrome for Testing pin `hudson dev browser-e2e` resolves.
+#    The desktop Chrome on this VM is a different major version and ships
+#    without chromedriver, so the harness cannot use it. The cache path matches
+#    `deploy/src/devx/chrome.rs`.
+chrome_pin="$(sed -n 's/^pub const CHROME_FOR_TESTING_VERSION: &str = "\(.*\)";/\1/p' \
+  "$repo_root/deploy/src/devx/chrome.rs")"
+if [ -z "$chrome_pin" ]; then
+  echo "error: deploy/src/devx/chrome.rs has no CHROME_FOR_TESTING_VERSION pin" >&2
+  exit 1
+fi
+cft_root="${NAVIGATOR_CHROME_CACHE_DIR:-$HOME/.cache/navigator/chrome-for-testing}/$chrome_pin"
+chrome_bin="$cft_root/chrome-linux64/chrome"
+driver_bin="$cft_root/chromedriver-linux64/chromedriver"
+if [ ! -x "$chrome_bin" ] || [ ! -x "$driver_bin" ]; then
+  mkdir -p "$cft_root"
+  for stem in chrome chromedriver; do
+    zip="$cft_root/${stem}-linux64.zip"
+    url="https://storage.googleapis.com/chrome-for-testing-public/${chrome_pin}/linux64/${stem}-linux64.zip"
+    curl --fail --show-error --location --retry 5 --retry-delay 2 --retry-all-errors \
+      --output "$zip" "$url"
+    unzip -q -o "$zip" -d "$cft_root"
+    rm -f "$zip"
+  done
+  chmod 0755 "$chrome_bin" "$driver_bin"
+fi
+if [ ! -x "$chrome_bin" ] || [ ! -x "$driver_bin" ]; then
+  echo "error: Chrome for Testing extraction did not produce $chrome_bin and $driver_bin" >&2
+  exit 1
+fi
+"$chrome_bin" --version
+"$driver_bin" --version

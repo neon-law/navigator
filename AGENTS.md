@@ -208,11 +208,33 @@ fixture](docs/test-database.md). A non-login shell exports the port before a Pos
 export NAVIGATOR_TEST_POSTGRES_PORT=25432
 ```
 
-Install also puts KIND, Helm, the `wasm32-unknown-unknown` target, and the pinned Dioxus CLI on `PATH`. Boot does not
-create a cluster. Login shells export `NAVIGATOR_KIND_NO_HOSTPORT=1` so nested Docker can program KIND `ClusterIP`
-through nftables kube-proxy. For a local KIND tier or browser E2E, start one with `hudson dev worktree-env up` as in
-[`kind-local-dev`](.agents/skills/kind-local-dev/SKILL.md). A non-login shell exports the flag before that command:
+Install also puts KIND, Helm, the `wasm32-unknown-unknown` target, the pinned Dioxus CLI, `navigator`, and `hudson` on
+`PATH`. It caches the pinned Chrome for Testing browser and chromedriver under `~/.cache/navigator/chrome-for-testing`.
+Boot does not create a cluster. Login shells export `NAVIGATOR_KIND_NO_HOSTPORT=1` so nested Docker can program KIND
+`ClusterIP` through nftables kube-proxy. A non-login shell exports the flag before a KIND command:
 
 ```bash
 export NAVIGATOR_KIND_NO_HOSTPORT=1
 ```
+
+For a local KIND tier or browser E2E, start the worktree runtime, source its environment, and run host `web` as in
+[`kind-local-dev`](.agents/skills/kind-local-dev/SKILL.md):
+
+```bash
+hudson dev worktree-env up --path "$PWD"
+set -a; source .devx/env; set +a
+cargo run -p neon
+```
+
+Then run the browser gate against that live server. `dev browser-e2e` starts the cached Chrome for Testing pair and sets
+`NAV_REQUIRE_HARNESS=1`. A harness skip is not a pass.
+
+```bash
+hudson dev browser-e2e
+```
+
+Authenticated pages and `navigator project feedback-check --all-projects` need a Navigator session. After the worktree
+`web` is up, follow [`open-admin-server`](.agents/skills/open-admin-server/SKILL.md): grant Lawyer, sign in through the
+local Rauthy fixture, then `navigator site login --host http://localhost:<port>` with the worktree web port from
+`.devx/env`. Use `localhost`, not `127.0.0.1`: the site redirects the numeric loopback host, and the CLI does not follow
+that redirect.
