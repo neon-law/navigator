@@ -1,3 +1,5 @@
+mod odyssey;
+
 use super::{linked_attachments, ApiError, ApiState};
 use store::inbox::UnprocessedRow;
 
@@ -33,13 +35,17 @@ const WASHOE: CourtRule = CourtRule {
 
 const CLARK_SENDER_ENV: &str = "NAVIGATOR_INBOX_CLARK_WA_RECEIPT_SENDER";
 const WASHOE_SENDER_ENV: &str = "NAVIGATOR_INBOX_WASHOE_EFLEX_SENDER";
+const ODYSSEY_SENDER_ENV: &str = "NAVIGATOR_INBOX_ODYSSEY_EFILING_SENDER";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ReceiptKind {
     Received,
     Conformed,
+    Submitted,
+    Accepted,
     Rejected,
+    Served,
     Unknown,
 }
 
@@ -140,6 +146,9 @@ async fn court_notice(
     if sender_matches(WASHOE_SENDER_ENV) {
         return Ok(Some(washoe_notice(subject, &row.body)));
     }
+    if sender_matches(ODYSSEY_SENDER_ENV) {
+        return Ok(Some(odyssey::notice(subject, &row.body)));
+    }
     if !sender_matches(CLARK_SENDER_ENV) {
         return Ok(None);
     }
@@ -158,7 +167,8 @@ async fn court_notice(
 pub(super) struct CourtDecision {
     rule: CourtRule,
     pub kind: Option<ReceiptKind>,
-    pub choices: Vec<store::inbox::ProjectChoice>,
+    pub choices: Option<Vec<store::inbox::ProjectChoice>>,
+    case_lookup: bool,
     pub project: Option<uuid::Uuid>,
 }
 
@@ -170,25 +180,32 @@ pub(super) async fn lookup(
     let Some(notice) = court_notice(state, row).await? else {
         return Ok(None);
     };
-    let forums = notice
-        .rule
-        .forums
-        .iter()
-        .map(|forum| (*forum).to_owned())
-        .collect::<Vec<_>>();
-    let (choices, project) = store::inbox::court_assignment_projects(
-        row.firm_id,
-        scope,
-        notice.rule.jurisdiction,
-        &forums,
-        notice.docket_number.as_deref(),
-    )
-    .await
-    .map_err(super::map_inbox)?;
+    let case_lookup = notice.docket_number.is_some() && !notice.rule.forums.is_empty();
+    let (choices, project) = if notice.rule.jurisdiction.is_empty() {
+        (None, None)
+    } else {
+        let forums = notice
+            .rule
+            .forums
+            .iter()
+            .map(|forum| (*forum).to_owned())
+            .collect::<Vec<_>>();
+        let (choices, project) = store::inbox::court_assignment_projects(
+            row.firm_id,
+            scope,
+            notice.rule.jurisdiction,
+            &forums,
+            notice.docket_number.as_deref(),
+        )
+        .await
+        .map_err(super::map_inbox)?;
+        (Some(choices), project)
+    };
     Ok(Some(CourtDecision {
         rule: notice.rule,
         kind: notice.kind,
         choices,
+        case_lookup,
         project,
     }))
 }
@@ -196,7 +213,6 @@ pub(super) async fn lookup(
 impl CourtDecision {
     pub(super) fn steps(
         &self,
-        address: &store::inbox::assign_match::MatchOutcome,
         last: &store::inbox::assign_match::MatchOutcome,
         scheduled: bool,
         gate_open: bool,
@@ -207,26 +223,29 @@ impl CourtDecision {
             outcome,
             reason: None,
             project_id: None,
-            jurisdiction: Some(self.rule.jurisdiction),
+            jurisdiction: (!self.rule.jurisdiction.is_empty()).then_some(self.rule.jurisdiction),
             court: Some(self.rule.court),
             sender_rule: Some(self.rule.name),
             jev_options: None,
         };
-        let mut steps = vec![
-            StepLog {
-                outcome: StepOutcome::Continue,
-                ..StepLog::concluding(TriageStep::AddressMatch, address)
-            },
-            tags(TriageStep::SenderRule, StepOutcome::Continue),
-        ];
+        let mut steps = Vec::new();
         let jev_ran = !scheduled && self.project.is_none();
-        if jev_ran {
-            steps.push(tags(TriageStep::CaseLookup, StepOutcome::Continue));
+        if self.case_lookup || jev_ran {
+            steps.push(tags(TriageStep::SenderRule, StepOutcome::Continue));
         }
         let concluding = if jev_ran {
-            TriageStep::JevScoped
-        } else {
+            if self.case_lookup {
+                steps.push(tags(TriageStep::CaseLookup, StepOutcome::Continue));
+            }
+            if self.choices.is_some() {
+                TriageStep::JevScoped
+            } else {
+                TriageStep::JevFull
+            }
+        } else if self.case_lookup {
             TriageStep::CaseLookup
+        } else {
+            TriageStep::SenderRule
         };
         let mut conclusion = StepLog::concluding(concluding, last);
         if jev_ran && !gate_open && conclusion.reason != Some(LeftReason::NoProjectInJurisdiction) {
@@ -257,24 +276,26 @@ mod tests {
         let mut decision = CourtDecision {
             rule: CLARK,
             kind: Some(ReceiptKind::Received),
-            choices: Vec::new(),
+            choices: Some(Vec::new()),
+            case_lookup: true,
             project: Some(project_id),
         };
         let assigned = MatchOutcome::Assigned { project_id };
-        let steps = decision.steps(&left, &assigned, false, true);
-        assert_eq!(steps.len(), 3);
-        assert_eq!(steps[2].step, TriageStep::CaseLookup);
-        assert_eq!(steps[2].outcome, StepOutcome::Assigned);
-        assert_eq!(steps[2].project_id, Some(project_id));
-        assert_eq!(steps[2].court, Some(CLARK.court));
-        assert_eq!(steps[2].sender_rule, Some(CLARK.name));
+        let steps = decision.steps(&assigned, false, true);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].step, TriageStep::SenderRule);
+        assert_eq!(steps[1].step, TriageStep::CaseLookup);
+        assert_eq!(steps[1].outcome, StepOutcome::Assigned);
+        assert_eq!(steps[1].project_id, Some(project_id));
+        assert_eq!(steps[1].court, Some(CLARK.court));
+        assert_eq!(steps[1].sender_rule, Some(CLARK.name));
 
         decision.project = None;
-        let steps = decision.steps(&left, &left, false, false);
-        assert_eq!(steps.len(), 4);
-        assert_eq!(steps[3].step, TriageStep::JevScoped);
-        assert_eq!(steps[3].jurisdiction, Some(CLARK.jurisdiction));
-        assert_eq!(steps[3].reason, Some(LeftReason::JevGateClosed));
+        let steps = decision.steps(&left, false, false);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[2].step, TriageStep::JevScoped);
+        assert_eq!(steps[2].jurisdiction, Some(CLARK.jurisdiction));
+        assert_eq!(steps[2].reason, Some(LeftReason::JevGateClosed));
     }
 
     #[test]

@@ -886,7 +886,7 @@ fn record_triage(
     let (address, last) = outcomes;
     let mut steps = court.map_or_else(
         || triage_steps_for(address, last, scheduled, gate_open),
-        |court| court.steps(address, last, scheduled, gate_open),
+        |court| court.steps(last, scheduled, gate_open),
     );
     if let Some(last) = steps.last_mut() {
         last.jev_options = jev.and_then(|fill| fill.options);
@@ -1009,16 +1009,15 @@ pub(crate) async fn assign_matches(
     for (row, (candidates, mut outcome)) in rows.into_iter().zip(matches) {
         let triage_span = tracing::info_span!("inbox triage", message_id = %row.id);
         let address_outcome = outcome.clone();
-        let court = if matches!(
-            outcome,
-            store::inbox::assign_match::MatchOutcome::LeftInInbox { .. }
-        ) {
-            court_receipts::lookup(&state, &row, scope.as_ref()).await?
-        } else {
-            None
-        };
-        if let Some(project_id) = court.as_ref().and_then(|decision| decision.project) {
-            outcome = store::inbox::assign_match::MatchOutcome::Assigned { project_id };
+        let court = court_receipts::lookup(&state, &row, scope.as_ref()).await?;
+        if let Some(court) = &court {
+            use store::inbox::assign_match::{LeftReason, MatchOutcome};
+            outcome = court.project.map_or(
+                MatchOutcome::LeftInInbox {
+                    reason: LeftReason::NoMatch,
+                },
+                |project_id| MatchOutcome::Assigned { project_id },
+            );
         }
         let jev_fill = if request.scheduled {
             if let store::inbox::assign_match::MatchOutcome::Assigned { project_id } = outcome {
@@ -1040,7 +1039,7 @@ pub(crate) async fn assign_matches(
             let jev_started = Instant::now();
             let fill = jev_step(
                 state.jev.as_ref(),
-                court.as_ref().map(|court| court.choices.as_slice()),
+                court.as_ref().and_then(|court| court.choices.as_deref()),
                 projects,
                 &row,
                 &candidates,

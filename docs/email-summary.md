@@ -53,8 +53,16 @@ Set `NAVIGATOR_INBOX_WASHOE_EFLEX_SENDER` to the verified Washoe County eFlex se
 from the last subject field or the notice's `RE:` line and looks for an open Nevada Project with that Case in the Second
 Judicial District Court. Conflicting numbers never decide a Case match.
 
+Set `NAVIGATOR_INBOX_ODYSSEY_EFILING_SENDER` to the verified Odyssey e-filing sender. Navigator reads California or
+Nevada from the notice's provider link or disclaimer, and the court from Filing Details. When the state is known and the
+court is unmapped, the decision log records `court=unmapped` and only the state's Projects are offered to the
+classifier.
+
 If the jurisdiction has no eligible open Projects, the message stays in the Inbox with `no_project_in_jurisdiction` and
 the classifier receives no request.
+
+Known court notices use the sender and Case before considering a classifier. Other messages use participant addresses,
+followed by the classifier if needed.
 
 Add `--explain` to print the decision-tree steps that ran for each message. Each step also writes one `inbox triage
 step` log inside the message's `inbox triage` span. The log carries `message_id`, `step`, `triage_method`, `outcome`,
