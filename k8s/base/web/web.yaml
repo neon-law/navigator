@@ -235,11 +235,16 @@ spec:
             # degradation from its latest sample.
             timeoutSeconds: 5
             failureThreshold: 6
+          # Liveness restarts only a process that stops answering for a
+          # minute. A pod that is slow under load keeps running, since a
+          # restart there turns a slowdown into an outage.
           livenessProbe:
             httpGet:
               path: /app/health
               port: 3001
             periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
       volumes:
         # `NAVIGATOR_GIT_REPO_ROOT` above names this directory for
         # `repos::RepoStore`. Nothing in a running web pod commits to it:

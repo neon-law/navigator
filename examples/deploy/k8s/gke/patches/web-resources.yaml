@@ -35,6 +35,15 @@ spec:
         # rollouts and GKE node upgrades still move it.
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
+      # A production row's two replicas prefer separate nodes, so one failed
+      # node does not take both. The preference is soft: it never adds a node.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: navigator-web
       containers:
         - name: web
           resources:

@@ -1,5 +1,6 @@
 # MCP authenticates the bearer in Navigator. Cloud Armor restricts the network
-# path when the deployment enables the firm access boundary.
+# path when the deployment enables the firm access boundary. The health check
+# matches `ingress/web-backendconfig.yaml`, which says why.
 apiVersion: cloud.google.com/v1
 kind: BackendConfig
 metadata:
@@ -15,3 +16,10 @@ spec:
   logging:
     enable: true
     sampleRate: 1
+  healthCheck:
+    type: HTTP
+    requestPath: /app/health
+    port: 3001
+    checkIntervalSec: 10
+    timeoutSec: 5
+    unhealthyThreshold: 3
