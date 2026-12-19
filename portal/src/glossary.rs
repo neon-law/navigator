@@ -375,7 +375,7 @@ mod tests {
         assert!(is_off_site("https://github.com/neon-law/navigator"));
         assert!(is_off_site("https://www.courtlistener.com/"));
         assert!(!is_off_site("https://www.neonlaw.com/glossary"));
-        assert!(!is_off_site("https://staging.neonlaw.com/glossary"));
+        assert!(!is_off_site("https://www.neonlaw.com/glossary"));
         assert!(!is_off_site("/glossary"));
         assert!(!is_off_site("#council"));
         assert!(!is_off_site("mailto:support@neonlaw.com"));

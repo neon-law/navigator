@@ -1049,28 +1049,22 @@ impl BrandKey {
     ///
     /// Persistent staging runs the production runtime profile, so the
     /// deployment's public hostname — not `NAVIGATOR_ENVIRONMENT` — selects
-    /// the matching sibling-brand host. Local and unconfigured callers keep
-    /// the production URL.
+    /// the environment. Staging serves every key on [`STAGING_HOST`]; local
+    /// and unconfigured callers keep the production URL.
     #[must_use]
     pub fn public_home_href_for(self, deployment_host: Option<&str>) -> String {
         let staging = deployment_host.is_some_and(is_staging_host);
-        let host = if staging {
-            self.staging_host()
-        } else {
-            self.canonical_host()
-        };
-        format!("https://{host}")
+        format!("https://{}", self.environment_host(staging))
     }
 
-    /// This key's staging host: the registered host [`is_staging_host`]
-    /// recognises (`staging.<apex>` or `staging-<label>.neonlaw.com`).
+    /// The host this key answers on in the staging or production deployment.
     #[must_use]
-    pub fn staging_host(self) -> &'static str {
-        self.hosts()
-            .iter()
-            .copied()
-            .find(|host| is_staging_host(host))
-            .unwrap_or_else(|| self.canonical_host())
+    pub fn environment_host(self, staging: bool) -> &'static str {
+        if staging {
+            STAGING_HOST
+        } else {
+            self.canonical_host()
+        }
     }
 
     /// English catalog stems this key ships under `locales/en/<key>/`.
@@ -1233,16 +1227,13 @@ impl BrandKey {
     #[must_use]
     pub const fn hosts(self) -> &'static [&'static str] {
         match self {
-            Self::Neon => &["www.neonlaw.com", "staging.neonlaw.com"],
-            Self::DeleteYourData => &["www.deleteyourdata.com", "staging.deleteyourdata.com"],
-            Self::Vesta => &[
-                "www.vestaestateplanning.com",
-                "staging.vestaestateplanning.com",
-            ],
-            Self::Abhaya => &["www.abhayaimmigration.com", "staging.abhayaimmigration.com"],
-            Self::DeleteYourDebt => &["www.deleteyourdebt.com", "staging.deleteyourdebt.com"],
-            Self::Daybridge => &["www.daybridgedivorce.com", "staging.daybridgedivorce.com"],
-            Self::GuiebShook => &["www.guiebshook.com", "staging.guiebshook.com"],
+            Self::Neon => &["www.neonlaw.com"],
+            Self::DeleteYourData => &["www.deleteyourdata.com"],
+            Self::Vesta => &["www.vestaestateplanning.com"],
+            Self::Abhaya => &["www.abhayaimmigration.com"],
+            Self::DeleteYourDebt => &["www.deleteyourdebt.com"],
+            Self::Daybridge => &["www.daybridgedivorce.com"],
+            Self::GuiebShook => &["www.guiebshook.com"],
         }
     }
 
@@ -1266,7 +1257,7 @@ impl BrandKey {
 
     /// The env var naming this key's local-only bind port, if it needs one.
     ///
-    /// Every registered host in [`Self::hosts`] is a real production/staging
+    /// Every registered host in [`Self::hosts`] is a real deployed
     /// domain, so `Host:` header matching alone cannot reach a second brand
     /// locally — there is no DNS, TLS, or `/etc/hosts` entry standing in for
     /// `www.deleteyourdata.com` on a developer's machine. `Neon` needs no
@@ -1375,12 +1366,15 @@ pub fn brand_key_for_apex(host: &str) -> Option<BrandKey> {
     })
 }
 
-/// Whether `host` is a staging host: `staging.<apex>` for a brand on its own
-/// domain, or `staging-<label>.neonlaw.com` for one on a `neonlaw.com`
-/// subdomain.
+/// The one staging host. The staging deployment, which holds only sample
+/// matters, serves `www.neonlaw.com`; production serves every other Brand's
+/// `www` host. No Brand has a `staging.` host.
+pub const STAGING_HOST: &str = "www.neonlaw.com";
+
+/// Whether `host` (already port-stripped) is [`STAGING_HOST`].
 #[must_use]
 pub fn is_staging_host(host: &str) -> bool {
-    host.starts_with("staging.") || host.starts_with("staging-")
+    host.eq_ignore_ascii_case(STAGING_HOST)
 }
 
 /// Look up which key, if any, is registered to serve `host` (already
@@ -1495,8 +1489,8 @@ pub fn held_out_host(host: &str) -> bool {
 }
 
 /// The `From:` address for mail sent on behalf of a request to `host`:
-/// `support@` the host's naked (registrable) domain, or `staging@` it on a
-/// staging host (`staging.` or `staging-…`), when the host is one a Brand
+/// `support@` the host's naked (registrable) domain, or `staging@` it on
+/// [`STAGING_HOST`], when the host is one a Brand
 /// serves or that Brand's apex. `None` for any other host, which leaves
 /// the send on the deployment's configured sender.
 ///
@@ -1513,12 +1507,7 @@ pub fn sender_email_for_host(host: &str) -> Option<String> {
         .rmatch_indices('.')
         .nth(1)
         .map_or(host, |(dot, _)| &host[dot + 1..]);
-    let first = host
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mailbox = if first == "staging" || first.starts_with("staging-") {
+    let mailbox = if is_staging_host(host) {
         "staging"
     } else {
         "support"
@@ -2079,8 +2068,9 @@ pub fn firm_footer_nav() -> Vec<NavLink> {
     nav
 }
 
-/// Absolute hrefs the one shared footer links out to, resolved once per
-/// process for the deployment's own environment (staging links staging).
+/// Absolute hrefs the one shared footer links out to: each Brand's production
+/// home, which the staging deployment links as well because it serves only
+/// [`STAGING_HOST`].
 struct SharedFooterHrefs {
     neon: String,
     guieb: String,
@@ -2114,14 +2104,11 @@ impl SharedFooterHrefs {
 }
 
 fn shared_footer_hrefs() -> &'static SharedFooterHrefs {
-    static HREFS: LazyLock<SharedFooterHrefs> = LazyLock::new(|| {
-        let host = env::var("NAVIGATOR_PUBLIC_HOST").ok();
-        SharedFooterHrefs {
-            neon: BrandKey::Neon.public_home_href_for(host.as_deref()),
-            guieb: BrandKey::GuiebShook.public_home_href_for(host.as_deref()),
-            neon_paths: std::sync::Mutex::new(Vec::new()),
-            guieb_paths: std::sync::Mutex::new(Vec::new()),
-        }
+    static HREFS: LazyLock<SharedFooterHrefs> = LazyLock::new(|| SharedFooterHrefs {
+        neon: BrandKey::Neon.public_home_href(),
+        guieb: BrandKey::GuiebShook.public_home_href(),
+        neon_paths: std::sync::Mutex::new(Vec::new()),
+        guieb_paths: std::sync::Mutex::new(Vec::new()),
     });
     &HREFS
 }
@@ -2284,8 +2271,12 @@ mod tests {
         assert_eq!(key.apex(), Some(domain));
         assert_eq!(key.canonical_host(), format!("www.{domain}"));
         assert_eq!(
-            super::registered_brand_key(&format!("staging.{domain}")),
+            super::registered_brand_key(&format!("www.{domain}")),
             Some(key)
+        );
+        assert_eq!(
+            super::registered_brand_key(&format!("staging.{domain}")),
+            None
         );
         assert!(key.is_live(), "launched after DNS and TLS readiness");
         assert!(super::release_brand_hosts()
@@ -3187,20 +3178,30 @@ mod tests {
         }
     }
 
+    /// Staging serves every key on its one host; production serves each key's
+    /// own `www` host, and only the Neon key's host is staging.
     #[test]
-    fn public_home_href_matches_the_deployments_host_family() {
+    fn public_home_href_matches_the_deployments_environment() {
         for key in BrandKey::ALL {
             assert_eq!(
-                key.public_home_href_for(Some("www.neonlaw.com")),
-                format!("https://{}", key.hosts()[0]),
+                key.public_home_href_for(Some("www.guiebshook.com")),
+                format!("https://{}", key.canonical_host()),
             );
             assert_eq!(
-                key.public_home_href_for(Some("staging.neonlaw.com")),
-                format!("https://{}", key.hosts()[1]),
+                key.public_home_href_for(Some("WWW.NEONLAW.COM")),
+                "https://www.neonlaw.com",
             );
-            assert!(super::is_staging_host(key.hosts()[1]), "{key:?}");
-            assert!(!super::is_staging_host(key.hosts()[0]), "{key:?}");
             assert_eq!(key.public_home_href_for(None), key.public_home_href());
+            assert_eq!(key.hosts(), [key.canonical_host()]);
+            assert_eq!(
+                super::is_staging_host(key.canonical_host()),
+                *key == BrandKey::Neon,
+                "{key:?}"
+            );
+            assert!(!super::is_staging_host(&format!(
+                "staging.{}",
+                key.apex().unwrap()
+            )));
         }
     }
 
@@ -3278,8 +3279,8 @@ mod tests {
     }
 
     /// [`super::live_brand_hosts`] is the list every surface derives from, so
-    /// it must be exactly `LIVE` crossed with the hosts those keys serve —
-    /// each key's production and staging name, and no other key's.
+    /// it must be exactly `LIVE` crossed with the hosts those keys serve,
+    /// and no other key's.
     #[test]
     fn live_brand_hosts_is_the_live_set_crossed_with_its_hosts() {
         let listed = super::live_brand_hosts();
@@ -3557,11 +3558,9 @@ mod tests {
                 "www.vestaestateplanning.com",
                 Some("support@vestaestateplanning.com"),
             ),
-            (
-                "staging.daybridgedivorce.com",
-                Some("staging@daybridgedivorce.com"),
-            ),
-            ("WWW.NEONLAW.COM:443", Some("support@neonlaw.com")),
+            ("staging.daybridgedivorce.com", None),
+            ("WWW.NEONLAW.COM:443", Some("staging@neonlaw.com")),
+            ("www.guiebshook.com", Some("support@guiebshook.com")),
             ("deleteyourdebt.com", Some("support@deleteyourdebt.com")),
             ("localhost:3000", None),
             ("www.example.com", None),
@@ -3573,11 +3572,11 @@ mod tests {
             assert!(sender.contains('@'), "{key:?} on {host}");
         }
         assert_eq!(request_sender_email(), None);
-        let scoped = scope_sender(sender_email_for_host("www.neonlaw.com"), async {
+        let scoped = scope_sender(sender_email_for_host("www.guiebshook.com"), async {
             request_sender_email()
         })
         .await;
-        assert_eq!(scoped.as_deref(), Some("support@neonlaw.com"));
+        assert_eq!(scoped.as_deref(), Some("support@guiebshook.com"));
     }
 }
 

@@ -1,7 +1,7 @@
 # Use Neon Law Navigator in Claude
 
-[Contact Neon Law](https://www.neonlaw.com/contact) to request access to the signed-in tools. An Owner can grant or
-revoke MCP access on the Person’s admin page. The operator setup for the OAuth client is in [Claude as an MCP
+[Contact Guieb & Shook](https://www.guiebshook.com/contact) to request access to the signed-in tools. An Owner can grant
+or revoke MCP access on the Person’s admin page. The operator setup for the OAuth client is in [Claude as an MCP
 client](claude-mcp-client.md).
 
 ## Find the steps in Navigator
@@ -21,15 +21,15 @@ lawyer.
 1. In Claude, open **Settings**, then **Connectors**, and click **Add custom connector**. Its
    [guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) shows
    each screen.
-2. Name it **Navigator** and enter `https://www.neonlaw.com/app/mcp` as the remote MCP server URL. Use the URL shown on
-   your **Chat** page when you sign in to another firm’s site.
+2. Name it **Navigator** and enter `https://www.guiebshook.com/app/mcp` as the remote MCP server URL. Use the URL shown
+   on your **Chat** page when you sign in to another firm’s site.
 3. Open **Advanced settings**. Enter the OAuth client ID from your **Chat** page, or the one your lawyer sends you, as
    the **OAuth Client ID**. Leave the secret blank and click **Add**.
 4. Click **Connect**, sign in to Navigator, and review the access before you allow it.
 5. In a new chat, open the tools menu and turn on **Navigator**. Ask “Use Navigator to list public templates.” Look for
    the template names and links in the response.
 
-For staging, use a separate connector to `https://staging.neonlaw.com/app/mcp` with an invited test account.
+For staging, use a separate connector to `https://www.neonlaw.com/app/mcp` with an invited test account.
 
 ## Practice with a Mutual NDA using Bloom’s taxonomy
 

@@ -127,7 +127,7 @@ async fn project_set_links_an_existing_drive_folder_by_its_link() {
     fs::write(
         checkout.path().join("navigator.yaml"),
         concat!(
-            "version: \"26.9.26\"\nproject:\n  host: staging.neonlaw.com\n  name: acme\n",
+            "version: \"26.9.26\"\nproject:\n  host: www.neonlaw.com\n  name: acme\n",
             "  lawyer_dri: lawyer@example.com\n  client_dri: client@example.com\n",
             "  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n",
         ),
@@ -190,7 +190,7 @@ async fn project_set_links_an_existing_drive_folder_by_its_link() {
 #[test]
 fn project_set_refuses_a_link_that_is_not_a_drive_folder() {
     let checkout = TempDir::new().unwrap();
-    let original = "version: \"26.9.26\"\nproject:\n  host: staging.neonlaw.com\n  name: acme\n";
+    let original = "version: \"26.9.26\"\nproject:\n  host: www.neonlaw.com\n  name: acme\n";
     fs::write(checkout.path().join("navigator.yaml"), original).unwrap();
     command()
         .current_dir(checkout.path())
@@ -674,7 +674,7 @@ async fn project_set_records_the_calendar_and_booking_link() {
     fs::write(
         checkout.path().join("navigator.yaml"),
         concat!(
-            "version: \"26.9.26\"\nproject:\n  host: staging.neonlaw.com\n  name: acme\n",
+            "version: \"26.9.26\"\nproject:\n  host: www.neonlaw.com\n  name: acme\n",
             "  lawyer_dri: lawyer@example.com\n  client_dri: client@example.com\n",
             "  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n",
         ),
@@ -734,7 +734,7 @@ async fn project_set_records_the_calendar_and_booking_link() {
 #[test]
 fn project_set_refuses_a_malformed_calendar_without_writing() {
     let checkout = TempDir::new().unwrap();
-    let original = "version: \"26.9.26\"\nproject:\n  host: staging.neonlaw.com\n  name: acme\n";
+    let original = "version: \"26.9.26\"\nproject:\n  host: www.neonlaw.com\n  name: acme\n";
     fs::write(checkout.path().join("navigator.yaml"), original).unwrap();
     command()
         .current_dir(checkout.path())
@@ -758,7 +758,7 @@ async fn project_set_from_live_uses_the_stored_bearer_and_fills_required_coordin
     let checkout = TempDir::new().unwrap();
     fs::write(
         checkout.path().join("navigator.yaml"),
-        "version: \"26.9.26\"\nproject:\n    host: staging.neonlaw.com\n    name: acme\n",
+        "version: \"26.9.26\"\nproject:\n    host: www.neonlaw.com\n    name: acme\n",
     )
     .unwrap();
     Mock::given(method("GET"))

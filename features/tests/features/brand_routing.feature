@@ -40,12 +40,12 @@ Feature: Public routing on the firm's own host
 
     Examples:
       | host                           | brand                    | title                                      | copy                                  |
-      | staging.neonlaw.com            | Neon Law                 | Neon Law \| Home                           | Exacting Agentic Lawyering |
-      | staging.deleteyourdata.com     | DeleteYourData.com       | DeleteYourData.com \| Home                  | Your Life. Less Exposed.               |
-      | staging.vestaestateplanning.com | Vesta Estate Planning    | Vesta Estate Planning \| Home    | Your life is part of a larger story.   |
-      | staging.abhayaimmigration.com   | Abhaya Immigration       | Abhaya Immigration \| Home       | Your next chapter, without fear.       |
-      | staging.deleteyourdebt.com      | DeleteYourDebt.com       | DeleteYourDebt.com \| Home        | A next step beyond debt.                |
-      | staging.guiebshook.com       | Guieb & Shook            | Guieb & Shook \| Home                       | written engagement before work begins   |
+      | www.neonlaw.com            | Neon Law                 | Neon Law \| Home                           | Exacting Agentic Lawyering |
+      | www.deleteyourdata.com     | DeleteYourData.com       | DeleteYourData.com \| Home                  | Your Life. Less Exposed.               |
+      | www.vestaestateplanning.com | Vesta Estate Planning    | Vesta Estate Planning \| Home    | Your life is part of a larger story.   |
+      | www.abhayaimmigration.com   | Abhaya Immigration       | Abhaya Immigration \| Home       | Your next chapter, without fear.       |
+      | www.deleteyourdebt.com      | DeleteYourDebt.com       | DeleteYourDebt.com \| Home        | A next step beyond debt.                |
+      | www.guiebshook.com       | Guieb & Shook            | Guieb & Shook \| Home                       | written engagement before work begins   |
 
   Scenario Outline: The firm's published anonymous surface serves at the root
     # Each is anonymous: a stranger deciding whether to hire a lawyer must not
@@ -96,7 +96,7 @@ Feature: Public routing on the firm's own host
   # The brand's live firm identity changes without removing the advertising notice.
   Scenario: A moved brand's footer follows its new firm
     Given the brand "neon" is moved to a firm whose entity is "Mobility Test Holdings PC"
-    When a visitor opens / on host "staging.neonlaw.com"
+    When a visitor opens / on host "www.neonlaw.com"
     Then the response status is 200
     And the footer copyright names "Mobility Test Holdings PC"
     And the footer renders no trademark notice

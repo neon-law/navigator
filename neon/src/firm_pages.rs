@@ -1553,8 +1553,7 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
             .and_then(|fee| fee.trim().parse().ok())
             .filter(|fee| *fee > 0),
     ));
-    let deployment_host = state.canonical_host.host();
-    let home = resolve_firm_home_content(branding, deployment_host);
+    let home = resolve_firm_home_content(branding);
     // The home page (`/`): static copy plus the store's approved testimonials.
     // The practice boxes on `/` are the YAML catalog workshop slides
     // reuse — one list, not a second Rust copy. Slides always expand the
@@ -1563,7 +1562,7 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
         .practices
         .clone();
     let home_copy = branded_map(branding, "/", |resolved| webapp::home::InjectedHome {
-        content: resolve_firm_home_content(resolved, deployment_host),
+        content: resolve_firm_home_content(resolved),
         lead_capture: Some(home_lead_capture(resolved)),
         brand_key: resolved.brand_key.as_str().to_string(),
     });
@@ -1695,7 +1694,7 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     // every other host without any further gating here.
     routers.push(dioxus_app::marketing_page_router(
         "/delete-your-debt",
-        firm_copy::delete_your_debt_gateway(branding, deployment_host),
+        firm_copy::delete_your_debt_gateway(branding),
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
@@ -1707,7 +1706,7 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     // gating here.
     routers.push(dioxus_app::marketing_page_router(
         "/delete-your-data",
-        firm_copy::delete_your_data_gateway(branding, deployment_host),
+        firm_copy::delete_your_data_gateway(branding),
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
@@ -1715,7 +1714,7 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     // practice. Same admission shape as `/delete-your-debt` above.
     routers.push(dioxus_app::marketing_page_router(
         "/estate-planning",
-        firm_copy::estate_planning_gateway(branding, deployment_host),
+        firm_copy::estate_planning_gateway(branding),
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
@@ -1723,7 +1722,7 @@ pub fn firm_public_dioxus_routers(state: &AppState) -> Vec<Router> {
     // Same admission shape as `/delete-your-debt` above.
     routers.push(dioxus_app::marketing_page_router(
         "/divorce",
-        firm_copy::divorce_gateway(branding, deployment_host),
+        firm_copy::divorce_gateway(branding),
         state.sessions.clone(),
         portal::secure_cookies(state),
     ));
@@ -1975,11 +1974,10 @@ fn resolve_world_content(branding: &views::brand::Branding) -> webapp::world_pag
 /// Other house brands resolve their own home catalogs.
 pub(crate) fn resolve_firm_home_content(
     branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
 ) -> webapp::home::HomeContent {
     match branding.brand_key {
         BrandKey::Neon => {
-            let page = locales::neon_home(branding, deployment_host);
+            let page = locales::neon_home(branding);
             webapp::home::HomeContent {
                 head_title: page.head_title.clone(),
                 meta_description: page.meta_description.clone(),
@@ -1992,7 +1990,7 @@ pub(crate) fn resolve_firm_home_content(
         // brand; only the account invitation stays closed on the firm's own
         // site — an existing test pins that.
         BrandKey::GuiebShook => {
-            let mut content = locales::home_for_host(branding, deployment_host);
+            let mut content = locales::home_for_host(branding);
             content.signup = None;
             content
         }
@@ -2000,7 +1998,7 @@ pub(crate) fn resolve_firm_home_content(
         | BrandKey::Vesta
         | BrandKey::Abhaya
         | BrandKey::DeleteYourDebt
-        | BrandKey::Daybridge => locales::home_for_host(branding, deployment_host),
+        | BrandKey::Daybridge => locales::home_for_host(branding),
     }
 }
 
@@ -2020,7 +2018,7 @@ mod home_page_tests {
     fn every_brand_home_has_design_or_a_coming_soon_notice() {
         for key in BrandKey::ALL {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
-            let content = resolve_firm_home_content(branding, None);
+            let content = resolve_firm_home_content(branding);
             let authored_design = content.marketing_page.is_some()
                 || !content.heading.is_empty()
                     && (content.service.is_some()
@@ -2051,7 +2049,7 @@ mod home_page_tests {
 mod guieb_shook_home_tests {
     #[test]
     fn guieb_shook_home_does_not_open_the_account_invitation() {
-        let content = super::resolve_firm_home_content(&views::brand::GUIEB_SHOOK_BRANDING, None);
+        let content = super::resolve_firm_home_content(&views::brand::GUIEB_SHOOK_BRANDING);
         // The homepage reads the brand's own catalog — the authored classic-NY
         // page, not the holding notice — and the account invitation stays
         // closed on the firm's own site.

@@ -24,38 +24,26 @@ pub fn lawyers(branding: &views::brand::Branding) -> PageContent {
 
 /// `/delete-your-debt` — Neon's own gateway to the DeleteYourDebt.com
 /// practice. See `locales/en/neon/gateway-delete-your-debt.yaml`.
-pub fn delete_your_debt_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::delete_your_debt_gateway(branding, deployment_host)
+pub fn delete_your_debt_gateway(branding: &views::brand::Branding) -> PageContent {
+    locales::delete_your_debt_gateway(branding)
 }
 
 /// `/delete-your-data` — Neon's own gateway to the DeleteYourData.com
 /// practice. See `locales/en/neon/gateway-delete-your-data.yaml`.
-pub fn delete_your_data_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::delete_your_data_gateway(branding, deployment_host)
+pub fn delete_your_data_gateway(branding: &views::brand::Branding) -> PageContent {
+    locales::delete_your_data_gateway(branding)
 }
 
 /// `/estate-planning` — Neon's own gateway to the Vesta Estate Planning
 /// practice. See `locales/en/neon/gateway-estate-planning.yaml`.
-pub fn estate_planning_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::estate_planning_gateway(branding, deployment_host)
+pub fn estate_planning_gateway(branding: &views::brand::Branding) -> PageContent {
+    locales::estate_planning_gateway(branding)
 }
 
 /// `/divorce` — Neon's own gateway to the Daybridge Divorce practice.
 /// See `locales/en/neon/gateway-divorce.yaml`.
-pub fn divorce_gateway(
-    branding: &views::brand::Branding,
-    deployment_host: Option<&str>,
-) -> PageContent {
-    locales::divorce_gateway(branding, deployment_host)
+pub fn divorce_gateway(branding: &views::brand::Branding) -> PageContent {
+    locales::divorce_gateway(branding)
 }
 
 /// The regulated claims on the firm's public pages.
@@ -90,7 +78,7 @@ mod firm_copy_tests {
             .cadence
             .as_deref()
             .is_some_and(|c| c.contains("model tokens")));
-        assert!(pricing_cards(crate::locales::neon_home(branding, None)).is_empty());
+        assert!(pricing_cards(crate::locales::neon_home(branding)).is_empty());
     }
 
     /// Every string the services band puts in front of a reader: the
@@ -437,7 +425,7 @@ mod firm_copy_tests {
     /// that Neon itself provides `PandA` Law's services.
     #[test]
     fn the_delete_your_debt_gateway_names_the_destination_and_the_firm() {
-        let content = super::delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING, None);
+        let content = super::delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING);
         let text = format!(
             "{} {} {} {} {}",
             content.title,
@@ -464,7 +452,7 @@ mod firm_copy_tests {
     /// The gateway introduces the service without promising a debt outcome.
     #[test]
     fn the_delete_your_debt_gateway_makes_no_outcome_promise() {
-        let content = super::delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING, None);
+        let content = super::delete_your_debt_gateway(&views::brand::DEFAULT_BRANDING);
         let text = format!(
             "{} {} {} {} {}",
             content.title,
@@ -581,7 +569,7 @@ mod firm_copy_tests {
     /// spelled here is still a superlative.
     #[test]
     fn the_home_publishes_no_superlative_and_no_turnaround_promise() {
-        let content = crate::locales::neon_home(&views::brand::DEFAULT_BRANDING, None);
+        let content = crate::locales::neon_home(&views::brand::DEFAULT_BRANDING);
         let text = format!(
             "{} {} {}",
             content.tagline,
@@ -630,21 +618,17 @@ mod firm_copy_tests {
     #[test]
     fn each_firm_page_constructor_loads_its_catalog_title() {
         let neon = &views::brand::DEFAULT_BRANDING;
-        let host = None;
         assert_catalog(super::legal_aid(neon), "Legal Aid");
         assert_catalog(super::lawyers(neon), "Navigator for lawyers");
         assert_catalog(
-            super::delete_your_debt_gateway(neon, host),
+            super::delete_your_debt_gateway(neon),
             "Debt relief with PandA Law",
         );
         assert_catalog(
-            super::delete_your_data_gateway(neon, host),
+            super::delete_your_data_gateway(neon),
             "Privacy and data removal",
         );
-        assert_catalog(
-            super::estate_planning_gateway(neon, host),
-            "Estate planning",
-        );
-        assert_catalog(super::divorce_gateway(neon, host), "Divorce");
+        assert_catalog(super::estate_planning_gateway(neon), "Estate planning");
+        assert_catalog(super::divorce_gateway(neon), "Divorce");
     }
 }

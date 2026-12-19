@@ -1563,7 +1563,7 @@ mod tests {
     const SCRAPERS_SECTION: &str = concat!(
         "version: 26.10.31\n",
         "project:\n",
-        "  host: staging.neonlaw.com\n",
+        "  host: www.neonlaw.com\n",
         "  name: acme\n",
         "scrapers:\n",
         "  sites:\n",
@@ -1651,7 +1651,7 @@ mod tests {
 
     #[test]
     fn a_manifest_without_scrapers_lints_clean() {
-        assert!(!codes("host: staging.neonlaw.com\nproject: acme\n").contains(&SCRAPERS_CODE));
+        assert!(!codes("host: www.neonlaw.com\nproject: acme\n").contains(&SCRAPERS_CODE));
     }
 
     #[test]
@@ -1677,7 +1677,7 @@ mod tests {
             BTreeSet::from_iter(DRIFT_READER_KEYS.iter().copied())
         );
         let yaml = concat!(
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
             "project: acme\n",
             "no_live_row: the matter closed\n",
             "allowed_hosts:\n",
@@ -1688,7 +1688,7 @@ mod tests {
             "  \"https://react.dev/errors/\": React minified errors\n",
         );
         let parsed = parse(yaml).expect("accepted keys deserialize");
-        assert_eq!(parsed.host.as_deref(), Some("staging.neonlaw.com"));
+        assert_eq!(parsed.host.as_deref(), Some("www.neonlaw.com"));
         assert_eq!(parsed.project.as_deref(), Some("acme"));
         assert_eq!(parsed.allowed_hosts.len(), 1);
         assert_eq!(parsed.allowed_links.len(), 1);
@@ -1877,7 +1877,7 @@ mod tests {
         let yaml = concat!(
             "version: 26.9.14\n",
             "project:\n",
-            "  host: staging.neonlaw.com\n",
+            "  host: www.neonlaw.com\n",
             "  name: acme\n",
             "  lawyer_dri: lawyer@example.com\n",
             "  client_dri: client@example.com\n",
@@ -1893,7 +1893,7 @@ mod tests {
         );
         assert_eq!(parsed.legal_plan.as_deref(), Some("Sample Panel"));
         assert_eq!(parsed.version.as_deref(), Some("26.9.14"));
-        assert_eq!(parsed.host.as_deref(), Some("staging.neonlaw.com"));
+        assert_eq!(parsed.host.as_deref(), Some("www.neonlaw.com"));
         assert_eq!(parsed.project.as_deref(), Some("acme"));
         assert_eq!(parsed.lawyer_dri.as_deref(), Some("lawyer@example.com"));
         assert!(lint_contents(Path::new(FILE), yaml).is_empty());
@@ -1903,7 +1903,7 @@ mod tests {
     fn required_project_handles_cannot_be_missing() {
         let findings = lint_contents(
             Path::new(FILE),
-            "version: 26.9.14\nproject:\n  host: staging.neonlaw.com\n  name: acme\n",
+            "version: 26.9.14\nproject:\n  host: www.neonlaw.com\n  name: acme\n",
         );
         for key in [
             "lawyer_dri",
@@ -1927,7 +1927,7 @@ mod tests {
             Path::new(FILE),
             concat!(
                 "version: 26.9.14\nproject:\n",
-                "  host: staging.neonlaw.com\n  name: acme\n",
+                "  host: www.neonlaw.com\n  name: acme\n",
                 "  lawyer_dri: INSERT LAWYER DRI EMAIL\n",
                 "  client_dri: todo\n",
                 "  private_slack_channel: not-a-url\n",
@@ -1967,7 +1967,7 @@ mod tests {
     fn not_provisioned_is_accepted_for_slack_and_notion_but_not_for_dri() {
         let yaml = concat!(
             "version: 26.9.14\nproject:\n",
-            "  host: staging.neonlaw.com\n  name: acme\n",
+            "  host: www.neonlaw.com\n  name: acme\n",
             "  lawyer_dri: lawyer@example.com\n",
             "  client_dri: client@example.com\n",
             "  private_slack_channel: Not Provisioned\n",
@@ -1986,7 +1986,7 @@ mod tests {
 
         let dri_sentinel = concat!(
             "version: 26.9.14\nproject:\n",
-            "  host: staging.neonlaw.com\n  name: acme\n",
+            "  host: www.neonlaw.com\n  name: acme\n",
             "  lawyer_dri: not provisioned\n",
             "  client_dri: client@example.com\n",
             "  private_slack_channel: not provisioned\n",
@@ -2005,7 +2005,7 @@ mod tests {
     fn calendar_id_is_optional_and_must_be_a_calendar_id() {
         let base = concat!(
             "version: 26.9.14\nproject:\n",
-            "  host: staging.neonlaw.com\n  name: acme\n",
+            "  host: www.neonlaw.com\n  name: acme\n",
             "  lawyer_dri: lawyer@example.com\n",
             "  client_dri: client@example.com\n",
             "  private_slack_channel: not provisioned\n",
@@ -2031,7 +2031,7 @@ mod tests {
     fn malformed_nested_manifest_reports_one_manifest_finding() {
         let findings = lint_contents(
             Path::new(FILE),
-            "version: 26.9.14\nproject:\n  host: [staging.neonlaw.com]\n  name: acme\n",
+            "version: 26.9.14\nproject:\n  host: [www.neonlaw.com]\n  name: acme\n",
         );
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].path, Path::new(FILE));
@@ -2042,7 +2042,7 @@ mod tests {
     fn version_must_be_an_exact_release_tag() {
         for version in ["latest", "main", "HEAD", ""] {
             let yaml = format!(
-                "version: \"{version}\"\nproject:\n  host: staging.neonlaw.com\n  name: acme\n"
+                "version: \"{version}\"\nproject:\n  host: www.neonlaw.com\n  name: acme\n"
             );
             let finding = lint_contents(Path::new(FILE), &yaml)
                 .into_iter()
@@ -2056,12 +2056,12 @@ mod tests {
 
     #[test]
     fn host_must_be_a_hostname() {
-        assert!(codes("host: https://staging.neonlaw.com\nproject: acme\n").contains(&HOST_CODE));
-        assert!(codes("host: staging.neonlaw.com/app\nproject: acme\n").contains(&HOST_CODE));
+        assert!(codes("host: https://www.neonlaw.com\nproject: acme\n").contains(&HOST_CODE));
+        assert!(codes("host: www.neonlaw.com/app\nproject: acme\n").contains(&HOST_CODE));
         assert!(codes("host: .neonlaw.com\nproject: acme\n").contains(&HOST_CODE));
         assert!(codes("project: acme\n").contains(&HOST_CODE));
-        assert!(!codes("host: staging.neonlaw.com\nproject: acme\n").contains(&HOST_CODE));
-        assert!(is_hostname("staging.neonlaw.com"));
+        assert!(!codes("host: www.neonlaw.com\nproject: acme\n").contains(&HOST_CODE));
+        assert!(is_hostname("www.neonlaw.com"));
         assert!(is_hostname("localhost"));
         assert!(!is_hostname(".test"));
         assert!(!is_hostname("example.com:443"));
@@ -2069,16 +2069,16 @@ mod tests {
 
     #[test]
     fn project_must_be_a_valid_code() {
-        assert!(codes("host: staging.neonlaw.com\nproject: Not A Code\n").contains(&PROJECT_CODE));
-        assert!(codes("host: staging.neonlaw.com\n").contains(&PROJECT_CODE));
-        assert!(!codes("host: staging.neonlaw.com\nproject: acme\n").contains(&PROJECT_CODE));
+        assert!(codes("host: www.neonlaw.com\nproject: Not A Code\n").contains(&PROJECT_CODE));
+        assert!(codes("host: www.neonlaw.com\n").contains(&PROJECT_CODE));
+        assert!(!codes("host: www.neonlaw.com\nproject: acme\n").contains(&PROJECT_CODE));
     }
 
     #[test]
     fn unknown_key_names_the_known_set() {
         let findings = lint_contents(
             Path::new("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\nexempt_roots: [docs]\n",
+            "host: www.neonlaw.com\nproject: acme\nexempt_roots: [docs]\n",
         );
         let unknown = findings
             .iter()
@@ -2097,21 +2097,21 @@ mod tests {
     fn no_live_row_must_be_a_non_empty_reason() {
         let boolean = lint_contents(
             Path::new("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\nno_live_row: true\n",
+            "host: www.neonlaw.com\nproject: acme\nno_live_row: true\n",
         );
         assert!(boolean
             .iter()
             .any(|f| f.code == ROWLESS_CODE && f.message.contains("written as text")));
         let empty = lint_contents(
             Path::new("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\nno_live_row: \"\"\n",
+            "host: www.neonlaw.com\nproject: acme\nno_live_row: \"\"\n",
         );
         assert!(empty
             .iter()
             .any(|f| f.code == ROWLESS_CODE && f.message.contains("must give the reason")));
         assert!(lint_contents(
             Path::new("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\nno_live_row: the matter closed\n"
+            "host: www.neonlaw.com\nproject: acme\nno_live_row: the matter closed\n"
         )
         .iter()
         .all(|finding| finding.warning));
@@ -2121,7 +2121,7 @@ mod tests {
     fn a_comment_token_is_refused_and_a_hash_in_a_quoted_scalar_is_not() {
         let commented = lint_contents(
             Path::new("navigator.yaml"),
-            "host: staging.neonlaw.com\n# record the exemption in the pull request\nproject: acme\n",
+            "host: www.neonlaw.com\n# record the exemption in the pull request\nproject: acme\n",
         );
         let finding = commented
             .iter()
@@ -2140,7 +2140,7 @@ mod tests {
         );
         let trailing = lint_contents(
             Path::new("navigator.yaml"),
-            "host: staging.neonlaw.com  # hostname of the deployment\nproject: acme\n",
+            "host: www.neonlaw.com  # hostname of the deployment\nproject: acme\n",
         );
         assert!(
             trailing
@@ -2149,7 +2149,7 @@ mod tests {
             "{trailing:?}"
         );
         let quoted = concat!(
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
             "project: acme\n",
             "allowed_prefixes:\n",
             "  \"https://react.dev/errors/#\": React minified errors\n",
@@ -2159,12 +2159,12 @@ mod tests {
             "{:?}",
             lint_contents(Path::new("navigator.yaml"), quoted)
         );
-        let quoted_value = "host: staging.neonlaw.com\nproject: \"acme # synthetic\"\n";
+        let quoted_value = "host: www.neonlaw.com\nproject: \"acme # synthetic\"\n";
         assert!(!codes(quoted_value).contains(&COMMENT_CODE));
-        let single_quoted = "host: staging.neonlaw.com\nproject: 'acme # synthetic'\n";
+        let single_quoted = "host: www.neonlaw.com\nproject: 'acme # synthetic'\n";
         assert!(!codes(single_quoted).contains(&COMMENT_CODE));
         let flow = concat!(
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
             "project: acme\n",
             "allowed_prefixes: [\"https://react.dev/errors/#\", 'https://doc.rust-lang.org/error_codes/#']\n",
         );
@@ -2174,7 +2174,7 @@ mod tests {
             lint_contents(Path::new("navigator.yaml"), flow)
         );
         let apostrophe_then_comment = concat!(
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
             "project: acme\n",
             "no_live_row: the author's closed file # record the reason\n",
         );
@@ -2186,7 +2186,7 @@ mod tests {
         let bom = concat!(
             "\u{feff}",
             "# record the exemption in the pull request\n",
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
             "project: acme\n",
         );
         let bom_findings = lint_contents(Path::new("navigator.yaml"), bom);
@@ -2197,7 +2197,7 @@ mod tests {
             "{bom_findings:?}"
         );
         let block = concat!(
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
             "project: acme\n",
             "no_live_row: |\n",
             "  the matter closed; # this hash is scalar content\n",
@@ -2217,7 +2217,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(RETIRED_FILE),
-            "host: staging.neonlaw.com\nproject: acme\n",
+            "host: www.neonlaw.com\nproject: acme\n",
         )
         .unwrap();
         let findings = lint(&dir);
@@ -2231,7 +2231,7 @@ mod tests {
     #[test]
     fn skills_entries_parse_into_pins() {
         let yaml = concat!(
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
             "project: acme\n",
             "skills:\n",
             "  - jurisdiction: NV\n",
@@ -2258,7 +2258,7 @@ mod tests {
     #[test]
     fn a_skills_entry_missing_a_field_is_flagged() {
         let yaml = concat!(
-            "host: staging.neonlaw.com\n",
+            "host: www.neonlaw.com\n",
             "project: acme\n",
             "skills:\n",
             "  - jurisdiction: NV\n",
@@ -2275,14 +2275,14 @@ mod tests {
 
     #[test]
     fn a_non_list_skills_key_is_flagged() {
-        let yaml = "host: staging.neonlaw.com\nproject: acme\nskills: nv/estates\n";
+        let yaml = "host: www.neonlaw.com\nproject: acme\nskills: nv/estates\n";
         let findings = lint_contents(Path::new(FILE), yaml);
         assert!(findings.iter().any(|f| f.code == SKILLS_CODE));
     }
 
     #[test]
     fn pin_skill_appends_a_new_entry() {
-        let yaml = "host: staging.neonlaw.com\nproject: acme\n";
+        let yaml = "host: www.neonlaw.com\nproject: acme\n";
         let (updated, changed) = pin_skill(yaml, "NV", "estates", "1").expect("pin");
         assert!(changed);
         let parsed = parse(&updated).expect("parses");
@@ -2294,7 +2294,7 @@ mod tests {
 
     #[test]
     fn pin_skill_is_a_no_op_when_already_pinned_at_the_same_version() {
-        let yaml = "host: staging.neonlaw.com\nproject: acme\n";
+        let yaml = "host: www.neonlaw.com\nproject: acme\n";
         let (once, _) = pin_skill(yaml, "NV", "estates", "1").expect("pin");
         let (twice, changed) = pin_skill(&once, "nv", "estates", "1").expect("pin again");
         assert!(!changed, "re-pinning the same version must be a no-op");
@@ -2303,7 +2303,7 @@ mod tests {
 
     #[test]
     fn pin_skill_updates_the_version_on_an_existing_pin() {
-        let yaml = "host: staging.neonlaw.com\nproject: acme\n";
+        let yaml = "host: www.neonlaw.com\nproject: acme\n";
         let (once, _) = pin_skill(yaml, "NV", "estates", "1").expect("pin");
         let (updated, changed) = pin_skill(&once, "NV", "estates", "2").expect("re-pin");
         assert!(changed);
@@ -2343,7 +2343,7 @@ mod tests {
         const OTHER: &str = "22222222-2222-4222-8222-222222222222";
         let manifest = |extra: &str| {
             parse(&format!(
-                "project:\n  host: staging.neonlaw.com\n  name: acme\n{extra}"
+                "project:\n  host: www.neonlaw.com\n  name: acme\n{extra}"
             ))
             .expect("parses")
         };
@@ -2375,7 +2375,7 @@ mod tests {
         let lawyer = format!("{}@{}", "lawyer", "example.test");
         let client = format!("{}@{}", "client", "example.test");
         format!(
-            "version: 26.9.14\nproject:\n  host: staging.neonlaw.com\n  name: acme\n  \
+            "version: 26.9.14\nproject:\n  host: www.neonlaw.com\n  name: acme\n  \
              lawyer_dri: {lawyer}\n  client_dri: {client}\n  \
              private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n{extra}"
         )
@@ -2473,22 +2473,23 @@ mod tests {
 
     #[test]
     fn comments_respect_folds_escapes_and_crlf_and_skills_skip_a_non_map() {
-        let folded = "host: staging.neonlaw.com\nproject: acme\nno_live_row: >\n  hash # stays\nhost_note: x\n";
+        let folded =
+            "host: www.neonlaw.com\nproject: acme\nno_live_row: >\n  hash # stays\nhost_note: x\n";
         assert!(!codes(folded).contains(&COMMENT_CODE), "{folded}");
         let header =
-            "no_live_row: | # header comment\n  body\nhost: staging.neonlaw.com\nproject: acme\n";
+            "no_live_row: | # header comment\n  body\nhost: www.neonlaw.com\nproject: acme\n";
         assert!(codes(header).contains(&COMMENT_CODE));
-        let crlf = "# note\r\nhost: staging.neonlaw.com\r\nproject: acme\n";
+        let crlf = "# note\r\nhost: www.neonlaw.com\r\nproject: acme\n";
         let lines = lint_contents(Path::new(FILE), crlf);
         assert!(lines
             .iter()
             .any(|finding| finding.code == COMMENT_CODE && finding.line == 1));
-        let escaped = "project: \"line\\\nmore\"\n# after\nhost: staging.neonlaw.com\n";
+        let escaped = "project: \"line\\\nmore\"\n# after\nhost: www.neonlaw.com\n";
         assert!(codes(escaped).contains(&COMMENT_CODE));
-        let doubled = "project: 'it''s fine'\n# after\nhost: staging.neonlaw.com\n";
+        let doubled = "project: 'it''s fine'\n# after\nhost: www.neonlaw.com\n";
         assert!(codes(doubled).contains(&COMMENT_CODE));
         assert!(!codes("project: \"never ends").contains(&COMMENT_CODE));
-        let skills = "host: staging.neonlaw.com\nproject: acme\nskills:\n  - plain\n";
+        let skills = "host: www.neonlaw.com\nproject: acme\nskills:\n  - plain\n";
         assert!(lint_contents(Path::new(FILE), skills)
             .iter()
             .any(
@@ -2497,7 +2498,7 @@ mod tests {
         assert!(pin_skill("[1]", "NV", "estates", "1").is_err());
         assert!(pin_skill("skills: nv\n", "NV", "estates", "1").is_err());
         let (rewritten, changed) = pin_skill(
-            "host: staging.neonlaw.com\nskills:\n  - plain\n",
+            "host: www.neonlaw.com\nskills:\n  - plain\n",
             "NV",
             "estates",
             "1",

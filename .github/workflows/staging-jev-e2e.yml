@@ -69,7 +69,7 @@ jobs:
       PRIVATE_EVIDENCE: ${{ inputs['require-trusted-runner'] }}
       NAMESPACE: ${{ !inputs['require-trusted-runner'] && vars.STAGING_NAMESPACE || '' }}
       WEB_DEPLOYMENT: navigator-web
-      NAVIGATOR_HOST: https://staging.neonlaw.com
+      NAVIGATOR_HOST: https://www.neonlaw.com
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       STAGING_GCP_PROJECT_ID: ${{ secrets.STAGING_GCP_PROJECT_ID }}
       # The preflight loop reads every secret it drives from the environment;

@@ -26,7 +26,7 @@ for deployment procedures.
 Log in to a deployment once; the CLI stores the short-lived bearer token locally:
 
 ```bash
-navigator site login --host staging.neonlaw.com
+navigator site login --host www.neonlaw.com
 ```
 
 To discover the repository and Drive coordinates derived from a Project, run the read-only Project check with its code:

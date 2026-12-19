@@ -9,8 +9,8 @@ The rows below are the attachment records — one per deployment directory:
 | Deployment | Public host | GCP project | GitHub organization | DocuSign |
 | --- | --- | --- | --- | --- |
 | `$NAVIGATOR_STAGING_DEPLOYMENT` | `www.neonlaw.com` | same | `<row>-projects` | demo |
-| the production deployment | `www.neonlaw.com` | its own project | its own organization | production |
-| a second production row | `www.neonlaw.com` | `neon-law` | its own organization | production |
+| the production deployment | `www.guiebshook.com` | its own project | its own organization | production |
+| a second production row | its configured host | `neon-law` | its own organization | production |
 
 All three organizations and private Apps exist on GitHub Free. Each organization was created for the controlling
 business `Guieb & Shook P.C.`, uses `engineering@neonlaw.com` as its contact address, and began with the authenticated
@@ -42,8 +42,8 @@ Use these names and exact browser callbacks:
 | Deployment | Authorized browser redirect URI |
 | --- | --- |
 | `$NAVIGATOR_STAGING_DEPLOYMENT` | `https://www.neonlaw.com/auth/callback` |
-| the production deployment | `https://www.neonlaw.com/auth/callback` |
-| a second production row | `https://www.neonlaw.com/auth/callback` |
+| the production deployment | `https://www.guiebshook.com/auth/callback` |
+| a second production row | `https://<its configured host>/auth/callback` |
 
 Name the clients `navigator-<name>-browser` and `navigator-<name>-gemini`.
 

@@ -99,7 +99,7 @@ in the presentation. Run these commands from the Navigator repository root:
 
 ```bash
 hudson ops assets upload --dir server/public/img --bucket ${NAVIGATOR_STAGING_DEPLOYMENT}-assets
-hudson ops assets verify --base-url https://staging.neonlaw.com/assets
+hudson ops assets verify --base-url https://www.neonlaw.com/assets
 ```
 
 Publish to staging first. Each deployment has its own assets bucket.

@@ -16,9 +16,9 @@ Read the relevant content source, [`docs/assets.md`](../../../docs/assets.md), a
   token):
 
   ```bash
-  navigator site whoami --host staging.neonlaw.com
   navigator site whoami --host www.neonlaw.com
-  navigator site asset upload --host staging.neonlaw.com --host www.neonlaw.com img/<slug>/<file>
+  navigator site whoami --host www.guiebshook.com
+  navigator site asset upload --host www.neonlaw.com --host www.guiebshook.com img/<slug>/<file>
   ```
 
   `uploaded` or `unchanged` means the CLI already read `<host>/assets/<key>` back byte for byte. Rerun only a failed

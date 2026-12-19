@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-NAVIGATOR_HOST="${NAVIGATOR_HOST:?set NAVIGATOR_HOST, for example https://staging.neonlaw.com}"
+NAVIGATOR_HOST="${NAVIGATOR_HOST:?set NAVIGATOR_HOST, for example https://www.neonlaw.com}"
 NAVIGATOR_TOKEN="${NAVIGATOR_TOKEN:?set NAVIGATOR_TOKEN to a staging operator session bearer}"
 OUT_DIR="${OUT_DIR:?set OUT_DIR, the directory the run writes its evidence into}"
 

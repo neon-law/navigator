@@ -10,7 +10,7 @@ use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TOKEN: &str = "synthetic-renewed-session";
-const STAGING: &str = "staging.example.test";
+const STAGING: &str = "www.neonlaw.com";
 const NEW_HOST: &str = "new.example.test";
 
 struct Workspace {

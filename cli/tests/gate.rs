@@ -33,7 +33,7 @@ fn write_project_shell(dir: &Path, code: &str) {
     write(
         dir,
         "navigator.yaml",
-        &format!("host: staging.neonlaw.com\nproject: {code}\n"),
+        &format!("host: www.neonlaw.com\nproject: {code}\n"),
     );
     write(dir, "README.md", &format!("# {code}\n\nProject source.\n"));
     write_agent_contract(dir, code);
@@ -1888,7 +1888,7 @@ fn gate_refuses_a_project_manifest_that_is_not_a_hostname_or_code() {
     write(
         dir.path(),
         "navigator.yaml",
-        "host: https://staging.neonlaw.com\nproject: Not A Code\n",
+        "host: https://www.neonlaw.com\nproject: Not A Code\n",
     );
     gate(dir.path())
         .assert()
@@ -1904,7 +1904,7 @@ fn gate_refuses_an_unknown_manifest_key_and_a_boolean_no_live_row() {
     write(
         dir.path(),
         "navigator.yaml",
-        "host: staging.neonlaw.com\nproject: acme\nexempt_roots: [docs]\nno_live_row: true\n",
+        "host: www.neonlaw.com\nproject: acme\nexempt_roots: [docs]\nno_live_row: true\n",
     );
     gate(dir.path())
         .assert()
@@ -1922,7 +1922,7 @@ fn gate_tells_a_yml_manifest_to_rename() {
     write(
         dir.path(),
         "navigator.yml",
-        "host: staging.neonlaw.com\nproject: acme\n",
+        "host: www.neonlaw.com\nproject: acme\n",
     );
     gate(dir.path())
         .assert()
@@ -1938,7 +1938,7 @@ fn gate_refuses_a_comment_in_a_project_manifest() {
     write(
         dir.path(),
         "navigator.yaml",
-        "host: staging.neonlaw.com\n# exemption reason\nproject: acme\n",
+        "host: www.neonlaw.com\n# exemption reason\nproject: acme\n",
     );
     gate(dir.path())
         .assert()

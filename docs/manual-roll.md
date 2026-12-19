@@ -94,9 +94,9 @@ names supplied to you by the operator, and keep those values in the operator's l
 roll; `ROW` is the selected deployment directory.
 
 For the ordered GKE service overlays, `ops ship` selects the staging variant when the selected row's
-`NAVIGATOR_PUBLIC_HOST` begins with `staging.` and selects production otherwise. Both variants render the selected row's
-`NAVIGATOR_K8S_NAMESPACE`; the public checkout carries no deployment-specific namespace. Keep each row's host and
-namespace together in the approved private configuration.
+`NAVIGATOR_PUBLIC_HOST` is the staging host, `www.neonlaw.com`, and selects production otherwise. Both variants render
+the selected row's `NAVIGATOR_K8S_NAMESPACE`; the public checkout carries no deployment-specific namespace. Keep each
+row's host and namespace together in the approved private configuration.
 
 The command examples use shell variables for deployment-specific values. Populate each from the selected row's private
 configuration in the operator's local shell; do not copy those values into this repository or its logs.

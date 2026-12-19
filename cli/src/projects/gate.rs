@@ -1011,7 +1011,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\n",
+            "host: www.neonlaw.com\nproject: acme\n",
         )
         .unwrap();
 
@@ -1072,7 +1072,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\n",
+            "host: www.neonlaw.com\nproject: acme\n",
         )
         .unwrap();
 
@@ -1195,7 +1195,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\n",
+            "host: www.neonlaw.com\nproject: acme\n",
         )
         .unwrap();
 
@@ -1246,7 +1246,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\n",
+            "host: www.neonlaw.com\nproject: acme\n",
         )
         .unwrap();
 
@@ -1304,7 +1304,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\n",
+            "host: www.neonlaw.com\nproject: acme\n",
         )
         .unwrap();
         Mock::given(method("GET"))
@@ -1338,7 +1338,7 @@ mod tests {
             dir.path().join("navigator.yaml"),
             concat!(
                 "version: 26.9.26\nproject:\n",
-                "  host: staging.neonlaw.com\n  name: acme\n",
+                "  host: www.neonlaw.com\n  name: acme\n",
                 "  firm: 00000000-0000-0000-0000-000000000001\n  brand: sample\n",
                 "  lawyer_dri: lawyer@example.com\n",
                 "  client_dri: client@example.com\n",
@@ -1383,7 +1383,7 @@ mod tests {
             dir.path().join("navigator.yaml"),
             concat!(
                 "version: 26.9.26\nproject:\n",
-                "  host: staging.neonlaw.com\n  name: acme\n",
+                "  host: www.neonlaw.com\n  name: acme\n",
                 "  lawyer_dri: lawyer@example.com\n",
                 "  client_dri: client@example.com\n",
                 "  private_slack_channel: https://slack.example.com/private\n",
@@ -1433,7 +1433,7 @@ mod tests {
         let project_id = "00000000-0000-0000-0000-000000000001";
         let base = concat!(
             "version: 26.9.26\nproject:\n",
-            "  host: staging.neonlaw.com\n  name: acme\n",
+            "  host: www.neonlaw.com\n  name: acme\n",
             "  lawyer_dri: lawyer@example.com\n",
             "  client_dri: client@example.com\n",
             "  private_slack_channel: https://slack.example.com/private\n",
@@ -1493,7 +1493,7 @@ mod tests {
             dir.path().join("navigator.yaml"),
             concat!(
                 "version: 26.9.26\nproject:\n",
-                "  host: staging.neonlaw.com\n  name: acme\n",
+                "  host: www.neonlaw.com\n  name: acme\n",
                 "  lawyer_dri: lawyer@example.com\n",
                 "  client_dri: client@example.com\n",
                 "  private_slack_channel: not provisioned\n",
@@ -1538,7 +1538,7 @@ mod tests {
             dir.path().join("navigator.yaml"),
             concat!(
                 "version: 26.9.26\nproject:\n",
-                "  host: staging.neonlaw.com\n  name: acme\n",
+                "  host: www.neonlaw.com\n  name: acme\n",
                 "  lawyer_dri: lawyer@example.com\n",
                 "  client_dri: client@example.com\n",
                 "  private_slack_channel: not provisioned\n",

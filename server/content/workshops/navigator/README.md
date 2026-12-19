@@ -75,9 +75,10 @@ Point out the code in the matter URL. It is the stable, human-readable project i
 
 ### Start the local room
 
-The same local `web` process resolves its public face from the host. In staging, use `staging.neonlaw.com` for Neon Law,
-`staging.deleteyourdata.com` for DeleteYourData.com, and `staging.guiebshook.com` for Guieb & Shook. The route and
-application stay shared; the host selects the brand's copy, mark, font, and colour layer.
+The same local `web` process resolves its public face from the host. Staging serves Neon Law at `www.neonlaw.com`;
+production serves each other Brand at its own `www` host, such as `www.deleteyourdata.com` for DeleteYourData.com and
+`www.guiebshook.com` for Guieb & Shook. The route and application stay shared; the host selects the brand's copy, mark,
+font, and colour layer.
 
 The Navigator CLI owns the complete local lifecycle. From a New Worktree, run:
 

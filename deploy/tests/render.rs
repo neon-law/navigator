@@ -1502,7 +1502,7 @@ fn a_project_host_frames_the_letter_with_that_brands_letterhead() {
     let key = other_brand();
     let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
     let work = TempDir::new().unwrap();
-    let src = letter_in_project(&work, &format!("  host: {}\n", key.hosts()[1]));
+    let src = letter_in_project(&work, &format!("  host: {}\n", key.hosts()[0]));
 
     let header = word_letterhead(&work, &src);
 
@@ -1528,7 +1528,7 @@ fn a_project_host_frames_the_letter_with_that_brands_letterhead() {
 #[test]
 fn the_general_host_prints_the_explicit_project_brand_in_word() {
     let key = views::brand::BrandKey::Daybridge;
-    let host = views::brand::BrandKey::Neon.hosts()[1];
+    let host = views::brand::BrandKey::Neon.hosts()[0];
     let work = TempDir::new().unwrap();
     let src = letter_in_project(
         &work,
@@ -1544,7 +1544,7 @@ fn the_general_host_prints_the_explicit_project_brand_in_word() {
 #[test]
 fn a_declared_project_brand_cannot_override_a_practice_host() {
     let key = views::brand::BrandKey::Daybridge;
-    let practice_host = views::brand::BrandKey::Vesta.hosts()[1];
+    let practice_host = views::brand::BrandKey::Vesta.hosts()[0];
     let work = TempDir::new().unwrap();
     let src = letter_in_project(
         &work,
@@ -1844,7 +1844,7 @@ fn a_project_brand_fills_the_signature_and_the_letterhead_from_one_resolution() 
     let key = other_brand();
     let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
     let work = TempDir::new().unwrap();
-    let src = firm_name_letter_in_project(&work, &format!("  host: {}\n", key.hosts()[1]));
+    let src = firm_name_letter_in_project(&work, &format!("  host: {}\n", key.hosts()[0]));
     let out = work.path().join("demand.pdf");
     let result = render_pdf(&[
         src.as_os_str(),
@@ -1879,7 +1879,7 @@ fn a_project_brand_fills_the_signature_and_the_letterhead_from_one_resolution() 
 fn an_explicit_off_brand_firm_refuses_letterhead_without_replacing_the_export() {
     let key = other_brand();
     let work = TempDir::new().unwrap();
-    let src = firm_name_letter_in_project(&work, &format!("  host: {}\n", key.hosts()[1]));
+    let src = firm_name_letter_in_project(&work, &format!("  host: {}\n", key.hosts()[0]));
     let out = work.path().join("demand.pdf");
     let previous = b"previous export";
     fs::write(&out, previous).unwrap();

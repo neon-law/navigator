@@ -3,7 +3,7 @@
 Add a remote MCP server in a client that supports Streamable HTTP. For Claude Code, run:
 
 ```sh
-claude mcp add --transport http navigator https://www.neonlaw.com/app/mcp
+claude mcp add --transport http navigator https://www.guiebshook.com/app/mcp
 ```
 
 Configure a client that can send the deployment’s bearer credential in the HTTPS Authorization header. Refresh it when

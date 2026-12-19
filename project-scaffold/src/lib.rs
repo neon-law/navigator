@@ -512,7 +512,7 @@ mod tests {
     fn source() -> ScaffoldSource<'static> {
         ScaffoldSource {
             code: "matter-one",
-            host: "staging.neonlaw.com",
+            host: "www.neonlaw.com",
             lawyer_dri: "lawyer@example.com",
             client_dri: "client@example.com",
             legal_plan: None,
@@ -535,10 +535,7 @@ mod tests {
         let manifest = read(PROJECT_MANIFEST);
         let parsed: serde_yaml::Value = serde_yaml::from_str(&manifest).unwrap();
         assert_eq!(parsed["version"].as_str(), Some("26.10.29"));
-        assert_eq!(
-            parsed["project"]["host"].as_str(),
-            Some("staging.neonlaw.com")
-        );
+        assert_eq!(parsed["project"]["host"].as_str(), Some("www.neonlaw.com"));
         assert_eq!(parsed["project"]["name"].as_str(), Some("matter-one"));
         assert_eq!(
             parsed["project"]["lawyer_dri"].as_str(),

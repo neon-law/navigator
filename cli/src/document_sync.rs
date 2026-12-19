@@ -4732,14 +4732,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            "version: \"1.0.0\"\nproject:\n  host: staging.neonlaw.com\n  name: acme\n",
+            "version: \"1.0.0\"\nproject:\n  host: www.neonlaw.com\n  name: acme\n",
         )
         .unwrap();
 
         let (project, host) = read_manifest(dir.path()).unwrap();
 
         assert_eq!(project, "acme");
-        assert_eq!(host, Some("staging.neonlaw.com".to_string()));
+        assert_eq!(host, Some("www.neonlaw.com".to_string()));
     }
 
     #[test]
@@ -4747,14 +4747,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("navigator.yaml"),
-            "project: acme\nhost: staging.neonlaw.com\n",
+            "project: acme\nhost: www.neonlaw.com\n",
         )
         .unwrap();
 
         let (project, host) = read_manifest(dir.path()).unwrap();
 
         assert_eq!(project, "acme");
-        assert_eq!(host, Some("staging.neonlaw.com".to_string()));
+        assert_eq!(host, Some("www.neonlaw.com".to_string()));
     }
 
     #[test]

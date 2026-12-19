@@ -1286,7 +1286,7 @@ async fn check_two_brand_portal() {
         )
     };
     let invitation_path = format!("/app/api/projects/{}/portal-invitation", sibling.id);
-    let response = request("www.neonlaw.com", &invitation_path, &lawyer)
+    let response = request("www.guiebshook.com", &invitation_path, &lawyer)
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -1311,7 +1311,7 @@ async fn check_two_brand_portal() {
         (&sibling, views::brand::BrandKey::DeleteYourData),
     ] {
         let path = format!("/app/projects/{}", project.code);
-        for workbench in ["www.neonlaw.com", "staging.neonlaw.com"] {
+        for workbench in ["www.guiebshook.com", "www.neonlaw.com"] {
             let response = request(workbench, &path, &lawyer).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let source = response_text(response).await;
@@ -1365,7 +1365,7 @@ async fn check_two_brand_portal() {
     }
     let landing = format!("/portal?as=client-dri&of={}", sibling.code);
     for (host, reader) in [
-        ("www.neonlaw.com", &lawyer),
+        ("www.guiebshook.com", &lawyer),
         (invited_host, &client),
         (invited_host, &clerk),
         (invited_host, &login(&fx.outsider)),
@@ -1377,7 +1377,7 @@ async fn check_two_brand_portal() {
     }
     let preview_path = format!("{firm_path}?as=client-dri");
     let source = response_text(
-        request("www.neonlaw.com", &firm_path, &lawyer)
+        request("www.guiebshook.com", &firm_path, &lawyer)
             .await
             .unwrap(),
     )

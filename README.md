@@ -33,7 +33,7 @@ installs a prebuilt `hudson`.
 
 You can see the omnichannel inbox, social scheduling, case management, notations, and several example websites. Copy
 `.env.example` to `.env` to add your own Meta, TikTok, or other provider keys, and use your own brand. To have Navigator
-skinned for your firm, [contact us](https://www.neonlaw.com/contact). We help you write token-efficient prompts.
+skinned for your firm, [contact us](https://www.guiebshook.com/contact). We help you write token-efficient prompts.
 
 The signature loop runs locally with no DocuSign credentials: `NAVIGATOR_SIGNATURE_PROVIDER` defaults to `fake`, whose
 envelopes persist under `$HOME/.navigator/fake-signature`, whose sign pages are served locally, and whose completion

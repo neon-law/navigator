@@ -5,7 +5,7 @@ require 'open3'
 require 'optparse'
 require 'timeout'
 
-STAGING = 'https://staging.neonlaw.com'
+STAGING = 'https://www.neonlaw.com'
 
 def receipt(action, args, phase)
   output = nil

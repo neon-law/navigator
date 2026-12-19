@@ -32,7 +32,7 @@ inputs:
     required: true
   host:
     description: >-
-      Deployment host the job mints against, such as `staging.neonlaw.com`.
+      Deployment host the job mints against, such as `www.neonlaw.com`.
       The OIDC audience is `https://` plus this host (loopback `http://` is
       honored only for a local origin).
     required: true

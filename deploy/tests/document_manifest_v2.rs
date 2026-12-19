@@ -7,7 +7,7 @@
 //! ```yaml
 //! version: "26.9.17"
 //! project:
-//!   host: staging.neonlaw.com
+//!   host: www.neonlaw.com
 //!   name: acme
 //! ```
 //!

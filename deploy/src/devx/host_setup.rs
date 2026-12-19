@@ -401,7 +401,7 @@ mod tests {
         run_with(
             &zone,
             &mut runner,
-            &deployment("www.neonlaw.com"),
+            &deployment("www.guiebshook.com"),
             "www.vestaestateplanning.com",
             Some("192.0.2.10".into()),
             true,
@@ -430,13 +430,13 @@ mod tests {
                 stdout: String::new(),
                 stderr: "SSL: no alternative certificate subject name matches".into(),
             },
-            detour("staging.vestaestateplanning.com"),
+            detour("www.vestaestateplanning.com"),
         ]);
         let err = run_with(
             &zone,
             &mut runner,
-            &deployment("staging.neonlaw.com"),
-            "staging.vestaestateplanning.com",
+            &deployment("www.guiebshook.com"),
+            "www.vestaestateplanning.com",
             Some("192.0.2.20".into()),
             false,
             5,
@@ -444,7 +444,7 @@ mod tests {
         .unwrap_err();
         assert!(err
             .to_string()
-            .contains("staging.vestaestateplanning.com is not ready yet"));
+            .contains("www.vestaestateplanning.com is not ready yet"));
         assert!(
             zone.writes.lock().unwrap().is_empty(),
             "a preview never writes to the zone"
@@ -470,7 +470,7 @@ mod tests {
         let err = run_with(
             &zone,
             &mut runner,
-            &deployment("www.neonlaw.com"),
+            &deployment("navigator.example.invalid"),
             "www.guiebshook.com",
             Some("192.0.2.30".into()),
             true,
@@ -491,8 +491,8 @@ mod tests {
         let err = run_with(
             &zone,
             &mut runner,
-            &deployment("www.neonlaw.com"),
-            "staging-iep.neonlaw.com",
+            &deployment("www.guiebshook.com"),
+            "staging.guiebshook.com",
             Some("192.0.2.40".into()),
             true,
             5,
@@ -537,10 +537,10 @@ mod tests {
 
     #[test]
     fn a_brand_on_its_own_domain_uses_that_zone() {
-        let plan = plan("STAGING.guiebshook.com.", "staging.neonlaw.com").unwrap();
+        let plan = plan("WWW.guiebshook.com.", "www.guiebshook.com").unwrap();
         assert_eq!(plan.key, BrandKey::GuiebShook);
         assert_eq!(plan.zone, "guiebshook.com");
-        assert_eq!(plan.label, "staging");
+        assert_eq!(plan.label, "www");
     }
 
     #[test]
@@ -549,9 +549,13 @@ mod tests {
         assert!(unknown
             .to_string()
             .contains("outside the Navigator release inventory"));
-        let crossed = plan("staging.vestaestateplanning.com", "www.neonlaw.com").unwrap_err();
+        let staging = plan("staging.vestaestateplanning.com", "www.guiebshook.com").unwrap_err();
+        assert!(staging
+            .to_string()
+            .contains("outside the Navigator release inventory"));
+        let crossed = plan("www.neonlaw.com", "www.guiebshook.com").unwrap_err();
         assert!(crossed.to_string().contains("staging environment"));
-        let reversed = plan("www.vestaestateplanning.com", "staging.neonlaw.com").unwrap_err();
+        let reversed = plan("www.vestaestateplanning.com", "www.neonlaw.com").unwrap_err();
         assert!(reversed.to_string().contains("production environment"));
     }
 

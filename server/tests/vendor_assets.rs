@@ -524,10 +524,10 @@ fn slide_image_authoring_keeps_the_local_staging_and_production_copies_together(
         .find("server/public/img/<deck-slug>/<filename>")
         .expect("slide images must name their ignored local source path");
     let staging = guide
-        .find("--host staging.neonlaw.com")
+        .find("--host www.neonlaw.com")
         .expect("slide images must name the staging publication target");
     let production = guide
-        .find("--host www.neonlaw.com")
+        .find("--host www.guiebshook.com")
         .expect("slide images must name the production publication target");
 
     assert!(

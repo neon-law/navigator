@@ -2959,7 +2959,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(PROJECT_MANIFEST),
-            "project: acme\nhost: staging.neonlaw.com\n",
+            "project: acme\nhost: www.neonlaw.com\n",
         )
         .unwrap();
         let previous = std::env::var("GITHUB_REPOSITORY").ok();
@@ -2977,7 +2977,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join(PROJECT_MANIFEST),
-            "project: acme\nhost: staging.neonlaw.com\n",
+            "project: acme\nhost: www.neonlaw.com\n",
         )
         .unwrap();
         let previous = std::env::var("GITHUB_REPOSITORY").ok();
@@ -3056,7 +3056,7 @@ mod tests {
         scaffold_minimal(root.path());
         std::fs::write(
             root.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\n",
+            "host: www.neonlaw.com\nproject: acme\n",
         )
         .unwrap();
 
@@ -3381,7 +3381,7 @@ mod tests {
         emit_scaffold(
             root.path(),
             "matter-one",
-            "staging.neonlaw.com",
+            "www.neonlaw.com",
             "lawyer@example.com",
             "client@example.com",
         )
@@ -3611,7 +3611,7 @@ mod tests {
         emit_scaffold(
             root.path(),
             "matter-one",
-            "staging.neonlaw.com",
+            "www.neonlaw.com",
             "lawyer@example.com",
             "client@example.com",
         )
@@ -3767,7 +3767,7 @@ mod tests {
         emit_scaffold(
             root.path(),
             "matter-one",
-            "staging.neonlaw.com",
+            "www.neonlaw.com",
             "lawyer@example.com",
             "client@example.com",
         )
@@ -3820,7 +3820,7 @@ mod tests {
         emit_scaffold(
             root.path(),
             "matter-one",
-            "staging.neonlaw.com",
+            "www.neonlaw.com",
             "lawyer@example.com",
             "client@example.com",
         )
@@ -3877,7 +3877,7 @@ mod tests {
         emit_scaffold(
             root.path(),
             "matter-one",
-            "staging.neonlaw.com",
+            "www.neonlaw.com",
             "lawyer@example.com",
             "client@example.com",
         )
@@ -3938,7 +3938,7 @@ mod tests {
         emit_scaffold(
             root.path(),
             "matter-one",
-            "staging.neonlaw.com",
+            "www.neonlaw.com",
             "lawyer@example.com",
             "client@example.com",
         )
@@ -3955,7 +3955,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(root.path().join(PROJECT_MANIFEST)).unwrap(),
             format!(
-                "version: {}\nproject:\n  host: staging.neonlaw.com\n  name: matter-one\n  lawyer_dri: lawyer@example.com\n  client_dri: client@example.com\n  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n",
+                "version: {}\nproject:\n  host: www.neonlaw.com\n  name: matter-one\n  lawyer_dri: lawyer@example.com\n  client_dri: client@example.com\n  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n",
                 crate::cli_version()
             )
         );
@@ -4094,7 +4094,7 @@ mod tests {
         scaffold_minimal(root.path());
         std::fs::write(
             root.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\nexempt_roots:\n  - documents\n  - evidence\n",
+            "host: www.neonlaw.com\nproject: acme\nexempt_roots:\n  - documents\n  - evidence\n",
         )
         .unwrap();
 
@@ -4113,7 +4113,7 @@ mod tests {
         scaffold_minimal(root.path());
         std::fs::write(
             root.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\ntotally_made_up_key: whatever\n",
+            "host: www.neonlaw.com\nproject: acme\ntotally_made_up_key: whatever\n",
         )
         .unwrap();
 
@@ -4850,7 +4850,7 @@ mod tests {
         scaffold_minimal(root.path());
         std::fs::write(
             root.path().join("navigator.yaml"),
-            "host: staging.neonlaw.com\nproject: acme\n",
+            "host: www.neonlaw.com\nproject: acme\n",
         )
         .unwrap();
         std::fs::write(root.path().join(".env"), "SECRET=1\n").unwrap();
@@ -5505,7 +5505,7 @@ mod forgejo_gate_tests {
         emit_scaffold(
             root.path(),
             "matter-one",
-            "staging.neonlaw.com",
+            "www.neonlaw.com",
             "lawyer@example.com",
             "client@example.com",
         )
@@ -5711,7 +5711,7 @@ mod forgejo_gate_tests {
         let root = scaffold();
         let source = project_scaffold::ScaffoldSource {
             code: "matter-one",
-            host: "staging.neonlaw.com",
+            host: "www.neonlaw.com",
             lawyer_dri: "lawyer@example.com",
             client_dri: "client@example.com",
             legal_plan: None,

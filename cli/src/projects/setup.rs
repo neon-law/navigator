@@ -473,8 +473,8 @@ mod tests {
     #[test]
     fn a_conflicting_host_flag_is_refused_rather_than_guessed() {
         let dir = manifest_dir("project:\n  host: www.neonlaw.com\n  name: acme\n");
-        let error = resolve_from_manifest(dir.path(), Some("staging.neonlaw.com"), None, false)
-            .unwrap_err();
+        let error =
+            resolve_from_manifest(dir.path(), Some("www.guiebshook.com"), None, false).unwrap_err();
         assert!(error.to_string().contains("disagrees"));
     }
 

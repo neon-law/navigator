@@ -1,7 +1,7 @@
 //! The site-wide banner a deployment holding sample matters publishes.
 //!
 //! One deployment carries invented clients: the persistent staging row at
-//! `staging.neonlaw.com`, whose whole purpose is to be a link somebody can be
+//! `www.neonlaw.com`, whose whole purpose is to be a link somebody can be
 //! shown. Everything in it — every case, client, document, and roster — is
 //! made up, and a visitor looking at a matter detail page has no way to know
 //! that from the page itself. It looks exactly like the real thing, because it
@@ -45,7 +45,7 @@ pub const SAMPLE_MATTERS_BANNER_ID: &str = "sample-matters-banner";
 ///
 /// The copy names no hostname. A deployment that carries sample matters is
 /// identified by its configuration, not by its address, and hardcoding
-/// `staging.neonlaw.com` here would make the sentence false the moment a
+/// `www.neonlaw.com` here would make the sentence false the moment a
 /// second such deployment existed.
 #[component]
 pub fn SampleMattersBanner() -> Element {
