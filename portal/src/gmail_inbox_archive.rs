@@ -10,7 +10,7 @@ use axum::Extension;
 use base64::{engine::general_purpose, Engine as _};
 use cloud::forge::ForgeService;
 use serde::{Deserialize, Serialize};
-use store::inbox::filing::{self, FilingEvidence, GmailArchiveTarget};
+use store::inbox::filing::{self, FilingEvidence, GmailPersonalTarget};
 use tower_cookies::{Cookie, Cookies};
 use uuid::Uuid;
 
@@ -24,29 +24,33 @@ const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const GMAIL_ROOT: &str = "https://gmail.googleapis.com/gmail/v1/users/me";
 
-struct Config {
-    client_id: String,
+pub(super) struct Config {
+    pub(super) client_id: String,
     client_secret: String,
-    redirect_uri: url::Url,
+    pub(super) redirect_uri: url::Url,
     token_endpoint: String,
     gmail_root: String,
 }
 
 impl Config {
     fn from_env() -> Option<Self> {
-        Self::from_lookup(|key| std::env::var(key).ok())
+        Self::for_action("NAVIGATOR_GMAIL_ARCHIVE", CALLBACK)
     }
 
-    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
-        let client_id = get("NAVIGATOR_GMAIL_ARCHIVE_CLIENT_ID")?;
-        let client_secret = get("NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET")?;
-        let redirect_uri = get("NAVIGATOR_GMAIL_ARCHIVE_REDIRECT_URI")?
-            .parse::<url::Url>()
-            .ok()?;
+    pub(super) fn for_action(prefix: &str, callback: &str) -> Option<Self> {
+        Self::from_lookup(callback, |suffix| {
+            std::env::var(format!("{prefix}_{suffix}")).ok()
+        })
+    }
+
+    fn from_lookup(callback: &str, get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let client_id = get("CLIENT_ID")?;
+        let client_secret = get("CLIENT_SECRET")?;
+        let redirect_uri = get("REDIRECT_URI")?.parse::<url::Url>().ok()?;
         if client_id.trim().is_empty()
             || client_secret.trim().is_empty()
             || redirect_uri.scheme() != "https"
-            || redirect_uri.path() != CALLBACK
+            || redirect_uri.path() != callback
             || redirect_uri.query().is_some()
             || redirect_uri.fragment().is_some()
         {
@@ -110,7 +114,7 @@ async fn authorize_browser_archive(
     config: &Config,
 ) -> Response {
     let Ok(target) =
-        filing::gmail_archive_target(&state.application_store, actor, conversation).await
+        filing::gmail_personal_target(&state.application_store, actor, conversation).await
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -153,7 +157,7 @@ pub struct Callback {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum ArchiveError {
+pub(super) enum ArchiveError {
     #[error("The selected Gmail account or Navigator mailbox access has changed.")]
     Account,
     #[error("Gmail authorization or label readback failed. Retry the archive.")]
@@ -209,9 +213,9 @@ struct AccessToken {
 }
 
 #[derive(Deserialize)]
-struct GmailProfile {
+pub(super) struct GmailProfile {
     #[serde(rename = "emailAddress")]
-    email_address: String,
+    pub(super) email_address: String,
 }
 
 #[derive(Deserialize)]
@@ -233,10 +237,10 @@ struct RawMessage {
     raw: String,
 }
 
-struct Gmail {
-    http: reqwest::Client,
-    root: String,
-    token: String,
+pub(super) struct Gmail {
+    pub(super) http: reqwest::Client,
+    pub(super) root: String,
+    pub(super) token: String,
 }
 
 impl Gmail {
@@ -244,6 +248,15 @@ impl Gmail {
         config: &Config,
         consent: &Consent,
         code: &str,
+    ) -> Result<Self, ArchiveError> {
+        Self::exchange(config, &consent.verifier, code, &[GMAIL_SCOPE]).await
+    }
+
+    pub(super) async fn exchange(
+        config: &Config,
+        verifier: &str,
+        code: &str,
+        expected_scopes: &[&str],
     ) -> Result<Self, ArchiveError> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
@@ -258,7 +271,7 @@ impl Gmail {
                 ("client_id", &config.client_id),
                 ("client_secret", &config.client_secret),
                 ("redirect_uri", config.redirect_uri.as_str()),
-                ("code_verifier", &consent.verifier),
+                ("code_verifier", verifier),
             ])
             .send()
             .await
@@ -268,7 +281,7 @@ impl Gmail {
             .await
             .map_err(|_| ArchiveError::Provider)?;
         let scopes: HashSet<_> = token.scope.split_ascii_whitespace().collect();
-        if scopes != HashSet::from([GMAIL_SCOPE]) || token.access_token.is_empty() {
+        if scopes != expected_scopes.iter().copied().collect() || token.access_token.is_empty() {
             return Err(ArchiveError::Provider);
         }
         Ok(Self {
@@ -278,7 +291,7 @@ impl Gmail {
         })
     }
 
-    async fn read<T: serde::de::DeserializeOwned>(
+    pub(super) async fn read<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         params: &[(&str, &str)],
@@ -341,7 +354,7 @@ impl Gmail {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -376,7 +389,7 @@ async fn archive(
 ) -> Result<(), ArchiveError> {
     let actor = consent.actor;
     let db = &state.application_store;
-    let target = filing::gmail_archive_target(db, actor, consent.conversation)
+    let target = filing::gmail_personal_target(db, actor, consent.conversation)
         .await
         .map_err(|_| ArchiveError::Account)?;
     let user = store::persons::find_by_id(db, actor)
@@ -391,7 +404,7 @@ async fn archive_verified(
     state: &AdminState,
     actor: Uuid,
     role: store::persons::Role,
-    target: &GmailArchiveTarget,
+    target: &GmailPersonalTarget,
     gmail: &Gmail,
 ) -> Result<(), ArchiveError> {
     let db = &state.application_store;
@@ -413,7 +426,7 @@ async fn archive_verified(
             return Err(ArchiveError::Incomplete);
         }
     }
-    let current_target = filing::gmail_archive_target(db, actor, target.conversation.id)
+    let current_target = filing::gmail_personal_target(db, actor, target.conversation.id)
         .await
         .map_err(|_| ArchiveError::Account)?;
     if current_target.mailbox != target.mailbox
@@ -450,7 +463,7 @@ async fn archive_verified(
 
 async fn verified_message(
     state: &AdminState,
-    target: &GmailArchiveTarget,
+    target: &GmailPersonalTarget,
     actor: Uuid,
     role: store::persons::Role,
     raw: &[u8],
@@ -597,7 +610,7 @@ fn check_pointer(content: Option<&str>, asset: &store::assets::Asset) -> Result<
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -625,14 +638,16 @@ mod tests {
     const SYNTHETIC_EMAIL: &[u8] = b"From: Sender <sender@example.test>\r\nTo: owner@example.test\r\nMessage-ID: <verified@example.test>\r\nSubject: Synthetic receipt\r\nDate: Wed, 30 Sep 2026 11:00:00 +0000\r\n\r\nSynthetic receipt.\r\n";
     const SYNTHETIC_DATE: &str = "2026-09-30T11:00:00Z";
 
-    struct ArchiveFixture {
-        state: AdminState,
-        owner: Uuid,
+    pub(crate) struct ArchiveFixture {
+        pub(crate) state: AdminState,
+        pub(crate) owner: Uuid,
         project: Uuid,
-        target: GmailArchiveTarget,
+        pub(crate) target: GmailPersonalTarget,
     }
 
-    async fn archive_fixture(db: store::application_store::ApplicationStore) -> ArchiveFixture {
+    pub(crate) async fn archive_fixture(
+        db: store::application_store::ApplicationStore,
+    ) -> ArchiveFixture {
         use store::persons::{self, NewPerson, Role};
 
         let actor = persons::create(
@@ -670,7 +685,8 @@ mod tests {
             store::inbox::mailboxes::ensure_personal_mailbox(&db, actor.id, firm, &actor.email)
                 .await
                 .unwrap();
-        let state = crate::expense_forms::tests::admin_state(db.clone()).await;
+        let mut state = crate::expense_forms::tests::admin_state(db.clone()).await;
+        state.storage = std::sync::Arc::new(store::test_support::MemoryStorage::default());
         let key = "mail/synthetic-archive.eml";
         state
             .storage
@@ -705,7 +721,7 @@ mod tests {
         let imported = store::inbox::ingest_mailbox(&db, &incoming, mailbox.id, None, &[])
             .await
             .unwrap();
-        let target = filing::gmail_archive_target(&db, actor.id, imported.conversation_id)
+        let target = filing::gmail_personal_target(&db, actor.id, imported.conversation_id)
             .await
             .unwrap();
         ArchiveFixture {
@@ -934,7 +950,7 @@ mod tests {
             );
             archive_synthetic(&fixture, &gmail).await.unwrap();
             archive_synthetic(&fixture, &gmail).await.unwrap();
-            let recorded = filing::gmail_archive_target(
+            let recorded = filing::gmail_personal_target(
                 &fixture.state.application_store,
                 fixture.owner,
                 fixture.target.conversation.id,
@@ -991,7 +1007,7 @@ mod tests {
                 archive_synthetic(&fixture, &gmail).await,
                 Err(ArchiveError::Provider)
             ));
-            let current = filing::gmail_archive_target(
+            let current = filing::gmail_personal_target(
                 &fixture.state.application_store,
                 fixture.owner,
                 fixture.target.conversation.id,
@@ -1131,9 +1147,9 @@ mod tests {
 
     fn lookup(redirect: &str) -> impl Fn(&str) -> Option<String> + '_ {
         move |key| match key {
-            "NAVIGATOR_GMAIL_ARCHIVE_CLIENT_ID" => Some("test-client".into()),
-            "NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET" => Some("test-only".into()),
-            "NAVIGATOR_GMAIL_ARCHIVE_REDIRECT_URI" => Some(redirect.into()),
+            "CLIENT_ID" => Some("test-client".into()),
+            "CLIENT_SECRET" => Some("test-only".into()),
+            "REDIRECT_URI" => Some(redirect.into()),
             _ => None,
         }
     }
@@ -1142,9 +1158,10 @@ mod tests {
     /// redirect to the exact callback, with no query or fragment.
     #[test]
     fn archive_config_requires_a_client_and_the_exact_https_callback() {
-        let config = Config::from_lookup(lookup(
-            "https://example.test/app/inbox/gmail/archive/callback",
-        ))
+        let config = Config::from_lookup(
+            CALLBACK,
+            lookup("https://example.test/app/inbox/gmail/archive/callback"),
+        )
         .unwrap();
         assert_eq!(config.client_id, "test-client");
         assert_eq!(config.token_endpoint, TOKEN_ENDPOINT);
@@ -1157,17 +1174,17 @@ mod tests {
             "not a url",
         ] {
             assert!(
-                Config::from_lookup(lookup(redirect)).is_none(),
+                Config::from_lookup(CALLBACK, lookup(redirect)).is_none(),
                 "{redirect}"
             );
         }
         let blank_secret = |key: &str| {
-            (key == "NAVIGATOR_GMAIL_ARCHIVE_CLIENT_SECRET")
+            (key == "CLIENT_SECRET")
                 .then(|| " ".to_string())
                 .or_else(|| lookup("https://example.test/app/inbox/gmail/archive/callback")(key))
         };
-        assert!(Config::from_lookup(blank_secret).is_none());
-        assert!(Config::from_lookup(|_| None).is_none());
+        assert!(Config::from_lookup(CALLBACK, blank_secret).is_none());
+        assert!(Config::from_lookup(CALLBACK, |_| None).is_none());
     }
 
     fn gmail_at(server: &wiremock::MockServer) -> Gmail {

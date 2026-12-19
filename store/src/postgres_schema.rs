@@ -1644,6 +1644,7 @@ mod tests {
             ("20261217130000_closed_pitch_task_retention.sql", include_str!("../postgres/migrations/20261217130000_closed_pitch_task_retention.sql")),
             ("20261218100000_person_attorney_email.sql", include_str!("../postgres/migrations/20261218100000_person_attorney_email.sql")),
             ("20261218190000_communication_correction.sql", include_str!("../postgres/migrations/20261218190000_communication_correction.sql")),
+            ("20261219040000_inbox_draft_submission.sql", include_str!("../postgres/migrations/20261219040000_inbox_draft_submission.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());
