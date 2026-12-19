@@ -38,6 +38,7 @@ values = [
   "server/public/swagger-ui/*",
   "server/tests/assets/axe.min.js",
   "k8s/vendor/*",
+  "k8s/cnpg/operators/vendor/*",
   "vendor/*",
   ".github/pii/*",
 ]
