@@ -950,6 +950,7 @@ mod tests {
     enum FixtureFault {
         FirstApply,
         AdmissionReload,
+        AdmissionChangedDuringReplay,
         Restart,
         ServiceMove,
     }
@@ -1117,6 +1118,14 @@ mod tests {
                 }
                 None => String::new(),
             };
+            if sql.starts_with("SELECT pg_last_wal_replay_lsn")
+                && result == "t"
+                && self.fault == Some(FixtureFault::AdmissionChangedDuringReplay)
+            {
+                let key = (NAMESPACE.into(), "configmap".into(), SOURCE_CONFIG.into());
+                self.objects.get_mut(&key).unwrap()["metadata"]["annotations"][FENCE_CLUSTER] =
+                    json!("replacement-replica");
+            }
             if sql == "SELECT pg_reload_conf()"
                 && result == "t"
                 && self.fault != Some(FixtureFault::AdmissionReload)
@@ -1236,6 +1245,43 @@ mod tests {
         assert!(!cluster.calls.iter().any(|c| c.starts_with("patch cluster")));
         assert!(!cluster.calls.iter().any(|c| c.starts_with("patch service")));
         assert!(!cluster.calls.iter().any(|c| c.starts_with("scale")));
+    }
+
+    #[test]
+    fn switchover_refuses_promotion_when_fence_ownership_changes_during_replay() {
+        let mut cluster = FakeCluster {
+            fault: Some(FixtureFault::AdmissionChangedDuringReplay),
+            ..FakeCluster::ready_replica()
+        };
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("changed while waiting for WAL"));
+        let config = source_config(&mut cluster).unwrap();
+        assert!(config["metadata"]["annotations"][FENCE_REPLAYED].is_null());
+        assert!(cluster.source_rejects_tcp().unwrap());
+        assert!(is_replica(&cluster_object(&mut cluster).unwrap().unwrap()));
+        assert!(!selects_cluster(
+            &cluster.get("service", SERVICE).unwrap().unwrap()
+        ));
+        assert!(!cluster.calls.iter().any(|call| call.starts_with("scale")));
+    }
+
+    #[test]
+    fn unconfirmed_promotion_leaves_service_on_the_fenced_source() {
+        let mut cluster =
+            FakeCluster::ready_replica().answers("SELECT NOT pg_is_in_recovery", &["f"]);
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("was not promoted"));
+        let config = source_config(&mut cluster).unwrap();
+        assert!(config["metadata"]["annotations"][FENCE_REPLAYED].is_string());
+        assert!(cluster.source_rejects_tcp().unwrap());
+        assert!(!selects_cluster(
+            &cluster.get("service", SERVICE).unwrap().unwrap()
+        ));
+        assert!(!cluster.calls.iter().any(|call| call.starts_with("scale")));
+        assert!(abort(&mut cluster, false)
+            .unwrap_err()
+            .to_string()
+            .contains("two writers"));
     }
 
     #[test]
@@ -1376,6 +1422,179 @@ mod tests {
                 SOURCE_HBA_FENCE
             );
         }
+    }
+
+    #[test]
+    fn interrupted_abort_keeps_its_record_until_active_admission_is_restored() {
+        let mut cluster = FakeCluster::ready_replica();
+        let config = source_config(&mut cluster).unwrap();
+        fence_source(&mut cluster, &config, CLUSTER_UID).unwrap();
+        cluster.fault = Some(FixtureFault::AdmissionReload);
+
+        let error = abort(&mut cluster, false).unwrap_err();
+        assert!(error.to_string().contains("expected SSL admission"));
+        let config = source_config(&mut cluster).unwrap();
+        assert_eq!(config["data"]["pg_hba.conf"], ORIGINAL_HBA);
+        assert_eq!(
+            config["metadata"]["annotations"][FENCE_CLUSTER],
+            CLUSTER_UID
+        );
+        assert!(cluster.source_rejects_tcp().unwrap());
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("finish abort"));
+
+        cluster.fault = None;
+        abort(&mut cluster, false).unwrap();
+        let config = source_config(&mut cluster).unwrap();
+        assert_eq!(config["data"]["pg_hba.conf"], ORIGINAL_HBA);
+        assert!(config["metadata"]["annotations"][FENCE_CLUSTER].is_null());
+        assert!(!cluster.source_rejects_tcp().unwrap());
+
+        cluster.calls.clear();
+        abort(&mut cluster, false).unwrap();
+        assert!(cluster.calls.is_empty());
+    }
+
+    #[test]
+    fn kubectl_runner_pipes_requests_and_reports_refusals() {
+        use std::process::Command;
+
+        let result = KubectlCluster::run(Command::new("cat"), Some("  fixture request\n"), "patch");
+        assert_eq!(result.unwrap(), "fixture request");
+        assert!(KubectlCluster::run(Command::new("cat"), None, "get")
+            .unwrap()
+            .is_empty());
+
+        let mut rejected = Command::new("sh");
+        rejected.args(["-c", "printf 'mutation refused\\n' >&2; exit 1"]);
+        let error = KubectlCluster::run(rejected, None, "patch").unwrap_err();
+        assert_eq!(error.to_string(), "kubectl patch failed: mutation refused");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = Command::new(tmp.path().join("missing-kubectl"));
+        let error = KubectlCluster::run(missing, None, "patch").unwrap_err();
+        assert_eq!(error.to_string(), "run kubectl patch");
+    }
+
+    #[test]
+    fn kubectl_enforces_operation_ownership_and_classifies_source_admission() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::process::Command;
+
+        const FIXTURE: &str = "NAVIGATOR_CNPG_KUBECTL_FIXTURE";
+        if let Some(directory) = std::env::var_os(FIXTURE) {
+            check_kubectl_fixture(std::path::Path::new(&directory));
+            return;
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let kubectl = directory.path().join("kubectl");
+        std::fs::write(
+            &kubectl,
+            r#"#!/bin/sh
+set -eu
+fixture=$NAVIGATOR_CNPG_KUBECTL_FIXTURE
+case "$*" in
+  "--context cnpg-fixture -n cnpg-fixture create configmap navigator-postgres-operation --from-literal=operation=fixture -o json")
+    mkdir "$fixture/lock"
+    printf '%s\n' '{"metadata":{"uid":"fixture-lock-uid"}}'
+    ;;
+  "--context cnpg-fixture delete --raw /api/v1/namespaces/cnpg-fixture/configmaps/navigator-postgres-operation -f -")
+    cat > "$fixture/release.json"
+    if [ -f "$fixture/replaced" ]; then
+      printf '%s\n' 'UID precondition failed' >&2
+      exit 1
+    fi
+    rmdir "$fixture/lock"
+    ;;
+  "--context cnpg-fixture -n cnpg-fixture exec navigator-postgres-0 -c postgres -- psql --no-psqlrc --no-password "*)
+    case "$(cat "$fixture/admission")" in
+      fenced) printf '%s\n' 'FATAL: pg_hba.conf rejects connection' >&2 ;;
+      open) printf '%s\n' 'fe_sendauth: no password supplied' >&2 ;;
+      disconnected) printf '%s\n' 'connection refused' >&2 ;;
+    esac
+    exit 1
+    ;;
+  *) printf '%s\n' 'unexpected fixture command' >&2; exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path =
+            std::env::join_paths([directory.path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
+        let test_name =
+            "devx::postgres_cnpg::tests::kubectl_enforces_operation_ownership_and_classifies_source_admission";
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name])
+            .env(FIXTURE, directory.path())
+            .env("PATH", path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn check_kubectl_fixture(directory: &std::path::Path) {
+        let cfg = ShipConfig {
+            name: "cnpg-fixture".into(),
+            environment: store::DeploymentEnvironment::Production,
+            capabilities: store::deployment::DeploymentCapabilities::default(),
+            project_id: String::new(),
+            location: String::new(),
+            cluster: String::new(),
+            registry: String::new(),
+            namespace: "cnpg-fixture".into(),
+            web_image_name: String::new(),
+            public_host: String::new(),
+            asset_base_url: String::new(),
+            google_service_account_id: String::new(),
+            primary_domain: String::new(),
+            secret_name: String::new(),
+            context: "cnpg-fixture".into(),
+        };
+        let lock = directory.join("lock");
+        with_postgres_operation(&cfg, true, "fixture", || {
+            assert!(!lock.exists());
+            Ok(())
+        })
+        .unwrap();
+        with_postgres_operation(&cfg, false, "fixture", || {
+            assert!(lock.exists());
+            let error = with_postgres_operation(&cfg, false, "fixture", || -> Result<()> {
+                panic!("concurrent switchover acquired the operation record")
+            })
+            .unwrap_err();
+            assert!(error.to_string().contains("could not be reserved"));
+            Ok(())
+        })
+        .unwrap();
+        assert!(!lock.exists());
+        let release: Value =
+            serde_json::from_slice(&std::fs::read(directory.join("release.json")).unwrap())
+                .unwrap();
+        assert_eq!(release["kind"], "DeleteOptions");
+        assert_eq!(release["preconditions"]["uid"], "fixture-lock-uid");
+
+        let error = with_postgres_operation(&cfg, false, "fixture", || {
+            std::fs::write(directory.join("replaced"), "")?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("UID precondition failed"));
+        assert!(lock.exists());
+
+        let mut cluster = KubectlCluster { cfg: &cfg };
+        let admission = directory.join("admission");
+        std::fs::write(&admission, "fenced").unwrap();
+        assert!(cluster.source_rejects_tcp().unwrap());
+        std::fs::write(&admission, "open").unwrap();
+        assert!(!cluster.source_rejects_tcp().unwrap());
+        std::fs::write(&admission, "disconnected").unwrap();
+        assert!(cluster
+            .source_rejects_tcp()
+            .unwrap_err()
+            .to_string()
+            .contains("could not verify source PostgreSQL SSL client admission"));
     }
 
     fn replica_prerequisites() -> FakeCluster {
