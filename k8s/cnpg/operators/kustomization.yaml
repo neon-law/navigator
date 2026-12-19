@@ -33,11 +33,35 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/resources
         value: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 256Mi}}
+  # GKE Autopilot manages kube-system and refuses leases there, so
+  # cert-manager's leader election, and the Roles it needs, live in its own
+  # namespace.
+  - target:
+      kind: Deployment
+      name: cert-manager-cainjector
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/args/1
+        value: --leader-election-namespace=cert-manager
+  - target:
+      kind: (Role|RoleBinding)
+      namespace: kube-system
+      name: cert-manager.*:leaderelection
+    patch: |-
+      - op: replace
+        path: /metadata/namespace
+        value: cert-manager
   # The ACME HTTP-01 solver image cert-manager would start, pinned too.
   - target:
       kind: Deployment
       name: cert-manager
     patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/2
+        value: --leader-election-namespace=kube-system
+      - op: replace
+        path: /spec/template/spec/containers/0/args/2
+        value: --leader-election-namespace=cert-manager
       - op: test
         path: /spec/template/spec/containers/0/args/3
         value: --acme-http01-solver-image=quay.io/jetstack/cert-manager-acmesolver:v1.21.4
