@@ -592,6 +592,18 @@ async fn signature_loop(fake: Option<Arc<FakeSignatureProvider>>, declaration: b
                     .body(Body::empty())
                     .unwrap()
             };
+            let run = app
+                .clone()
+                .oneshot(browser_get(&format!("/app/lawyer/notations/{nid}/run")))
+                .await
+                .unwrap();
+            assert_eq!(run.status(), StatusCode::OK);
+            let run_html = body_string(run).await;
+            assert!(run_html.contains(&format!(
+                "href=\"/app/lawyer/notations/{nid}/review#signature-placements\""
+            )));
+            assert!(!run_html.contains(&format!("action=\"/app/lawyer/notations/{nid}/send\"")));
+
             let review = app
                 .clone()
                 .oneshot(browser_get(&format!("/app/lawyer/notations/{nid}/review")))

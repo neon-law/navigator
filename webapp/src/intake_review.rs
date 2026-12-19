@@ -456,6 +456,7 @@ fn review_body(view: &IntakeReviewView) -> Element {
             if !review_only && phase == Phase::ReadyToSend && data.document_ready {
                 form { id: "signature-send", method: "post", action: "{actions.send}", "aria-label": "Send for signature",
                     input { r#type: "hidden", name: "_csrf", value: "{csrf}" }
+                    p { "Sending approves the rendered PDF, signers, and signing fields." }
                     button { class: "nav-btn nav-btn--primary", r#type: "submit",
                         "Send for signature"
                     }

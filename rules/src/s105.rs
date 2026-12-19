@@ -47,7 +47,7 @@ mod tests {
     fn teaching_surfaces_refuse_retired_document_names() {
         for path in [
             "docs/project-repositories.md",
-            ".agents/skills/legal-writing/SKILL.md",
+            ".agents/skills/human-readable/SKILL.md",
             "cli/src/projects/agent_contract.md",
             "AGENTS.md",
         ] {

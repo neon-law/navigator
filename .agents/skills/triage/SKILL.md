@@ -51,8 +51,8 @@ distinct.
 Lead with the decision, the next deadline, and the action needed. Give inactive clients 30 days from the actual notice
 before considering closure. Preserve earlier obligations and get the lawyer's direction before closing. For signature
 requests, identify the instrument, version, signer, capacity, recipient, and open questions. For a disputed agreement,
-request the executed copy and the factual basis for reliance. Apply `legal-council`'s Capricorn and Scorpio passes for
-terseness, and keep council notes internal.
+request the executed copy and the factual basis for reliance. Check the draft for terseness, and keep review notes
+internal.
 
 ## Opposing counsel
 
@@ -73,9 +73,9 @@ pages are readable. Resolve filename collisions before replacing a file.
 Review the signed terms, payer, coverage, approved time, prior claims, and invoices. Verify the consultation date and
 actual duration from the record or the attorney. Check for an existing entry. Search the sending mailbox for a carrier
 invoice or submission even when the Navigator invoice register is empty. Record 0.5 hour or more only for consultation
-time the evidence supports. Prepare the correct draft invoice or legal-plan claim for eligible services (`arag-cases`,
-`legalease-claims`). Verify amounts, supporting documents, and duplicate status. Ask before submitting, invoicing by
-email, or charging. The attorney sends all email personally.
+time the evidence supports. Prepare the correct draft invoice or legal-plan claim for eligible services through the
+Firm's own provider skill. Verify amounts, supporting documents, and duplicate status. Ask before submitting, invoicing
+by email, or charging. The attorney sends all email personally.
 
 ## Handoff
 

@@ -592,6 +592,13 @@ pub async fn require_session(
         }
     }
 
+    // The session boundary has authenticated this cookie or trusted upstream session.
+    // An inner bearer layer can use these claims without demanding a second credential.
+    req.extensions_mut().get_or_insert_with(|| AuthClaims {
+        sub: session.sub.clone(),
+        exp: session.exp,
+        role: session.role,
+    });
     req.extensions_mut().insert(session);
     next.run(req).await
 }

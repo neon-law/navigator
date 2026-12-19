@@ -39,6 +39,7 @@ pub mod list_projects;
 pub mod list_public_pages;
 pub mod list_templates;
 pub mod list_tools;
+mod notation_handoff;
 mod overdue;
 pub mod project_deadlines;
 pub mod project_skill_list;
@@ -48,7 +49,6 @@ pub mod search_case_law;
 pub mod search_legal_aid;
 pub mod send_welcome_email;
 pub mod show_person;
-pub mod spawn_legal_council;
 mod time;
 pub mod validate_notation;
 
@@ -80,11 +80,11 @@ pub fn list_tools() -> Vec<Value> {
         link_person_project::descriptor(),
         list_tools::descriptor(),
         bulk_import::descriptor(),
-        spawn_legal_council::descriptor(),
         send_welcome_email::descriptor(),
         glossary_list::descriptor(),
         list_public_pages::descriptor(),
         list_templates::descriptor(),
+        notation_handoff::descriptor(),
         glossary_show::descriptor(),
         project_skill_list::descriptor(),
         project_skill_show::descriptor(),
@@ -211,6 +211,7 @@ pub fn withheld_message(tool_name: &str) -> String {
 /// it* — that is [`requires_confirmation`], a strictly narrower set.
 const READ_ONLY_TOOLS: &[&str] = &[
     formation::STEP,
+    notation_handoff::NAME,
     "show_person",
     "list_jurisdictions",
     "list_entities",
@@ -220,7 +221,6 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "list_projects",
     "project_status",
     "list_tools",
-    "spawn_legal_council",
     "glossary_list",
     "list_public_pages",
     "list_templates",
@@ -503,7 +503,19 @@ async fn dispatch_tool(
         )
         .await;
     }
-    dispatch_person_tool(state, principal, caller, name, arguments).await
+    match name {
+        notation_handoff::NAME => {
+            let selected_project = principal.and_then(|p| p.formation_project);
+            notation_handoff::call(
+                state,
+                caller.answer_identity()?,
+                selected_project,
+                arguments,
+            )
+            .await
+        }
+        _ => dispatch_person_tool(state, principal, caller, name, arguments).await,
+    }
 }
 
 async fn dispatch_person_tool(
@@ -596,7 +608,6 @@ async fn dispatch_person_tool(
         }
         "bulk_import" => bulk_import::call(application_store, principal, arguments).await,
         "list_tools" => list_tools::call(arguments).await,
-        "spawn_legal_council" => spawn_legal_council::call(arguments).await,
         "send_welcome_email" => send_welcome_email::call(state, arguments).await,
         "list_public_pages" => list_public_pages::call(arguments),
         "list_templates" => list_templates::call(arguments),
@@ -1092,7 +1103,6 @@ mod tests {
         assert!(names.contains(&"link_person_project"));
         assert!(names.contains(&"bulk_import"));
         assert!(names.contains(&"list_tools"));
-        assert!(names.contains(&"spawn_legal_council"));
         assert!(names.contains(&"send_welcome_email"));
         assert!(names.contains(&"glossary_list"));
         assert!(names.contains(&"glossary_show"));
