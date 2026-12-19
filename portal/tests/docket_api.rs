@@ -413,3 +413,219 @@ async fn accepted_copy_waits_for_verified_evidence_and_links_an_unnumbered_filin
     })
     .await;
 }
+
+async fn participate_as_client(
+    source: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+    name: &str,
+    email: &str,
+) -> store::persons::Person {
+    let client = store::persons::create(source, &NewPerson::with_role(name, email, Role::Client))
+        .await
+        .unwrap();
+    store::participation::add_participant(
+        source,
+        &store::participation::AddParticipantCommand {
+            project_id,
+            person_id: client.id,
+            dri: store::participation::DriRequest::Unchanged,
+            actor: store::participation::DriActor::System,
+        },
+    )
+    .await
+    .unwrap();
+    client
+}
+
+fn client_sees(documents: &Value, asset_id: uuid::Uuid) -> bool {
+    documents.as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["id"] == json!(asset_id) || row["asset_id"] == json!(asset_id))
+    })
+}
+
+#[tokio::test]
+async fn a_verified_court_copy_is_shared_with_the_assigned_client_by_default() {
+    with_postgres(async {
+        let source = store::test_support::uninitialized_store();
+        let project = seed_project_on_firm(&source, None, "Synthetic shared filing").await;
+        let other = seed_project_on_firm(&source, None, "Synthetic other matter").await;
+        let lawyer = participate_as_lawyer(&source, project.id).await;
+        let client =
+            participate_as_client(&source, project.id, "Example Client", "client@example.test")
+                .await;
+        let outsider = participate_as_client(
+            &source,
+            other.id,
+            "Other Client",
+            "other-client@example.test",
+        )
+        .await;
+        let state = portal::test_support::app_state(source.clone()).await;
+        let app = docket_api(&state);
+        let lawyer_session = portal::SessionData {
+            person_id: Some(lawyer.id),
+            ..portal::SessionData::fresh("synthetic-docket-lawyer", Role::Lawyer)
+        };
+        let client_session = portal::SessionData {
+            person_id: Some(client.id),
+            ..portal::SessionData::fresh("synthetic-docket-client", Role::Client)
+        };
+        let outsider_session = portal::SessionData {
+            person_id: Some(outsider.id),
+            ..portal::SessionData::fresh("synthetic-other-client", Role::Client)
+        };
+        let case_number = "SAMPLE-42";
+        store::cases::ensure_case(
+            &source,
+            &store::cases::NewCase {
+                project_id: project.id,
+                caption: "Synthetic shared case",
+                forum: None,
+                jurisdiction: None,
+                docket_number: Some(case_number),
+                judge: None,
+                posture: "unknown",
+            },
+        )
+        .await
+        .unwrap();
+
+        let verified = court_copy(
+            &state,
+            project.id,
+            "filing",
+            "2026.12.04_verified-filing.pdf",
+            "Case SAMPLE-42 Document 17 Filed 12/04/26 Page 1 of 1",
+        )
+        .await;
+        let unverified = court_copy(
+            &state,
+            project.id,
+            "filing",
+            "2026.12.04_unverified-filing.pdf",
+            "Court filing for case OTHER-42",
+        )
+        .await;
+        let documents = format!("/app/api/projects/{}/documents", project.id);
+        let (_, before) =
+            project_request(&app, &client_session, &documents, "GET", Value::Null).await;
+        assert!(
+            !client_sees(&before, verified),
+            "an unlinked court copy stays off the client list: {before}"
+        );
+
+        let entry = json!({
+            "docket_number": case_number,
+            "entry_number": "17",
+            "kind": "motion",
+            "title": "Synthetic verified motion",
+            "filed_or_served_on": "2026-12-04",
+            "document_id": verified,
+        });
+        let (status, linked) =
+            docket(&app, &lawyer_session, project.id, "POST", entry.clone()).await;
+        assert_eq!(status, StatusCode::CREATED, "{linked}");
+        let asset = store::assets::find_by_id(&source, verified)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asset.visibility, store::documents::visibility::CLIENT);
+        let (status, visible) =
+            project_request(&app, &client_session, &documents, "GET", Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{visible}");
+        assert!(
+            client_sees(&visible, verified),
+            "the assigned client opens the verified filed copy: {visible}"
+        );
+
+        let (status, hidden) =
+            project_request(&app, &outsider_session, &documents, "GET", Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{hidden}");
+
+        let withheld = format!("/app/api/projects/{}/documents/{verified}", project.id);
+        let (status, restricted) = project_request(
+            &app,
+            &lawyer_session,
+            &withheld,
+            "PATCH",
+            json!({"visibility": "internal"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{restricted}");
+        let (status, replay) = docket(&app, &lawyer_session, project.id, "POST", entry).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        let asset = store::assets::find_by_id(&source, verified)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asset.visibility, store::documents::visibility::INTERNAL);
+        let (_, after) =
+            project_request(&app, &client_session, &documents, "GET", Value::Null).await;
+        assert!(
+            !client_sees(&after, verified),
+            "a restricted filing stays withheld, including from the client list: {after}"
+        );
+
+        let mismatch = json!({
+            "docket_number": case_number,
+            "entry_number": "18",
+            "kind": "motion",
+            "title": "Synthetic unverified motion",
+            "filed_or_served_on": "2026-12-04",
+            "document_id": unverified,
+        });
+        let (status, pending) = docket(&app, &lawyer_session, project.id, "POST", mismatch).await;
+        assert!(status.is_success(), "{pending}");
+        let asset = store::assets::find_by_id(&source, unverified)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asset.visibility, store::documents::visibility::INTERNAL);
+        let (_, leftover) =
+            project_request(&app, &client_session, &documents, "GET", Value::Null).await;
+        assert!(
+            !client_sees(&leftover, unverified),
+            "an unverified upload stays internal: {leftover}"
+        );
+
+        let accepted = court_copy(
+            &state,
+            project.id,
+            "filing",
+            "2026.12.05_accepted-filing.pdf",
+            "Case SAMPLE-42 Document 19 Filed 12/05/26 Page 1 of 1",
+        )
+        .await;
+        let url = format!("/app/api/projects/{}/efilings", project.id);
+        let (status, result) = project_request(
+            &app,
+            &lawyer_session,
+            &url,
+            "POST",
+            json!({
+                "transaction_id": "accepted-internal",
+                "status": "accepted",
+                "case_number": case_number,
+                "court": "Synthetic Court",
+                "filed_on": "2026-12-05",
+                "conformed_document_id": accepted,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["docket"]["outcome"], "linked");
+        let asset = store::assets::find_by_id(&source, accepted)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asset.visibility, store::documents::visibility::CLIENT);
+        let (_, listed) =
+            project_request(&app, &client_session, &documents, "GET", Value::Null).await;
+        assert!(
+            client_sees(&listed, accepted),
+            "an accepted e-filing copy reaches the assigned client: {listed}"
+        );
+    })
+    .await;
+}

@@ -201,8 +201,9 @@ pub struct Docket {
 /// The lawyer lens sees every entry and every open Deadline. The client lens
 /// sees an entry only when its Document is client-visible, and a Deadline
 /// only when it carries a client lead time — the rule the show page's
-/// Deadlines panel applies. Items run in date order; an undated entry sorts
-/// first so it is never hidden below the fold.
+/// Deadlines panel applies. A verified court filing is client-visible by
+/// default. Items run in date order; an undated entry sorts first so it is
+/// never hidden below the fold.
 #[must_use]
 pub fn docket(inputs: &DocketInputs<'_>) -> Docket {
     let mut rows = entry_rows(inputs);

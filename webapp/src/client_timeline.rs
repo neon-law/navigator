@@ -1,6 +1,6 @@
 //! The client's Timeline tab: what a client may follow of their matter, in date order. Three sources only:
 //!
-//! - the **public docket**: numbered court entries with shared filed PDFs;
+//! - the **public docket**: numbered court entries with verified filed PDFs, shared by default;
 //! - **communication with the other side**: client-visible messages from or to a counterparty or opposing counsel,
 //!   never a firm-internal note or an unshared call;
 //! - **events the client is invited to** on the Project Calendar.
