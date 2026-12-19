@@ -34,13 +34,16 @@ it.
 Run these once per deployment, in order:
 
 1. `hudson ops gcp setup` grants the `navigator-pg` Kubernetes service account the backup bucket's create and read
-   roles. It also grants a replace role conditioned to `cnpg/…/backup.info`, because Barman writes a base backup's
+   roles and `roles/storage.legacyBucketReader`, because Barman checks the destination by reading the bucket's own
+   metadata. It also grants a replace role conditioned to `cnpg/…/backup.info`, because Barman writes a base backup's
    `backup.info` when the backup starts and again when it ends. Nothing it holds deletes, so the `ObjectStore` has no
    `retentionPolicy`; the bucket's lifecycle rule expires old backups.
 2. `hudson ops secrets apply --service postgres` writes `navigator-pg-superuser`, the existing superuser login in the
    basic-auth shape CloudNativePG reads.
 3. `hudson ops postgres-cnpg operators --deployment <row>` installs the pinned operators from `k8s/cnpg/operators`. It
    needs cluster-admin. It refuses a cluster that already runs another cert-manager build, which it would replace.
+   cert-manager takes its leader-election leases in its own namespace, because GKE Autopilot refuses them in
+   `kube-system`.
 4. `hudson ops postgres-cnpg replica --deployment <row>` applies `k8s/cnpg/cluster`, waits until `navigator-pg` is
    Ready, and confirms it is streaming from the StatefulSet.
    - Backups go to `gs://<backup bucket>/cnpg`, read from the `navigator-postgres-backup-target` ConfigMap.
@@ -82,11 +85,8 @@ The StatefulSet's retained volume holds the data as of the fence.
 
 ## Not yet shown on GKE
 
-The KIND rehearsal below covers the switchover. These parts can only be shown on a staging rehearsal:
-
-- Autopilot admitting the operators and `navigator-pg`.
-- Workload Identity writes to GCS, including the `backup.info` replace grant.
-- The `navigator-postgres-retain` StorageClass binding.
+The staging rehearsal has run every step before the switchover (see Evidence). The switchover itself, and the
+StatefulSet's backup workloads after it, have run only on KIND.
 
 ## Evidence
 
@@ -105,3 +105,13 @@ In both runs every other table's row count matched the fenced StatefulSet. On ru
 - The replica completed a base backup before its promotion.
 - The writer's existing passwords still worked a minute after the promotion.
 - The promoted Cluster reported `LastBackupSucceeded` and `ContinuousArchivingSuccess`.
+
+On staging, on 2026-12-19, every step before the switchover ran:
+
+- Autopilot admitted the operators and `navigator-pg`, and its volume bound on `navigator-postgres-retain`.
+- `navigator-pg` streamed from the StatefulSet.
+- Through Workload Identity, it archived WAL and completed a base backup to `gs://<backup bucket>/cnpg`, whose
+  `backup.info` reached `status=DONE`.
+- Two gaps surfaced and are now fixed in `ops gcp setup` and `k8s/cnpg/operators`:
+   - archiving failed with a 403 until the bucket-metadata role was granted;
+   - cert-manager's webhook was untrusted until its leases moved out of `kube-system`.
