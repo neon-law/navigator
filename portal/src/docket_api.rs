@@ -11,7 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use store::cases::{Case, DocketEntry, EntryKind};
 use store::persons::Role;
@@ -293,6 +293,123 @@ pub(crate) async fn capture_stamp(
     )
 }
 
+const COURT_COPY_KINDS: [&str; 5] = ["filing", "pleading", "order", "exhibit", "transcript"];
+
+fn stamp_date(value: &str) -> Option<NaiveDate> {
+    ["%m/%d/%y", "%m/%d/%Y"]
+        .iter()
+        .find_map(|format| NaiveDate::parse_from_str(value, format).ok())
+}
+
+fn filed_day(entry: &DocketEntry) -> Option<String> {
+    entry
+        .filed_or_served_on
+        .as_deref()
+        .map(|value| value.chars().take(10).collect())
+}
+
+fn stamp_matches_entry(
+    stamp: &store::cm_ecf_stamp::CmEcfStamp,
+    entry: &DocketEntry,
+    case_number: &str,
+) -> bool {
+    if !store::cases::same_docket_number(&stamp.case_number, case_number) {
+        return false;
+    }
+    if let Some(number) = entry.entry_number.as_deref() {
+        let stamped = stamp.entry_number.as_str();
+        if number != stamped && !number.starts_with(&format!("{stamped}-")) {
+            return false;
+        }
+    }
+    match (stamp_date(&stamp.filed_on), filed_day(entry)) {
+        (Some(stamped), Some(filed)) => stamped.to_string() == filed,
+        _ => true,
+    }
+}
+
+fn text_identifies_case(text: &str, case_number: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let token = word.trim_matches([':', ',', '.', '(', ')']);
+        store::cases::same_docket_number(token, case_number)
+            || token.eq_ignore_ascii_case(case_number)
+    })
+}
+
+/// Share a verified court copy with the client after its Docket Entry links it.
+///
+/// Raw email, drafts, rejected submissions, and unverified uploads stay
+/// internal. A later lawyer withhold is left in place by callers that skip
+/// this write on replay.
+pub(crate) async fn share_verified_court_copy(
+    state: &ApiState,
+    project_id: Uuid,
+    entry: &DocketEntry,
+) -> Result<(), ApiError> {
+    let Some(asset_id) = entry.document_asset_id else {
+        return Ok(());
+    };
+    if !store::cases::is_on_court_docket(entry) || entry.integrity_matched == Some(false) {
+        return Ok(());
+    }
+    let Some(asset) = store::assets::find_by_id(&state.application_store, asset_id)
+        .await
+        .map_err(ApiError::Asset)?
+        .filter(|asset| {
+            asset.project_id == Some(project_id)
+                && asset.deleted_at.is_none()
+                && asset.content_type == "application/pdf"
+                && asset
+                    .kind
+                    .as_deref()
+                    .is_some_and(|kind| COURT_COPY_KINDS.contains(&kind))
+        })
+    else {
+        return Ok(());
+    };
+    if asset.visibility == store::documents::visibility::CLIENT {
+        return Ok(());
+    }
+    let Some(case) = store::cases::for_project(&state.application_store, project_id)
+        .await
+        .map_err(map_case)?
+        .into_iter()
+        .find(|case| case.id == entry.case_id)
+    else {
+        return Ok(());
+    };
+    let Some(case_number) = case.docket_number.as_deref() else {
+        return Ok(());
+    };
+    let Ok(object) = state.storage.get(&asset.storage_key).await else {
+        return Ok(());
+    };
+    if pdf::validate_pdf(&object.bytes).is_err()
+        || !store::documents::verify_independent_copy(&asset.sha256_hex, &object.bytes)
+    {
+        return Ok(());
+    }
+    let Ok(text) = pdf::passage::read_text(&object.bytes) else {
+        return Ok(());
+    };
+    let verified = match store::cm_ecf_stamp::extract(&text) {
+        Some(stamp) => stamp_matches_entry(&stamp, entry, case_number),
+        None => text_identifies_case(&text, case_number),
+    };
+    if !verified {
+        return Ok(());
+    }
+    store::assets::set_visibility(
+        &state.application_store,
+        project_id,
+        asset_id,
+        store::documents::visibility::CLIENT,
+    )
+    .await
+    .map_err(ApiError::Asset)?;
+    Ok(())
+}
+
 /// `GET /app/api/projects/{id}/docket`
 pub(crate) async fn read_docket(
     State(state): State<ApiState>,
@@ -400,6 +517,7 @@ pub(crate) async fn record_entry(
         StatusCode::CREATED
     };
     let saved = capture_stamp(&state, id, row).await?;
+    share_verified_court_copy(&state, id, &saved).await?;
     Ok((status, Json(saved)).into_response())
 }
 
@@ -411,7 +529,7 @@ pub(crate) async fn link_document(
     Json(input): Json<LinkDocumentRequest>,
 ) -> Result<Response, ApiError> {
     require_participant(&state, session.person_id, session.role, id).await?;
-    entry_on_project(&state, id, entry_id).await?;
+    let prior = entry_on_project(&state, id, entry_id).await?;
     let document = resolve_document(&state, id, input.document_id, input.slug.as_deref())
         .await?
         .ok_or_else(|| {
@@ -420,7 +538,11 @@ pub(crate) async fn link_document(
     let row = store::cases::link_document(&state.application_store, entry_id, document)
         .await
         .map_err(map_case)?;
-    Ok(Json(capture_stamp(&state, id, row).await?).into_response())
+    let saved = capture_stamp(&state, id, row).await?;
+    if prior.document_asset_id != Some(document) {
+        share_verified_court_copy(&state, id, &saved).await?;
+    }
+    Ok(Json(saved).into_response())
 }
 
 /// `POST /app/api/projects/{id}/docket/{entry_id}/supersede`
@@ -451,5 +573,6 @@ pub(crate) async fn supersede_entry(
     .await
     .map_err(map_case)?;
     let saved = capture_stamp(&state, id, row).await?;
+    share_verified_court_copy(&state, id, &saved).await?;
     Ok((StatusCode::CREATED, Json(saved)).into_response())
 }

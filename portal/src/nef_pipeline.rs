@@ -176,7 +176,15 @@ pub(crate) async fn process_nef(
     .map_err(|error| case_error(&error))?;
 
     let entry = crate::docket_api::capture_stamp(state, project_id, entry).await?;
-    record_attachment_entries(state, &case, &entry, &notice, documents.attachments).await?;
+    record_attachment_entries(
+        state,
+        &case,
+        &entry,
+        &notice,
+        documents.attachments,
+        !existing,
+    )
+    .await?;
 
     if existing {
         return Ok(NefOutcome::AlreadyRecorded {
@@ -185,6 +193,8 @@ pub(crate) async fn process_nef(
             entry_number: doc_no,
         });
     }
+
+    crate::docket_api::share_verified_court_copy(state, project_id, &entry).await?;
 
     Ok(NefOutcome::Filed {
         case_id: case.id,
@@ -248,6 +258,7 @@ async fn record_attachment_entries(
     main: &store::cases::DocketEntry,
     notice: &store::nef::Notice,
     assets: Vec<Option<Uuid>>,
+    share: bool,
 ) -> Result<(), ApiError> {
     if let Some(number) = main.entry_number.as_deref() {
         for (attachment, asset) in notice.attachments.iter().zip(assets) {
@@ -269,7 +280,11 @@ async fn record_attachment_entries(
             )
             .await
             .map_err(|error| case_error(&error))?;
-            crate::docket_api::capture_stamp(state, case.project_id, entry).await?;
+            let entry = crate::docket_api::capture_stamp(state, case.project_id, entry).await?;
+            if share {
+                crate::docket_api::share_verified_court_copy(state, case.project_id, &entry)
+                    .await?;
+            }
         }
     }
     Ok(())

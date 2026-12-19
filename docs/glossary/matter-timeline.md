@@ -17,8 +17,8 @@ Timeline shows the Deadline itself.
 
 The client's Timeline shows three things only:
 
-- the public docket: Docket Entries on the court's docket, linking the filed Document when it is shared with the
-  client;
+- the public docket: Docket Entries on the court's docket, linking the verified filed Document, which is shared with
+  the client by default; restricted or sealed copies stay withheld;
 - communication with the other side: client-visible messages from or to a counterparty participant or opposing
   counsel; a firm-internal note or an unshared call never appears;
 - the Project Calendar events the reading client is invited to.

@@ -50,7 +50,9 @@ timeline here rather than in a memo.
 entries with their documents and the open Deadlines in date order, beside `case_caption` and `fact_strip`. Each item's
 side (ours, the other side's, or the court's) is derived from the filer, the client Entity and participants, and the
 case's recorded posture, never typed; a stipulation counts for both sides and an entry with no filer stays unattributed.
-A client's lens shows an entry only when its document is client-visible.
+A verified court filing linked to its Docket Entry is client-visible by default. A client's lens shows an entry only
+when its document is client-visible. Restricted or sealed copies stay internal, and the client lens withholds those
+entries, including their metadata.
 
 **Which case a pleading serves.** A pleading in a Project that litigates more than one case declares `docket:` — a case
 number the Project lists under `dockets:` in its `navigator.yaml` — and its caption carries that case number, printed in

@@ -413,3 +413,312 @@ async fn accepted_copy_waits_for_verified_evidence_and_links_an_unnumbered_filin
     })
     .await;
 }
+
+async fn participate_as_client(
+    source: &store::application_store::ApplicationStore,
+    project_id: uuid::Uuid,
+    name: &str,
+    email: &str,
+) -> store::persons::Person {
+    let client = store::persons::create(source, &NewPerson::with_role(name, email, Role::Client))
+        .await
+        .unwrap();
+    store::participation::add_participant(
+        source,
+        &store::participation::AddParticipantCommand {
+            project_id,
+            person_id: client.id,
+            dri: store::participation::DriRequest::Unchanged,
+            actor: store::participation::DriActor::System,
+        },
+    )
+    .await
+    .unwrap();
+    client
+}
+
+fn client_sees(documents: &Value, asset_id: uuid::Uuid) -> bool {
+    documents.as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["id"] == json!(asset_id) || row["asset_id"] == json!(asset_id))
+    })
+}
+
+struct SharedFilingFixture {
+    source: store::application_store::ApplicationStore,
+    state: portal::AppState,
+    app: Router,
+    project_id: uuid::Uuid,
+    lawyer_session: portal::SessionData,
+    client_session: portal::SessionData,
+    outsider_session: portal::SessionData,
+    case_number: &'static str,
+    documents: String,
+}
+
+async fn shared_filing_fixture() -> SharedFilingFixture {
+    let source = store::test_support::uninitialized_store();
+    let project = seed_project_on_firm(&source, None, "Synthetic shared filing").await;
+    let other = seed_project_on_firm(&source, None, "Synthetic other matter").await;
+    let lawyer = participate_as_lawyer(&source, project.id).await;
+    let client =
+        participate_as_client(&source, project.id, "Example Client", "client@example.test").await;
+    let outsider = participate_as_client(
+        &source,
+        other.id,
+        "Other Client",
+        "other-client@example.test",
+    )
+    .await;
+    let state = portal::test_support::app_state(source.clone()).await;
+    let app = docket_api(&state);
+    let case_number = "SAMPLE-42";
+    store::cases::ensure_case(
+        &source,
+        &store::cases::NewCase {
+            project_id: project.id,
+            caption: "Synthetic shared case",
+            forum: None,
+            jurisdiction: None,
+            docket_number: Some(case_number),
+            judge: None,
+            posture: "unknown",
+        },
+    )
+    .await
+    .unwrap();
+    SharedFilingFixture {
+        documents: format!("/app/api/projects/{}/documents", project.id),
+        source,
+        state,
+        app,
+        project_id: project.id,
+        lawyer_session: portal::SessionData {
+            person_id: Some(lawyer.id),
+            ..portal::SessionData::fresh("synthetic-docket-lawyer", Role::Lawyer)
+        },
+        client_session: portal::SessionData {
+            person_id: Some(client.id),
+            ..portal::SessionData::fresh("synthetic-docket-client", Role::Client)
+        },
+        outsider_session: portal::SessionData {
+            person_id: Some(outsider.id),
+            ..portal::SessionData::fresh("synthetic-other-client", Role::Client)
+        },
+        case_number,
+    }
+}
+
+async fn asset_visibility(
+    source: &store::application_store::ApplicationStore,
+    asset_id: uuid::Uuid,
+) -> String {
+    store::assets::find_by_id(source, asset_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .visibility
+}
+
+async fn client_document_list(fixture: &SharedFilingFixture) -> Value {
+    let (status, listed) = project_request(
+        &fixture.app,
+        &fixture.client_session,
+        &fixture.documents,
+        "GET",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    listed
+}
+
+async fn assert_verified_copy_is_shared(
+    fixture: &SharedFilingFixture,
+    verified: uuid::Uuid,
+    entry: &Value,
+) {
+    let (_, before) = project_request(
+        &fixture.app,
+        &fixture.client_session,
+        &fixture.documents,
+        "GET",
+        Value::Null,
+    )
+    .await;
+    assert!(
+        !client_sees(&before, verified),
+        "an unlinked court copy stays off the client list: {before}"
+    );
+    let (status, linked) = docket(
+        &fixture.app,
+        &fixture.lawyer_session,
+        fixture.project_id,
+        "POST",
+        entry.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{linked}");
+    assert_eq!(
+        asset_visibility(&fixture.source, verified).await,
+        store::documents::visibility::CLIENT
+    );
+    let visible = client_document_list(fixture).await;
+    assert!(
+        client_sees(&visible, verified),
+        "the assigned client opens the verified filed copy: {visible}"
+    );
+    let (status, hidden) = project_request(
+        &fixture.app,
+        &fixture.outsider_session,
+        &fixture.documents,
+        "GET",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{hidden}");
+}
+
+async fn assert_lawyer_withhold_survives_replay(
+    fixture: &SharedFilingFixture,
+    verified: uuid::Uuid,
+    entry: Value,
+) {
+    let withheld = format!(
+        "/app/api/projects/{}/documents/{verified}",
+        fixture.project_id
+    );
+    let (status, restricted) = project_request(
+        &fixture.app,
+        &fixture.lawyer_session,
+        &withheld,
+        "PATCH",
+        json!({"visibility": "internal"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{restricted}");
+    let (status, replay) = docket(
+        &fixture.app,
+        &fixture.lawyer_session,
+        fixture.project_id,
+        "POST",
+        entry,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(
+        asset_visibility(&fixture.source, verified).await,
+        store::documents::visibility::INTERNAL
+    );
+    let after = client_document_list(fixture).await;
+    assert!(
+        !client_sees(&after, verified),
+        "a restricted filing stays withheld, including from the client list: {after}"
+    );
+}
+
+async fn assert_unverified_copy_stays_internal(
+    fixture: &SharedFilingFixture,
+    unverified: uuid::Uuid,
+) {
+    let mismatch = json!({
+        "docket_number": fixture.case_number,
+        "entry_number": "18",
+        "kind": "motion",
+        "title": "Synthetic unverified motion",
+        "filed_or_served_on": "2026-12-04",
+        "document_id": unverified,
+    });
+    let (status, pending) = docket(
+        &fixture.app,
+        &fixture.lawyer_session,
+        fixture.project_id,
+        "POST",
+        mismatch,
+    )
+    .await;
+    assert!(status.is_success(), "{pending}");
+    assert_eq!(
+        asset_visibility(&fixture.source, unverified).await,
+        store::documents::visibility::INTERNAL
+    );
+    let leftover = client_document_list(fixture).await;
+    assert!(
+        !client_sees(&leftover, unverified),
+        "an unverified upload stays internal: {leftover}"
+    );
+}
+
+async fn assert_accepted_efiling_is_shared(fixture: &SharedFilingFixture) {
+    let accepted = court_copy(
+        &fixture.state,
+        fixture.project_id,
+        "filing",
+        "2026.12.05_accepted-filing.pdf",
+        "Case SAMPLE-42 Document 19 Filed 12/05/26 Page 1 of 1",
+    )
+    .await;
+    let url = format!("/app/api/projects/{}/efilings", fixture.project_id);
+    let (status, result) = project_request(
+        &fixture.app,
+        &fixture.lawyer_session,
+        &url,
+        "POST",
+        json!({
+            "transaction_id": "accepted-internal",
+            "status": "accepted",
+            "case_number": fixture.case_number,
+            "court": "Synthetic Court",
+            "filed_on": "2026-12-05",
+            "conformed_document_id": accepted,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["docket"]["outcome"], "linked");
+    assert_eq!(
+        asset_visibility(&fixture.source, accepted).await,
+        store::documents::visibility::CLIENT
+    );
+    let listed = client_document_list(fixture).await;
+    assert!(
+        client_sees(&listed, accepted),
+        "an accepted e-filing copy reaches the assigned client: {listed}"
+    );
+}
+
+#[tokio::test]
+async fn a_verified_court_copy_is_shared_with_the_assigned_client_by_default() {
+    with_postgres(async {
+        let fixture = shared_filing_fixture().await;
+        let verified = court_copy(
+            &fixture.state,
+            fixture.project_id,
+            "filing",
+            "2026.12.04_verified-filing.pdf",
+            "Case SAMPLE-42 Document 17 Filed 12/04/26 Page 1 of 1",
+        )
+        .await;
+        let unverified = court_copy(
+            &fixture.state,
+            fixture.project_id,
+            "filing",
+            "2026.12.04_unverified-filing.pdf",
+            "Court filing for case OTHER-42",
+        )
+        .await;
+        let entry = json!({
+            "docket_number": fixture.case_number,
+            "entry_number": "17",
+            "kind": "motion",
+            "title": "Synthetic verified motion",
+            "filed_or_served_on": "2026-12-04",
+            "document_id": verified,
+        });
+        assert_verified_copy_is_shared(&fixture, verified, &entry).await;
+        assert_lawyer_withhold_survives_replay(&fixture, verified, entry).await;
+        assert_unverified_copy_stays_internal(&fixture, unverified).await;
+        assert_accepted_efiling_is_shared(&fixture).await;
+    })
+    .await;
+}

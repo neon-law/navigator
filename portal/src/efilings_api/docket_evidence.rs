@@ -140,6 +140,7 @@ pub(super) async fn link(
     let existing = entries
         .iter()
         .find(|entry| entry.document_asset_id == Some(asset));
+    let already_linked = existing.is_some();
     if let Some(entry) = existing {
         if stamp
             .as_ref()
@@ -186,6 +187,9 @@ pub(super) async fn link(
         ));
     }
     let entry = crate::docket_api::capture_stamp(state, filing.project_id, entry).await?;
+    if !already_linked {
+        crate::docket_api::share_verified_court_copy(state, filing.project_id, &entry).await?;
+    }
     Ok(describe(&entry))
 }
 
