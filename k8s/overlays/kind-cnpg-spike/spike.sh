@@ -188,71 +188,42 @@ SQL
   kn rollout status deployment/navigator-pg-cutover-writer --timeout=5m
   ;;
 switchover)
-  # 1. Fence the StatefulSet: new transactions are read-only and every open
-  #    client session ends. ALTER SYSTEM writes postgresql.auto.conf, which is
-  #    not WAL, so the replica does not inherit the fence. The replica's
-  #    walsender is not a client backend and keeps streaming.
-  pod_psql navigator-postgres-0 -d postgres -At <<'SQL'
-ALTER SYSTEM SET default_transaction_read_only = on;
-SELECT pg_reload_conf();
-SELECT pg_sleep(1);
-SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
-WHERE backend_type = 'client backend' AND pid <> pg_backend_pid();
-SQL
-  # 2. The last WAL position any acknowledged commit can occupy.
-  fence=$(pod_psql navigator-postgres-0 -d postgres -At -c "SELECT pg_current_wal_lsn()")
-  echo "fenced at $fence"
-  # 3. Promote only once the replica has replayed through it.
-  for _ in $(seq 1 120); do
-    replayed=$(pod_psql navigator-pg-1 -d postgres -At -c \
-      "SELECT pg_last_wal_replay_lsn() >= '$fence'::pg_lsn")
-    [ "$replayed" = t ] && break
+  for _ in $(seq 1 60); do
+    first_commit=$(kn logs deployment/navigator-pg-cutover-writer | awk '$1 == "ok" {print $2; exit}')
+    [ -z "$first_commit" ] || break
     sleep 1
   done
-  [ "$replayed" = t ] || { echo "replica has not replayed $fence; the StatefulSet stays fenced" >&2; exit 1; }
-  echo "replica replayed through $fence"
-  kn patch cluster navigator-pg --type merge -p '{"spec":{"replica":{"enabled":false}}}'
-  for _ in $(seq 1 180); do
-    primary=$(pod_psql navigator-pg-1 -d postgres -At -c "SELECT NOT pg_is_in_recovery()" 2>/dev/null || true)
-    [ "$primary" = t ] && break
-    sleep 1
+  [ -n "$first_commit" ] || { echo "the synthetic writer never committed" >&2; exit 1; }
+  pod_psql navigator-postgres-0 -d postgres -q -c "SELECT pg_switch_wal()" > /dev/null
+  kn wait --for=condition=ContinuousArchiving cluster/navigator-pg --timeout=5m
+  # The fixture writer changes only cnpg_cutover.writes. Record other tables
+  # before the real Rust command retires the source pod.
+  databases=$(pod_psql navigator-postgres-0 -d postgres -At -c \
+    "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY 1")
+  for database in $databases; do
+    table_counts navigator-postgres-0 "$database" | { grep -v '^cnpg_cutover\.' || true; } > "$scratch/$database"
   done
-  [ "$primary" = t ] || { echo "navigator-pg was not promoted" >&2; exit 1; }
-  # 4. The Service clients already use now selects the CNPG primary.
-  kn patch service navigator-postgres --type json -p '[
-    {"op":"replace","path":"/spec/selector","value":{"cnpg.io/cluster":"navigator-pg","cnpg.io/instanceRole":"primary"}},
-    {"op":"replace","path":"/spec/ports/0/targetPort","value":5432}]'
-  echo "navigator-postgres now selects the navigator-pg primary"
-  # A client that connected during the fence holds a read-only session on
-  # the StatefulSet; end it, then stop the pod. Its volume is retained.
-  pod_psql navigator-postgres-0 -d postgres -At -c "SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
-    WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()" > /dev/null
-  sleep 20
-  # 5. Every write the server acknowledged, before or after the switch, is on
-  #    the new primary.
+
+  (cd "$root" && cargo test -p hudson --bin hudson \
+    devx::postgres_cnpg::tests::kind_admission_fence_rehearsal -- --ignored --exact --nocapture)
+
+  # Every write acknowledged by the source or promoted primary is on the
+  # new primary. Take the writer log snapshot before reading the table.
   kn logs deployment/navigator-pg-cutover-writer | awk '$1 == "ok" {print $2}' | sort > "$scratch/acked.txt"
-  kn logs deployment/navigator-pg-cutover-writer | awk '$1 == "fail"' | wc -l | tr -d ' ' > "$scratch/failed.txt"
+  kn logs deployment/navigator-pg-cutover-writer | awk '$1 == "fail" || $1 == "fenced"' |
+    wc -l | tr -d ' ' > "$scratch/failed.txt"
   pod_psql navigator-pg-1 -d navigator -At -c "SELECT id FROM cnpg_cutover.writes" | sort > "$scratch/stored.txt"
   missing=$(comm -23 "$scratch/acked.txt" "$scratch/stored.txt" | wc -l | tr -d ' ')
-  before=$(pod_psql navigator-postgres-0 -d navigator -At -c "SELECT count(*) FROM cnpg_cutover.writes")
   echo "acknowledged $(wc -l < "$scratch/acked.txt" | tr -d ' '), refused $(cat "$scratch/failed.txt"),"\
-    "stored on navigator-pg $(wc -l < "$scratch/stored.txt" | tr -d ' ') ($before before the fence), missing $missing"
-  [ "$missing" = 0 ] || { echo "acknowledged writes are missing" >&2; exit 1; }
-  # Every other table matches the fenced StatefulSet exactly.
-  for database in $(pod_psql navigator-postgres-0 -d postgres -At -c \
-      "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY 1"); do
-    table_counts navigator-postgres-0 "$database" | { grep -v '^cnpg_cutover\.' || true; } > "$scratch/legacy.txt"
+    "stored on navigator-pg $(wc -l < "$scratch/stored.txt" | tr -d ' '), missing $missing"
+  [ -s "$scratch/acked.txt" ] && [ "$missing" = 0 ] || { echo "no acknowledged writes or a missing write" >&2; exit 1; }
+  for database in $databases; do
     table_counts navigator-pg-1 "$database" | { grep -v '^cnpg_cutover\.' || true; } > "$scratch/new.txt"
-    if diff "$scratch/legacy.txt" "$scratch/new.txt" > /dev/null; then
-      echo "$database: $(wc -l < "$scratch/legacy.txt" | tr -d ' ') tables, row counts match the fenced StatefulSet"
-    else
-      echo "$database: row counts differ"; diff "$scratch/legacy.txt" "$scratch/new.txt" | head -20; exit 1
-    fi
+    diff "$scratch/$database" "$scratch/new.txt"
+    echo "$database: $(wc -l < "$scratch/$database" | tr -d ' ') tables, row counts match the source"
   done
-  # As `hudson ops postgres-cnpg switchover` ends: the StatefulSet's pod
-  # stops and its volume stays.
-  kn scale statefulset/navigator-postgres --replicas=0
   ;;
+
 down)
   kn delete cluster navigator-pg navigator-pg-restore navigator-pg-cutover --ignore-not-found
   kn delete -k "$here/cluster" --ignore-not-found

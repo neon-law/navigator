@@ -31,8 +31,16 @@ spec:
               i=$(date +%s)000
               while :; do
                 i=$((i + 1))
-                if psql --no-psqlrc -qAt -c "INSERT INTO cnpg_cutover.writes (id) VALUES ($i)" > /dev/null 2>&1
-                then echo "ok $i"; else echo "fail $i"; fi
+                if result=$(psql --no-psqlrc -qAt -v ON_ERROR_STOP=1 \
+                    -c "BEGIN READ WRITE; INSERT INTO cnpg_cutover.writes (id) VALUES ($i); COMMIT;" 2>&1)
+                then
+                  echo "ok $i"
+                else
+                  case "$result" in
+                    *"pg_hba.conf rejects connection"*) echo "fenced $i" ;;
+                    *) echo "fail $i" ;;
+                  esac
+                fi
                 sleep 0.1
               done
           env:
