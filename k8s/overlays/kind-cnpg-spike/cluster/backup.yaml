@@ -1,0 +1,48 @@
+# Where backups go, as plain S3 coordinates. Every other cloud changes only
+# this ConfigMap and the `navigator-pg-backup-s3` Secret:
+#
+#   SeaweedFS (KIND)  endpointURL http://navigator-seaweedfs:8333
+#   Google Cloud      endpointURL https://storage.googleapis.com (HMAC key)
+#   AWS S3            endpointURL https://s3.<region>.amazonaws.com
+#   Cloudflare R2     endpointURL https://<account>.r2.cloudflarestorage.com
+#   MinIO             endpointURL https://<minio host>
+#
+# `kustomization.yaml` copies both values into the ObjectStore, so the
+# ObjectStore itself carries no storage coordinate.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: navigator-pg-backup-target
+data:
+  destinationPath: s3://navigator-postgres-backups/navigator-pg
+  endpointURL: http://navigator-seaweedfs:8333
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: navigator-pg-backups
+spec:
+  retentionPolicy: 30d
+  # The plugin injects this sidecar into every instance pod without requests,
+  # and GKE Autopilot bills a container without requests at 0.5 vCPU and 2 GiB.
+  instanceSidecarConfiguration:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+  configuration:
+    destinationPath: set-by-replacement
+    endpointURL: set-by-replacement
+    s3Credentials:
+      accessKeyId:
+        name: navigator-pg-backup-s3
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: navigator-pg-backup-s3
+        key: ACCESS_SECRET_KEY
+    wal:
+      compression: zstd
+    data:
+      compression: zstd
