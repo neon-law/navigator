@@ -879,6 +879,14 @@ mod tests {
                 "Synthetic Alternate Destination",
             )
             .await;
+            store::projects::add_participation(
+                db,
+                alternate.id,
+                fixture.owner,
+                store::projects::participation_for_role(store::persons::Role::Owner),
+            )
+            .await
+            .unwrap();
             let wrong_destination = FilingApproval {
                 project_id: alternate.id,
                 ..approval
