@@ -4006,13 +4006,13 @@ struct PersonEmailRef {
     email: String,
 }
 
-/// Staff email domains a seeded `owner`, `admin`, or `clerk` may use. The
+/// Email domains a seeded `owner`, `admin`, or `clerk` may use. The
 /// Firm's primary domain is `guiebshook.com`; `neonlaw.com` stays for
-/// existing seeded staff.
-const SEED_STAFF_DOMAINS: [&str; 2] = ["guiebshook.com", "neonlaw.com"];
+/// existing seeded Firm members.
+const SEED_FIRM_DOMAINS: [&str; 2] = ["guiebshook.com", "neonlaw.com"];
 
 /// Firm-domain convention for seeded organization roles: any `owner`, `admin`,
-/// or `clerk` row must use a **lowercase** email on a [`SEED_STAFF_DOMAINS`]
+/// or `clerk` row must use a **lowercase** email on a [`SEED_FIRM_DOMAINS`]
 /// domain. `lawyer` is a
 /// licensed-lawyer tier, not an employment or email-domain assertion, so an
 /// outside lawyer's Lawyer seed may use their own domain. The
@@ -4034,7 +4034,7 @@ fn require_firm_domain(email: &str, role: crate::persons::Role) -> anyhow::Resul
              (see docs/access-model.md)",
         );
     }
-    if !SEED_STAFF_DOMAINS
+    if !SEED_FIRM_DOMAINS
         .iter()
         .any(|domain| email.ends_with(&format!("@{domain}")))
     {
