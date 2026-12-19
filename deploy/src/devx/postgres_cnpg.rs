@@ -58,6 +58,9 @@ SELECT pg_reload_conf();";
 const TERMINATE_CLIENTS_SQL: &str =
     "SELECT count(pg_terminate_backend(pid, 5000)) FROM pg_stat_activity
 WHERE backend_type = 'client backend' AND pid <> pg_backend_pid();";
+/// The `StatefulSet`'s backup workloads, retired once `navigator-pg` is primary.
+const LEGACY_WAL_ARCHIVE: &str = "navigator-postgres-wal-archive";
+const LEGACY_BASE_BACKUP: &str = "navigator-postgres-base-backup";
 const STREAMING_SQL: &str =
     "SELECT state FROM pg_stat_replication WHERE application_name = 'navigator-pg'";
 
@@ -502,6 +505,20 @@ pub(crate) fn switchover<C: Cluster>(
                 == "t")
         },
     )?;
+    // The StatefulSet's own WAL receiver would follow the Service onto the
+    // new primary and create an unmanaged replication slot there; CNPG now
+    // archives and takes base backups itself, so stop both before the move.
+    if cluster.get("statefulset", LEGACY_WAL_ARCHIVE)?.is_some() {
+        cluster.scale_statefulset(LEGACY_WAL_ARCHIVE, 0)?;
+    }
+    if cluster.get("cronjob", LEGACY_BASE_BACKUP)?.is_some() {
+        cluster.patch(
+            "cronjob",
+            LEGACY_BASE_BACKUP,
+            "merge",
+            r#"{"spec":{"suspend":true}}"#,
+        )?;
+    }
     cluster.patch(
         "service",
         SERVICE,
@@ -635,6 +652,8 @@ mod tests {
                         }
                     }),
                 )
+                .with(NAMESPACE, "statefulset", LEGACY_WAL_ARCHIVE, json!({}))
+                .with(NAMESPACE, "cronjob", LEGACY_BASE_BACKUP, json!({}))
                 .answers("SELECT state", &["streaming"])
                 .answers("SELECT pg_current_wal_lsn", &["0/60087E8"])
                 .answers("SELECT pg_last_wal_replay_lsn", &["f", "t"])
@@ -709,9 +728,16 @@ mod tests {
         let replay =
             cluster.position("psql navigator-pg-1 SELECT pg_last_wal_replay_lsn() >= '0/60087E8'");
         let promote = cluster.position("patch cluster navigator-pg merge");
+        let archiver = cluster.position("scale navigator-postgres-wal-archive 0");
+        let base_backup = cluster.position("patch cronjob navigator-postgres-base-backup merge");
         let service = cluster.position("patch service navigator-postgres json");
         let scale = cluster.position("scale navigator-postgres 0");
         assert!(fence < replay && replay < promote && promote < service && service < scale);
+        // The old backup workloads stop after the promotion and before the
+        // Service would lead the WAL receiver to the new primary.
+        assert!(promote < archiver && archiver < service);
+        assert!(promote < base_backup && base_backup < service);
+        assert!(cluster.calls[base_backup].contains(r#""suspend":true"#));
         // The replay check ran until it answered `t`, then promoted once.
         let replay_checks = cluster
             .calls
