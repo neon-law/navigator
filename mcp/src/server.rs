@@ -115,6 +115,7 @@ pub(crate) fn personal_tool(name: &str) -> bool {
             | tools::formation::ANSWER
             | "list_projects"
             | "list_templates"
+            | "notation_handoff"
             | "list_public_pages"
             | "glossary_list"
             | "glossary_show"
@@ -201,7 +202,7 @@ fn initialize(id: Value, formation: bool) -> Response {
          Verify the CLI account and host with navigator site whoami before accessing Project data.",
     );
     if formation {
-        instructions.push_str(" For Nevada LLC Formation, offer a personal Project or a participating client Project. Use list_projects to help choose, then start_formation. Ask each returned question in this chat and save the user's reply with answer_formation. Return the authenticated draft PDF for the user to review. Lawyer review is optional. Legal advice requires an active retainer for the matter.");
+        instructions.push_str(" For Nevada LLC Formation, offer a personal Project or a participating client Project. Use list_projects to help choose, then start_formation. Ask each returned question in this chat and save the user's reply with answer_formation. Return the authenticated draft PDF for the user to review. Lawyer review is optional. Legal advice requires an active retainer for the matter. Use notation_handoff for other Notation work: give the user a link to sign in to Navigator for that Project. A lawyer reviews and approves any signature request in Navigator.");
     }
 
     initialize_with_instructions(id, &instructions)

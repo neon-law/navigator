@@ -39,6 +39,7 @@ pub mod list_projects;
 pub mod list_public_pages;
 pub mod list_templates;
 pub mod list_tools;
+mod notation_handoff;
 mod overdue;
 pub mod project_deadlines;
 pub mod project_skill_list;
@@ -83,6 +84,7 @@ pub fn list_tools() -> Vec<Value> {
         glossary_list::descriptor(),
         list_public_pages::descriptor(),
         list_templates::descriptor(),
+        notation_handoff::descriptor(),
         glossary_show::descriptor(),
         project_skill_list::descriptor(),
         project_skill_show::descriptor(),
@@ -209,6 +211,7 @@ pub fn withheld_message(tool_name: &str) -> String {
 /// it* — that is [`requires_confirmation`], a strictly narrower set.
 const READ_ONLY_TOOLS: &[&str] = &[
     formation::STEP,
+    notation_handoff::NAME,
     "show_person",
     "list_jurisdictions",
     "list_entities",
@@ -500,7 +503,19 @@ async fn dispatch_tool(
         )
         .await;
     }
-    dispatch_person_tool(state, principal, caller, name, arguments).await
+    match name {
+        notation_handoff::NAME => {
+            let selected_project = principal.and_then(|p| p.formation_project);
+            notation_handoff::call(
+                state,
+                caller.answer_identity()?,
+                selected_project,
+                arguments,
+            )
+            .await
+        }
+        _ => dispatch_person_tool(state, principal, caller, name, arguments).await,
+    }
 }
 
 async fn dispatch_person_tool(

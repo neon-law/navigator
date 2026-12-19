@@ -527,7 +527,23 @@ async fn formation_journey() {
         cookies.push(cookie);
         people.push(person.id);
     }
-    personal_questionnaire(&app, &tokens, &cookies).await;
+    let mut expired = state.sessions.decode(&cookies[0]).unwrap();
+    expired.exp = 0;
+    let expired_cookie = state.sessions.encode(&expired);
+    let mut scoped = state.sessions.decode(&cookies[0]).unwrap();
+    scoped.source = portal::SessionSource::Ci;
+    scoped.scope = Some(portal::session::SessionScope::Document(
+        portal::session::DocumentScope {
+            project_id: uuid::Uuid::new_v4(),
+            project_code: "example-scope".into(),
+        },
+    ));
+    let scoped_cookie = state.sessions.encode(&scoped);
+    let refused = [
+        (expired_cookie.as_str(), StatusCode::SEE_OTHER),
+        (scoped_cookie.as_str(), StatusCode::FORBIDDEN),
+    ];
+    personal_questionnaire(&app, &tokens, &cookies, &refused).await;
     client_project_questionnaire(&app, &state, people[0], &tokens[1]).await;
     store::mcp_authorization_codes::set_access(people[0], false)
         .await
@@ -567,7 +583,12 @@ async fn formation_call(app: &axum::Router, token: &str, name: &str, arguments: 
     body_json(response).await["result"].clone()
 }
 
-async fn personal_questionnaire(app: &axum::Router, tokens: &[String], cookies: &[String]) {
+async fn personal_questionnaire(
+    app: &axum::Router,
+    tokens: &[String],
+    cookies: &[String],
+    refused_cookies: &[(&str, StatusCode)],
+) {
     let mut result = formation_call(app, &tokens[0], "start_formation", json!({})).await;
     let id = result["structuredContent"]["notation_id"]
         .as_str()
@@ -632,6 +653,84 @@ async fn personal_questionnaire(app: &axum::Router, tokens: &[String], cookies: 
         "Example Formation LLC"
     );
     verify_private_pdf(app, &result, cookies).await;
+    verify_private_notation_handoff(app, &result, &id, tokens, cookies, refused_cookies).await;
+}
+
+async fn verify_private_notation_handoff(
+    app: &axum::Router,
+    result: &Value,
+    notation_id: &str,
+    tokens: &[String],
+    cookies: &[String],
+    refused_cookies: &[(&str, StatusCode)],
+) {
+    let projects = formation_call(app, &tokens[0], "list_projects", json!({})).await;
+    let project_id = &projects["structuredContent"]["projects"][0]["id"];
+    assert!(project_id.is_string(), "{projects}");
+    let args = json!({
+        "project_id": project_id,
+        "target": {"notation_id":notation_id}
+    });
+    assert_eq!(
+        formation_call(app, &tokens[1], "notation_handoff", args.clone()).await["isError"],
+        true
+    );
+    let handoff = formation_call(app, &tokens[0], "notation_handoff", args).await;
+    let handoff_uri = handoff["structuredContent"]["url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a handoff URL: {handoff}"))
+        .parse::<axum::http::Uri>()
+        .unwrap();
+    let draft_uri = result["structuredContent"]["draft_pdf"]
+        .as_str()
+        .unwrap()
+        .parse::<axum::http::Uri>()
+        .unwrap();
+    assert_eq!(
+        format!("{}/draft.pdf", handoff_uri.path()),
+        draft_uri.path()
+    );
+
+    for (cookie, expected) in cookies.iter().zip([StatusCode::OK, StatusCode::NOT_FOUND]) {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(handoff_uri.path())
+                    .header("cookie", format!("navigator_session={cookie}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
+
+    let invalid_cookie = format!("{}x", cookies[0]);
+    let local_invalid = (invalid_cookie.as_str(), StatusCode::SEE_OTHER);
+    for &(cookie, status) in refused_cookies
+        .iter()
+        .chain(std::iter::once(&local_invalid))
+    {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(handoff_uri.path())
+                    .header("cookie", format!("navigator_session={cookie}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        if status == StatusCode::SEE_OTHER {
+            assert!(response.headers()["location"]
+                .to_str()
+                .unwrap()
+                .starts_with("/auth/login?return_to="));
+        }
+    }
 }
 
 async fn verify_private_pdf(app: &axum::Router, result: &Value, cookies: &[String]) {
@@ -715,11 +814,16 @@ async fn client_project_questionnaire(
     let mut session = portal::SessionData::fresh(&lawyer.email, lawyer.role);
     session.email = Some(lawyer.email.clone());
     session.person_id = Some(lawyer.id);
-    let token = connect_chatgpt(
+    let cookie = state.sessions.encode(&session);
+    let token = connect_chatgpt(app, &session, &cookie, Some(project.id)).await;
+    let unscoped_token = connect_chatgpt(app, &session, &cookie, None).await;
+    verify_template_handoff(
         app,
-        &session,
-        &state.sessions.encode(&session),
-        Some(project.id),
+        project.id,
+        &token,
+        &unscoped_token,
+        other_token,
+        &cookie,
     )
     .await;
     let selected = json!({"project_id":project.id});
@@ -736,6 +840,59 @@ async fn client_project_questionnaire(
     assert_eq!(
         saved["structuredContent"]["question_code"], "entity__company",
         "{saved}"
+    );
+}
+
+async fn verify_template_handoff(
+    app: &axum::Router,
+    project_id: uuid::Uuid,
+    lawyer_token: &str,
+    unscoped_token: &str,
+    outsider_token: &str,
+    cookie: &str,
+) {
+    let args = json!({
+        "project_id": project_id,
+        "target": {"template_code":"mutual_nda"}
+    });
+    for token in [unscoped_token, outsider_token] {
+        assert_eq!(
+            formation_call(app, token, "notation_handoff", args.clone()).await["isError"],
+            true
+        );
+    }
+    let handoff = formation_call(app, lawyer_token, "notation_handoff", args).await;
+    let url = handoff["structuredContent"]["url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a Template URL: {handoff}"))
+        .parse::<axum::http::Uri>()
+        .unwrap();
+    assert_eq!(url.path(), "/app/projects/example-company/notations/new");
+    assert_eq!(url.query(), Some("template_code=mutual_nda"));
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(url.path_and_query().unwrap().as_str())
+                .header("cookie", format!("navigator_session={cookie}"))
+                .extension(store::postgres::PostgresDb::application().await.unwrap())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8(bytes.to_vec()).unwrap();
+    let document = scraper::Html::parse_document(&html);
+    let field = scraper::Selector::parse(r#"input[name="template_code"]"#).unwrap();
+    assert_eq!(
+        document
+            .select(&field)
+            .next()
+            .and_then(|input| input.value().attr("value")),
+        Some("mutual_nda"),
+        "the authenticated form must prefill the selected Template"
     );
 }
 

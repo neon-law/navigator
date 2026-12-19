@@ -9309,6 +9309,10 @@ pub const TOOLS_WITHOUT_AN_API_OPERATION: &[(&str, &str)] = &[
     ("resume_formation", "Reads the signed-in respondent's next formation question through the intake engine. The corresponding web page is outside /app/api."),
     ("answer_formation", "Records the signed-in respondent's answer through the intake engine. The corresponding web form is outside /app/api."),
     (
+        "notation_handoff",
+        "Checks the connector's Project grant and returns a link to the existing authenticated Notation browser pages outside /app/api.",
+    ),
+    (
         "list_public_pages",
         "Public neonlaw.com page URLs for crawlers and language models, with no API command twin.",
     ),

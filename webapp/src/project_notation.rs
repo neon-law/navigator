@@ -16,6 +16,7 @@ pub struct ProjectNotationNewView {
     pub found: bool,
     pub project_code: String,
     pub project_name: String,
+    pub template_code: String,
     pub csrf_token: String,
     pub role: ViewerRole,
     #[serde(default)]
@@ -26,6 +27,12 @@ pub struct ProjectNotationNewView {
     pub tokens_href: String,
     #[serde(default)]
     pub firm_name: String,
+}
+
+#[cfg(feature = "server")]
+#[derive(Deserialize, Default)]
+struct NotationNewQuery {
+    template_code: Option<String>,
 }
 
 #[cfg(feature = "server")]
@@ -45,6 +52,11 @@ async fn hidden(role: ViewerRole) -> ProjectNotationNewView {
 
 #[server]
 pub async fn get_project_notation_new_form() -> Result<ProjectNotationNewView, ServerFnError> {
+    crate::server_store::with_request_store(Box::pin(project_notation_new_data())).await
+}
+
+#[cfg(feature = "server")]
+async fn project_notation_new_data() -> Result<ProjectNotationNewView, ServerFnError> {
     let role = dioxus_fullstack_core::FullstackContext::extract::<axum::Extension<ViewerRole>, _>()
         .await
         .map(|axum::Extension(role)| role)
@@ -82,18 +94,31 @@ pub async fn get_project_notation_new_form() -> Result<ProjectNotationNewView, S
         ViewerRole::Clerk => store::persons::Role::Clerk,
         ViewerRole::Client => store::persons::Role::Client,
     };
-    // Keep the form's read scope identical to the existing POST command: a
-    // lawyer must participate in the matter, while Admin/Owner retain the
-    // command layer's privileged bypass.
-    if !store::access::can_see_project_as_lawyer(
-        &application_store,
-        person_id,
-        store_role,
-        project.id,
-    )
+    let query = dioxus_fullstack_core::FullstackContext::extract::<
+        axum::extract::Query<NotationNewQuery>,
+        _,
+    >()
     .await
-    .map_err(|e| ServerFnError::new(e.clone()))?
-    {
+    .map(|axum::extract::Query(query)| query)
+    .unwrap_or_default();
+    let allowed = match &query.template_code {
+        Some(_) => {
+            store::access::matter_viewer(&application_store, person_id, store_role, project.id)
+                .await
+                .map(|viewer| viewer.is_some_and(store::access::MatterViewer::is_firm_side))
+        }
+        None => {
+            store::access::can_see_project_as_lawyer(
+                &application_store,
+                person_id,
+                store_role,
+                project.id,
+            )
+            .await
+        }
+    }
+    .map_err(ServerFnError::new)?;
+    if !allowed {
         return Ok(hidden(role).await);
     }
 
@@ -110,6 +135,7 @@ pub async fn get_project_notation_new_form() -> Result<ProjectNotationNewView, S
         found: true,
         project_code: project.code,
         project_name: project.name,
+        template_code: query.template_code.unwrap_or_default(),
         csrf_token,
         role,
         logo: crate::app_chrome::app_logo_from_context().await,
@@ -120,7 +146,7 @@ pub async fn get_project_notation_new_form() -> Result<ProjectNotationNewView, S
 fn notation_new_body(view: &ProjectNotationNewView) -> Element {
     let action = format!("/app/projects/{}/notations/new", view.project_code);
     let fields = vec![
-        Field::text("Template code", "template_code", "")
+        Field::text("Template code", "template_code", &view.template_code)
             .required()
             .placeholder("retainer")
             .help("The template code to read from this matter's repository."),
@@ -202,6 +228,7 @@ mod tests {
             found: true,
             project_code: "sample-litigation".to_string(),
             project_name: "Cruller v. Prine".to_string(),
+            template_code: "mutual_nda".to_string(),
             csrf_token: "CSRF-TOKEN".to_string(),
             role: ViewerRole::Lawyer,
             ..ProjectNotationNewView::default()
@@ -222,6 +249,7 @@ mod tests {
             "{html}"
         );
         assert!(html.contains(r#"name="template_code""#), "{html}");
+        assert!(html.contains(r#"value="mutual_nda""#), "{html}");
         assert!(html.contains(r#"name="client_email""#), "{html}");
         assert!(html.contains("New notation"), "{html}");
         assert!(html.contains("admin-form"), "{html}");
