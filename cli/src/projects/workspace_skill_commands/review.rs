@@ -796,7 +796,13 @@ mod tests {
                 .contains("refused by the PII check")
         );
 
-        let (reserved, _) = project_scaffold::WORKSPACE_SKILLS[0];
+        // A filing skill's name also demands court metadata, which this
+        // fixture does not carry; take a reserved name without that rule.
+        let (reserved, _) = project_scaffold::WORKSPACE_SKILLS
+            .iter()
+            .copied()
+            .find(|(name, _)| !rules::court_filing::is_filing_skill_name(name))
+            .unwrap();
         let reserved_workspace = workspace_with(
             reserved,
             &SKILL.replace("synthetic-skill", reserved),
