@@ -1289,6 +1289,32 @@ rows do not copy Git/LFS, attachments or document bytes; retain their backups an
 scan alone does not prove PostgreSQL point-in-time recovery or DBOS/provider-effect replay. Complete the same acceptance
 with production's own configuration before retiring another recovery path.
 
+### Planned: an in-cluster working store
+
+Planned, not shipped. Today the working store is a GCS bucket, and SeaweedFS runs only in the local KIND tier. In the
+planned flow, the DBOS Archives schedule writes each sealed generation to SeaweedFS inside the cluster over the S3 API.
+A backup step then copies it to any S3-compatible object storage: GCS, AWS S3, Cloudflare R2, or MinIO.
+
+```mermaid
+sequenceDiagram
+  participant DBOS as DBOS Archives schedule (web)
+  participant PG as PostgreSQL
+  participant SW as SeaweedFS (in cluster)
+  participant OBJ as Object storage (GCS, S3, R2, MinIO)
+  DBOS->>PG: Read Navigator and Forgejo coverage
+  DBOS->>SW: Write sealed Parquet and Iceberg metadata (S3 API)
+  SW-->>DBOS: Acknowledge the sealed generation
+  DBOS->>OBJ: Back up the sealed generation (create-only writer)
+  OBJ-->>DBOS: Acknowledge transport
+  DBOS->>OBJ: Verify the uploaded copy (separate verifier)
+```
+
+---
+
+Only the working store moves into the cluster. The offsite copy keeps the same rules: a create-only writer, a separate
+verifier, and locked retention. The cloud changes only the endpoint, bucket, and credentials, so the installation stops
+depending on one provider's storage API.
+
 ## Environment Matrix
 
 ### Three operating modes, two deployment profiles
