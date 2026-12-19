@@ -103,6 +103,8 @@ pub mod git_repositories;
 pub mod glossary;
 pub mod inbox;
 pub mod inbox_alerts;
+pub mod inbox_draft_submissions;
+
 pub mod inbox_import;
 pub mod inbox_triage;
 pub mod invoice_destinations;

@@ -343,6 +343,18 @@ pub fn routes(
             "/app/inbox/gmail/archive/callback",
             get(crate::gmail_inbox_archive::callback),
         )
+        .route(
+            "/app/inbox/{conversation_id}/gmail/drafts",
+            post(crate::gmail_inbox_draft::start),
+        )
+        .route(
+            "/app/inbox/gmail/drafts/callback",
+            get(crate::gmail_inbox_draft::callback),
+        )
+        .route(
+            "/app/inbox/{conversation_id}/gmail/drafts/{submission}",
+            get(crate::gmail_inbox_draft::result),
+        )
         .route("/app/inbox/texts", post(crate::inbox::new_text_post))
         .route(
             "/app/inbox/{conversation_id}/messages/{message_id}/attachments/{asset_id}",

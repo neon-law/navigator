@@ -988,6 +988,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "inbox_draft_submission",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "inbox_ingress",
         "kind": "table",
         "accessible": true
