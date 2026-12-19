@@ -2386,16 +2386,57 @@ mod tests {
         Ok(())
     }
 
+    /// Answer `site` as a live Project `matter` with no Forgejo team and the
+    /// given status and recorded origin.
+    async fn live_matter(site: &wiremock::MockServer, id: uuid::Uuid, status: &str, origin: Value) {
+        use crate::projects::test_login::answer;
+        site.reset().await;
+        answer(
+            site,
+            "GET",
+            "/app/api/projects",
+            200,
+            json!([{"id": id, "code": "matter"}]),
+        )
+        .await;
+        answer(
+            site,
+            "GET",
+            &format!("/app/api/project-forgejo-team/{id}"),
+            404,
+            json!({}),
+        )
+        .await;
+        answer(
+            site,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            json!({
+                "code": "matter", "status": status, "firm_id": null, "brand": "neon",
+                "repository_remotes": {"origin": origin, "forgejo_status": "not_configured"},
+            }),
+        )
+        .await;
+    }
+
+    async fn project_holds(
+        dir: &Path,
+        row: &mut Value,
+        registries: &mut RegistrySites,
+    ) -> Result<Vec<String>> {
+        project_readiness(dir, false, &BTreeMap::new(), Vec::new(), row, registries).await
+    }
+
     #[tokio::test]
     async fn project_readiness_holds_a_missing_team_member_and_a_closed_project() -> Result<()> {
         let id = uuid::Uuid::new_v4();
         let (site, _login) =
             crate::projects::test_login::site(json!([{"id": id, "code": "matter"}])).await;
-        let team = format!("/app/api/project-forgejo-team/{id}");
         crate::projects::test_login::answer(
             &site,
             "GET",
-            &team,
+            &format!("/app/api/project-forgejo-team/{id}"),
             200,
             json!({"team": "matter-team", "missing_member": true}),
         )
@@ -2405,51 +2446,111 @@ mod tests {
         let dir = checkout(&root, "matter", &site.uri())?;
         let mut row = json!({});
         let mut registries = RegistrySites::new();
-        let holds = project_readiness(
-            &dir,
-            false,
-            &BTreeMap::new(),
-            Vec::new(),
-            &mut row,
-            &mut registries,
-        )
-        .await?;
+        let holds = project_holds(&dir, &mut row, &mut registries).await?;
         assert_eq!(holds.len(), 1);
         assert!(holds[0].contains("matter-team"), "{holds:?}");
-        assert_eq!(row["host"], credentials::base_url(&site.uri()));
 
-        site.reset().await;
-        crate::projects::test_login::answer(
-            &site,
-            "GET",
-            "/app/api/projects",
-            200,
-            json!([{"id": id, "code": "matter"}]),
-        )
+        live_matter(&site, id, "closed", Value::Null).await;
+        assert_eq!(
+            project_holds(&dir, &mut row, &mut registries).await?,
+            ["live Project is closed"]
+        );
+
+        // An open Project's recorded forge joins the registry check, and the
+        // preview reads only a cached forge credential, which this one lacks.
+        let forge = "http://127.0.0.1:9";
+        live_matter(&site, id, "open", json!(format!("{forge}/firm/matter.git"))).await;
+        let error = project_holds(&dir, &mut row, &mut registries)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("Forgejo credential"),
+            "{error:#}"
+        );
+        assert_eq!(row["host"], credentials::base_url(&site.uri()));
+        assert_eq!(row["primary"], format!("{forge}/firm/matter.git"));
+        assert_eq!(
+            registries[forge],
+            BTreeSet::from([credentials::base_url(&site.uri())])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn synchronization_reads_each_participating_host_and_names_an_unreadable_one(
+    ) -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut fleet = bare_fleet(temp.path());
+        assert!(synchronize(&fleet).await?.is_empty());
+        fleet.hosts = BTreeMap::from([("https://idle.example.test".to_owned(), BTreeSet::new())]);
+        assert!(synchronize(&fleet).await?.is_empty());
+
+        let (site, _login) = crate::projects::test_login::site(json!([])).await;
+        fleet.hosts = BTreeMap::from([(site.uri(), BTreeSet::from(["alpha".to_owned()]))]);
+        assert!(synchronize(&fleet).await?.is_empty());
+        fleet.hosts = BTreeMap::from([(
+            "https://signed-out.example.test".to_owned(),
+            BTreeSet::from(["alpha".to_owned()]),
+        )]);
+        let error = synchronize(&fleet).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("synchronize participating Projects on https://signed-out.example.test"),
+            "{error:#}"
+        );
+        Ok(())
+    }
+
+    /// A staging Project with no recorded forge holds the run in either mode,
+    /// and a live Project that closed takes no release.
+    #[tokio::test]
+    async fn the_staging_delivery_needs_a_recorded_forge_and_a_closed_project_is_held() -> Result<()>
+    {
+        let staging = uuid::Uuid::new_v4();
+        let closed = uuid::Uuid::new_v4();
+        let open = uuid::Uuid::new_v4();
+        let (site, _login) = crate::projects::test_login::site(json!([
+            {"id": staging, "code": "canary", "status": "open"},
+            {"id": closed, "code": "closed-matter", "status": "closed"},
+            {"id": open, "code": "open-matter", "status": "open"},
+        ]))
         .await;
-        crate::projects::test_login::answer(&site, "GET", &team, 404, json!({})).await;
         crate::projects::test_login::answer(
             &site,
             "GET",
-            &format!("/app/api/projects/{id}"),
+            &format!("/app/api/projects/{staging}"),
             200,
             json!({
-                "code": "matter", "status": "closed", "firm_id": null, "brand": "neon",
+                "code": "canary", "status": "open", "firm_id": null, "brand": "neon",
                 "repository_remotes": {"origin": null, "forgejo_status": "not_configured"},
             }),
         )
         .await;
-        let holds = project_readiness(
-            &dir,
-            false,
-            &BTreeMap::new(),
-            Vec::new(),
-            &mut row,
-            &mut registries,
-        )
-        .await?;
-        assert_eq!(holds, ["live Project is closed"]);
-        assert!(registries.is_empty());
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let mut fleet = bare_fleet(&root);
+        fleet.staging = checkout(&root, "canary", &site.uri())?;
+        let ledger = Ledger::open(temp.path(), "26.12.3")?;
+        for draft in [true, false] {
+            let error = verify_staging_delivery(&fleet, "26.12.3", draft, &ledger)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("no recorded forge"), "{error:#}");
+        }
+
+        let mut live = BTreeMap::new();
+        let dir = checkout(&root, "closed-matter", &site.uri())?;
+        let row = release_project(&dir, "26.12.3", false, &ledger, &mut live).await?;
+        assert_eq!(row["status"], "held");
+        assert!(row["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("closed")));
+        let dir = checkout(&root, "open-matter", &site.uri())?;
+        let error = release_project(&dir, "26.12.3", false, &ledger, &mut live)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("its own checkout"), "{error:#}");
         Ok(())
     }
 }
