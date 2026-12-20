@@ -2838,9 +2838,10 @@ fn canonical_document(base: &str) -> Value {
             "summary": "Compare an invitation with the participating lawyer's signed-in agenda",
             "requestBody": { "required": true, "content": { "application/json": { "schema": {
               "type": "object", "additionalProperties": false,
-              "required": ["project_code", "uid", "start", "end", "participants"],
+              "required": ["uid", "start", "end", "participants"],
               "properties": {
-                "project_code": { "type": "string" },
+                "project_code": { "type": "string", "description": "Omit to match an accessible open Project by invitation participants." },
+                "project_hint": { "type": "string", "maxLength": 80, "description": "Exact Project code from the invitation title. A recognized code also requires a matching participant." },
                 "uid": { "type": "string" },
                 "start": { "type": "string", "format": "date-time" },
                 "end": { "type": "string", "format": "date-time" },
@@ -2848,7 +2849,7 @@ fn canonical_document(base: &str) -> Value {
               }
             } } } },
             "responses": {
-              "200": { "description": "Calendar read coverage and exact UID matches" },
+              "200": { "description": "Calendar read coverage and exact UID matches, or an unresolved Project selection" },
               "400": { "description": "Invalid invitation scope or time window" },
               "401": { "description": "No authenticated session" },
               "403": { "description": "Unrestricted lawyer-tier session required" },
