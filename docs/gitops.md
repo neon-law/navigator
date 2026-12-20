@@ -31,15 +31,24 @@ KIND quickstart, the content gate, the CLI release archives, and the release shi
 CLI glossary check and native KIND integration use `ubuntu-24.04`. The Rust coverage suite and buildx image builds
 retain Blacksmith for their disk and memory requirements. The Marketplace is available.
 
-The Bazel cache workflow builds and tests `geotime` on Blacksmith. One job populates the repository cache and a second
-job starts on a fresh runner with uploads disabled and checks for remote hits. Blacksmith configures the cache on the
-runner. Use Cargo for workspace builds and releases. Bazel reads the workspace's `Cargo.lock`.
+The Bazel cache workflow builds the `navigator` CLI and tests `geotime` on Blacksmith. One job populates the repository
+cache and a second job starts on a fresh runner with uploads disabled and checks for remote hits. Blacksmith configures
+the cache on the runner. Cargo remains the build for the rest of the workspace and for releases. Bazel reads the
+workspace's `Cargo.lock` through `crate_universe` and the release version from `Cargo.toml`.
 
-Run the pilot locally with a Bazel version that matches `.bazelversion`.
+A crate under Bazel declares its `BUILD.bazel` with `navigator_lib` from `bazel/crate.bzl`. Bazel compiles in a sandbox,
+so a file that `include_str!`, `include_bytes!`, or `include_dir!` embeds lives in the crate's own directory or in a
+path that the root `cross_package_data` filegroup lists.
+
+Install `bazelisk` (`brew install bazelisk`), which reads `.bazelversion`. `.bazelrc` shares one disk cache across every
+worktree on the machine, so a new worktree reuses outputs that another one built.
 
 ```bash
-bazel test --lockfile_mode=off --symlink_prefix=/ //geotime:all
+bazel build //cli:navigator
+bazel test //geotime:all
 ```
+
+After `aspect auth login`, `--config=aspect-cloud` also reads from and writes to the Aspect Cloud cache.
 
 [Blacksmith Bazel cache settings and metrics](https://docs.blacksmith.sh/blacksmith-caching/bazel-build-caching).
 

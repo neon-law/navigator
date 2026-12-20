@@ -1,0 +1,15 @@
+load("//bazel:crate.bzl", "navigator_lib")
+
+navigator_lib(
+    crate_name = "model",
+    deps = ["//rules", "//word"],
+    compile_data = ["//:cross_package_data"],
+)
+
+exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "fixtures",
+    srcs = glob(["tests/fixtures/**"]),
+    visibility = ["//cli:__pkg__"],
+)

@@ -115,3 +115,6 @@ __pycache__/
 
 # SpannerCG local index cache; the shared graph lives in Spanner (docs/code-graph.md)
 /.spannercg/
+
+# Bazel convenience symlinks
+/bazel-*

@@ -1,0 +1,10 @@
+load("//bazel:crate.bzl", "navigator_lib")
+
+navigator_lib(
+    crate_name = "cloud",
+    deps = ["//live-inquiry", "//model", "//telemetry"],
+    compile_data = ["//:cross_package_data"],
+    crate_features = ["forge-sync", "git-bundle"],
+)
+
+exports_files(["Cargo.toml"])

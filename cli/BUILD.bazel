@@ -1,0 +1,18 @@
+load("//bazel:crate.bzl", "VERSION", "navigator_bin", "navigator_lib")
+
+navigator_lib(
+    crate_name = "cli",
+    rustc_env = {"NAVIGATOR_CLI_VERSION": VERSION},
+    deps = ["//cloud", "//forms", "//model", "//pdf", "//project-scaffold", "//rules", "//views", "//word"],
+    compile_data = ["//:cross_package_data", "//model:fixtures"],
+)
+
+navigator_bin(
+    name = "navigator",
+    crate_root = "src/main.rs",
+    deps = [":cli", "//cloud", "//forms", "//model", "//pdf", "//project-scaffold", "//rules", "//views", "//word"],
+    rustc_env = {"NAVIGATOR_CLI_VERSION": VERSION},
+    compile_data = ["//:cross_package_data", "//model:fixtures"],
+)
+
+exports_files(["Cargo.toml"])

@@ -3,14 +3,28 @@ name: Bazel cache
 on:
   push:
     paths:
+      - .bazelrc
       - .bazelversion
+      - '.aspect/bazelrc'
       - .github/workflows/bazel-cache.yml
       - BUILD.bazel
       - MODULE.bazel
       - NOTICE
       - Cargo.toml
       - Cargo.lock
+      - 'bazel/**'
+      - 'cli/**'
+      - 'cloud/**'
+      - 'forms/**'
       - 'geotime/**'
+      - 'live-inquiry/**'
+      - 'model/**'
+      - 'pdf/**'
+      - 'project-scaffold/**'
+      - 'rules/**'
+      - 'telemetry/**'
+      - 'views/**'
+      - 'word/**'
       - rust-toolchain.toml
   workflow_dispatch:
 
@@ -22,7 +36,7 @@ jobs:
     name: Build with Bazel
     if: github.repository == 'neon-law/navigator'
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps: &build_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,7 +53,7 @@ jobs:
           echo "24f30faa845410547a4fdeaa8d083e2eb9e95438b996ca76a0102ff8ef171334  $binary" | sha256sum --check
           chmod +x "$binary"
           echo "$install_dir" >> "$GITHUB_PATH"
-      - name: Test geotime and check cache reuse
+      - name: Build navigator, test geotime, and check cache reuse
         env:
           READ_ONLY_CACHE: ${{ github.job == 'verify' }}
         run: |
@@ -49,8 +63,8 @@ jobs:
             flags+=(--remote_upload_local_results=false)
           fi
           log="$(mktemp)"
-          bazel test --lockfile_mode=off --test_output=errors --noshow_progress \
-            "${flags[@]}" //geotime:all 2>&1 | tee "$log"
+          bazel test --test_output=errors --noshow_progress \
+            "${flags[@]}" //cli:navigator //geotime:all 2>&1 | tee "$log"
           if [[ "$READ_ONLY_CACHE" == "true" ]] && ! grep -Eq '[1-9][0-9]* remote cache hit' "$log"; then
             echo "::error::The fresh runner did not retrieve outputs from Blacksmith's Bazel cache."
             exit 1
@@ -60,5 +74,5 @@ jobs:
     name: Verify Bazel cache on a fresh runner
     needs: seed
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps: *build_steps
