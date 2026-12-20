@@ -5,7 +5,13 @@ use anyhow::{ensure, Context, Result};
 #[cfg(test)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use std::borrow::Cow;
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const GIT_CREDENTIAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub enum Credential {
@@ -58,9 +64,8 @@ impl From<&str> for Credential {
 use project_scaffold::forgejo_release::validate_origin;
 
 /// The password git's credential helpers hold for a forge origin. The helper
-/// is asked with prompting off, so a missing credential fails fast instead of
-/// hanging an agent shell; the value is returned to the caller and appears in
-/// no message. `env` lets a test isolate git's configuration.
+/// runs with prompting off and a deadline. Its response stays in memory and
+/// diagnostics identify only the Forgejo origin. `env` isolates Git in tests.
 pub(crate) fn git_credential_token(root: &str, env: &[(&str, &str)]) -> Result<String> {
     git_credential(root, env).map(|(token, _)| token)
 }
@@ -72,12 +77,12 @@ pub(crate) fn git_credential_expiry(root: &str) -> Result<i64> {
 /// Inspect only the platform keychain. An OAuth helper can refresh, persist,
 /// or prompt even during a credential fill.
 pub(crate) fn cached_git_credential(root: &str) -> Result<(String, i64)> {
-    let (token, expiration, _) = read_git_credential(root, &[], true)?;
+    let (token, expiration, _) = read_git_credential(root, &[], true, GIT_CREDENTIAL_TIMEOUT)?;
     Ok((token, expiration))
 }
 
 pub(crate) fn cached_git_http_auth(root: &str) -> Result<(String, String)> {
-    let (token, _, user) = read_git_credential(root, &[], true)?;
+    let (token, _, user) = read_git_credential(root, &[], true, GIT_CREDENTIAL_TIMEOUT)?;
     Ok((
         user.context("cached Forgejo credential has no Git username")?,
         token,
@@ -94,9 +99,6 @@ pub(crate) fn approve_git_credential(
     expires_at: i64,
     env: &[(&str, &str)],
 ) -> Result<()> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
     let url = validate_origin(root)?;
     let host = url.host_str().context("Forgejo origin needs a host")?;
     let authority = url
@@ -130,7 +132,7 @@ pub(crate) fn approve_git_credential(
 }
 
 fn git_credential(root: &str, env: &[(&str, &str)]) -> Result<(String, i64)> {
-    let (token, expiration, _) = read_git_credential(root, env, false)?;
+    let (token, expiration, _) = read_git_credential(root, env, false, GIT_CREDENTIAL_TIMEOUT)?;
     Ok((token, expiration))
 }
 
@@ -138,10 +140,8 @@ fn read_git_credential(
     root: &str,
     env: &[(&str, &str)],
     cached_only: bool,
+    timeout: Duration,
 ) -> Result<(String, i64, Option<String>)> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
     let url = validate_origin(root)?;
     let host = url.host_str().context("Forgejo origin needs a host")?;
     let authority = url
@@ -162,7 +162,7 @@ fn read_git_credential(
     // Git's interactive flag only controls Git itself. Keep git-credential-oauth
     // able to refresh, but prevent its interactive fallback from opening a tab.
     let no_browser = format!("credential.{root}.oauthBrowser=/usr/bin/false");
-    let mut child = command
+    command
         .args([
             "-c",
             &no_browser,
@@ -176,17 +176,10 @@ fn read_git_credential(
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context(missing())?;
-    child
-        .stdin
-        .take()
-        .context("git credential stdin")?
-        .write_all(format!("protocol={}\nhost={authority}\n\n", url.scheme()).as_bytes())?;
-    let output = child.wait_with_output()?;
-    ensure!(output.status.success(), "{}", missing());
-    let credential = String::from_utf8(output.stdout).map_err(|_| anyhow::anyhow!(missing()))?;
+        .stderr(Stdio::null());
+    let input = format!("protocol={}\nhost={authority}\n\n", url.scheme());
+    let output = fill_git_credential(command, input.as_bytes(), timeout).with_context(missing)?;
+    let credential = String::from_utf8(output).map_err(|_| anyhow::anyhow!(missing()))?;
     let field = |key: &str| {
         credential.lines().find_map(|line| {
             let (name, value) = line.split_once('=')?;
@@ -222,10 +215,180 @@ fn read_git_credential(
         .with_context(missing)
 }
 
+fn fill_git_credential(mut command: Command, input: &[u8], timeout: Duration) -> Result<Vec<u8>> {
+    use rustix::event::{poll, PollFd, PollFlags, Timespec};
+    use rustix::io::Errno;
+    use rustix::process::{kill_process_group, Pid, Signal};
+
+    let started = Instant::now();
+    let remaining = || {
+        timeout
+            .checked_sub(started.elapsed())
+            .filter(|duration| !duration.is_zero())
+            .with_context(|| format!("git credential fill timed out after {timeout:?}"))
+    };
+    // Git invokes the configured helper as a child. Put both in a private group
+    // so a stalled helper cannot outlive the command or keep its pipe open.
+    let mut child = command.process_group(0).spawn()?;
+    let result = (|| -> Result<_> {
+        child
+            .stdin
+            .take()
+            .context("git credential stdin")?
+            .write_all(input)?;
+        let mut stdout = child.stdout.take().context("git credential stdout")?;
+        let mut output = Vec::new();
+        let mut buffer = [0; 4096];
+        loop {
+            let duration = Timespec::try_from(remaining()?)?;
+            let mut descriptors = [PollFd::new(&stdout, PollFlags::IN)];
+            match poll(&mut descriptors, Some(&duration)) {
+                Ok(0) | Err(Errno::INTR) => continue,
+                Ok(_) => {}
+                Err(error) => return Err(error.into()),
+            }
+
+            let read = stdout.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            output.extend_from_slice(&buffer[..read]);
+        }
+
+        loop {
+            let duration = remaining()?;
+            if let Some(status) = child.try_wait()? {
+                return Ok((status, output));
+            }
+            std::thread::sleep(duration.min(Duration::from_millis(10)));
+        }
+    })();
+
+    let (status, output) = match result {
+        Ok(completed) => completed,
+        Err(read_error) => {
+            // Keep Git unreaped until we signal its group, so the group ID
+            // cannot be reused while we're stopping the helper.
+            match kill_process_group(Pid::from_child(&child), Signal::KILL) {
+                Ok(()) | Err(Errno::SRCH) => {
+                    child.wait().context("reap git credential fill")?;
+                }
+                Err(error) => {
+                    if child.kill().is_ok() {
+                        child.wait().context("reap git credential fill")?;
+                    }
+                    return Err(read_error
+                        .context(format!("stop git credential helper process group: {error}")));
+                }
+            }
+            return Err(read_error);
+        }
+    };
+    ensure!(status.success(), "git credential fill failed");
+    Ok(output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn read_synthetic_git_credential(
+        helper: &str,
+        helper_env: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<(String, i64, Option<String>)> {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("gitconfig");
+        std::fs::write(&config, "").unwrap();
+        let git_dir = dir.path().join("absent");
+        let mut env = vec![
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", config.to_str().unwrap()),
+            ("GIT_DIR", git_dir.to_str().unwrap()),
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "credential.helper"),
+            ("GIT_CONFIG_VALUE_0", ""),
+            ("GIT_CONFIG_KEY_1", "credential.helper"),
+            ("GIT_CONFIG_VALUE_1", helper),
+        ];
+        env.extend_from_slice(helper_env);
+        read_git_credential("https://forge.invalid", &env, false, timeout)
+    }
+
+    #[test]
+    fn stalled_git_credential_helper_times_out_without_leaking_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("helper-pids");
+        let helper = r#"!f() {
+            sleep 20 &
+            printf '%s\n' "$$" "$!" > "$SYNTHETIC_HELPER_PIDS"
+            echo synthetic-refresh-secret >&2
+            wait
+        }; f"#;
+        let started = Instant::now();
+        let error = read_synthetic_git_credential(
+            helper,
+            &[("SYNTHETIC_HELPER_PIDS", pid_file.to_str().unwrap())],
+            Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let diagnostic = format!("{error:#}");
+        assert!(diagnostic.contains("timed out"), "{diagnostic}");
+        assert!(diagnostic.contains("forge.invalid"), "{diagnostic}");
+        assert!(diagnostic.contains("navigator-release"), "{diagnostic}");
+        assert!(!diagnostic.contains("synthetic-refresh-secret"));
+
+        let pids = std::fs::read_to_string(pid_file).unwrap();
+        assert_eq!(pids.lines().count(), 2);
+        let stopped = |pid: &str| {
+            let status = Command::new("ps")
+                .args(["-o", "state=", "-p", pid])
+                .output()
+                .unwrap();
+            let state = String::from_utf8(status.stdout).unwrap();
+            // An orphan can briefly appear as a zombie while its new parent reaps it.
+            state.trim().is_empty() || state.trim_start().starts_with('Z')
+        };
+        let reaping_started = Instant::now();
+        while !pids.lines().all(stopped) {
+            assert!(
+                reaping_started.elapsed() < Duration::from_secs(2),
+                "credential helper or its child is still running"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn git_credential_reads_accept_both_standing_and_expiring_tokens() {
+        let helper = r#"!f() {
+            printf '%s\n' 'username=synthetic-operator' 'password=synthetic-token'
+            if [ -n "$SYNTHETIC_CREDENTIAL_EXPIRY" ]; then
+                printf 'password_expiry_utc=%s\n' "$SYNTHETIC_CREDENTIAL_EXPIRY"
+            fi
+        }; f"#;
+        let expiry = chrono::Utc::now().timestamp() + 600;
+        for (synthetic_expiry, expected_expiry) in
+            [(String::new(), i64::MAX), (expiry.to_string(), expiry)]
+        {
+            let credential = read_synthetic_git_credential(
+                helper,
+                &[("SYNTHETIC_CREDENTIAL_EXPIRY", &synthetic_expiry)],
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            assert_eq!(
+                credential,
+                (
+                    "synthetic-token".to_owned(),
+                    expected_expiry,
+                    Some("synthetic-operator".to_owned()),
+                )
+            );
+        }
+    }
 
     #[test]
     fn workload_rereads_the_projection_and_stops_when_renewal_is_lost() {
