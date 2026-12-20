@@ -229,7 +229,7 @@ COPY --from=workspace /src/ /src/
 # Full parallelism: `rustc-heavy-lock` compiles `portal` and the binaries alone,
 # which is what two Cargo jobs could not do (release run 48753093195).
 RUN --mount=type=cache,id=navigator-rustc-heavy-lock,target=/rustc-heavy-lock,sharing=shared \
-    RUSTC_HEAVY_PEER_LOCK=/rustc-heavy-lock/wasm-bundle.lock \
+    RUSTC_HEAVY_PEER_LOCK=/rustc-heavy-lock/wasm-bundle.lock RUSTC_HEAVY_TIME_PASSES=1 \
     cargo build --locked --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
       -p repos --example runtime_smoke \
     && cp "target/$(cat /tmp/rust-target)/release/neon" /usr/local/bin/neon \

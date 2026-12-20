@@ -63,12 +63,25 @@ flock --exclusive 9
 # above RUSTC_HEAVY_MEMORY_BUDGET_MB (default 28672, set empty to disable), so
 # growth shows up as a number in the log before it OOM-kills the 32 GB
 # baseline runner (AGENTS.md, "Build within the baseline").
-"$rustc" "$@" &
+# Every ten seconds it also logs its own and the machine's memory, so a run
+# the kernel kills still shows where memory went. RUSTC_HEAVY_TIME_PASSES=1
+# adds rustc's per-pass time and memory (`-Z time-passes`).
+if [ -n "${RUSTC_HEAVY_TIME_PASSES:-}" ]; then
+  RUSTC_BOOTSTRAP=1 "$rustc" "$@" -Ztime-passes -Ztime-passes-format=text &
+else
+  "$rustc" "$@" &
+fi
 pid=$!
 peak_kb=0
+ticks=0
+kb() { sed -n "s/^$1:[[:space:]]*\([0-9]*\) kB$/\1/p" "$2" 2>/dev/null || true; }
 while kill -0 "$pid" 2>/dev/null; do
-  hwm=$(sed -n 's/^VmHWM:[[:space:]]*\([0-9]*\) kB$/\1/p' "/proc/$pid/status" 2>/dev/null || true)
+  hwm=$(kb VmHWM "/proc/$pid/status")
   if [ -n "$hwm" ] && [ "$hwm" -gt "$peak_kb" ]; then peak_kb=$hwm; fi
+  ticks=$((ticks + 1))
+  if [ $((ticks % 10)) -eq 0 ] && [ -n "$hwm" ]; then
+    echo "rustc-heavy-lock: $crate at ${ticks}s uses $(($(kb VmRSS "/proc/$pid/status") / 1024)) MB; machine has $(($(kb MemAvailable /proc/meminfo) / 1024)) MB available" >&2
+  fi
   sleep 1
 done
 status=0
