@@ -80,16 +80,16 @@ cap; a lawyer's own write is recorded, since the court sets the date.
 
 ### Calendar description
 
-Google Calendar, the ICS export, and focus blocks render one description in a fixed order: *What*, *Binds* (hard with
-its authority, or soft for an internal target), *Due*, *Notes*, the source document by its path in the matter folder,
-the matter page, and the *Submit by* target or an appearance's Busy time. Every line is readable English: dates and
-times read month first with the zone in plain English ("Monday, November 2, 2026 at 8 p.m. Eastern Time"), and no line
-shows a bare id or generated filler. A description a lawyer edits in Google Calendar is the event's description from
-then on: its notes become the Deadline's *Notes*, and when the lawyer also changed or removed Navigator's lines, the
-sync keeps the lawyer's text on the event as written until the *Notes* change again in Navigator. A location or color
-the lawyer sets in Google Calendar stays the same way until Navigator's own value changes. Invitations use a generic
-event title and omit the authority citation, notes, source-document link, and location. The matter page carries those
-details.
+Google Calendar, the ICS export, and focus blocks render one description in a fixed order: *What*, *Binds* (soft for an
+internal target, otherwise hard with its authority), *Due*, *Notes*, the source document by its path in the matter
+folder, the matter page, and the *Submit by* target or an appearance's Busy time. Every line is readable English: dates
+and times read month first with the zone in plain English ("Monday, November 2, 2026 at 8 p.m. Eastern Time"), and no
+line shows a bare id or generated filler. A description a lawyer edits in Google Calendar is the event's description
+from then on: its notes become the Deadline's *Notes*, and when the lawyer also changed or removed Navigator's lines,
+the sync keeps the lawyer's text on the event as written until the *Notes* change again in Navigator. A location or
+color the lawyer sets in Google Calendar stays the same way until Navigator's own value changes. Invitations use a
+generic event title and omit the authority citation, notes, source-document link, and location. The matter page carries
+those details.
 
 ### Reminders
 
@@ -157,9 +157,10 @@ internal date never reaches it.
 On the workspace's *Deadlines* page, select *Mark complete* on an open Deadline. To find completed Deadlines across the
 Projects you can access, set *Status* to *Completed* and select *Apply*.
 
-A Matter Page's `deadline_board` marks each row *hard* when a statute, court rule, court order, or contract binds the
-date, and *soft* for an internal target. The mark is read from `authority_kind`, never stored. `key_dates_strip` lists
-the next dates still ahead, with a client's lens measuring *due soon* against the client lead.
+A Matter Page's `deadline_board` marks each row *hard* when a statute, court rule, court order, court setting, case law,
+or contract binds the date, and *soft* for an internal target or an unstated authority. The mark is read from
+`authority_kind`, never stored. `key_dates_strip` lists the next dates still ahead, with a client's lens measuring *due
+soon* against the client lead.
 
 ### Slack reminders
 

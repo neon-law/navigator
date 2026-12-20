@@ -69,9 +69,9 @@ name *is* the code, a matter coded `navigator` in the Firm's own organization wo
 than a matter's, and every rule that treats a Project repository as client-adjacent would then be pointed at the
 product. `cloud::workspace::NAVIGATOR_REPOSITORY_URL` names that one repository — one host, one organization, the same
 on every deployment forever, which is exactly what a Project's repository never is — and `library` is refused for the
-same repository reason: `<firm-slug>/library` is the Firm's [Firm Library](glossary/firm-library.md), the Drafts and
-default retainer every matter of that Firm starts from. `cloud::workspace::RESERVED_PROJECT_CODES` carries all four
-refusals.
+same repository reason: `<firm-slug>/library` is the Firm's [Firm Library](glossary/firm-library.md), the Firm's shared
+catalog of Drafts and defaults every matter of that Firm starts from. `cloud::workspace::RESERVED_PROJECT_CODES` carries
+all four refusals.
 
 ## The repository name is the Project code
 

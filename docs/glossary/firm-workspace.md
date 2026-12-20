@@ -28,6 +28,6 @@ From the Git root, run `navigator project gate`. The command checks the workspac
 offline. It rejects unexpected paths, symbolic links, and a matter manifest in the same checkout. A checkout named
 `workspace` without a matter manifest also gets this check, so an omitted `workspace.yaml` is reported.
 
-The [Firm Library](firm-library.md) supplies live template defaults.
+The [Firm Library](firm-library.md), the Firm's shared catalog, supplies live template defaults.
 
 The [Firm Rules Repository](firm-rules-repository.md) supplies supplemental skills.

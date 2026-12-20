@@ -18,8 +18,8 @@ Code: `store::templates::Template`, `store::templates::resolve`, `store::templat
 - A Template is versioned by append: `is_current` marks the live row and a change adds a row. Every Notation pins the
   exact row it was created from, so approved text never re-renders from a later revision.
 - Each row carries `body_sha256`. A Project row also carries `source_commit_sha`, and the store refuses one without
-  both; a [Firm Library](firm-library.md) row carries `firm_id` and both pins; a shared-catalog row carries no commit. A
-  code resolves Project, then owning Firm, then shared catalog. Opening a Notation copies both pins onto it, and the
-  renderer refuses a body whose bytes do not match the copied digest.
+  both; a [Firm Library](firm-library.md) row carries `firm_id` and both pins; a row of Navigator's shared catalog
+  carries no commit. A code resolves Project, then owning Firm, then Navigator's shared catalog. Opening a Notation
+  copies both pins onto it, and the renderer refuses a body whose bytes do not match the copied digest.
 
 The table is `template`.
