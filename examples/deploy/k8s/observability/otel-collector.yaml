@@ -179,6 +179,11 @@ data:
           - stage
           - error.class
           - error.type
+          # Vertex operation names, public model names, and token direction.
+          - gen_ai.operation.name
+          - gen_ai.provider.name
+          - gen_ai.request.model
+          - gen_ai.token.type
           - status_code
           - duration_ms
           - duration_seconds
@@ -380,6 +385,10 @@ data:
                   - stage
                   - error.class
                   - error.type
+                  - gen_ai.operation.name
+                  - gen_ai.provider.name
+                  - gen_ai.request.model
+                  - gen_ai.token.type
                   - status_code
                   - duration_ms
                   - count

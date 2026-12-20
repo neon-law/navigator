@@ -52,6 +52,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::Layer;
 
 pub mod forgejo_queue;
+pub mod vertex;
 
 /// The instrumentation scope name for durable-execution metrics.
 const TRIGGER_METER: &str = "navigator.workflow.trigger";
