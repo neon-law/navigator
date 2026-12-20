@@ -780,4 +780,92 @@ mod tests {
             "the message must stop at the first line, got: {message}"
         );
     }
+
+    fn action(args: &[&str]) -> super::AuthoritiesAction {
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(subcommand)]
+            action: super::AuthoritiesAction,
+        }
+        <Wrapper as clap::Parser>::parse_from(
+            std::iter::once("authorities").chain(args.iter().copied()),
+        )
+        .action
+    }
+
+    /// The synchronous entry point dispatches each subcommand onto its own
+    /// runtime: a refused update with a new artifact names the refusal, and a
+    /// create without a login never reaches the deployment.
+    #[test]
+    fn run_dispatches_create_and_update_through_their_own_runtime() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(MockServer::start());
+        let uri = server.uri();
+        runtime.block_on(
+            Mock::given(method("PATCH"))
+                .and(path("/app/api/authorities"))
+                .respond_with(ResponseTemplate::new(422).set_body_string("unknown citation\n"))
+                .expect(1)
+                .mount(&server),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("statute.pdf");
+        std::fs::write(&file, b"synthetic statute bytes").unwrap();
+        let file = file.to_str().unwrap();
+
+        {
+            let _env = CredentialsEnv::logged_in(&uri);
+            assert_eq!(
+                super::run(action(&[
+                    "update",
+                    "--host",
+                    &uri,
+                    "--citation",
+                    "1 Synthetic Code 1",
+                    "--file",
+                    file,
+                    "--content-type",
+                    "application/pdf",
+                ])),
+                ExitCode::from(2)
+            );
+            assert_eq!(
+                super::run(action(&[
+                    "update",
+                    "--host",
+                    &uri,
+                    "--citation",
+                    "1 Synthetic Code 1",
+                    "--file",
+                    "/nonexistent/statute.pdf",
+                ])),
+                ExitCode::from(2)
+            );
+        }
+        let _env = CredentialsEnv::logged_out();
+        assert_eq!(
+            super::run(action(&[
+                "create",
+                "--host",
+                &uri,
+                "--class",
+                "statute",
+                "--citation",
+                "1 Synthetic Code 1",
+                "--title",
+                "Synthetic Act",
+                "--file",
+                file,
+            ])),
+            ExitCode::from(2)
+        );
+        let requests = runtime.block_on(server.received_requests()).unwrap();
+        assert_eq!(
+            requests.len(),
+            1,
+            "only the logged-in update with bytes is sent"
+        );
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["archive_base64"], "c3ludGhldGljIHN0YXR1dGUgYnl0ZXM=");
+    }
 }

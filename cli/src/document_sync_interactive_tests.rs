@@ -892,3 +892,127 @@ async fn an_open_document_is_left_in_place_without_force_open() {
     assert_eq!(w.read("e/one.pdf"), NEWER);
     assert_eq!(w.uploads().await, 0, "the lock file is never uploaded");
 }
+
+impl World {
+    async fn dry_run(&self, pull: bool, force_open: bool) -> Result<()> {
+        reconcile_project(
+            self.root.path(),
+            &self.client(),
+            SyncMode {
+                dry_run: true,
+                approval: Approval::Refuse,
+                yes_delete: false,
+                scope: crate::document_sync::DocumentScope::all(),
+                pull,
+                force_open,
+            },
+        )
+        .await
+    }
+
+    fn tree(&self) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = walkdir::WalkDir::new(self.root.path())
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_file())
+            .filter(|entry| !entry.path().components().any(|c| c.as_os_str() == ".git"))
+            .map(|entry| {
+                (
+                    entry.path().display().to_string(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+}
+
+/// A dry run reports every kind of pending change — a download, an upload,
+/// a held-open document, a new file, and an orphan pointer — and writes,
+/// uploads, and downloads nothing, in both directions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dry_run_reports_every_pending_change_and_changes_nothing() {
+    let (fresh, edited, moved, older, same) = (
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+        Uuid::now_v7(),
+    );
+    let w = world(vec![
+        live(same, FILED, "s/same.pdf"),
+        live(fresh, FILED, "f/fresh.pdf"),
+        live(edited, FILED, "g/edited.pdf"),
+        live(moved, NEWER, "h/moved.pdf"),
+        live(older, FILED, "h/moved.pdf"),
+    ])
+    .await;
+    let root = w.root.path();
+    put(root, ".gitignore", "documents/\n");
+    put(root, "documents/g/edited.pdf", EDITED);
+    put(
+        root,
+        "blobs/g/edited.pdf.yaml",
+        pointer(edited, FILED, 1, None),
+    );
+    let folder = model::document_pointers::MatterFolder::for_kind("filing").as_str();
+    put(root, &format!("documents/{folder}/h/moved.pdf"), FILED);
+    put(root, &format!("documents/{folder}/h/~$moved.pdf"), b"lock");
+    put(root, &format!("documents/{folder}/s/same.pdf"), FILED);
+    put(root, "blobs/s/same.pdf.yaml", pointer(same, FILED, 1, None));
+    put(root, "documents/invoices/not-an-invoice-name.pdf", b"stray");
+    put(
+        root,
+        "blobs/h/moved.pdf.yaml",
+        pointer(older, FILED, 1, None),
+    );
+    put(
+        root,
+        "documents/Docket Filings/new.pdf",
+        b"a new local file",
+    );
+    put(
+        root,
+        "blobs/gone.pdf.yaml",
+        pointer(Uuid::now_v7(), FILED, 1, None),
+    );
+    let before = w.tree();
+
+    for (pull, force_open) in [(false, false), (true, false), (true, true)] {
+        let result = w.dry_run(pull, force_open).await;
+        assert!(result.is_ok(), "pull={pull}: {result:?}");
+    }
+
+    assert_eq!(w.tree(), before, "a dry run writes nothing");
+    let requests = w.server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.method == wiremock::http::Method::GET
+                && !request.url.path().ends_with("/download")),
+        "a dry run only reads the inventory"
+    );
+}
+
+/// The pre-`blobs/` layout: a dry run refuses and names the migration, and
+/// a real run moves each pointer into `blobs/` before reconciling.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legacy_layout_is_refused_by_a_dry_run_and_migrated_by_a_real_one() {
+    let id = Uuid::now_v7();
+    let w = world(vec![live(id, FILED, "doc.pdf")]).await;
+    let root = w.root.path();
+    put(root, ".gitignore", "documents/\n");
+    put(root, "documents/doc.pdf", FILED);
+    put(root, "documents/doc.pdf.yaml", pointer(id, FILED, 1, None));
+
+    let refused = w.dry_run(false, false).await.unwrap_err();
+    assert!(refused.to_string().contains("1 pointer"), "{refused:#}");
+    assert!(root.join("documents/doc.pdf.yaml").is_file());
+
+    let (result, _) = w.run("").await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!root.join("documents/doc.pdf.yaml").exists());
+    let moved = std::fs::read_to_string(root.join("blobs/doc.pdf.yaml")).unwrap();
+    assert!(moved.contains(&id.to_string()));
+}

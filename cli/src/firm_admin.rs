@@ -1294,6 +1294,61 @@ mod tests {
         );
     }
 
+    /// A transfer writes the new Admin DRI and confirms it on readback; a
+    /// demotion confirms the Lawyer membership the site reports, and a
+    /// readback that disagrees fails the verb.
+    #[tokio::test]
+    async fn admin_dri_transfer_and_demotion_confirm_the_sites_readback() {
+        use std::process::ExitCode;
+        let server = directory().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let person = "0192f0a0-0000-7000-8000-0000000000bb";
+        let other = "0192f0a0-0000-7000-8000-0000000000cc";
+        Mock::given(method("PUT"))
+            .and(path(format!("/app/api/firms/{SOURCE}/admin-dri")))
+            .and(body_json(json!({ "person_id": person })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/firms/{SOURCE}/admin-dri")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "person_id": person })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{SOURCE}/members/demote")))
+            .and(body_json(json!({ "person_id": person })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "firm_id": SOURCE, "person_id": person, "membership": "lawyer", "is_dri": false
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{SOURCE}/members/demote")))
+            .and(body_json(json!({ "person_id": other })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "firm_id": SOURCE, "person_id": other, "membership": "admin", "is_dri": false
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            firm(&["admin-dri", "example-duplicate", "--person-id", person]).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            firm(&["demote-admin", "example-duplicate", "--person-id", person]).await,
+            ExitCode::SUCCESS
+        );
+        assert_ne!(
+            firm(&["demote-admin", "example-duplicate", "--person-id", other]).await,
+            ExitCode::SUCCESS
+        );
+    }
+
     /// A move names a Brand the target wears, never the retiring Firm itself.
     #[tokio::test]
     async fn retire_refuses_a_target_that_cannot_take_the_projects() {
