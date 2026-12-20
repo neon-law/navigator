@@ -479,6 +479,13 @@
       {
         "action": "export",
         "schema": "public",
+        "name": "claim_member_birth_date_event",
+        "kind": "table",
+        "accessible": true
+      },
+      {
+        "action": "export",
+        "schema": "public",
         "name": "clause",
         "kind": "table",
         "accessible": true

@@ -1646,6 +1646,7 @@ mod tests {
             ("20261218190000_communication_correction.sql", include_str!("../postgres/migrations/20261218190000_communication_correction.sql")),
             ("20261219090000_firm_forgejo_project_team.sql", include_str!("../postgres/migrations/20261219090000_firm_forgejo_project_team.sql")),
             ("20261219150000_inbox_draft_submission.sql", include_str!("../postgres/migrations/20261219150000_inbox_draft_submission.sql")),
+            ("20261219233000_claim_member_birth_date_event.sql", include_str!("../postgres/migrations/20261219233000_claim_member_birth_date_event.sql")),
         ])
         .expect("timestamped migration assembles");
         assert_eq!(canonical_schema().trim(), assembled.trim());

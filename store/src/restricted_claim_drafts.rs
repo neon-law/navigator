@@ -187,6 +187,110 @@ mod tests {
     use super::*;
     use crate::{claim_member_birth_date, postgres::fixtures, test_support};
 
+    struct RotatedKms {
+        previous: cloud::FakeKms,
+        current: cloud::FakeKms,
+    }
+
+    #[async_trait::async_trait]
+    impl RuntimeKms for RotatedKms {
+        async fn wrap_data_key(
+            &self,
+            data_key: &[u8],
+            context: &KmsContext,
+        ) -> Result<WrappedDataKey, cloud::kms::KmsError> {
+            self.current.wrap_data_key(data_key, context).await
+        }
+
+        async fn unwrap_data_key(
+            &self,
+            wrapped: &WrappedDataKey,
+            context: &KmsContext,
+        ) -> Result<Vec<u8>, cloud::kms::KmsError> {
+            if wrapped.key_version == "synthetic-previous" {
+                self.previous.unwrap_data_key(wrapped, context).await
+            } else {
+                self.current.unwrap_data_key(wrapped, context).await
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn claim_member_date_history_records_only_metadata_across_key_rollover() {
+        test_support::with_postgres(async {
+            let db = PostgresDb::application().await.unwrap();
+            let (person, notation, _) = fixtures::workflow_fixture(&db).await;
+            let (firm, project) = fixtures::firm_for_notation(&db, notation).await;
+            let attorney = Uuid::new_v4();
+            let request = Request {
+                project,
+                claim: Uuid::new_v4(),
+                form: Uuid::new_v4(),
+                request: Uuid::new_v4(),
+            };
+            seed_claim(&db, request, firm, person, attorney, Uuid::new_v4()).await;
+            let previous = cloud::FakeKms::new("synthetic-previous");
+            let original = "1970-01-01".parse().unwrap();
+            let replacement = "1970-01-02".parse().unwrap();
+            claim_member_birth_date::save(&db, &previous, project, attorney, original)
+                .await
+                .unwrap();
+
+            let rotated = RotatedKms {
+                previous,
+                current: cloud::FakeKms::new("synthetic-current"),
+            };
+            assert_eq!(
+                claim_member_birth_date::open(&db, &rotated, project, attorney)
+                    .await
+                    .unwrap(),
+                (person, Some(original))
+            );
+            claim_member_birth_date::save(&db, &rotated, project, attorney, replacement)
+                .await
+                .unwrap();
+            assert_eq!(
+                claim_member_birth_date::open(&db, &rotated.current, project, attorney)
+                    .await
+                    .unwrap(),
+                (person, Some(replacement))
+            );
+            assert!(matches!(
+                claim_member_birth_date::save(&db, &rotated, project, person, original).await,
+                Err(Error::NotFound)
+            ));
+            let history: Vec<(Uuid, String, serde_json::Value)> = sqlx::query_as(
+                "SELECT actor_person_id, event_kind,
+                 to_jsonb(event) - ARRAY['id','firm_id','person_id','actor_person_id','event_kind','occurred_at']
+                 FROM claim_member_birth_date_event event
+                 WHERE firm_id=$1 AND person_id=$2 ORDER BY occurred_at, id",
+            )
+            .bind(firm)
+            .bind(person)
+            .fetch_all(db.pool())
+            .await
+            .unwrap();
+            assert_eq!(
+                history,
+                [
+                    (attorney, "recorded".into(), serde_json::json!({})),
+                    (attorney, "replaced".into(), serde_json::json!({})),
+                ]
+            );
+            let error = sqlx::query("DELETE FROM claim_member_birth_date_event WHERE firm_id=$1 AND person_id=$2")
+                .bind(firm)
+                .bind(person)
+                .execute(db.pool())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().message(),
+                "Claim Member Birth Date Events are immutable"
+            );
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn files_an_encrypted_browser_only_claim_with_idempotent_retry() {
         test_support::with_postgres(async {
