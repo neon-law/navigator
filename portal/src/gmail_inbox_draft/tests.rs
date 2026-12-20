@@ -597,7 +597,7 @@ async fn gmail_draft_routes_hide_from_missing_or_non_browser_sessions() {
         let callback = || {
             Query(super::Callback {
                 code: Some("synthetic-code".into()),
-                state: "synthetic-state".into(),
+                state: Uuid::new_v4().to_string(),
             })
         };
         for session in [None, Some(owner.clone())] {
