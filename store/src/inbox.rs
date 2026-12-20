@@ -219,6 +219,8 @@ pub mod assign_match {
         Proposed { project_id: Uuid },
         /// The thread stays in the inbox for the lawyer.
         LeftInInbox { reason: LeftReason },
+        /// The Message-ID or original SHA-256 is already a filed Communication.
+        AlreadyFiled { project_id: Uuid },
     }
 
     /// The decision log entry. The address-match method fills the first
@@ -246,13 +248,16 @@ pub mod assign_match {
         /// The decision log entry this outcome produces.
         #[must_use]
         pub fn decision_log(&self, message: Uuid) -> DecisionLog {
-            let (project_id, left_in_inbox, reason) = match self {
-                Self::Assigned { project_id } => (Some(*project_id), false, None),
-                Self::Proposed { project_id } => (Some(*project_id), true, None),
-                Self::LeftInInbox { reason } => (None, true, Some(*reason)),
+            let (method, project_id, left_in_inbox, reason) = match self {
+                Self::Assigned { project_id } => ("address-match", Some(*project_id), false, None),
+                Self::Proposed { project_id } => ("address-match", Some(*project_id), true, None),
+                Self::LeftInInbox { reason } => ("address-match", None, true, Some(*reason)),
+                Self::AlreadyFiled { project_id } => {
+                    ("already-filed", Some(*project_id), true, None)
+                }
             };
             DecisionLog {
-                method: "address-match",
+                method,
                 message,
                 project_id,
                 left_in_inbox,
@@ -291,6 +296,9 @@ pub mod assign_match {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
     #[serde(rename_all = "snake_case")]
     pub enum TriageStep {
+        /// Message-ID, then original SHA-256, against filed Communications
+        /// and the Inbox.
+        AlreadyFiled,
         /// A filing receipt from a recorded court sender.
         SenderRule,
         /// Match the receipt's docket number to a Case in the receiving Firm.
@@ -308,6 +316,7 @@ pub mod assign_match {
         #[must_use]
         pub fn as_str(self) -> &'static str {
             match self {
+                Self::AlreadyFiled => "already_filed",
                 Self::SenderRule => "sender_rule",
                 Self::CaseLookup => "case_lookup",
                 Self::JevScoped => "jev_scoped",
@@ -320,6 +329,7 @@ pub mod assign_match {
         #[must_use]
         pub fn method(self) -> &'static str {
             match self {
+                Self::AlreadyFiled => "already-filed",
                 Self::SenderRule => "court-rule",
                 Self::CaseLookup => "case-number",
                 Self::AddressMatch => "address-match",
@@ -337,6 +347,7 @@ pub mod assign_match {
         Proposed,
         LeftInInbox,
         Continue,
+        AlreadyFiled,
     }
 
     impl StepOutcome {
@@ -348,6 +359,7 @@ pub mod assign_match {
                 Self::Proposed => "proposed",
                 Self::LeftInInbox => "left_in_inbox",
                 Self::Continue => "continue",
+                Self::AlreadyFiled => "already_filed",
             }
         }
     }
@@ -386,6 +398,9 @@ pub mod assign_match {
                 }
                 MatchOutcome::LeftInInbox { reason } => {
                     (StepOutcome::LeftInInbox, None, Some(*reason))
+                }
+                MatchOutcome::AlreadyFiled { project_id } => {
+                    (StepOutcome::AlreadyFiled, Some(*project_id), None)
                 }
             };
             Self {

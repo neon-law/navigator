@@ -5,6 +5,7 @@ use axum::{
     http::{header, Request, StatusCode},
     Router,
 };
+use base64::Engine as _;
 use serde_json::{json, Value};
 use store::{
     application_store::ApplicationStore,
@@ -243,17 +244,19 @@ async fn court_matches_precede_jev_and_only_unresolved_mail_gets_scoped_choices(
             exact["decision"],
             json!({"decision": "assigned", "project_id": matched.id})
         );
-        assert_eq!(exact["steps"][1]["step"], "case_lookup");
-        assert_eq!(exact["steps"][1]["jurisdiction"], "US");
-        assert_eq!(exact["steps"][1]["court_state"], "CA");
+        assert_eq!(exact["steps"][0]["step"], "already_filed");
+        assert_eq!(exact["steps"][0]["outcome"], "continue");
+        assert_eq!(exact["steps"][2]["step"], "case_lookup");
+        assert_eq!(exact["steps"][2]["jurisdiction"], "US");
+        assert_eq!(exact["steps"][2]["court_state"], "CA");
         assert_eq!(exact["applied"], false);
         let unresolved = row_for(&rows, unresolved.message_id);
         assert_eq!(
             unresolved["decision"],
             json!({"decision": "proposed", "project_id": matched.id})
         );
-        assert_eq!(unresolved["steps"][2]["step"], "jev_scoped");
-        assert_eq!(unresolved["steps"][2]["jev_options"], 2);
+        assert_eq!(unresolved["steps"][3]["step"], "jev_scoped");
+        assert_eq!(unresolved["steps"][3]["jev_options"], 2);
         assert_eq!(unresolved["applied"], false);
         let requests = model.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1);
@@ -477,6 +480,267 @@ async fn forwarded_copies_follow_the_receiving_envelope_and_wait_for_project_rev
             .await
             .unwrap()
             .is_empty());
+    })
+    .await;
+}
+
+const NOTICE_ID: &str = "notice-copy@example.test";
+const NOTICE_BODY: &str = "Synthetic filing notice.";
+
+fn notice_raw(mailbox: &str) -> String {
+    format!(
+        "From: clerk@court.example.test\r\nTo: {mailbox}\r\n\
+         Date: Thu, 01 Jan 2026 12:00:00 +0000\r\n\
+         Message-ID: <{NOTICE_ID}>\r\n\
+         Subject: Synthetic notice\r\n\r\n{NOTICE_BODY}\r\n"
+    )
+}
+
+async fn store_raw(state: &portal::AppState, raw: &str) -> String {
+    let digest = store::assets::sha256_hex(raw.as_bytes());
+    let key = format!("mail/{digest}.eml");
+    state
+        .storage
+        .put(&key, raw.as_bytes(), "message/rfc822")
+        .await
+        .unwrap();
+    key
+}
+
+async fn ingest_notice(
+    db: &ApplicationStore,
+    firm: Uuid,
+    mailbox: &str,
+    raw_storage_key: &str,
+) -> IngestedInbound {
+    inbox::ingest_inbound(
+        db,
+        &IngestInbound {
+            firm_id: firm,
+            brand_key: None,
+            interaction_type: None,
+            provider_post_id: None,
+            parent_provider_message_id: None,
+            visibility: None,
+            channel: inbox::channel::EMAIL,
+            provider_account: mailbox,
+            provider_message_id: NOTICE_ID,
+            provider_thread_ref: Some(NOTICE_ID),
+            external_address: "clerk@court.example.test",
+            external_name: None,
+            subject: Some("Synthetic notice"),
+            body: NOTICE_BODY,
+            raw_storage_key: Some(raw_storage_key),
+            source_page: None,
+            source_channel: None,
+            matter_consent: false,
+            promotional_opt_in: false,
+            email_conversation_id: None,
+            attachments: Vec::new(),
+            project_id: None,
+            occurred_at: OCCURRED,
+        },
+    )
+    .await
+    .expect("record the synthetic mailbox copy")
+}
+
+async fn file_notice(app: &Router, actor: Uuid, project: Uuid, raw: &str) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::post(format!("/app/api/projects/{project}/mail/eml"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(
+                    header::AUTHORIZATION,
+                    portal::test_support::bearer_header_with_person(Role::Admin, actor),
+                )
+                .body(Body::from(
+                    json!({
+                        "raw_base64": base64::engine::general_purpose::STANDARD.encode(raw),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|error| panic!("{status}: {error}: {}", String::from_utf8_lossy(&bytes)));
+    (status, value)
+}
+
+#[tokio::test]
+async fn mail_parse_filing_decides_already_filed_without_calling_the_classifier() {
+    with_required_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        let (firm, actor) = seed_firm_with_new_brand(&db, "synthetic-already-filed").await;
+        let project = seed_project_on_firm(&db, Some(firm), "Synthetic Filed Notice").await;
+        store::projects::add_participation(
+            &db,
+            project.id,
+            actor,
+            store::projects::participation_for_role(Role::Admin),
+        )
+        .await
+        .unwrap();
+
+        let mailbox = "lawyer@firm.example.test";
+        let raw = notice_raw(mailbox);
+        let state = portal::test_support::app_state(db.clone()).await;
+        let key = store_raw(&state, &raw).await;
+        let delivery = ingest_notice(&db, firm, mailbox, &key).await;
+
+        let model = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/systemone"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": typesafe::MODEL_ID,
+                "answers": { typesafe::QUESTION_ID: {
+                    "type": "choice",
+                    "choice": "none",
+                    "confidence": 0.1,
+                    "probabilities": { "none": 1.0 },
+                }}
+            })))
+            .expect(0)
+            .mount(&model)
+            .await;
+        let app = inbox_router(
+            state,
+            Some(typesafe::JevClient::new(&model.uri(), "test-key")),
+        );
+
+        let (status, filed) = file_notice(&app, actor, project.id, &raw).await;
+        assert_eq!(status, StatusCode::CREATED, "{filed}");
+        assert_eq!(
+            store::communications::for_project(&db, project.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let (status, rows) = post(&app, (actor, Role::Admin), "assign-matches", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let row = row_for(&rows, delivery.message_id);
+        assert_eq!(row["steps"][0]["step"], "already_filed", "{row}");
+        assert_eq!(row["steps"][0]["outcome"], "already_filed", "{row}");
+        assert_eq!(row["decision"]["decision"], "already_filed", "{row}");
+        assert_eq!(row["archive"], true, "{row}");
+        assert!(
+            model.received_requests().await.unwrap().is_empty(),
+            "already filed mail skips the classifier"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn two_mailbox_copies_of_one_notice_file_once_and_archive_twice() {
+    with_required_postgres(async {
+        let db = ApplicationStore::uninitialized();
+        let (firm, actor) = seed_firm_with_new_brand(&db, "synthetic-mailbox-copies").await;
+        let project = seed_project_on_firm(&db, Some(firm), "Synthetic Copy Notice").await;
+        store::projects::add_participation(
+            &db,
+            project.id,
+            actor,
+            store::projects::participation_for_role(Role::Admin),
+        )
+        .await
+        .unwrap();
+
+        let first_mailbox = "lawyer@firm.example.test";
+        let second_mailbox = "lawyer@other-firm.example.test";
+        let first_raw = notice_raw(first_mailbox);
+        let second_raw = notice_raw(second_mailbox);
+        assert_ne!(
+            store::assets::sha256_hex(first_raw.as_bytes()),
+            store::assets::sha256_hex(second_raw.as_bytes()),
+            "mailbox copies differ in the To header"
+        );
+
+        let state = portal::test_support::app_state(db.clone()).await;
+        let first_key = store_raw(&state, &first_raw).await;
+        let second_key = store_raw(&state, &second_raw).await;
+        let first = ingest_notice(&db, firm, first_mailbox, &first_key).await;
+        let second = ingest_notice(&db, firm, second_mailbox, &second_key).await;
+        assert_ne!(first.message_id, second.message_id);
+
+        let model = MockServer::start().await;
+        let option = project.id.to_string();
+        Mock::given(method("POST"))
+            .and(path("/v1/systemone"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": typesafe::MODEL_ID,
+                "answers": { typesafe::QUESTION_ID: {
+                    "type": "choice",
+                    "choice": option,
+                    "confidence": 0.95,
+                    "probabilities": { (&option): 0.95, "none": 0.05 },
+                }}
+            })))
+            .expect(1)
+            .mount(&model)
+            .await;
+        let app = inbox_router(
+            state,
+            Some(typesafe::JevClient::new(&model.uri(), "test-key")),
+        );
+
+        let (status, rows) = post(&app, (actor, Role::Admin), "assign-matches", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let first_match = row_for(&rows, first.message_id);
+        let second_match = row_for(&rows, second.message_id);
+        assert_eq!(
+            first_match["steps"][0]["step"], "already_filed",
+            "{first_match}"
+        );
+        assert_eq!(
+            first_match["steps"][0]["outcome"], "continue",
+            "{first_match}"
+        );
+        assert_eq!(
+            second_match["decision"], first_match["decision"],
+            "the later copy attaches to the first copy's decision: {second_match}"
+        );
+        assert_eq!(
+            second_match["copy_of"],
+            json!(first.message_id),
+            "{second_match}"
+        );
+
+        let (status, filed) = file_notice(&app, actor, project.id, &first_raw).await;
+        assert_eq!(status, StatusCode::CREATED, "{filed}");
+        let (status, replay) = file_notice(&app, actor, project.id, &second_raw).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay["deduped"], true, "{replay}");
+        assert_eq!(replay["communication_id"], filed["communication_id"]);
+        assert_eq!(
+            store::communications::for_project(&db, project.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let (status, rows) = post(&app, (actor, Role::Admin), "assign-matches", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{rows}");
+        let archives = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["archive"] == true)
+            .count();
+        assert_eq!(archives, 2, "{rows}");
+        for id in [first.message_id, second.message_id] {
+            let row = row_for(&rows, id);
+            assert_eq!(row["decision"]["decision"], "already_filed", "{row}");
+            assert_eq!(row["steps"][0]["step"], "already_filed", "{row}");
+        }
     })
     .await;
 }
