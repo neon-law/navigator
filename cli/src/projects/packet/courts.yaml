@@ -8,7 +8,7 @@
   signature: typed
 - key: wa-clark-superior
   name: Clark County Superior Court, Washington
-  source: .agents/skills/clark-county-wa-efiling/SKILL.md
+  source: project-scaffold/skills/court-filing/courts/clark-county-wa-efiling.md
   jurisdiction: the State of Washington
   signature: gr30
   page_count_corner: true

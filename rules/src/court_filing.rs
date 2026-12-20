@@ -1,8 +1,8 @@
 //! The searchable facts a court-filing Agent Skill declares, and the
 //! closed vocabularies a Deadline's or Task's filing record shares with it.
 //!
-//! A court-filing skill (`.agents/skills/<court>-efiling/SKILL.md` and its
-//! siblings) carries an Agent Skills `metadata:` map so an agent or a lawyer
+//! A court file (`courts/<court>-efiling.md` and its siblings inside the
+//! `court-filing` workspace skill) carries an Agent Skills `metadata:` map so an agent or a lawyer
 //! can find every court on one vendor, one e-filing system, or one county
 //! without reading 200 cards:
 //!

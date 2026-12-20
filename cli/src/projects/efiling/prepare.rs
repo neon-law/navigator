@@ -12,7 +12,7 @@ use super::{coordinates, finish, from_efilenv, labelled_fields, read_filing};
 use crate::projects::{manifest, matter};
 
 const COURT_SKILLS: &[&str] = &[include_str!(
-    "../../../../.agents/skills/clark-county-nv-efiling/SKILL.md"
+    "../../../../project-scaffold/skills/court-filing/courts/clark-county-nv-efiling.md"
 )];
 const PROFILE_START: &str = "<!-- efiling-prepare -->\n\n```yaml\n";
 

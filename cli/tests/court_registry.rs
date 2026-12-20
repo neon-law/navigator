@@ -318,11 +318,11 @@ fn court_skill_pleading_paper_matches_the_renderer() {
             variant.as_str()
         );
     }
-    let skills = repo_root().join(".agents/skills");
+    let courts = repo_root().join("project-scaffold/skills/court-filing/courts");
     let mut checked = 0;
-    for entry in std::fs::read_dir(&skills).expect("read .agents/skills") {
-        let dir = entry.expect("skill entry").path();
-        let Ok(contents) = std::fs::read_to_string(dir.join("SKILL.md")) else {
+    for entry in std::fs::read_dir(&courts).expect("read the court files") {
+        let dir = entry.expect("court entry").path();
+        let Ok(contents) = std::fs::read_to_string(&dir) else {
             continue;
         };
         let Some(pairs) =

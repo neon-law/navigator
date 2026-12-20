@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+include_dir.workspace = true
 reqwest.workspace = true
 url.workspace = true
 rules.workspace = true

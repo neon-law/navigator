@@ -189,6 +189,29 @@ fn rows_from(
                 .and_then(|m| m.modified())
                 .ok(),
         });
+        // A court file is listed by its own name so `--vendor` and friends find it.
+        let Some(layer_name) = rows.last().map(|row| row.layer) else {
+            continue;
+        };
+        for entry in fs::read_dir(dir.join("courts")).into_iter().flatten() {
+            let path = entry?.path();
+            let (Some(stem), Ok(contents)) = (
+                path.file_stem().and_then(|stem| stem.to_str()),
+                fs::read_to_string(&path),
+            ) else {
+                continue;
+            };
+            rows.push(Row {
+                name: stem.into(),
+                layer: layer_name,
+                description: description(&contents),
+                metadata: metadata(&contents),
+                flags: BTreeSet::new(),
+                digest: None,
+                modified: None,
+                source_path: path,
+            });
+        }
     }
     Ok(())
 }

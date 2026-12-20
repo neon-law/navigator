@@ -180,7 +180,12 @@ fn list_filters_court_skills_by_metadata() {
     let home = tempfile::tempdir().unwrap();
     write(
         root.path(),
-        ".agents/skills/sample-county-ca-efiling/SKILL.md",
+        ".agents/skills/example-courts/SKILL.md",
+        "---\nname: example-courts\ndescription: Find the court's file.\n---\n",
+    );
+    write(
+        root.path(),
+        ".agents/skills/example-courts/courts/sample-county-ca-efiling.md",
         KERN,
     );
     write(
@@ -206,11 +211,16 @@ fn list_filters_court_skills_by_metadata() {
         names(&[("kind", "court-filing"), ("jurisdiction", "ca")]),
         ["sample-county-ca-efiling"]
     );
-    assert_eq!(names(&[]).len(), 3);
+    assert_eq!(names(&[]).len(), 4);
     let json = serde_json::to_value(&rows).unwrap();
     assert!(json[0].get("metadata").is_none());
     assert_eq!(json[1]["metadata"]["county"], "Albany");
-    assert_eq!(json[2]["metadata"]["vendor"], "tyler");
+    assert!(json[2].get("metadata").is_none());
+    assert_eq!(json[3]["metadata"]["vendor"], "tyler");
+    assert!(json[3]["source_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("example-courts/courts/sample-county-ca-efiling.md"));
     assert_eq!(
         parse_filter("efiling-system=nyscef").unwrap(),
         ("efiling-system".to_string(), "nyscef".to_string())

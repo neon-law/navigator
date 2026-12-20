@@ -56,10 +56,10 @@ struct Profile {
 
 fn profiles(root: &Path) -> Vec<Profile> {
     let mut out = Vec::new();
-    let skills = root.join(".agents/skills");
-    let entries = std::fs::read_dir(&skills).expect("read .agents/skills");
+    let courts = root.join("project-scaffold/skills/court-filing/courts");
+    let entries = std::fs::read_dir(&courts).expect("read the court files");
     for entry in entries {
-        let path = entry.expect("read skill entry").path().join("SKILL.md");
+        let path = entry.expect("read court entry").path();
         let Ok(body) = std::fs::read_to_string(&path) else {
             continue;
         };
@@ -72,8 +72,7 @@ fn profiles(root: &Path) -> Vec<Profile> {
         }
         let court_key = metadata_value(front, "court-key");
         let name = path
-            .parent()
-            .and_then(|dir| dir.file_name())
+            .file_stem()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default();
         out.push(Profile {

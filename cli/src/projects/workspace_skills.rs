@@ -208,6 +208,7 @@ fn materialize_selected(
             contents,
             &format!("{SKILLS}/{name}"),
         )?;
+        io.supporting_files(&skills.join(name), name)?;
         now_owned.insert(key);
         installed_generic.push((*name, *contents));
     }
@@ -697,6 +698,40 @@ impl Writer<'_> {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(path, contents).with_context(|| format!("write {}", path.display()))
+    }
+
+    /// Make the release skill at `dir` carry exactly its embedded supporting
+    /// files: write each one that differs and remove any other file in the
+    /// folders they live in. One report line names the skill and the count.
+    fn supporting_files(&mut self, dir: &Path, name: &str) -> Result<()> {
+        let files = project_scaffold::workspace_skills::supporting_files(name);
+        let wanted: BTreeSet<PathBuf> = files.iter().map(|(path, _)| dir.join(path)).collect();
+        let mut changed = 0;
+        for (path, contents) in &files {
+            let path = dir.join(path);
+            if std::fs::read_to_string(&path).is_ok_and(|current| current == *contents) {
+                continue;
+            }
+            changed += 1;
+            self.write(&path, contents, "")?;
+        }
+        let folders: BTreeSet<&Path> = wanted.iter().filter_map(|path| path.parent()).collect();
+        for folder in folders.into_iter().filter(|folder| *folder != dir) {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                if entry.path().is_file() && !wanted.contains(&entry.path()) {
+                    changed += 1;
+                    if !self.dry_run {
+                        std::fs::remove_file(entry.path())?;
+                    }
+                }
+            }
+        }
+        if changed > 0 {
+            self.report.changes.push(format!(
+                "update {SKILLS}/{name}: {changed} supporting files"
+            ));
+        }
+        Ok(())
     }
 
     fn remove_dir(&mut self, path: &Path, label: &str) -> Result<()> {
@@ -2303,6 +2338,29 @@ mod tests {
         )
         .unwrap();
         assert!(again.changes.is_empty(), "{:?}", again.changes);
+
+        // The court-filing skill carries its court files, reachable through the
+        // root link; a drifted one is restored and a retired one removed.
+        let courts = root.path().join(CLAUDE_SKILLS).join("court-filing/courts");
+        let clark = courts.join("clark-county-nv-efiling.md");
+        let canonical = std::fs::read_to_string(&clark).unwrap();
+        assert!(canonical.starts_with("---\nname: clark-county-nv-efiling\n"));
+        std::fs::write(&clark, "drifted\n").unwrap();
+        std::fs::write(courts.join("retired-county-nv-filing.md"), "old\n").unwrap();
+        let repaired = materialize(
+            root.path(),
+            catalog,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            repaired.changes,
+            [format!("update {SKILLS}/court-filing: 2 supporting files")]
+        );
+        assert_eq!(std::fs::read_to_string(&clark).unwrap(), canonical);
+        assert!(!courts.join("retired-county-nv-filing.md").exists());
     }
 
     #[test]
