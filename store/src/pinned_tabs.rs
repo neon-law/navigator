@@ -131,4 +131,43 @@ mod tests {
         assert!(!valid_key("a/b"));
         assert!(!valid_key(&"a".repeat(64)));
     }
+
+    mod database {
+        use super::super::{list, pin, unpin, PinnedTabError};
+        use crate::postgres::fixtures::{connect, fresh_schema};
+
+        #[tokio::test]
+        async fn pins_keep_order_ignore_repeats_and_stop_at_the_limit() {
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let matter = crate::firm_side::tests::matter(&pg).await;
+            let project = matter.project_id;
+            assert!(matches!(
+                pin(&pg, project, "Bad Key", matter.lawyer).await,
+                Err(PinnedTabError::InvalidTab)
+            ));
+            for tab in ["court-docket", "trial-prep", "court-docket", "billing"] {
+                pin(&pg, project, tab, matter.lawyer).await.unwrap();
+            }
+            assert_eq!(
+                list(&pg, project).await.unwrap(),
+                ["court-docket", "trial-prep", "billing"]
+            );
+            let full = pin(&pg, project, "exhibits", matter.lawyer).await;
+            assert!(matches!(full, Err(PinnedTabError::Full)));
+            assert_eq!(
+                full.unwrap_err().to_string(),
+                "A matter can pin up to three tabs; unpin one first."
+            );
+            unpin(&pg, project, "trial-prep").await.unwrap();
+            unpin(&pg, project, "never-pinned").await.unwrap();
+            pin(&pg, project, "exhibits", matter.lawyer).await.unwrap();
+            assert_eq!(
+                list(&pg, project).await.unwrap(),
+                ["court-docket", "billing", "exhibits"]
+            );
+        }
+    }
 }

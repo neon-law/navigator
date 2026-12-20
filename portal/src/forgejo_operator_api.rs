@@ -232,4 +232,33 @@ mod tests {
         assert!(!matches_origin(FORGE, "https://forge.example.test/api"));
         assert!(!matches_origin(FORGE, "http://forge.example.test"));
     }
+
+    #[test]
+    fn each_mint_failure_maps_to_its_status_and_code() {
+        for (error, status) in [
+            (
+                OperatorMintError::InvalidConfig("synthetic"),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (OperatorMintError::NoAccount, StatusCode::NOT_FOUND),
+            (OperatorMintError::AmbiguousAccount, StatusCode::CONFLICT),
+            (OperatorMintError::WrongIdentity, StatusCode::BAD_GATEWAY),
+            (OperatorMintError::Authentication, StatusCode::BAD_GATEWAY),
+            (
+                OperatorMintError::Api {
+                    action: "listing users",
+                    status: 500,
+                },
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                OperatorMintError::TooManyPages {
+                    action: "listing tokens",
+                },
+                StatusCode::BAD_GATEWAY,
+            ),
+        ] {
+            assert_eq!(mint_failure(&error).status(), status, "{error}");
+        }
+    }
 }

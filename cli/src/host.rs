@@ -101,3 +101,26 @@ pub fn open_browser(url: &str) -> bool {
 
     opened.is_ok_and(|status| status.success())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::split_remote;
+
+    #[test]
+    fn both_remote_spellings_split_into_host_and_path() {
+        assert_eq!(
+            split_remote("https://user@forge.example.test:8443/org/repo.git"),
+            Some(("forge.example.test", "org/repo.git"))
+        );
+        assert_eq!(
+            split_remote("ssh://git@forge.example.test/org/repo"),
+            Some(("forge.example.test", "org/repo"))
+        );
+        assert_eq!(
+            split_remote("git@forge.example.test:org/repo.git"),
+            Some(("forge.example.test", "org/repo.git"))
+        );
+        assert_eq!(split_remote("https://forge.example.test"), None);
+        assert_eq!(split_remote("no-separator"), None);
+    }
+}

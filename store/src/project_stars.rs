@@ -52,3 +52,29 @@ pub async fn set(
     }
     Ok(on)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{set, starred};
+    use crate::postgres::fixtures::{connect, fresh_schema};
+
+    #[tokio::test]
+    async fn stars_belong_to_one_person_and_toggle_idempotently() {
+        let Some((options, database)) = fresh_schema().await else {
+            return;
+        };
+        let pg = connect(&options, &database).await;
+        let matter = crate::firm_side::tests::matter(&pg).await;
+        let project = matter.project_id;
+        assert!(set(&pg, matter.lawyer, project, true).await.unwrap());
+        assert!(set(&pg, matter.lawyer, project, true).await.unwrap());
+        assert_eq!(
+            starred(&pg, matter.lawyer).await.unwrap().into_iter().collect::<Vec<_>>(),
+            [project]
+        );
+        assert!(starred(&pg, matter.clerk).await.unwrap().is_empty());
+        assert!(!set(&pg, matter.lawyer, project, false).await.unwrap());
+        assert!(!set(&pg, matter.clerk, project, false).await.unwrap());
+        assert!(starred(&pg, matter.lawyer).await.unwrap().is_empty());
+    }
+}

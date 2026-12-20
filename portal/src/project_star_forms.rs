@@ -75,4 +75,47 @@ mod tests {
         assert_eq!(location(&back("/app/projects//evil.test")), "/app/projects");
         assert_eq!(location(&back("/app/projectsx")), "/app/projects");
     }
+
+    /// Starring and unstarring a matter returns to the Matters page; a visitor without a session gets the 404.
+    #[tokio::test]
+    async fn a_firm_side_viewer_stars_and_unstars_a_matter() {
+        use axum::extract::{Form, Path, State};
+        use axum::Extension;
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "synthetic-stars").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic stars").await;
+            let mut session = crate::session::SessionData::fresh(
+                "synthetic-admin@example.test",
+                store::persons::Role::Admin,
+            );
+            session.person_id = Some(admin);
+            for on in ["1", "0"] {
+                let response = super::star(
+                    State(db.clone()),
+                    Some(Extension(session.clone())),
+                    Path(project.code.clone()),
+                    Form(super::StarForm {
+                        on: on.into(),
+                        return_to: "/app/projects?view=starred".into(),
+                    }),
+                )
+                .await;
+                assert_eq!(location(&response), "/app/projects?view=starred");
+            }
+            let anonymous = super::star(
+                State(db.clone()),
+                None,
+                Path(project.code.clone()),
+                Form(super::StarForm {
+                    on: "1".into(),
+                    return_to: String::new(),
+                }),
+            )
+            .await;
+            assert_eq!(anonymous.status(), axum::http::StatusCode::NOT_FOUND);
+        })
+        .await;
+    }
 }

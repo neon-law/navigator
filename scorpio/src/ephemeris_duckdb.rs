@@ -33,7 +33,7 @@ const OBSERVATION_SAMPLES: usize = 5;
 const ENGINE_THREADS: u8 = 1;
 const ENGINE_MEMORY_LIMIT: &str = "128MB";
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(super) struct QueryObservations {
     engine_version: String,
     engine_threads: u8,

@@ -92,3 +92,72 @@ async fn execute(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::test_login::site;
+    use wiremock::matchers::{body_json, method, path, query_param};
+    use wiremock::{Mock, ResponseTemplate};
+
+    #[tokio::test]
+    async fn preview_and_apply_reach_the_project_disposition_routes() {
+        let project = Uuid::new_v4();
+        let deadline = Uuid::new_v4();
+        let task = Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": project, "code": "sample-matter"}])).await;
+        let door = format!("/app/api/projects/{project}/deadlines");
+        Mock::given(method("GET"))
+            .and(path(format!("{door}/task-dispositions")))
+            .and(query_param("only_one_minute", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"candidates": []})))
+            .mount(&server)
+            .await;
+        let reviewed: DateTime<Utc> = "2030-01-02T03:04:05Z".parse().unwrap();
+        for (decision, wire) in [
+            (Decision::Convert, "convert"),
+            (Decision::RetireCompleted, "retire_completed"),
+            (Decision::RetireSuperseded, "retire_superseded"),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(format!("{door}/{deadline}/task-disposition")))
+                .and(body_json(json!({
+                    "action": wire,
+                    "reviewed_updated_at": reviewed,
+                    "existing_task_id": task,
+                })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"applied": wire})))
+                .mount(&server)
+                .await;
+            let applied = execute(
+                Some(&server.uri()),
+                Some("sample-matter"),
+                Action::Apply {
+                    id: deadline,
+                    decision,
+                    reviewed_updated_at: reviewed,
+                    existing_task: Some(task),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(applied["applied"], wire);
+        }
+        let host = server.uri();
+        let preview = Action::Preview {
+            only_one_minute: true,
+        };
+        assert_eq!(
+            run(Some(&host), Some("sample-matter"), preview).await,
+            ExitCode::SUCCESS
+        );
+        // A preview the site refuses is a failure, never an empty report.
+        let unfiltered = Action::Preview {
+            only_one_minute: false,
+        };
+        assert_eq!(
+            run(Some(&host), Some("sample-matter"), unfiltered).await,
+            ExitCode::FAILURE
+        );
+    }
+}

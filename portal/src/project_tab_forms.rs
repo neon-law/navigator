@@ -148,4 +148,99 @@ mod tests {
         let message = super::flash_for(&store::pinned_tabs::PinnedTabError::Full);
         assert!(message.contains("unpin one first"), "{message}");
     }
+
+    /// A Firm admin pins and unpins a tab; an invalid key returns with a flash, and a visitor without a session or
+    /// outside the Firm side gets the non-disclosing 404.
+    #[tokio::test]
+    async fn pins_follow_the_firm_side_admission() {
+        use axum::extract::{Form, Path, State};
+        use axum::Extension;
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "synthetic-tab-pins").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic tab pins")
+                    .await;
+            let mut session = crate::session::SessionData::fresh(
+                "synthetic-admin@example.test",
+                store::persons::Role::Admin,
+            );
+            session.person_id = Some(admin);
+            let form = |tab: &str| {
+                Form(super::TabForm {
+                    tab: tab.into(),
+                    return_to: format!("/app/projects/{}/deadlines", project.code),
+                })
+            };
+            let pinned = super::pin(
+                State(db.clone()),
+                Some(Extension(session.clone())),
+                Path(project.code.clone()),
+                form(" court-docket "),
+            )
+            .await;
+            assert_eq!(
+                location(&pinned),
+                format!("/app/projects/{}/deadlines", project.code)
+            );
+            assert_eq!(
+                store::pinned_tabs::list(&pg, project.id).await.unwrap(),
+                ["court-docket"]
+            );
+            let refused = super::pin(
+                State(db.clone()),
+                Some(Extension(session.clone())),
+                Path(project.code.clone()),
+                form("Not A Tab"),
+            )
+            .await;
+            assert!(location(&refused).contains("error="), "{}", location(&refused));
+            let unpinned = super::unpin(
+                State(db.clone()),
+                Some(Extension(session.clone())),
+                Path(project.code.clone()),
+                form("court-docket"),
+            )
+            .await;
+            assert!(!location(&unpinned).contains("error="));
+            assert!(store::pinned_tabs::list(&pg, project.id)
+                .await
+                .unwrap()
+                .is_empty());
+
+            let client = crate::session::SessionData::fresh(
+                "synthetic-client@example.test",
+                store::persons::Role::Client,
+            );
+            for session in [None, Some(Extension(client))] {
+                let response = super::unpin(
+                    State(db.clone()),
+                    session,
+                    Path(project.code.clone()),
+                    form("court-docket"),
+                )
+                .await;
+                assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+            }
+            let mut lawyer = session.clone();
+            lawyer.person_id = None;
+            let missing = super::pin(
+                State(db.clone()),
+                Some(Extension(lawyer)),
+                Path(project.code.clone()),
+                form("court-docket"),
+            )
+            .await;
+            assert_eq!(missing.status(), axum::http::StatusCode::NOT_FOUND);
+            let unknown = super::pin(
+                State(db.clone()),
+                Some(Extension(session)),
+                Path("synthetic-no-such-matter".into()),
+                form("court-docket"),
+            )
+            .await;
+            assert_eq!(unknown.status(), axum::http::StatusCode::NOT_FOUND);
+        })
+        .await;
+    }
 }

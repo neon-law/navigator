@@ -108,4 +108,63 @@ mod tests {
                 .is_err()
         );
     }
+
+    async fn run_args(base: &str, args: &[&str]) -> std::process::ExitCode {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            docusign: super::DocuSignCmd,
+        }
+        let argv = ["docusign"].into_iter().chain(args.iter().copied()).chain([
+            "--host",
+            base,
+            "--firm",
+            "0192f0a0-0000-7000-8000-000000000001",
+        ]);
+        super::run(Cli::try_parse_from(argv).unwrap().docusign).await
+    }
+
+    #[tokio::test]
+    async fn health_and_reconcile_reach_the_firm_routes_and_report_refusals() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let endpoint = "/app/api/firms/0192f0a0-0000-7000-8000-000000000001/docusign";
+        Mock::given(method("GET"))
+            .and(path(format!("{endpoint}/health")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "healthy": true })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{endpoint}/reconcile")))
+            .and(body_json(serde_json::json!({
+                "from": "2026-04-01T00:00:00Z", "through": "2026-04-02T00:00:00Z"
+            })))
+            .respond_with(ResponseTemplate::new(403).set_body_string("not an administrator"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert_eq!(
+            run_args(&base, &["health"]).await,
+            std::process::ExitCode::SUCCESS
+        );
+        let reconcile = [
+            "reconcile",
+            "--from",
+            "2026-04-01T00:00:00Z",
+            "--through",
+            "2026-04-02T00:00:00Z",
+        ];
+        assert_eq!(
+            run_args(&base, &reconcile).await,
+            std::process::ExitCode::FAILURE
+        );
+    }
 }

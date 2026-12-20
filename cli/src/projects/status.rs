@@ -192,24 +192,25 @@ fn integrations_line(value: &serde_json::Value) -> String {
     )
 }
 
-fn print_onboarding(onboarding: &serde_json::Value) {
-    println!("onboarding filed: {}", onboarding["filed"]);
-    println!(
-        "onboarding status: {}",
-        onboarding["status"].as_str().unwrap_or("unknown")
-    );
-    for line in onboarding_evidence_lines(onboarding) {
-        println!("{line}");
-    }
+fn onboarding_lines(onboarding: &serde_json::Value) -> Vec<String> {
+    let mut lines = vec![
+        format!("onboarding filed: {}", onboarding["filed"]),
+        format!(
+            "onboarding status: {}",
+            onboarding["status"].as_str().unwrap_or("unknown")
+        ),
+    ];
+    lines.extend(onboarding_evidence_lines(onboarding));
     if let Some(documents) = onboarding["documents"].as_array() {
         for doc in documents {
-            println!(
+            lines.push(format!(
                 "  {} (visibility: {})",
                 doc["id"],
                 doc["visibility"].as_str().unwrap_or("unknown")
-            );
+            ));
         }
     }
+    lines
 }
 
 /// The live onboarding envelope and the evidence filed for it.
@@ -312,11 +313,19 @@ fn drive_folder_lines(value: &serde_json::Value) -> Vec<String> {
 }
 
 fn print_status(value: &serde_json::Value) {
+    for line in status_lines(value) {
+        println!("{line}");
+    }
+}
+
+/// The human-readable status report, one printed line per entry.
+fn status_lines(value: &serde_json::Value) -> Vec<String> {
+    let mut lines = Vec::new();
     if let Some(archive) = value.get("repository_archive") {
         if let Some(error) = archive["error"].as_str() {
-            println!("Repository archive: {error}");
+            lines.push(format!("Repository archive: {error}"));
         } else {
-            println!("Repository archive: {archive}");
+            lines.push(format!("Repository archive: {archive}"));
         }
     }
 
@@ -329,23 +338,23 @@ fn print_status(value: &serde_json::Value) {
         "source_state",
         "onboarding_jurisdiction",
     ] {
-        println!("{field}: {}", value[field].as_str().unwrap_or("none"));
+        lines.push(format!(
+            "{field}: {}",
+            value[field].as_str().unwrap_or("none")
+        ));
     }
     if let Some(description) = value["description"].as_str() {
-        println!("Description: {description}");
+        lines.push(format!("Description: {description}"));
     }
-    for line in closeout_lines(value) {
-        println!("{line}");
-    }
-    println!("{}\n{}", ownership_line(value), integrations_line(value));
-    for line in drive_folder_lines(value) {
-        println!("{line}");
-    }
+    lines.extend(closeout_lines(value));
+    lines.push(ownership_line(value));
+    lines.push(integrations_line(value));
+    lines.extend(drive_folder_lines(value));
     if let Some(history) = value["history"].as_array() {
-        println!("status history:");
+        lines.push("status history:".to_owned());
         for entry in history {
             let field = |key: &str| entry[key].as_str().unwrap_or("none");
-            println!(
+            lines.push(format!(
                 "  {} -> {} (effective: {}, recorded: {}, reason: {}, attester: {})",
                 field("from_status"),
                 field("to_status"),
@@ -353,31 +362,31 @@ fn print_status(value: &serde_json::Value) {
                 field("recorded_at"),
                 field("reason"),
                 field("attesting_person_id")
-            );
+            ));
         }
     }
-    print_onboarding(&value["onboarding"]);
+    lines.extend(onboarding_lines(&value["onboarding"]));
     if let Some(adoptions) = value["envelopes"]
         .as_array()
         .or_else(|| value["adopted_envelopes"].as_array())
     {
         for adoption in adoptions {
             let envelope = &adoption["envelope"];
-            println!("{}", envelope_heading(adoption));
+            lines.push(envelope_heading(adoption));
             if let Some(signers) = envelope["signers"].as_array() {
                 for signer in signers {
                     let signed = signer["signedDateTime"]
                         .as_str()
                         .map_or_else(String::new, |at| format!(" ({at})"));
-                    println!(
+                    lines.push(format!(
                         "  {}: {}{signed}",
                         signer["name"].as_str().unwrap_or("unknown"),
                         signer["status"].as_str().unwrap_or("unknown")
-                    );
+                    ));
                 }
             }
             if let Some(sent) = envelope["sentDateTime"].as_str() {
-                println!("  sent: {sent}");
+                lines.push(format!("  sent: {sent}"));
             }
             for document in envelope["envelopeDocuments"]
                 .as_array()
@@ -385,21 +394,25 @@ fn print_status(value: &serde_json::Value) {
                 .flatten()
             {
                 if let Some(name) = document["name"].as_str() {
-                    println!("  document: {name}");
+                    lines.push(format!("  document: {name}"));
                 }
             }
         }
     }
     if let Some(workspace) = value["workspace"].as_object() {
         for (step, outcome) in workspace {
-            println!("workspace {step}: {}", outcome.as_str().unwrap_or_default());
+            lines.push(format!(
+                "workspace {step}: {}",
+                outcome.as_str().unwrap_or_default()
+            ));
         }
     }
     if let Some(missing) = value["missing"].as_array() {
         for item in missing {
-            println!("missing: {}", item.as_str().unwrap_or_default());
+            lines.push(format!("missing: {}", item.as_str().unwrap_or_default()));
         }
     }
+    lines
 }
 
 #[cfg(test)]
@@ -607,5 +620,78 @@ mod ownership_tests {
     #[test]
     fn a_project_with_no_owner_says_so() {
         assert_eq!(ownership_line(&json!({})), "Firm: none; brand: none");
+    }
+
+    #[test]
+    fn the_status_report_prints_history_onboarding_envelopes_workspace_and_gaps() {
+        let value = json!({
+            "repository_archive": {"error": "origin is unreachable"},
+            "code": "sample-matter", "status": "active", "project_status": "open",
+            "description": "Synthetic matter",
+            "closeout": {"error": "billing unreadable"},
+            "drive_folders": {"error": "Drive is unreachable"},
+            "history": [{"from_status": "pitch", "to_status": "open", "reason": "signed"}],
+            "onboarding": {
+                "filed": true, "status": "complete", "envelope": "env-1",
+                "verified_by": "lawyer@example.test", "method": "wet ink",
+                "documents": [{"id": "doc-1", "visibility": "client"}, {"id": "doc-2"}],
+            },
+            "adopted_envelopes": [{
+                "notation_id": "n-1",
+                "envelope": {
+                    "envelopeId": "e-1", "status": "completed",
+                    "sentDateTime": "2030-01-01T00:00:00Z",
+                    "signers": [
+                        {"name": "Sam Sample", "status": "completed",
+                         "signedDateTime": "2030-01-02T00:00:00Z"},
+                        {"status": "sent"},
+                    ],
+                    "envelopeDocuments": [{"name": "Engagement.pdf"}, {"documentId": "certificate"}],
+                },
+            }],
+            "workspace": {"clone": "present", "skills": 3},
+            "missing": ["retainer", 7],
+        });
+        let lines = status_lines(&value);
+        for expected in [
+            "Repository archive: origin is unreachable",
+            "code: sample-matter",
+            "closed_at: none",
+            "Description: Synthetic matter",
+            "closeout: billing unreadable",
+            "Firm: none; brand: none",
+            "Firm Integrations: Google Calendar unknown; Google Drive unknown",
+            "Drive folders: Drive is unreachable",
+            "status history:",
+            "  pitch -> open (effective: none, recorded: none, reason: signed, attester: none)",
+            "onboarding filed: true",
+            "onboarding status: complete",
+            "onboarding envelope: env-1",
+            "  \"doc-1\" (visibility: client)",
+            "  \"doc-2\" (visibility: unknown)",
+            "DocuSign envelope e-1: completed (Notation n-1)",
+            "  Sam Sample: completed (2030-01-02T00:00:00Z)",
+            "  unknown: sent",
+            "  sent: 2030-01-01T00:00:00Z",
+            "  document: Engagement.pdf",
+            "workspace clone: present",
+            "workspace skills: ",
+            "missing: retainer",
+            "missing: ",
+        ] {
+            assert!(
+                lines.iter().any(|line| line == expected),
+                "{expected}: {lines:#?}"
+            );
+        }
+        assert!(lines
+            .iter()
+            .any(|line| line.starts_with("onboarding attested by: lawyer@example.test (wet ink)")));
+        let archived = status_lines(&json!({"repository_archive": {"state": "sealed"}}));
+        assert_eq!(archived[0], r#"Repository archive: {"state":"sealed"}"#);
+        assert!(archived.contains(&"onboarding status: unknown".to_owned()));
+        assert!(archived.contains(&"drive folder: none linked".to_owned()));
+        let disabled = status_lines(&json!({"drive_folders": {"enabled": false}}));
+        assert!(disabled.contains(&"Drive folders: disabled".to_owned()));
     }
 }

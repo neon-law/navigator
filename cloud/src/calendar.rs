@@ -6274,4 +6274,119 @@ mod tests {
             .any(|key| key.starts_with(super::INVITED_GUEST_PREFIX)));
         assert!(mirror.private_properties.contains_key("deadline_id"));
     }
+
+    #[tokio::test]
+    async fn push_channels_open_with_a_ttl_and_stop_idempotently() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/calendars/c_matter/events/watch"))
+            .and(body_partial_json(serde_json::json!({
+                "id": "channel-1",
+                "type": "web_hook",
+                "address": "https://push.example.test/hook",
+                "token": "synthetic-token",
+                "params": {"ttl": "604800"},
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"resourceId": "resource-1", "expiration": "1798761600000"}),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/calendars/c_noexpiry/events/watch"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"resourceId": "resource-2"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/calendars/c_refused/events/watch"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/calendars/c_garbled/events/watch"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let google = google(&server);
+        let watched = google
+            .watch_events(
+                "c_matter",
+                "channel-1",
+                "https://push.example.test/hook",
+                "synthetic-token",
+            )
+            .await
+            .unwrap();
+        assert_eq!(watched.resource_id, "resource-1");
+        assert_eq!(watched.expires_at.timestamp_millis(), 1_798_761_600_000);
+
+        let before = chrono::Utc::now();
+        let defaulted = google
+            .watch_events(
+                "c_noexpiry",
+                "channel-2",
+                "https://push.example.test/hook",
+                "t",
+            )
+            .await
+            .unwrap();
+        assert_eq!(defaulted.resource_id, "resource-2");
+        assert!(defaulted.expires_at >= before + chrono::Duration::days(7));
+
+        assert!(matches!(
+            google
+                .watch_events(
+                    "c_refused",
+                    "channel-3",
+                    "https://push.example.test/hook",
+                    "t"
+                )
+                .await,
+            Err(CalendarError::Api {
+                action: "opening a calendar push channel",
+                status: 403
+            })
+        ));
+        assert!(matches!(
+            google
+                .watch_events(
+                    "c_garbled",
+                    "channel-4",
+                    "https://push.example.test/hook",
+                    "t"
+                )
+                .await,
+            Err(CalendarError::Response { .. })
+        ));
+
+        for (resource, status) in [("live", 204), ("gone", 404), ("expired", 410)] {
+            Mock::given(method("POST"))
+                .and(path("/channels/stop"))
+                .and(body_json(
+                    serde_json::json!({"id": "channel-1", "resourceId": resource}),
+                ))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+            google.stop_channel("channel-1", resource).await.unwrap();
+        }
+        Mock::given(method("POST"))
+            .and(path("/channels/stop"))
+            .and(body_json(
+                serde_json::json!({"id": "channel-1", "resourceId": "refused"}),
+            ))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            google.stop_channel("channel-1", "refused").await,
+            Err(CalendarError::Api {
+                action: "stopping a calendar push channel",
+                status: 500
+            })
+        ));
+    }
 }
