@@ -23,8 +23,8 @@ Code: `store::project_calendar::ensure`, `store::project_calendar::sync_membersh
   owner's domain, and successful Workspace delegation; a Clerk also needs a supervising Lawyer DRI. When an assignment
   ends, the job revokes the reader grant and any event access it marked for that participant. It refuses automatic
   sharing on calendars with public or domain-wide access.
-- **Invitations.** By default staff get shared access only; a Project or event can instead invite eligible staff as
-  guests. Navigator removes only invitations it manages.
+- **Invitations.** By default Project participants get shared access only; a Project or event can instead invite
+  eligible participants as guests. Navigator removes only invitations it manages.
 - **Changes made in Google Calendar.** The mirror holds a Google push channel on each recorded calendar, renewed two
   days before it expires, and reconciles the Project within seconds of a change, adopting a changed date, title, or
   reminders. Only a hash of each channel's token is kept. A deployment without an HTTPS canonical host opens no channels

@@ -252,10 +252,10 @@ reader grant, so the calendar leaves their calendar list and every client that s
 
 ### Staff invitations
 
-On the Calendar page, select a Project and open **Staff invitations**. **Shared access only** is the default. **Invite
-eligible Project staff** adds verified, assigned clerks, lawyers, admins, and owners as guests. The setting covers
-direct Google Calendar events, bookings, and mirrored Deadlines. On an event, use **Choose participants** to save a
-narrower list, including an empty list. **Use Project setting** restores inheritance.
+On the Calendar page, select a Project and open **Staff invitations**, where the default setting is **Shared access
+only**. **Invite eligible Project staff** adds verified, assigned clerks, lawyers, admins, and owners as guests. The
+setting covers direct Google Calendar events, bookings, and mirrored Deadlines. On an event, use **Choose participants**
+to save a narrower list, including an empty list. **Use Project setting** restores inheritance.
 
 Use `navigator project calendar invitations` to inspect the setting and eligible participant IDs. Pass `shared` or
 `invite` to change the default. Use `navigator project calendar guests <event-id>` with a `--participant <person-id>`
