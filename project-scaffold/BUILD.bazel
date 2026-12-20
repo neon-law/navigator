@@ -6,4 +6,11 @@ navigator_lib(
     compile_data = ["//:cross_package_data"],
 )
 
+# The court-filing skill files the CLI embeds at compile time.
+filegroup(
+    name = "skills",
+    srcs = glob(["skills/**"]),
+    visibility = ["//cli:__pkg__"],
+)
+
 exports_files(["Cargo.toml"])
