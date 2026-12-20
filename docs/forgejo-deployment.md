@@ -58,6 +58,28 @@ before enforcing the policy, including when a fresh runner starts. Use reserved 
 since auto-allocated addresses can change. If a staging rollback is needed, remove the policy coordinate and reconcile
 the same release to clear the Forgejo backend binding.
 
+Move a running row in this order, so that no step cuts off a source the next one needs:
+
+1. **Pin the NAT.** On a row whose NAT already runs with auto-allocated addresses, reserve the regional address, then
+   point the existing NAT at it with `gcloud compute routers nats update <nat> --router <router> --region <region>
+   --nat-external-ip-pool=<address-name>`. Store `NAVIGATOR_NAT_IP_NAME` with `hudson ops deployments set` so a later
+   `hudson ops gcp setup` keeps the same address. The switch resets open outbound connections once, so expect one failed
+   runner controller tick. Confirm from a pod that outbound requests leave from the reserved address.
+2. **Route the gateway address over the tailnet.** The Forgejo host shares the deployment's gateway address with the
+   public site. On each egress node, add that address as a `/32` to the routes it already advertises, with `tailscale
+   set --advertise-routes=<existing>,<gateway-ip>/32` and every other setting kept, including `--advertise-exit-node`
+   where the node offers one. A tailnet admin approves the new route on each node, or the tailnet policy approves it
+   through `autoApprovers` for the egress tag. Tailnet requests to the public site then leave through the egress nodes
+   too; the site itself stays public.
+3. **Create the policy unattached.** Allow the tailnet egress addresses and the reserved NAT address, and end with the
+   default HTTP 403.
+4. **Read who would be cut off.** Group the Forgejo backend's load balancer request log for the last few days by source
+   address and user agent. Every source outside the allowed list loses access. Make sure each person working from
+   outside the tailnet has enrolled a device before enforcing.
+5. **Enforce.** Store `NAVIGATOR_FORGEJO_ARMOR_POLICY` and `NAVIGATOR_FORGEJO_EGRESS_IPS` with `hudson ops deployments
+   set`, then reconcile the release. Cloud Armor takes about a minute to apply at the edge. A browser that opened its
+   connection before Tailscale came up keeps receiving 403 until that connection closes; quitting the browser clears it.
+
 ### Commit signing and Actions opt-in
 
 Use the deployment's published cloud record; no private deployment checkout is required. Store
