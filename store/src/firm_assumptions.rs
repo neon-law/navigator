@@ -397,6 +397,34 @@ mod tests {
     use crate::postgres::fixtures::{connect, fresh_schema};
     use crate::postgres::PostgresDb;
     use serde_json::json;
+
+    #[test]
+    fn assumption_types_round_trip_their_schema_words_and_type_json_like_jsonb() {
+        let all = [
+            AssumptionType::Integer,
+            AssumptionType::Number,
+            AssumptionType::Text,
+            AssumptionType::Boolean,
+        ];
+        for kind in all {
+            assert_eq!(AssumptionType::parse(kind.as_str()).unwrap(), kind);
+        }
+        assert!(matches!(
+            AssumptionType::parse("date"),
+            Err(FirmAssumptionError::Catalog)
+        ));
+        assert!(AssumptionType::Integer.matches(&json!(3)));
+        assert!(!AssumptionType::Integer.matches(&json!(3.5)));
+        assert!(
+            AssumptionType::Number.matches(&json!(3)),
+            "an integer is a number"
+        );
+        assert!(AssumptionType::Number.matches(&json!(3.5)));
+        assert!(AssumptionType::Text.matches(&json!("three")));
+        assert!(!AssumptionType::Text.matches(&json!(3)));
+        assert!(AssumptionType::Boolean.matches(&json!(false)));
+        assert!(!AssumptionType::Boolean.matches(&json!("false")));
+    }
     use sqlx::Row;
     use uuid::Uuid;
 

@@ -1142,6 +1142,113 @@ mod tests {
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use sqlx::postgres::{PgConnectOptions, PgSslMode};
 
+    fn failed(outcome: Option<PostgresExport>) -> String {
+        match outcome {
+            Some(PostgresExport::Failed { error }) => error,
+            other => panic!("expected a failed export, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configured_export_names_each_missing_setting_and_publishes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = FsStorage::new(root.path()).await.unwrap();
+        let coverage = r#"{"navigator":{"relations":[]},"forgejo":{"relations":[]}}"#;
+        let settings = |pairs: Vec<(&'static str, String)>| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| value.clone())
+            }
+        };
+        assert!(failed(export_configured(|_| None, &storage, None).await)
+            .contains("NAVIGATOR_POSTGRES_HOST"));
+        assert!(failed(
+            export_configured(
+                settings(vec![("NAVIGATOR_POSTGRES_HOST", " ".into())]),
+                &storage,
+                None
+            )
+            .await
+        )
+        .contains("NAVIGATOR_POSTGRES_HOST"));
+        assert!(failed(
+            export_configured(
+                settings(vec![("NAVIGATOR_POSTGRES_HOST", "127.0.0.1".into())]),
+                &storage,
+                None
+            )
+            .await
+        )
+        .contains("NAVIGATOR_ARCHIVE_COVERAGE"));
+        assert!(failed(
+            export_configured(
+                settings(vec![
+                    ("NAVIGATOR_POSTGRES_HOST", "127.0.0.1".into()),
+                    ("NAVIGATOR_ARCHIVE_COVERAGE", "{not json".into()),
+                ]),
+                &storage,
+                None
+            )
+            .await
+        )
+        .contains("decode reviewed database coverage"));
+        store::test_support::with_postgres(async {
+            let error = failed(
+                export_configured(
+                    settings(vec![
+                        ("NAVIGATOR_POSTGRES_HOST", "127.0.0.1".into()),
+                        ("NAVIGATOR_ARCHIVE_COVERAGE", coverage.into()),
+                    ]),
+                    &storage,
+                    None,
+                )
+                .await,
+            );
+            assert!(error.contains("NAVIGATOR_ARCHIVE_FORGEJO_USER"), "{error}");
+            let error = failed(
+                export_configured(
+                    settings(vec![
+                        ("NAVIGATOR_POSTGRES_HOST", "127.0.0.1".into()),
+                        ("NAVIGATOR_ARCHIVE_COVERAGE", coverage.into()),
+                        ("NAVIGATOR_ARCHIVE_POSTGRES_USER", "archive_reader".into()),
+                    ]),
+                    &storage,
+                    None,
+                )
+                .await,
+            );
+            assert!(
+                error.contains("NAVIGATOR_ARCHIVE_POSTGRES_PASSWORD"),
+                "{error}"
+            );
+        })
+        .await;
+        assert!(
+            storage.list("").await.unwrap().is_empty(),
+            "nothing was published"
+        );
+    }
+
+    #[tokio::test]
+    async fn calendar_confirmation_requires_the_navigator_watermark() {
+        store::test_support::with_postgres(async {
+            let db = store::postgres::PostgresDb::application().await.unwrap();
+            let generation = crate::coverage::PairedManifest {
+                format_version: 1,
+                generation: uuid::Uuid::now_v7(),
+                databases: Vec::new(),
+                cross_database_atomic: false,
+            };
+            let error = confirm_calendar_backups(&db, &generation)
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("watermark missing"));
+        })
+        .await;
+    }
+
     /// A disposable database holding the canonical schema, or `None` when no
     /// PostgreSQL test port is configured (and the lane does not require one).
     async fn postgres() -> Option<PgPool> {

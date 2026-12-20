@@ -5135,4 +5135,130 @@ mod tests {
             assert!(error.contains(refusal), "{error}");
         }
     }
+
+    #[test]
+    fn every_action_describes_what_it_changes() {
+        let named = |name: &str| name.to_string();
+        let described: Vec<String> = [
+            Action::CreateCodeowners,
+            Action::UpdateRepositorySettings,
+            Action::CreateRuleset { name: named("a") },
+            Action::UpdateRuleset { name: named("b") },
+            Action::DeleteRuleset { name: named("c") },
+            Action::CreateLabel { name: named("d") },
+            Action::UpdateLabel { name: named("e") },
+            Action::UpdateDeployEnvironment { name: named("f") },
+        ]
+        .iter()
+        .map(Action::description)
+        .collect();
+        assert_eq!(
+            described,
+            [
+                "create .github/CODEOWNERS",
+                "update repository settings",
+                "create ruleset a",
+                "update ruleset b",
+                "delete ruleset c",
+                "create label d",
+                "update label e",
+                "update deploy environment f",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn applying_ruleset_deletions_and_label_changes_reaches_each_endpoint() {
+        let server = MockServer::start().await;
+        let client = test_client(&server);
+        let policy = RepositoryPolicy {
+            labels: &TEST_LABELS,
+            ..NAVIGATOR_POLICY
+        };
+        let ids = HashMap::from([
+            ("gone".to_string(), 7_u64),
+            ("kept".to_string(), 8_u64),
+            ("refused".to_string(), 9_u64),
+        ]);
+        Mock::given(method("DELETE"))
+            .and(path("/repos/acme/navigator/rulesets/7"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/repos/acme/navigator/rulesets/8"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/repos/acme/navigator/rulesets/9"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("broken"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/acme/navigator/labels"))
+            .and(body_json(
+                serde_json::json!({"name": "one", "description": "first", "color": LABEL_COLOR}),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/repos/acme/navigator/labels/two"))
+            .and(body_json(
+                serde_json::json!({"new_name": "two", "description": "second"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (client, ids) = (&client, &ids);
+        let run = move |action| {
+            apply(
+                policy,
+                TEST_ACTIONS_APP_ID,
+                client,
+                ids,
+                &[],
+                REQUIRED_CHECK,
+                action,
+            )
+        };
+        run(Action::DeleteRuleset {
+            name: "gone".into(),
+        })
+        .await
+        .unwrap();
+        run(Action::DeleteRuleset {
+            name: "kept".into(),
+        })
+        .await
+        .unwrap();
+        let error = run(Action::DeleteRuleset {
+            name: "refused".into(),
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("returned 500: broken"), "{error}");
+        let error = run(Action::DeleteRuleset {
+            name: "unknown".into(),
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert_eq!(error, "no live id for ruleset unknown");
+        run(Action::CreateLabel { name: "one".into() })
+            .await
+            .unwrap();
+        run(Action::UpdateLabel { name: "two".into() })
+            .await
+            .unwrap();
+        assert!(run(Action::CreateLabel {
+            name: "absent".into()
+        })
+        .await
+        .is_err());
+    }
 }

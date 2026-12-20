@@ -623,3 +623,63 @@ async fn email_is_citext_matching_any_case_and_keeping_the_entered_casing() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn firm_scoped_lookups_and_creates_see_only_firm_members() {
+    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
+        return;
+    };
+    let pg = crate::postgres::fixtures::connect(&options, &database).await;
+    crate::postgres::fixtures::activate_application(&pg).await;
+    PostgresDb::with_test_db(pg.clone(), async {
+        let application_store = crate::application_store::ApplicationStore::uninitialized();
+        let person = |name: &str| NewPerson::new(name, format!("{}@example.test", Uuid::now_v7()));
+        let member = super::create(&pg, &application_store, &person("Scoped Member"))
+            .await
+            .unwrap();
+        let firm = Uuid::new_v4();
+        sqlx::query("INSERT INTO firm (id,name,slug,status) VALUES ($1,'Scoped Firm','scoped-firm','active')")
+            .bind(firm)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO person_firm_role (person_id,firm_id,membership) VALUES ($1,$2,'clerk')")
+            .bind(member.id)
+            .bind(firm)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+
+        let clients = super::by_role_and_firm(&pg, Role::Client, firm).await.unwrap();
+        assert_eq!(clients.iter().map(|row| row.id).collect::<Vec<_>>(), [member.id]);
+        assert!(super::by_role_and_firm(&pg, Role::Owner, firm)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(super::directory_by_id(&pg, member.id, None)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(super::directory_by_id(&pg, member.id, Some(&[Uuid::new_v4()]))
+            .await
+            .unwrap()
+            .is_none());
+
+        let existing = super::find_or_create(&pg, &application_store, &NewPerson::new(
+            "Another Name",
+            member.email.to_uppercase(),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(existing.id, member.id);
+        assert!(matches!(
+            super::create(&pg, &application_store, &NewPerson::new("Twin", member.email.clone())).await,
+            Err(PersonError::EmailTaken)
+        ));
+        assert!(matches!(
+            super::create_with_origin(&pg, &person("Unvouched Client"), Some((firm, member.id))).await,
+            Err(PersonError::WriteReturnedNothing)
+        ));
+    })
+    .await;
+}

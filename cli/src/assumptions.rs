@@ -241,7 +241,10 @@ mod tests {
         let error = execute_at(FIRM, &base, "synthetic", AssumptionsCmd::List)
             .await
             .unwrap_err();
-        assert_eq!(error.to_string(), "assumptions command refused (403 Forbidden)");
+        assert_eq!(
+            error.to_string(),
+            "assumptions command refused (403 Forbidden)"
+        );
 
         let _login = crate::test_paths::stored_login(&base);
         assert_eq!(

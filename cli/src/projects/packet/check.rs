@@ -597,4 +597,37 @@ mod tests {
         );
         assert_eq!(report.open(), 0, "{:?}", report.findings);
     }
+
+    #[test]
+    fn the_command_reports_each_paper_and_an_unreadable_one_in_either_format() {
+        let dir = packet();
+        // The unsigned Pre-Filing declaration keeps the packet open.
+        assert_eq!(run(dir.path(), false), ExitCode::FAILURE);
+        assert_eq!(run(dir.path(), true), ExitCode::FAILURE);
+        std::fs::write(
+            dir.path().join("File-Ready/2026.12.02_broken.pdf"),
+            b"not a pdf",
+        )
+        .unwrap();
+        let (_, reports) = check_folder(dir.path()).unwrap();
+        let broken = reports
+            .iter()
+            .find(|report| report.file == "2026.12.02_broken.pdf")
+            .unwrap();
+        assert_eq!(
+            (broken.pages, broken.open()),
+            (0, 1),
+            "{:?}",
+            broken.findings
+        );
+
+        let empty = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            dir.path().join(super::super::MANIFEST),
+            empty.path().join(super::super::MANIFEST),
+        )
+        .unwrap();
+        assert_eq!(run(empty.path(), false), ExitCode::SUCCESS);
+        assert_ne!(run(&empty.path().join("absent"), false), ExitCode::SUCCESS);
+    }
 }

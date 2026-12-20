@@ -777,6 +777,99 @@ mod tests {
         Ok(())
     }
 
+    /// A routine close needs a readable, settled Legal Plan closeout; any
+    /// close warns about unfinished Closeout Checks.
+    #[tokio::test]
+    async fn a_routine_close_refuses_unverified_or_unpaid_legal_plan_closeouts() -> Result<()> {
+        let id = uuid::Uuid::new_v4();
+        let (site, _login) = crate::projects::test_login::site(
+            serde_json::json!([{ "id": id, "code": "matter", "status": "open" }]),
+        )
+        .await;
+        let host = site.uri();
+        let route = format!("/app/api/projects/{id}/status");
+        let ignore = |_: &str| {};
+        // An unreadable status refuses a routine close and only warns otherwise.
+        let error = check_closeout(
+            Some(&host),
+            "matter",
+            ClosureReason::EngagementCompleted,
+            ignore,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("Could not verify Legal Plan payment"));
+        let mut warnings = Vec::new();
+        check_closeout(Some(&host), "matter", ClosureReason::FirmWithdrew, |line| {
+            warnings.push(line.to_owned());
+        })
+        .await?;
+        assert!(
+            warnings[0].contains("could not read the Closeout Checks"),
+            "{warnings:?}"
+        );
+
+        for (closeout, expected) in [
+            (
+                serde_json::json!({"error": "billing unavailable"}),
+                "billing unavailable. Could not verify",
+            ),
+            (
+                serde_json::json!({"legal_plan_payment_blockers": ["claim 7 is unpaid", 3]}),
+                "claim 7 is unpaid",
+            ),
+        ] {
+            let mounted = wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path(route.as_str()))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "closeout": closeout })),
+                )
+                .mount_as_scoped(&site)
+                .await;
+            let error = check_closeout(
+                Some(&host),
+                "matter",
+                ClosureReason::EngagementCompleted,
+                ignore,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error:#}");
+            drop(mounted);
+        }
+
+        crate::projects::test_login::answer(
+            &site,
+            "GET",
+            &route,
+            200,
+            serde_json::json!({"closeout": {
+                "legal_plan_payment_blockers": [],
+                "billing_complete": false,
+                "testimonial_complete": true,
+                "billing_open": ["invoice 12 is unpaid"],
+            }}),
+        )
+        .await;
+        let mut warnings = Vec::new();
+        check_closeout(
+            Some(&host),
+            "matter",
+            ClosureReason::EngagementCompleted,
+            |line| warnings.push(line.to_owned()),
+        )
+        .await?;
+        let shown = warnings.join("\n");
+        assert!(shown.contains("finish the Closeout Checks"), "{shown}");
+        assert!(
+            shown.contains("billing: not complete (invoice 12 is unpaid)"),
+            "{shown}"
+        );
+        assert!(shown.contains("navigator project billing status --project matter"));
+        Ok(())
+    }
+
     #[test]
     fn pitch_envelope_warning_reads_adopted_evidence_when_the_unified_list_is_absent() {
         let id = uuid::Uuid::new_v4();

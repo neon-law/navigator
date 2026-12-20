@@ -813,3 +813,79 @@ async fn a_countersign_attestation_cites_the_envelope_and_verifies_the_project()
     assert_eq!(row.1.as_deref(), Some("docusign_countersign"));
     pg.pool().close().await;
 }
+
+#[tokio::test]
+async fn agreements_list_notation_runs_and_unlinked_filings_and_pending_esign_tracks_the_request() {
+    let Some((pg, project, notation)) = native_notation_fixture().await else {
+        return;
+    };
+    assert!(agreements(&pg, &[]).await.unwrap().is_empty());
+    let code: String = sqlx::query_scalar("SELECT code FROM project WHERE id=$1")
+        .bind(project)
+        .fetch_one(pg.pool())
+        .await
+        .unwrap();
+    let listed = agreements(&pg, &[project]).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (
+            listed[0].project.as_str(),
+            listed[0].notation_id,
+            listed[0].state.as_str()
+        ),
+        (code.as_str(), Some(notation), "END")
+    );
+    assert!(pending_esign(&pg, &[project]).await.unwrap().is_empty());
+
+    let root = tempfile::tempdir().unwrap();
+    let storage: Arc<dyn StorageService> =
+        Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
+    let upload = IngestArgs {
+        project_id: project,
+        source: "upload",
+        filename: "standalone-retainer.pdf",
+        kind: "onboarding",
+        content_type: "application/pdf",
+        description: None,
+        secondary_storage_key: None,
+        visibility: "internal",
+    };
+    file_document(
+        &pg,
+        &storage,
+        &upload,
+        &DocumentIdentity::default(),
+        None,
+        b"filed",
+    )
+    .await
+    .unwrap();
+    let listed = agreements(&pg, &[project]).await.unwrap();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    let filed = listed.iter().find(|row| row.state == "filed").unwrap();
+    assert_eq!(filed.title, "standalone-retainer.pdf");
+    assert!(filed.document_id.is_some() && filed.notation_id.is_none());
+    assert_eq!(documents(&pg, project).await.unwrap().len(), 1);
+
+    let disconnected = crate::application_store::ApplicationStore::uninitialized();
+    let envelope = Uuid::now_v7().to_string();
+    PostgresDb::with_test_db(pg.clone(), async {
+        crate::signatures::record_request(
+            &disconnected,
+            notation,
+            crate::signatures::SignatureProvider::DocuSign,
+            &envelope,
+        )
+        .await
+        .unwrap();
+    })
+    .await;
+    let pending = pending_esign(&pg, &[project]).await.unwrap();
+    assert_eq!(pending[&project].provider_id, envelope);
+    assert_eq!(pending[&project].state, "requested");
+    let listed = agreements(&pg, &[project]).await.unwrap();
+    let run = listed.iter().find(|row| row.notation_id.is_some()).unwrap();
+    assert_eq!(run.envelope_id.as_deref(), Some(envelope.as_str()));
+    assert_eq!(run.state, "requested");
+    pg.pool().close().await;
+}

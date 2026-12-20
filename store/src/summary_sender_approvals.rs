@@ -288,6 +288,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn approval_is_verified_scoped_revocable_and_audited() {
         test_support::with_required_postgres(async {
             let (db, firm, actor, _, _, project) = setup().await;
@@ -349,6 +350,45 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(rows.len(), 2);
+            let listed = list_for_firm(&db, Role::Admin, Some(actor), firm)
+                .await
+                .unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].id, approval.id);
+            assert_ne!(
+                listed[0].status, "approved",
+                "a revoked approval is listed as revoked"
+            );
+            assert!(matches!(
+                list_for_firm(&db, Role::Client, None, firm).await,
+                Err(ApprovalError::NotAuthorized)
+            ));
+            assert!(matches!(
+                approve(
+                    &db,
+                    Role::Admin,
+                    actor,
+                    firm,
+                    project,
+                    "has space",
+                    "sender@example.com"
+                )
+                .await,
+                Err(ApprovalError::InvalidProviderAccount)
+            ));
+            assert!(matches!(
+                approve(
+                    &db,
+                    Role::Admin,
+                    actor,
+                    firm,
+                    Uuid::now_v7(),
+                    "sendgrid-account",
+                    "sender@example.com"
+                )
+                .await,
+                Err(ApprovalError::NotAuthorized)
+            ));
         })
         .await;
     }

@@ -1226,6 +1226,30 @@ mod firm_connector_tests {
     }
 
     #[test]
+    fn a_checkout_without_codex_config_gets_one_with_the_firm_connector() {
+        let root = tempfile::tempdir().unwrap();
+        let mut report = Report::default();
+        sync_firm_connector(
+            root.path(),
+            "https://firm.example.test/app",
+            false,
+            false,
+            &mut report,
+        )
+        .unwrap();
+        let written = std::fs::read_to_string(root.path().join(".codex/config.toml")).unwrap();
+        assert!(
+            written.contains("[mcp_servers.navigator_firm]"),
+            "{written}"
+        );
+        assert!(
+            written.contains("https://firm.example.test/mcp"),
+            "{written}"
+        );
+        assert_eq!(report.changes.len(), 1);
+    }
+
+    #[test]
     fn connector_sync_names_an_unusable_config_instead_of_rewriting_it() {
         let sync = |root: &std::path::Path| {
             let mut report = Report::default();
@@ -1818,6 +1842,56 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_brand_host_without_a_session_leaves_its_unnamed_checkouts_unresolved() {
+        use views::brand::BrandKey;
+        let elsewhere = wiremock::MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&elsewhere.uri()).await;
+        let host = format!("https://{}", BrandKey::Daybridge.apex().unwrap());
+        let checkout = |code: &str, firm: Option<&str>| Checkout {
+            dir: PathBuf::from(code),
+            code: code.to_owned(),
+            host: Some(host.clone()),
+            firm: firm.map(str::to_owned),
+        };
+        let (named, unnamed) = (checkout("named", Some("firm-a")), checkout("unnamed", None));
+        let mut report = Report::default();
+        let mut unresolved = BTreeSet::new();
+        let mut every_host_read = true;
+        let firms = read_brand_hosted_firms(
+            &host,
+            &[&named],
+            &mut report,
+            &mut unresolved,
+            &mut every_host_read,
+        )
+        .await;
+        assert!(firms.is_empty() && every_host_read && report.missing.is_empty());
+
+        let firms = read_brand_hosted_firms(
+            &host,
+            &[&named, &unnamed],
+            &mut report,
+            &mut unresolved,
+            &mut every_host_read,
+        )
+        .await;
+        assert!(firms.is_empty());
+        assert!(!every_host_read);
+        assert_eq!(unresolved, BTreeSet::from(["unnamed".to_owned()]));
+        assert!(report.missing[0].contains("could not read Project ownership"));
+
+        let neon = read_brand_hosted_firms(
+            &elsewhere.uri(),
+            &[&unnamed],
+            &mut report,
+            &mut unresolved,
+            &mut every_host_read,
+        )
+        .await;
+        assert!(neon.is_empty());
+    }
+
     fn project(root: &Path, code: &str, firm: &str) {
         let dir = root.join(code);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2361,6 +2435,34 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&clark).unwrap(), canonical);
         assert!(!courts.join("retired-county-nv-filing.md").exists());
+    }
+
+    #[test]
+    fn a_symlinked_claude_directory_keeps_its_links_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.path().join(".claude")).unwrap();
+        let report = materialize(
+            root.path(),
+            project_scaffold::WORKSPACE_SKILLS,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            false,
+        )
+        .unwrap();
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|note| note.contains("resolves through a symlink")),
+            "{:?}",
+            report.notes
+        );
+        assert!(std::fs::read_dir(elsewhere.path())
+            .unwrap()
+            .next()
+            .is_none());
+        report.print_moves(true);
     }
 
     #[test]

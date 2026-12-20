@@ -2074,4 +2074,78 @@ mod tests {
             Err(ForgeError::Api { status: 404, .. })
         ));
     }
+
+    #[cfg(feature = "git-bundle")]
+    #[tokio::test]
+    async fn organization_backup_inventory_reads_every_page_and_refuses_unverifiable_rows() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        let row = |id: u64, name: &str| {
+            json!({
+                "id": id, "name": name, "owner": {"login": "firm-a"},
+                "html_url": format!("{}/firm-a/{name}", server.uri()),
+                "private": true, "empty": id.is_multiple_of(2)
+            })
+        };
+        let first: Vec<_> = (1..=50)
+            .map(|id| row(id, &format!("project-{id}")))
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/firm-a/repos"))
+            .and(query_param("page", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(first))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/firm-a/repos"))
+            .and(query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json([row(51, "project-51")]))
+            .mount(&server)
+            .await;
+        let inventory = forge(&server, "firm-a").backup_inventory().await.unwrap();
+        assert_eq!(inventory.len(), 51);
+        assert_eq!(
+            inventory["project-2"],
+            super::BackupRepository { id: 2, empty: true }
+        );
+        assert!(!inventory["project-51"].empty);
+
+        let mut public = row(7, "public-project");
+        public["private"] = json!(false);
+        let mut foreign = row(8, "foreign-project");
+        foreign["owner"]["login"] = json!("firm-b");
+        let mut unidentified = row(9, "unidentified-project");
+        unidentified["id"] = serde_json::Value::Null;
+        let mut unnamed = row(10, "unnamed-project");
+        unnamed["name"] = serde_json::Value::Null;
+        for (body, expected) in [
+            (public, "not private"),
+            (foreign, "foreign"),
+            (unidentified, "incomplete"),
+            (unnamed, "unnamed"),
+        ] {
+            let refusing = MockServer::start().await;
+            let mut body = body;
+            body["html_url"] = json!(body["html_url"]
+                .as_str()
+                .unwrap()
+                .replace(&server.uri(), &refusing.uri()));
+            Mock::given(method("GET"))
+                .and(path("/api/v1/orgs/firm-a/repos"))
+                .respond_with(ResponseTemplate::new(200).set_body_json([body]))
+                .mount(&refusing)
+                .await;
+            let error = forge(&refusing, "firm-a")
+                .backup_inventory()
+                .await
+                .unwrap_err();
+            match (expected, error) {
+                ("not private", ForgeError::NotPrivate { .. })
+                | ("foreign", ForgeError::ForeignRepository { .. })
+                | ("incomplete" | "unnamed", ForgeError::Unsupported(_)) => {}
+                (_, other) => panic!("{expected}: {other}"),
+            }
+        }
+    }
 }

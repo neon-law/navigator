@@ -62,3 +62,59 @@ pub async fn unresolved(
     .fetch_all(db.pool())
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{link_retry, record_failure, unresolved};
+    use crate::postgres::fixtures::{connect, fresh_schema};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn a_retry_resolves_only_failures_recorded_before_it_started() {
+        let Some((options, database)) = fresh_schema().await else {
+            return;
+        };
+        let pg = connect(&options, &database).await;
+        let (project, respondent) = (Uuid::now_v7(), Uuid::now_v7());
+        record_failure(&pg, project, "synthetic_intake", respondent)
+            .await
+            .unwrap();
+        record_failure(&pg, project, "synthetic_letter", respondent)
+            .await
+            .unwrap();
+        let before = chrono::Utc::now() - chrono::Duration::hours(1);
+        link_retry(
+            &pg,
+            project,
+            "synthetic_intake",
+            respondent,
+            Uuid::now_v7(),
+            before,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            unresolved(&pg, project).await.unwrap().len(),
+            2,
+            "a retry that started before the failure does not resolve it"
+        );
+        link_retry(
+            &pg,
+            project,
+            "synthetic_intake",
+            respondent,
+            Uuid::now_v7(),
+            chrono::Utc::now() + chrono::Duration::seconds(1),
+        )
+        .await
+        .unwrap();
+        let open: Vec<String> = unresolved(&pg, project)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(code, _)| code)
+            .collect();
+        assert_eq!(open, vec!["synthetic_letter".to_string()]);
+        pg.pool().close().await;
+    }
+}

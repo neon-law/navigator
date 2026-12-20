@@ -664,3 +664,64 @@ async fn sealed_local_generation_refuses_bad_manifests_checksums_symlinks_and_re
     })
     .await;
 }
+
+#[test]
+fn a_paired_scope_validates_and_its_coverage_counts_against_the_object_budget() {
+    let root = Path::new("/synthetic-private-archive");
+    let paired = paired_scope(&config(root));
+    paired.validate_inner().unwrap();
+    let mut sealed = paired_scope(&object_store::tests::configured());
+    sealed.validate_inner().unwrap();
+    if let CaptureScope::Paired { coverage, .. } = &mut sealed.capture {
+        let rule = crate::coverage::Rule::Export(crate::coverage::Relation {
+            schema: "public".into(),
+            name: "synthetic".into(),
+            kind: crate::coverage::RelationKind::Table,
+            accessible: true,
+        });
+        let budget = sealed.object_store.as_ref().unwrap().max_objects;
+        coverage.navigator.relations = vec![rule; budget];
+    }
+    assert!(sealed
+        .validate_inner()
+        .unwrap_err()
+        .to_string()
+        .contains("object budget"));
+}
+
+#[tokio::test]
+async fn execute_without_destinations_seals_one_generation_and_reuses_it_on_retry() {
+    store::test_support::with_postgres(async {
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let storage = tempfile::tempdir().unwrap();
+        let root = storage.path().canonicalize().unwrap();
+        let mut config = config(&root);
+        config.destinations.clear();
+        config.source_identity_sha256 = source_identity(pg.pool()).await.unwrap();
+        let mut request = Request {
+            capture_id: None,
+            delivery_attempt: 0,
+            config_sha256: config.digest().unwrap(),
+            config,
+            reuse_local: None,
+        };
+        let report = execute(&request).await.unwrap();
+        assert!(report.destinations.is_empty());
+        assert!(report.all_destinations_acknowledged);
+        assert!(
+            !report.catalog_promoted,
+            "transport never promotes a catalog"
+        );
+        assert_eq!(report.config_sha256, request.config_sha256);
+        request.reuse_local = Some(report.local.clone());
+        let retried = execute(&request).await.unwrap();
+        assert_eq!(
+            retried.local.inventory_sha256,
+            report.local.inventory_sha256
+        );
+        assert_eq!(retried.local.rows, report.local.rows);
+        request.delivery_attempt = 4;
+        assert!(execute(&request).await.is_err());
+    })
+    .await;
+}

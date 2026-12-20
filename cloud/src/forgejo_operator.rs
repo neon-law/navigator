@@ -528,4 +528,69 @@ mod tests {
         );
         assert!(error.is_err(), "the reserved seat cannot mint credentials");
     }
+
+    #[tokio::test]
+    async fn a_first_mint_deletes_nothing_and_refusals_are_classified_without_the_token() {
+        let server = MockServer::start().await;
+        identity(&server, "navigator-operator").await;
+        accounts(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/admin/users/synthetic-lawyer/tokens"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!([{"id": 9, "name": "by hand"}])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/admin/users/synthetic-lawyer/tokens"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": 12, "name": MANAGED_TOKEN_TITLE, "sha1": "first-minted-token",
+            })))
+            .mount(&server)
+            .await;
+        let operator = client(&server);
+        assert_eq!(
+            operator
+                .mint_git_credential("synthetic.lawyer@example.test")
+                .await
+                .unwrap(),
+            (
+                "synthetic-lawyer".to_owned(),
+                "first-minted-token".to_owned()
+            )
+        );
+        let shown = format!("{operator:?}");
+        assert!(shown.contains("navigator-operator") && shown.contains("[redacted]"));
+        assert!(!shown.contains("synthetic-token"), "{shown}");
+
+        for (status, expected) in [(401, "auth"), (403, "auth"), (502, "api")] {
+            let refusing = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&refusing)
+                .await;
+            let error = client(&refusing).verify_identity().await.unwrap_err();
+            match (expected, error) {
+                ("auth", OperatorMintError::Authentication)
+                | ("api", OperatorMintError::Api { status: 502, .. }) => {}
+                (_, other) => panic!("{status}: {other}"),
+            }
+        }
+
+        for (login, token) in [("", "t"), ("has space", "t"), ("navigator-operator", "  ")] {
+            assert!(matches!(
+                ForgejoOperator::new("https://forge.example.test", login, token),
+                Err(OperatorMintError::InvalidConfig(_))
+            ));
+        }
+        assert!(ForgejoOperator::from_lookup(|_| None)
+            .await
+            .unwrap()
+            .is_none());
+    }
 }

@@ -477,6 +477,46 @@ records:
 ";
 
     #[tokio::test]
+    async fn records_naming_an_unknown_project_person_or_entity_are_refused() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            project(&application_store, "sample-estate").await;
+            person(&application_store, "grantor@example.com").await;
+            let header = "lookup_fields:\n  - project_id\n  - role\n  - successor_order\nrecords:\n";
+            for (record, expected) in [
+                (
+                    "  - project: { code: no-such-matter }\n    role: trustee\n    successor_order: 1\n    person: { email: grantor@example.com }\n",
+                    "unknown project code",
+                ),
+                (
+                    "  - role: trustee\n    successor_order: 1\n    person: { email: grantor@example.com }\n",
+                    "names no project",
+                ),
+                (
+                    "  - project: { code: sample-estate }\n    role: trustee\n    successor_order: 1\n    person: { email: nobody@example.com }\n",
+                    "unknown person email",
+                ),
+                (
+                    "  - project: { code: sample-estate }\n    role: trustee\n    successor_order: 1\n    entity: { name: No Such Trust Company }\n",
+                    "unknown entity",
+                ),
+            ] {
+                let error = import(
+                    &application_store,
+                    SeedModel::FiduciaryRole,
+                    &format!("{header}{record}"),
+                    false,
+                    None,
+                )
+                .await
+                .expect_err(expected);
+                assert!(format!("{error:#}").contains(expected), "{error:#}");
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn fiduciary_roles_import_then_reimport_unchanged() {
         crate::test_support::with_postgres(async {
             let application_store = crate::application_store::ApplicationStore::uninitialized();

@@ -115,13 +115,13 @@ mod tests {
             #[command(flatten)]
             docusign: super::DocuSignCmd,
         }
-        let argv = ["docusign"].into_iter().chain(args.iter().copied()).chain([
+        let command_line = ["docusign"].into_iter().chain(args.iter().copied()).chain([
             "--host",
             base,
             "--firm",
             "0192f0a0-0000-7000-8000-000000000001",
         ]);
-        super::run(Cli::try_parse_from(argv).unwrap().docusign).await
+        super::run(Cli::try_parse_from(command_line).unwrap().docusign).await
     }
 
     #[tokio::test]

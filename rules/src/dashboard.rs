@@ -846,6 +846,18 @@ mod tests {
     use super::{catalog, scaffold, skeleton, Family, Lens, Section, UNIVERSAL};
     use crate::kind::Kind;
 
+    #[test]
+    fn section_headings_are_spaced_and_capitalized() {
+        for section in Section::ALL {
+            let heading = section.heading();
+            assert_eq!(heading.to_lowercase(), section.as_str().replace('_', " "));
+            assert!(
+                heading.chars().next().is_some_and(char::is_uppercase),
+                "{heading}"
+            );
+        }
+    }
+
     /// Every dashboard kind, taken from the enum rather than re-listed, so
     /// a new kind joins these tests automatically.
     fn dashboard_kinds() -> Vec<Kind> {

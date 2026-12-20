@@ -494,4 +494,67 @@ rust-version = \"1.95\"
         let manifest = "[workspace.package]\nedition = \"2021\"\n";
         assert!(set_workspace_version(manifest, "26.8.14").is_err());
     }
+
+    fn git(root: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn checkout(branch: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet", "-b", branch]);
+        git(
+            root,
+            &["config", "user.email", "release-version@example.com"],
+        );
+        git(root, &["config", "user.name", "Release Version"]);
+        git(root, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"26.12.1\"\n",
+        )
+        .unwrap();
+        git(root, &["add", "Cargo.toml"]);
+        git(root, &["commit", "--quiet", "-m", "start"]);
+        dir
+    }
+
+    #[test]
+    fn the_command_writes_and_commits_the_bump_only_from_a_clean_release_branch() {
+        use std::process::ExitCode;
+        let refused = ExitCode::from(2);
+        let missing = std::path::Path::new("/nonexistent/Cargo.toml");
+        assert_eq!(super::run(missing, " ", true), refused);
+        assert_eq!(super::run(missing, "not-a-version", true), refused);
+        assert_eq!(super::run(missing, "26.12.2", true), refused);
+
+        let main = checkout("main");
+        let manifest = main.path().join("Cargo.toml");
+        assert_eq!(super::run(&manifest, "26.12.2", false), refused);
+        assert_eq!(super::run(&manifest, "26.12.2", true), ExitCode::SUCCESS);
+        assert!(std::fs::read_to_string(&manifest)
+            .unwrap()
+            .contains("26.12.2"));
+        assert_eq!(super::run(&manifest, "26.12.2", true), ExitCode::SUCCESS);
+
+        let branch = checkout("release/next");
+        let manifest = branch.path().join("Cargo.toml");
+        std::fs::write(branch.path().join("stray.txt"), "dirty").unwrap();
+        assert_eq!(super::run(&manifest, "26.12.3", false), refused);
+        std::fs::remove_file(branch.path().join("stray.txt")).unwrap();
+        assert_eq!(super::run(&manifest, "26.12.3", false), ExitCode::SUCCESS);
+        let subject = git(branch.path(), &["log", "-1", "--format=%s"]);
+        assert_eq!(subject.trim(), "chore(release): 26.12.3");
+        assert_eq!(super::run(&manifest, "26.12.3", false), refused);
+
+        std::fs::write(&manifest, "[package]\nname = \"x\"\n").unwrap();
+        git(branch.path(), &["commit", "--quiet", "-am", "reshape"]);
+        assert_eq!(super::run(&manifest, "26.12.4", false), refused);
+    }
 }

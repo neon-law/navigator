@@ -1674,6 +1674,39 @@ pub fn set_span_parent(span: &tracing::Span, traceparent: Option<&str>, tracesta
 mod tests {
 
     #[test]
+    fn the_sanitizing_subscriber_forwards_span_lifecycle_to_its_inner_subscriber() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let subscriber = super::SanitizingSubscriber::new(
+            tracing_subscriber::registry()
+                .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink)),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            let outer = tracing::info_span!("outer", stage = tracing::field::Empty);
+            outer.record("stage", "archive");
+            let inner = tracing::info_span!("inner");
+            inner.follows_from(&outer);
+            let copy = inner.clone();
+            {
+                let _entered = copy.enter();
+                assert_eq!(
+                    tracing::Span::current()
+                        .metadata()
+                        .map(tracing::Metadata::name),
+                    Some("inner")
+                );
+                super::set_span_parent(
+                    &copy,
+                    Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+                    Some("vendor=value"),
+                );
+            }
+            drop(copy);
+            drop(inner);
+            assert!(outer.metadata().is_some());
+        });
+    }
+
+    #[test]
     fn init_without_a_collector_installs_the_subscriber_and_exports_nothing() {
         if std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_some() {
             return;

@@ -55,6 +55,36 @@ fn inventory_flags_all_four_layers() {
     assert_eq!(json[3]["layer"], "release");
 }
 
+#[test]
+fn the_text_listing_names_every_layer_and_a_move_names_its_destination() {
+    let root = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        ".agents/skills/.navigator-owned",
+        "skill:released\n",
+    );
+    write(
+        root.path(),
+        ".agents/skills/released/SKILL.md",
+        "# Released\n",
+    );
+    write(root.path(), ".firm/sample/skills/demo/SKILL.md", SKILL);
+    write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
+    list(Some(root.path()), false, &[]).unwrap();
+    assert_eq!(
+        [
+            Layer::Release,
+            Layer::Firm,
+            Layer::WorkspaceLocal,
+            Layer::UserLevel
+        ]
+        .map(Layer::label),
+        ["release", "firm", "workspace-local", "user-level"]
+    );
+    assert_eq!(Destination::Release.label(), "release");
+    assert_eq!(Destination::Firm("sample".into()).label(), "Firm sample");
+}
+
 fn pending(root: &Path, destination: Destination, reviewed: &Snapshot) -> String {
     let name = "demo";
     let item = Pending {

@@ -445,4 +445,43 @@ mod tests {
         let error = load(&BytesStore(bytes), &manifest).expect_err("must refuse");
         assert!(matches!(error, EphemerisError::InvalidManifest { .. }));
     }
+
+    #[test]
+    fn incomplete_manifest_entries_are_refused_before_store_access() {
+        let digest = "a".repeat(64);
+        let problem = |edit: fn(&mut EphemerisFile)| {
+            let mut manifest = manifest_for("kernel.bsp", digest.clone(), 10);
+            edit(&mut manifest.files[0]);
+            match manifest.validate().unwrap_err() {
+                EphemerisError::InvalidManifest { problem } => problem,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        assert!(problem(|file| file.name = "nested/kernel.bsp".into()).contains("bare file names"));
+        assert!(problem(|file| file.bytes = 0).contains("nonzero size"));
+        assert!(problem(|file| file.sha256 = "zz".into()).contains("SHA-256"));
+        assert!(problem(|file| file.source = " ".into()).contains("incomplete source provenance"));
+        let mut empty = manifest_for("kernel.bsp", digest, 10);
+        empty.files.clear();
+        assert!(empty.validate().is_err());
+    }
+
+    #[test]
+    fn a_missing_root_directory_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("absent");
+        std::env::set_var(DATA_DIR_ENV, &missing);
+        let refused = FilesystemStore::from_env();
+        std::env::set_var(DATA_DIR_ENV, dir.path());
+        let accepted = FilesystemStore::from_env();
+        std::env::remove_var(DATA_DIR_ENV);
+        let unset = FilesystemStore::from_env();
+        assert!(matches!(refused, Err(EphemerisError::MissingDataDir(path)) if path == missing));
+        assert!(accepted.is_ok());
+        assert!(matches!(unset, Err(EphemerisError::MissingDataDir(_))));
+        let error = FilesystemStore::new(dir.path())
+            .read("absent.bsp")
+            .unwrap_err();
+        assert!(matches!(error, EphemerisError::Io { .. }));
+    }
 }

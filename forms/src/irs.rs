@@ -196,3 +196,127 @@ fn form_4626_answers(answers: &Answers) -> Result<Answers, FieldMapError> {
     }
     Ok(normalized)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answers(fields: &[(&str, &str)]) -> Answers {
+        fields
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn reason(result: Result<Option<Answers>, FieldMapError>) -> &'static str {
+        match result.unwrap_err() {
+            FieldMapError::InvalidAnswer { reason, .. } => reason,
+            other => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    #[test]
+    fn w9_normalizes_classification_owners_address_and_a_split_ssn() {
+        let ssn = ["000", "00", "0000"].join("-");
+        let out = form_answers(
+            "us__form_w9",
+            &answers(&[
+                ("entity__taxpayer.tax_classification", "llc"),
+                (W9_LLC, "s"),
+                (W9_FOREIGN_OWNERS, "false"),
+                ("address__taxpayer.city", "Exampleton"),
+                ("address__taxpayer.state", "WA"),
+                ("address__taxpayer.zip", "99999"),
+                (W9_SSN, &ssn),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(out[W9_TAX_CLASS], "llc");
+        assert_eq!(out[W9_LLC], "S");
+        assert_eq!(out[W9_FOREIGN_OWNERS], "Off");
+        assert_eq!(
+            out["address__taxpayer.city_state_zip"],
+            "Exampleton, WA 99999"
+        );
+        assert_eq!(out[&format!("{W9_SSN}_first")], "000");
+        assert_eq!(out[&format!("{W9_SSN}_middle")], "00");
+        assert_eq!(out[&format!("{W9_SSN}_last")], "0000");
+        let yes = form_answers("us__form_w9", &answers(&[(W9_FOREIGN_OWNERS, "yes")]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(yes[W9_FOREIGN_OWNERS], "1");
+        assert_eq!(
+            form_answers("us__form_other", &Answers::new()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn w9_refuses_unknown_choices_and_malformed_numbers() {
+        let w9 = |fields: &[(&str, &str)]| form_answers("us__form_w9", &answers(fields));
+        assert_eq!(reason(w9(&[(W9_LLC, "x")])), "enter C, S, or P");
+        assert_eq!(
+            reason(w9(&[(W9_FOREIGN_OWNERS, "maybe")])),
+            "enter yes or no"
+        );
+        assert_eq!(
+            reason(w9(&[(W9_SSN, "12-3")])),
+            "enter nine digits in the official format"
+        );
+    }
+
+    #[test]
+    fn form_4626_splits_year_ends_and_flattens_part_i_rows() {
+        let out = form_answers(
+            "us__form_4626",
+            &answers(&[
+                ("custom_datetime__first_year_end", "2025-12-31T00:00:00Z"),
+                (
+                    PART_I,
+                    r#"[{"line":"1a","a":" 10 ","b":5,"c":null},{"line":"2b","a":"  "}]"#,
+                ),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(out["custom_datetime__first_year_end.year"], "2025");
+        assert_eq!(out["custom_datetime__first_year_end.month"], "12");
+        assert_eq!(out["custom_datetime__first_year_end.day"], "31");
+        assert_eq!(out[&format!("{PART_I}.a_1a")], "10");
+        assert_eq!(out[&format!("{PART_I}.b_1a")], "5");
+        assert!(!out.contains_key(&format!("{PART_I}.c_1a")));
+        assert!(!out.contains_key(&format!("{PART_I}.a_2b")));
+    }
+
+    #[test]
+    fn form_4626_refuses_bad_dates_and_rows() {
+        let form = |fields: &[(&str, &str)]| form_answers("us__form_4626", &answers(fields));
+        for date in ["2025-12", "25-12-31", "2025-13-01", "2025-12-32"] {
+            assert_eq!(
+                reason(form(&[("custom_datetime__second_year_end", date)])),
+                "enter a tax year ending date"
+            );
+        }
+        assert_eq!(
+            reason(form(&[(PART_I, "nope")])),
+            "enter rows with a printed line number and the supplied amounts"
+        );
+        assert_eq!(
+            reason(form(&[(PART_I, r#"[{"a":"1"}]"#)])),
+            "enter the printed line number for each row"
+        );
+        assert_eq!(
+            reason(form(&[(PART_I, r#"[{"line":"1a"},{"line":"1a"}]"#)])),
+            "provide each printed Part I line at most once"
+        );
+        assert_eq!(
+            reason(form(&[(PART_I, r#"[{"line":"99"}]"#)])),
+            "provide each printed Part I line at most once"
+        );
+        assert_eq!(
+            reason(form(&[(PART_I, r#"[{"line":"1a","a":true}]"#)])),
+            "enter an approved amount or leave it blank"
+        );
+    }
+}

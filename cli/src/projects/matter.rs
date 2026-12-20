@@ -779,4 +779,82 @@ mod tests {
         let contents = std::fs::read_to_string(&notice).unwrap();
         assert_eq!(super::counsel_state_mismatch(&notice, &contents), None);
     }
+
+    /// A blank bar number is filled from the signed-in lawyer's admission in
+    /// the Project's jurisdiction, and each reason it cannot be is named.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_blank_bar_number_reads_the_signed_in_admission() {
+        use crate::projects::test_login::{answer, site};
+        use serde_json::json;
+        let (server, _login) = site(json!([])).await;
+        let manifest = format!(
+            "project:\n  host: {}\n  name: sample-matter\n",
+            server.uri()
+        );
+        let block = |number: &str, status: &str| {
+            json!({
+                "identity": {
+                    "person_id": uuid::Uuid::nil(), "name": "Test Counsel",
+                    "email": "counsel@example.test", "firm": "Sample Firm",
+                    "brand": "neon", "booking_url": null,
+                },
+                "jurisdiction": "NV",
+                "admission": {"number": number, "status": status, "license_url": null},
+                "office": null,
+            })
+        };
+        answer(
+            &server,
+            "GET",
+            "/app/api/counsel/NV",
+            200,
+            block("00042", "active"),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/counsel/WA",
+            200,
+            block("00043", "inactive"),
+        )
+        .await;
+        let counsel = |name: &str| word::matter::Counsel {
+            name: name.into(),
+            bar_jurisdiction: "nv".into(),
+            ..Default::default()
+        };
+        let mut named = counsel("Test Counsel");
+        super::resolve_bar_admission(&mut named, &manifest, "NV").unwrap();
+        assert_eq!(
+            (named.bar_number.as_str(), named.bar_jurisdiction.as_str()),
+            ("00042", "NV")
+        );
+
+        let mut other = counsel("Other Counsel");
+        let error = super::resolve_bar_admission(&mut other, &manifest, "NV").unwrap_err();
+        assert!(error.contains("must match the counsel name"), "{error}");
+
+        let mut inactive = counsel("Test Counsel");
+        let error = super::resolve_bar_admission(&mut inactive, &manifest, "WA").unwrap_err();
+        assert!(error.contains("no usable bar admission"), "{error}");
+
+        let error = super::resolve_bar_admission(&mut counsel("Test Counsel"), &manifest, "CA")
+            .unwrap_err();
+        assert!(
+            error.contains("could not verify a bar admission"),
+            "{error}"
+        );
+
+        let error = super::resolve_bar_admission(
+            &mut counsel("Test Counsel"),
+            "project:\n  name: sample-matter\n",
+            "NV",
+        )
+        .unwrap_err();
+        assert!(error.contains("host"), "{error}");
+
+        let mut pro_per = counsel("");
+        assert!(super::resolve_bar_admission(&mut pro_per, "not: [yaml", "NV").is_ok());
+    }
 }

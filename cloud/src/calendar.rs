@@ -6276,6 +6276,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn push_channels_open_with_a_ttl_and_stop_idempotently() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -6386,6 +6387,241 @@ mod tests {
             Err(CalendarError::Api {
                 action: "stopping a calendar push channel",
                 status: 500
+            })
+        ));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn google_retirement_reads_the_version_deletes_by_it_and_requires_a_single_writer() {
+        let server = MockServer::start().await;
+        for (id, status, body) in [
+            (
+                "c_closed",
+                200,
+                serde_json::json!({"id": "c_closed", "etag": "\"v7\""}),
+            ),
+            (
+                "c_other",
+                200,
+                serde_json::json!({"id": "c_elsewhere", "etag": "v1"}),
+            ),
+            (
+                "c_unversioned",
+                200,
+                serde_json::json!({"id": "c_unversioned", "etag": ""}),
+            ),
+            ("c_gone", 410, serde_json::json!({})),
+            ("c_refused", 500, serde_json::json!({})),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/calendars/{id}")))
+                .and(query_param("fields", "id,etag"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let google = google(&server);
+        assert_eq!(
+            google.calendar_etag("c_closed").await.unwrap().as_deref(),
+            Some("\"v7\"")
+        );
+        assert_eq!(google.calendar_etag("c_gone").await.unwrap(), None);
+        for id in ["c_other", "c_unversioned"] {
+            assert!(matches!(
+                google.calendar_etag(id).await,
+                Err(CalendarError::InvalidEventBackup)
+            ));
+        }
+        assert!(matches!(
+            google.calendar_etag("c_refused").await,
+            Err(CalendarError::Api { status: 500, .. })
+        ));
+
+        Mock::given(method("DELETE"))
+            .and(path("/calendars/c_closed"))
+            .and(wiremock::matchers::header("if-match", "\"v7\""))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/calendars/c_closed"))
+            .respond_with(ResponseTemplate::new(412))
+            .mount(&server)
+            .await;
+        google.delete_calendar("c_closed", "\"v7\"").await.unwrap();
+        assert!(matches!(
+            google.delete_calendar("c_closed", "stale").await,
+            Err(CalendarError::Api {
+                action: "deleting the archived secondary calendar",
+                status: 412
+            })
+        ));
+
+        let owner = serde_json::json!({"role": "owner", "scope": {"type": "user", "value": "Owner@Calendar.test"}});
+        let reader = serde_json::json!({"role": "reader", "scope": {"type": "user", "value": "reader@example.test"}});
+        let writer = serde_json::json!({"role": "writer", "scope": {"type": "user", "value": "lawyer@example.test"}});
+        let hidden = serde_json::json!({"role": "none", "scope": {"type": "default"}});
+        for (id, pages) in [
+            (
+                "c_single",
+                vec![vec![owner.clone(), hidden.clone()], vec![reader.clone()]],
+            ),
+            ("c_shared", vec![vec![owner.clone(), writer]]),
+            ("c_orphaned", vec![vec![reader.clone()]]),
+        ] {
+            let last = pages.len() - 1;
+            for (index, items) in pages.into_iter().enumerate() {
+                let mut page = serde_json::json!({"items": items});
+                if index < last {
+                    page["nextPageToken"] = format!("page-{}", index + 1).into();
+                }
+                let mut mock = Mock::given(method("GET")).and(path(format!("/calendars/{id}/acl")));
+                if index > 0 {
+                    mock = mock.and(query_param("pageToken", format!("page-{index}")));
+                }
+                mock.respond_with(ResponseTemplate::new(200).set_body_json(page))
+                    .with_priority(if index > 0 { 1 } else { 5 })
+                    .mount(&server)
+                    .await;
+            }
+        }
+        google
+            .verify_retirement_acl("c_single", "owner@calendar.test")
+            .await
+            .unwrap();
+        assert!(matches!(
+            google
+                .verify_retirement_acl("c_shared", "owner@calendar.test")
+                .await,
+            Err(CalendarError::Api {
+                action: "verifying the closed calendar has a single writer",
+                status: 409
+            })
+        ));
+        assert!(matches!(
+            google
+                .verify_retirement_acl("c_orphaned", "owner@calendar.test")
+                .await,
+            Err(CalendarError::Api {
+                action: "verifying the closed calendar owner",
+                status: 403
+            })
+        ));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn google_reader_revocation_deletes_the_matching_rule_and_confirms_it_is_gone() {
+        let server = MockServer::start().await;
+        let reader = |id: Option<&str>| {
+            let mut rule = serde_json::json!({
+                "etag": "\"r1\"",
+                "role": "reader",
+                "scope": {"type": "user", "value": "Reader@Example.test"}
+            });
+            if let Some(id) = id {
+                rule["id"] = id.into();
+            }
+            rule
+        };
+        let owner = serde_json::json!({"id": "user:owner", "role": "owner", "scope": {"type": "user", "value": "owner@calendar.test"}});
+        // Revoked: the rule is listed once, deleted, then absent.
+        Mock::given(method("GET"))
+            .and(path("/calendars/c_revoked/acl"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"items": [owner.clone(), reader(Some("user:reader"))]}),
+            ))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/calendars/c_revoked/acl"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"items": [owner.clone()]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/calendars/c_revoked/acl/user:reader"))
+            .and(wiremock::matchers::header("if-match", "\"r1\""))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // Stuck: the delete answers 404 but the reader is still listed.
+        Mock::given(method("GET"))
+            .and(path("/calendars/c_stuck/acl"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"items": [reader(Some("user:reader"))]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/calendars/c_stuck/acl/user:reader"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        // Unidentified: a reader rule with no id cannot be deleted.
+        Mock::given(method("GET"))
+            .and(path("/calendars/c_unidentified/acl"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"items": [reader(None)]})),
+            )
+            .mount(&server)
+            .await;
+        // Refused: the delete itself fails.
+        Mock::given(method("GET"))
+            .and(path("/calendars/c_refused/acl"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"items": [reader(Some("user:reader"))]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/calendars/c_refused/acl/user:reader"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+
+        let google = google(&server);
+        google
+            .revoke_reader("c_revoked", "reader@example.test")
+            .await
+            .unwrap();
+        google
+            .revoke_reader("c_revoked", "absent@example.test")
+            .await
+            .unwrap();
+        let conflict = |result: Result<(), CalendarError>| {
+            matches!(
+                result,
+                Err(CalendarError::Api {
+                    action: "revoking a calendar reader",
+                    status: 409
+                })
+            )
+        };
+        assert!(conflict(
+            google.revoke_reader("c_stuck", "reader@example.test").await
+        ));
+        assert!(conflict(
+            google
+                .revoke_reader("c_unidentified", "reader@example.test")
+                .await
+        ));
+        assert!(matches!(
+            google
+                .revoke_reader("c_refused", "reader@example.test")
+                .await,
+            Err(CalendarError::Api {
+                action: "revoking a calendar reader",
+                status: 403
             })
         ));
     }

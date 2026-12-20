@@ -24,22 +24,6 @@ impl DocumentModel {
     }
 }
 
-impl DocumentModel {
-    #[must_use]
-    pub fn empty() -> Self {
-        Self {
-            protocol_version: crate::PROTOCOL_VERSION,
-            package: PackageInventory::default(),
-            stories: Vec::new(),
-            styles: Vec::new(),
-            numbering: Vec::new(),
-            comments: Vec::new(),
-            diagnostics: Vec::new(),
-            revision_nodes: Vec::new(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PackageInventory {
     pub parts: Vec<PackagePart>,
@@ -251,15 +235,6 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    #[must_use]
-    pub fn unsupported_revision(anchor: &str, kind: &str) -> Self {
-        Self {
-            code: DiagnosticCode::UnsupportedRevision,
-            severity: DiagnosticSeverity::Error,
-            anchor: format!("{anchor}:{kind}"),
-        }
-    }
-
     #[must_use]
     pub fn unsupported_numbering(anchor: &str) -> Self {
         Self::outline(DiagnosticCode::UnsupportedNumbering, anchor)

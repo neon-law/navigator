@@ -291,6 +291,81 @@ mod tests {
     use super::apply;
 
     #[test]
+    fn the_declared_letter_refuses_unsafe_manifests_and_paths() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("navigator.yaml")).unwrap();
+        let error = super::declared(root.path()).unwrap_err();
+        assert!(error.to_string().contains("regular file"), "{error:#}");
+        std::fs::remove_dir(root.path().join("navigator.yaml")).unwrap();
+        let page = |draft: &str| {
+            format!(
+                "pages:\n  - slug: engagement\n    kind: engagement_billing_records\n    title: Engagement\n    draft: '{draft}'\n"
+            )
+        };
+        std::fs::write(root.path().join("navigator.yaml"), page("letters/old.md")).unwrap();
+        let error = super::declared(root.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("relative Markdown path"),
+            "{error:#}"
+        );
+        for bad in [
+            "drafts/../old.md",
+            "drafts",
+            "/drafts/old.md",
+            "drafts/old.txt",
+        ] {
+            assert!(super::relative(bad).is_err(), "{bad}");
+        }
+        assert!(super::relative("templates/letter.md").is_ok());
+        std::fs::create_dir(root.path().join("drafts")).unwrap();
+        std::fs::create_dir(root.path().join("templates")).unwrap();
+        let error = super::declared(root.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("both drafts/ and templates/"),
+            "{error:#}"
+        );
+    }
+
+    fn refuse_removal(_: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    #[test]
+    fn a_destination_outside_the_repository_or_not_a_file_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("drafts")).unwrap();
+        let source = root.path().join("drafts/old.md");
+        std::fs::write(&source, "Letter.").unwrap();
+        let error = apply(
+            root.path(),
+            &source,
+            &outside.path().join("onboarding__letter.md"),
+            "Letter.",
+            "Migrated.",
+            refuse_removal,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("outside the Project"),
+            "{error:#}"
+        );
+        let target = root.path().join("drafts/onboarding__letter.md");
+        std::fs::create_dir(&target).unwrap();
+        let error = apply(
+            root.path(),
+            &source,
+            &target,
+            "Letter.",
+            "Migrated.",
+            refuse_removal,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("regular file"), "{error:#}");
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "Letter.");
+    }
+
+    #[test]
     fn a_stale_source_snapshot_refuses_before_replacing_files() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("drafts")).unwrap();

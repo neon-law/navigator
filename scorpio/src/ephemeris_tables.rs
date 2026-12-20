@@ -1706,6 +1706,11 @@ mod artifact_tests {
         let (from, to) = (table.from, table.to_exclusive);
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("reference");
+        let reload = || {
+            existing_manifest(&dir, from, to, &source(), false, false)
+                .unwrap()
+                .unwrap()
+        };
         let ready = publish_table(
             &dir,
             &table,
@@ -1722,9 +1727,7 @@ mod artifact_tests {
             assert!(dir.join(name).is_file(), "{name} missing");
         }
 
-        let saved = existing_manifest(&dir, from, to, &source(), false, false)
-            .unwrap()
-            .unwrap();
+        let saved = reload();
         let snapshot = saved.0.snapshot_id.clone();
         let derived = saved.1.clone();
         let TableResult::Verified(verified) = publish_table(
@@ -1746,9 +1749,7 @@ mod artifact_tests {
         assert_eq!(verified.source_sha256, digest(&source()));
         assert!(verified.iceberg_sha256.is_none() && verified.duckdb_sha256.is_none());
 
-        let saved = existing_manifest(&dir, from, to, &source(), false, false)
-            .unwrap()
-            .unwrap();
+        let saved = reload();
         assert!(matches!(
             publish_table(
                 &dir,
@@ -1766,9 +1767,7 @@ mod artifact_tests {
 
         let mut changed = table.clone();
         changed.rows[0].position.declination_deg = -23.0;
-        let saved = existing_manifest(&dir, from, to, &source(), false, false)
-            .unwrap()
-            .unwrap();
+        let saved = reload();
         let error = publish_table(
             &dir,
             &changed,
@@ -1789,9 +1788,7 @@ mod artifact_tests {
         );
 
         std::fs::write(dir.join(CSV), b"tampered").unwrap();
-        let saved = existing_manifest(&dir, from, to, &source(), false, false)
-            .unwrap()
-            .unwrap();
+        let saved = reload();
         let error = publish_table(
             &dir,
             &table,

@@ -863,6 +863,23 @@ mod tests {
     use crate::test_support::seed_calendar_project;
 
     #[test]
+    fn calendar_outcomes_report_distinct_snake_case_slugs() {
+        let outcomes = [
+            CalendarOutcome::Created,
+            CalendarOutcome::Adopted,
+            CalendarOutcome::Present,
+            CalendarOutcome::ReadOnly,
+            CalendarOutcome::RecordedResourceMissing,
+        ];
+        let slugs: std::collections::BTreeSet<_> = outcomes.iter().map(|o| o.slug()).collect();
+        assert_eq!(slugs.len(), outcomes.len());
+        assert!(slugs
+            .iter()
+            .all(|slug| slug.chars().all(|c| c.is_ascii_lowercase() || c == '_')));
+        assert_eq!(CalendarOutcome::ReadOnly.slug(), "read_only");
+    }
+
+    #[test]
     fn a_person_hiding_demo_matters_gets_no_calendar_access_or_invitation() {
         let row = |hidden: bool| {
             (

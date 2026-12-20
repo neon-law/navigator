@@ -1862,6 +1862,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn exported_receipts_apply_only_link_metadata_to_the_matching_brand() {
         test_support::with_required_postgres(async {
             let db = crate::application_store::ApplicationStore::uninitialized();
@@ -1951,7 +1952,9 @@ mod tests {
             assert!(import_receipts(&db, read(serialize(&metadata)))
                 .await
                 .unwrap());
-            assert!(!import_receipts(&db, metadata).await.unwrap());
+            assert!(!import_receipts(&db, read(serialize(&metadata)))
+                .await
+                .unwrap());
             let after = find_by_id(&db, to).await.unwrap().unwrap();
             assert_eq!(after.status, before.status);
             assert_eq!(after.publish_at, before.publish_at);
@@ -1962,6 +1965,41 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty());
+
+            let mut duplicated = read(serialize(&metadata));
+            let twin =
+                serde_json::from_value(serde_json::to_value(&duplicated.social_links[0]).unwrap())
+                    .unwrap();
+            duplicated.social_links.push(twin);
+            assert!(matches!(
+                import_receipts(&db, duplicated).await,
+                Err(PostError::InvalidSocialLink(_))
+            ));
+            let mut conflicting = read(serialize(&metadata));
+            conflicting.social_links[0].post_id = "remote-8".into();
+            conflicting.social_links[0].permalink =
+                "https://www.facebook.com/synthetic/posts/remote-8".into();
+            assert!(
+                matches!(
+                    import_receipts(&db, conflicting).await,
+                    Err(PostError::InvalidSocialLink(_))
+                ),
+                "a recorded link is not silently replaced by another post id"
+            );
+            let mut missing = read(serialize(&metadata));
+            missing.slug = "no-such-post".into();
+            assert!(matches!(
+                import_receipts(&db, missing).await,
+                Err(PostError::NotFound)
+            ));
+            let mut wrong_url = read(serialize(&metadata));
+            wrong_url.slug = "receipts".into();
+            wrong_url.social_links[0].permalink =
+                "https://www.facebook.com/synthetic/posts/remote-7?ref=other".into();
+            assert!(
+                import_receipts(&db, wrong_url).await.is_err(),
+                "a confirmed receipt's URL wins over an imported one"
+            );
         })
         .await;
     }

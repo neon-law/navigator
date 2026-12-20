@@ -750,6 +750,49 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_files_and_folders_and_bodiless_email_are_reported_not_searched() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = project(&[
+            ("documents/locked.txt", b"needle"),
+            ("documents/sealed/inner.txt", b"needle"),
+            (
+                "documents/empty.eml",
+                b"From: a@example.test\r\nContent-Type: application/octet-stream\r\n\r\nAAAA\r\n",
+            ),
+            ("documents/filings/two-pages.pdf", &two_page_pdf()),
+        ]);
+        let locked = root.path().join("documents/locked.txt");
+        let sealed = root.path().join("documents/sealed");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).unwrap();
+        let report = search("marker", root.path(), false, 0, false);
+        let code = super::run("marker", root.path(), false, 0, false, false);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755)).unwrap();
+        let report = report.unwrap();
+        let reasons: Vec<_> = report
+            .coverage
+            .not_searched
+            .iter()
+            .map(|missed| (missed.path.as_str(), missed.reason.as_str()))
+            .collect();
+        for (path, reason) in [
+            ("documents/locked.txt", "read error"),
+            ("documents/sealed", "walk error"),
+            ("documents/empty.eml", "no extractable text body"),
+        ] {
+            assert!(
+                reasons
+                    .iter()
+                    .any(|(missed, why)| *missed == path && why.contains(reason)),
+                "{path}: {reasons:?}"
+            );
+        }
+        assert_eq!(report.hits[0].page, Some(2));
+        assert_eq!(code, std::process::ExitCode::from(2));
+    }
+
+    #[test]
     fn classifies_records_and_keeps_court_search_restricted() {
         assert_eq!(
             classify(std::path::Path::new("documents/rulings/order.pdf")),

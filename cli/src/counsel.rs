@@ -224,6 +224,7 @@ mod tests {
         })
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     fn block(admission: serde_json::Value, office: serde_json::Value) -> serde_json::Value {
         json!({
             "identity": identity(None), "jurisdiction": "Nevada",

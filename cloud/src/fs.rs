@@ -380,4 +380,44 @@ mod tests {
             other => panic!("expected Unsupported, got {other:?}"),
         }
     }
+
+    #[tokio::test]
+    async fn filesystem_refusals_name_the_key_and_listing_skips_what_is_not_an_object() {
+        let (s, dir) = fs().await;
+        let io_key = |result: Result<(), StorageError>| match result {
+            Err(StorageError::Io { key, .. }) => key,
+            other => panic!("expected an I/O refusal, got {other:?}"),
+        };
+        // A key whose parent is a file cannot be created, read, or measured.
+        std::fs::write(dir.path().join("plain"), b"x").unwrap();
+        assert_eq!(
+            io_key(s.put("plain/child", b"x", "text/plain").await),
+            "plain/child"
+        );
+        assert_eq!(
+            io_key(s.get("plain/child").await.map(|_| ())),
+            "plain/child"
+        );
+        assert_eq!(
+            io_key(s.head("plain/child").await.map(|_| ())),
+            "plain/child"
+        );
+        // A directory where the object file belongs cannot be replaced, read, or removed.
+        std::fs::create_dir_all(dir.path().join("occupied.bin/inside")).unwrap();
+        assert_eq!(
+            io_key(s.put("occupied", b"x", "text/plain").await),
+            "occupied"
+        );
+        assert_eq!(io_key(s.get("occupied").await.map(|_| ())), "occupied");
+        assert_eq!(io_key(s.delete("occupied").await), "occupied");
+
+        s.put("docs/kept", b"bytes", "text/plain").await.unwrap();
+        std::fs::write(dir.path().join("docs/notes.txt"), b"not an object").unwrap();
+        let listed = s.list("docs/").await.unwrap();
+        assert_eq!(
+            listed.iter().map(|l| l.key.as_str()).collect::<Vec<_>>(),
+            ["docs/kept"]
+        );
+        assert_eq!(listed[0].size_bytes, 5);
+    }
 }

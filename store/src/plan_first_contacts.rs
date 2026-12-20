@@ -449,6 +449,24 @@ pub async fn record_booking(
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_held_outcomes_and_unsaved_drafts_await_review() {
+        let draft = |gmail_draft_id: Option<&str>| Outcome::Draft {
+            id: Uuid::nil(),
+            conflict_check_id: Uuid::nil(),
+            body: "Synthetic reply".into(),
+            mailbox: "intake@example.com".into(),
+            gmail_draft_id: gmail_draft_id.map(str::to_owned),
+        };
+        assert!(held("Confirm the member.", None).awaits_review());
+        assert!(draft(None).awaits_review());
+        assert!(!draft(Some("synthetic-draft")).awaits_review());
+        assert!(matches!(
+            Error::from(sqlx::Error::RowNotFound),
+            Error::Unavailable
+        ));
+    }
+
     async fn seed_first_contact(pg: &PostgresDb) -> (Uuid, Uuid, UnprocessedRow) {
         let firm: Uuid = sqlx::query_scalar(
             "INSERT INTO firm (name, slug, status) VALUES ('Cerulean Firm', 'cerulean-firm', 'active') RETURNING id",

@@ -2330,6 +2330,41 @@ mod tests {
         assert!(half.contains("manifest firm none, brand vesta"), "{half}");
     }
 
+    #[test]
+    fn a_brand_host_refuses_a_brandless_live_row_or_a_firm_it_does_not_own() {
+        let firm = uuid::Uuid::from_u128(1);
+        let project = parse(&format!(
+            "project:\n  host: www.vestaestateplanning.com\n  name: sample\n  firm: {firm}\n"
+        ))
+        .unwrap();
+        assert!(project
+            .check_live_ownership(Some(firm), Some("vesta"))
+            .is_ok());
+        let brandless = project.check_live_ownership(Some(firm), None).unwrap_err();
+        assert!(
+            brandless.contains("live Project brand is `none`"),
+            "{brandless}"
+        );
+        for live in [None, Some(uuid::Uuid::from_u128(2))] {
+            let error = project
+                .check_live_ownership(live, Some("vesta"))
+                .unwrap_err();
+            assert!(error.contains("project.firm"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_non_string_top_level_key_is_named_with_the_accepted_keys() {
+        let findings = lint_contents(Path::new(FILE), "1: one\nproject:\n  name: sample\n");
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.code == UNKNOWN_KEY_CODE
+                    && finding.message.contains("top-level keys must be strings")),
+            "{findings:?}"
+        );
+    }
+
     fn handles(extra: &str) -> String {
         let lawyer = format!("{}@{}", "lawyer", "example.test");
         let client = format!("{}@{}", "client", "example.test");

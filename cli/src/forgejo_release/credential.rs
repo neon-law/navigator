@@ -420,4 +420,56 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(credential.read().is_err());
     }
+
+    #[test]
+    fn an_approved_credential_is_read_back_from_the_isolated_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("gitconfig");
+        let store = dir.path().join("credentials");
+        std::fs::write(&config, "").unwrap();
+        let git_dir = dir.path().join("absent");
+        let helper = format!("store --file={}", store.display());
+        let env = [
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", config.to_str().unwrap()),
+            ("GIT_DIR", git_dir.to_str().unwrap()),
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "credential.helper"),
+            ("GIT_CONFIG_VALUE_0", ""),
+            ("GIT_CONFIG_KEY_1", "credential.helper"),
+            ("GIT_CONFIG_VALUE_1", helper.as_str()),
+        ];
+        let origin = "https://forge.invalid:3443";
+        let expires = chrono::Utc::now().timestamp() + 600;
+        approve_git_credential(
+            origin,
+            "synthetic-operator",
+            "synthetic-token",
+            expires,
+            &env,
+        )
+        .unwrap();
+        assert!(std::fs::read_to_string(&store)
+            .unwrap()
+            .contains("forge.invalid"));
+        assert_eq!(
+            git_credential_token(origin, &env).unwrap(),
+            "synthetic-token"
+        );
+        assert!(approve_git_credential("ftp://forge.invalid", "u", "p", expires, &env).is_err());
+    }
+
+    #[test]
+    fn supplied_and_constructed_credentials_name_their_source() {
+        assert_eq!(Credential::from("abc").read().unwrap(), "abc");
+        assert_eq!(Credential::from(String::from("def")).read().unwrap(), "def");
+        assert!(matches!(
+            Credential::operator("https://forge.invalid"),
+            Credential::Git(origin) if origin == "https://forge.invalid"
+        ));
+        assert!(matches!(
+            Credential::workload(),
+            Credential::Projected(path) if path.ends_with("forgejo-identity/token")
+        ));
+    }
 }

@@ -169,3 +169,54 @@ async fn unavailable_postgres_returns_errors_without_any_legacy_connection() {
     assert!(update_on(&pg, id, id).await.is_err());
     assert!(remove_on(&pg, id).await.is_err());
 }
+
+#[tokio::test]
+async fn a_role_label_is_set_and_cleared_without_changing_access() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let (jurisdiction, entity_type, entity, project, person) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    sqlx::query(
+        "INSERT INTO jurisdiction (id,name,code) VALUES ($1,'Synthetic Jurisdiction','TST')",
+    )
+    .bind(jurisdiction)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO entity_type (id,name) VALUES ($1,'Synthetic Entity')")
+        .bind(entity_type)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO entity (id,name,entity_type_id,jurisdiction_id) VALUES ($1,'Synthetic Entity',$2,$3)")
+        .bind(entity).bind(entity_type).bind(jurisdiction).execute(pg.pool()).await.unwrap();
+    sqlx::query("INSERT INTO project (id,code,name,status,entity_id) VALUES ($1,'synthetic-label','Synthetic Project','open',$2)")
+        .bind(project).bind(entity).execute(pg.pool()).await.unwrap();
+    sqlx::query("INSERT INTO person (id,name,email,role) VALUES ($1,'Synthetic Person','label@example.com','lawyer')")
+        .bind(person).execute(pg.pool()).await.unwrap();
+    let added = add_on(&pg, project, person).await.unwrap();
+    assert_eq!(added.role_label, None);
+    let labelled = set_role_label_on(&pg, added.id, Some("Co-counsel"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(labelled.role_label.as_deref(), Some("Co-counsel"));
+    assert_eq!(labelled.participation, added.participation);
+    let cleared = set_role_label_on(&pg, added.id, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cleared.role_label, None);
+    assert!(set_role_label_on(&pg, Uuid::new_v4(), Some("Nobody"))
+        .await
+        .unwrap()
+        .is_none());
+    pg.pool().close().await;
+}

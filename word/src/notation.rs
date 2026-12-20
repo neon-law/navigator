@@ -1369,4 +1369,41 @@ mod tests {
         let after = from_markdown(&to_markdown(&before));
         assert_eq!(fingerprint(&after), fingerprint(&before));
     }
+
+    #[test]
+    fn revisions_and_escaped_attributes_survive_the_projection() {
+        let mut block = plain("para-1", CanonicalBlockKind::Paragraph, "Kept after a tab");
+        block.inlines = vec![
+            CanonicalInline::Revision {
+                revision_kind: crate::RevisionKind::Deletion,
+                id: Some("7".into()),
+                anchor: "rev & \"quoted\" <tag>\n\tend".into(),
+                children: vec![CanonicalInline::Tab],
+            },
+            CanonicalInline::Break {
+                break_kind: BreakKind::Line,
+            },
+        ];
+        let before = document(OutlineScheme::Roman, vec![block]);
+        let markdown = to_markdown(&before);
+        assert_eq!(markdown.to_string(), markdown.as_str());
+        assert_eq!(AsRef::<str>::as_ref(&markdown), markdown.as_str());
+        let stored = super::TrustedNotationMarkdown::from_governed_store(markdown.to_string());
+        assert_eq!(stored, markdown);
+        let after = from_markdown(&stored);
+        assert_eq!(fingerprint(&after), fingerprint(&before));
+    }
+
+    #[test]
+    fn soft_breaks_in_prose_read_back_as_spaces() {
+        let before = document(
+            OutlineScheme::Roman,
+            vec![plain("p", CanonicalBlockKind::Paragraph, "first second")],
+        );
+        let edited = to_markdown(&before)
+            .as_str()
+            .replace("first second", "first\nsecond");
+        let after = from_markdown(&super::TrustedNotationMarkdown::from_governed_store(edited));
+        assert_eq!(fingerprint(&after), fingerprint(&before));
+    }
 }

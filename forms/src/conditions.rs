@@ -349,4 +349,45 @@ mod tests {
                 .contains(diagnostic));
         }
     }
+
+    #[test]
+    fn malformed_definitions_fail_closed() {
+        let states = BTreeMap::from([(
+            "custom_yes_no__first".to_string(),
+            BTreeMap::<String, String>::new(),
+        )]);
+        let empty = "conditions:\n  bad:\n    all_of: []\n";
+        assert_eq!(
+            validate_reads(empty, &states, &mut BTreeSet::new()).unwrap_err(),
+            "a condition needs at least one operand"
+        );
+        assert!(values(empty, &BTreeMap::new()).is_empty());
+        let named = "conditions:\n  Bad__Name: custom_yes_no__first\n";
+        assert!(validate_reads(named, &states, &mut BTreeSet::new())
+            .unwrap_err()
+            .contains("invalid or conflicting condition name"));
+        let cyclic = "conditions:\n  a: b\n  b: a\n";
+        assert!(values(cyclic, &BTreeMap::new()).is_empty());
+        assert!(values("conditions: [1", &BTreeMap::new()).is_empty());
+        assert!(checklist("conditions: [1", &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn checklist_marks_open_and_unmet_rows() {
+        let answers = BTreeMap::from([
+            ("custom_yes_no__first".into(), "maybe".into()),
+            ("custom_yes_no__second".into(), "no".into()),
+        ]);
+        let rows = checklist(YAML, &answers);
+        let status = |label: &str| {
+            rows.iter()
+                .find(|row| row.label == label)
+                .map(|row| row.status.clone())
+                .unwrap()
+        };
+        assert_eq!(status("custom_yes_no__first"), "Open");
+        assert_eq!(status("custom_yes_no__second"), "No");
+        assert_eq!(status("other"), "Not met");
+        assert_eq!(status("result"), "Open");
+    }
 }

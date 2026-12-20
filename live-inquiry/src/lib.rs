@@ -734,8 +734,8 @@ END: {}
             .to_string()
         };
         assert!(
-            normalize("BEGIN:\n  _: person__a\nperson__a:\n  _: BEGIN\n")
-                .contains("questionnaire cycle at `BEGIN`")
+            normalize("BEGIN:\n  _: person__a\nperson__a:\n  _: person__a\n")
+                .contains("questionnaire cycle at `person__a`")
         );
         assert!(normalize("BEGIN:\n  _: person__a\n").contains("has no transitions"));
         assert!(normalize("BEGIN: {}\n").contains("has no next state"));

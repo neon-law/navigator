@@ -321,4 +321,48 @@ mod tests {
         assert_eq!(select_line(&epochs, 30.0), 2);
         assert_eq!(select_line(&epochs, 31.0), 2); // clamped; caller guards
     }
+
+    fn line_with(maxdim: usize, kqmax1: f64, kq: f64) -> Vec<f64> {
+        let mut line = vec![0.0_f64; 4 * maxdim + 11];
+        for (index, g) in line[1..=maxdim].iter_mut().enumerate() {
+            *g = (conv::size(index) + 1.0) * DAY;
+        }
+        line[maxdim + 1] = 1_000.0;
+        line[maxdim + 2] = 1.0;
+        // First- and second-order differences on the x axis exercise the
+        // recurrence beyond its degree-one closed form.
+        line[22] = 1.0;
+        line[23] = 0.5;
+        line[4 * maxdim + 7] = kqmax1;
+        line[4 * maxdim + 8] = kq;
+        line[4 * maxdim + 9] = kq;
+        line[4 * maxdim + 10] = kq;
+        line
+    }
+
+    fn evaluate(maxdim: usize, line: Vec<f64>) -> Result<[f64; 3], crate::error::EphemerisError> {
+        let file = synthetic_type21(20_002_060, 0, maxdim, &[line], &[DAY], 0.0);
+        crate::spk::Ephemeris::new(vec![file])
+            .barycentric_position_id(20_002_060, crate::time::TdbSeconds(DAY / 2.0))
+    }
+
+    #[test]
+    fn higher_order_difference_lines_evaluate_and_bad_orders_are_refused() {
+        let position = evaluate(15, line_with(15, 4.0, 3.0)).expect("covered");
+        assert!(position.iter().all(|axis| axis.is_finite()));
+        assert!(matches!(
+            evaluate(15, line_with(15, 1.0, 0.0)),
+            Err(crate::error::EphemerisError::MalformedDifferenceLine { .. })
+        ));
+        assert!(matches!(
+            evaluate(15, line_with(15, 4.0, 4.0)),
+            Err(crate::error::EphemerisError::MalformedDifferenceLine { .. })
+        ));
+        match evaluate(26, line_with(26, 4.0, 3.0)) {
+            Err(crate::error::EphemerisError::MalformedSegment { problem, .. }) => {
+                assert!(problem.contains("control words"), "{problem}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }

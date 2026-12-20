@@ -2,6 +2,7 @@
 use super::{CalendarError, GoogleCalendar};
 use roxmltree::{Document, Node};
 
+const CALDAV_ORIGIN: &str = "https://apidata.googleusercontent.com/caldav/v2/";
 const DAV: &str = "DAV:";
 const CALDAV: &str = "urn:ietf:params:xml:ns:caldav";
 const REPORT: &str = r#"<c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
@@ -23,10 +24,18 @@ impl GoogleCalendar {
         &self,
         calendar_id: &str,
     ) -> Result<Vec<CalendarEventBackup>, CalendarError> {
-        let mut url = url::Url::parse("https://apidata.googleusercontent.com/caldav/v2/")
-            .expect("invariant: literal CalDAV URL");
+        self.caldav_events_at(CALDAV_ORIGIN, calendar_id).await
+    }
+
+    /// [`Self::caldav_events`] against an explicit `CalDAV` collection origin.
+    async fn caldav_events_at(
+        &self,
+        origin: &str,
+        calendar_id: &str,
+    ) -> Result<Vec<CalendarEventBackup>, CalendarError> {
+        let mut url = url::Url::parse(origin).expect("invariant: literal CalDAV URL");
         url.path_segments_mut()
-            .expect("invariant: HTTPS URL")
+            .expect("invariant: HTTP URL")
             .pop_if_empty()
             .extend([calendar_id, "events"]);
         let action = "backing up Project Calendar events";
@@ -158,5 +167,100 @@ END:VCALENDAR
         assert!(parse_report(r#"<d:multistatus xmlns:d="DAV:"/>"#)
             .unwrap()
             .is_empty());
+    }
+
+    const EVENT: &str = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:one\nEND:VEVENT\nEND:VCALENDAR\n";
+
+    fn response(href: &str, ics: &str) -> String {
+        format!(
+            "<D:response><D:href>{href}</D:href><D:propstat><D:status>HTTP/1.1 200 OK</D:status><D:prop>\
+             <D:getetag>\"v1\"</D:getetag><C:calendar-data>{ics}</C:calendar-data></D:prop></D:propstat></D:response>"
+        )
+    }
+
+    fn report(responses: &[String]) -> String {
+        format!(
+            r#"<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">{}</D:multistatus>"#,
+            responses.concat()
+        )
+    }
+
+    #[test]
+    fn a_report_is_refused_for_another_root_a_repeated_href_or_a_resource_that_is_not_an_event() {
+        assert_eq!(
+            parse_report(&report(&[response("/one.ics", EVENT)]))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(parse_report(r#"<D:prop xmlns:D="DAV:"/>"#).is_err());
+        assert!(parse_report("not xml").is_err());
+        assert!(parse_report(&report(&[
+            response("/one.ics", EVENT),
+            response("/one.ics", EVENT)
+        ]))
+        .is_err());
+        let todo = "BEGIN:VCALENDAR\nBEGIN:VTODO\nEND:VTODO\nEND:VCALENDAR\n";
+        assert!(parse_report(&report(&[response("/todo.ics", todo)])).is_err());
+        let unversioned =
+            report(&[response("/one.ics", EVENT)]).replace("<D:getetag>\"v1\"</D:getetag>", "");
+        assert!(parse_report(&unversioned).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_backup_reads_one_depth_report_and_accepts_only_a_multistatus_answer() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        #[derive(Debug)]
+        struct StaticToken;
+
+        #[async_trait::async_trait]
+        impl google_cloud_token::TokenSource for StaticToken {
+            async fn token(&self) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+                Ok("Bearer test-token".into())
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("REPORT"))
+            .and(path("/caldav/v2/c_matter/events"))
+            .and(header("depth", "1"))
+            .respond_with(
+                ResponseTemplate::new(207).set_body_string(report(&[response("/one.ics", EVENT)])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("REPORT"))
+            .and(path("/caldav/v2/c_plain/events"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(report(&[])))
+            .mount(&server)
+            .await;
+        Mock::given(method("REPORT"))
+            .and(path("/caldav/v2/c_refused/events"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let calendar = GoogleCalendar::from_parts(
+            std::sync::Arc::new(StaticToken),
+            &server.uri(),
+            "owner@calendar.test",
+        );
+        let origin = format!("{}/caldav/v2/", server.uri());
+        let events = calendar
+            .caldav_events_at(&origin, "c_matter")
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].href, "/one.ics");
+        assert!(events[0].ics.ends_with("END:VCALENDAR\r\n"));
+        assert!(matches!(
+            calendar.caldav_events_at(&origin, "c_plain").await,
+            Err(CalendarError::InvalidEventBackup)
+        ));
+        assert!(matches!(
+            calendar.caldav_events_at(&origin, "c_refused").await,
+            Err(CalendarError::Api { status: 403, .. })
+        ));
     }
 }

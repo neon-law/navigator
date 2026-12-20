@@ -1555,4 +1555,39 @@ mod tests {
         assert_eq!(std::fs::read(&original).unwrap(), b"filed");
         assert!(std::fs::read_dir(trash.path()).unwrap().next().is_none());
     }
+
+    #[tokio::test]
+    async fn proposals_leave_editor_locks_and_name_the_matter_a_filename_carries() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": uuid::Uuid::from_u128(5), "code": "acme"}
+            ])))
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "~$letter.docx", b"lock");
+        write_file(dir.path(), "acme-memo.pdf", b"%PDF-1.4");
+        let proposals = super::propose(dir.path(), None, Some(&base)).await.unwrap();
+        let lock = proposals
+            .iter()
+            .find(|proposal| proposal.filename == "~$letter.docx")
+            .unwrap();
+        assert_eq!(lock.class, "office_lock");
+        assert_eq!(lock.project, None);
+        let memo = proposals
+            .iter()
+            .find(|proposal| proposal.filename == "acme-memo.pdf")
+            .unwrap();
+        assert_eq!(memo.project.as_deref(), Some("acme"));
+        assert!(memo
+            .evidence
+            .iter()
+            .any(|line| line == "the filename names matter code `acme`"));
+    }
 }

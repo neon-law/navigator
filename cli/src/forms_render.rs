@@ -440,7 +440,7 @@ pub(crate) async fn fetch_from_site(
 
 #[cfg(test)]
 mod tests {
-    use super::render;
+    use super::{fetch_official_blank, render};
 
     #[test]
     fn a_public_source_must_match_both_pins_before_becoming_a_review_blank() {
@@ -759,5 +759,11 @@ rect = [40.0, 550.0, 200.0, 560.0]
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn the_official_blank_is_fetched_only_over_https() {
+        let error = fetch_official_blank("http://forms.invalid/blank.pdf").unwrap_err();
+        assert!(error.starts_with("fetch the official blank"), "{error}");
     }
 }

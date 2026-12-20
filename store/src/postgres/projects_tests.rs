@@ -738,6 +738,7 @@ async fn approved_email_domain_gates_firm_and_project_grants() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn renaming_a_project_code_is_unique_per_firm_and_records_the_follow_up() {
     use super::projects as records;
     use crate::project_code_rename::{
@@ -754,8 +755,33 @@ async fn renaming_a_project_code_is_unique_per_firm_and_records_the_follow_up() 
         .execute(pg.pool())
         .await
         .unwrap();
+    for (code, refused) in [
+        ("  ", "blank"),
+        ("bad code!", "ill-formed"),
+        ("synthetic-project", "unchanged"),
+    ] {
+        assert!(
+            matches!(
+                rename_on(&pg, created.id, code).await,
+                Err(RenameCodeError::Invalid(_))
+            ),
+            "{refused} code is refused"
+        );
+    }
+    assert!(matches!(
+        rename_on(&pg, Uuid::new_v4(), "missing-project").await,
+        Err(RenameCodeError::NotFound)
+    ));
+    assert!(matches!(
+        load(&pg, Uuid::new_v4()).await,
+        Err(RenameCodeError::NotFound)
+    ));
     let renamed = rename_on(&pg, created.id, "Renamed-Project").await.unwrap();
     assert_eq!(renamed.project.code, "renamed-project");
+    assert!(matches!(
+        complete_follow_up(&pg, renamed.job.id, "not_a_target").await,
+        Err(RenameCodeError::UnknownFollowUp)
+    ));
     assert_eq!(renamed.job.old_code, "synthetic-project");
     assert!(renamed
         .job
@@ -793,8 +819,28 @@ async fn renaming_a_project_code_is_unique_per_firm_and_records_the_follow_up() 
         rename_on(&pg, elsewhere.id, "renamed-project").await,
         Err(RenameCodeError::CodeTaken)
     ));
+    sqlx::query("UPDATE project SET repository_url=$2 WHERE id=$1")
+        .bind(created.id)
+        .bind("https://forge.example/synthetic-firm/moved-elsewhere.git")
+        .execute(pg.pool())
+        .await
+        .unwrap();
+    assert!(matches!(
+        apply_repository_url(&pg, renamed.job.id).await,
+        Err(RenameCodeError::RepositoryUrlChanged)
+    ));
+    sqlx::query("UPDATE project SET repository_url=$2 WHERE id=$1")
+        .bind(created.id)
+        .bind("https://forge.example/synthetic-firm/renamed-project.git")
+        .execute(pg.pool())
+        .await
+        .unwrap();
     let url = apply_repository_url(&pg, renamed.job.id).await.unwrap();
     assert!(url.completed_targets.contains(&"repository_url".into()));
+    let replay = complete_follow_up(&pg, renamed.job.id, "repository_url")
+        .await
+        .unwrap();
+    assert_eq!(replay.completed_targets, url.completed_targets);
     let live = records::find_by_code_on(&pg, "renamed-project")
         .await
         .unwrap()
@@ -884,4 +930,41 @@ async fn project_under_another_firm(
     )
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn a_deleted_project_restores_once_and_a_changed_row_is_a_conflict() {
+    use super::projects as records;
+    use crate::assets::RowRestore;
+
+    let Some(Fixture { pg, input }) = fixture().await else {
+        return;
+    };
+    let created = records::create_on(&pg, &input).await.unwrap();
+    let directory = records::matter_directory_on(&pg, crate::persons::Role::Owner, None)
+        .await
+        .unwrap();
+    assert!(directory
+        .iter()
+        .any(|entry| entry.code == created.code && entry.lawyer_dris.is_empty()));
+    assert_eq!(
+        records::restore_on(&pg, &created).await.unwrap(),
+        RowRestore::Identical
+    );
+    let mut changed = created.clone();
+    changed.name = "Changed Synthetic Project".into();
+    assert_eq!(
+        records::restore_on(&pg, &changed).await.unwrap(),
+        RowRestore::Conflict
+    );
+    assert!(records::delete_on(&pg, created.id).await.unwrap());
+    assert!(!records::delete_on(&pg, created.id).await.unwrap());
+    assert_eq!(
+        records::restore_on(&pg, &created).await.unwrap(),
+        RowRestore::Created
+    );
+    assert_eq!(
+        records::find_by_id_on(&pg, created.id).await.unwrap(),
+        Some(created)
+    );
 }

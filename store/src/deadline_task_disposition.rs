@@ -585,4 +585,98 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn stale_reviews_task_choices_and_retirement_selections_are_refused() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let project = test_support::seed_project_on_firm(&db, None, "Synthetic choices")
+                .await
+                .id;
+            let pg = PostgresDb::application().await.unwrap();
+            sqlx::query(
+                "UPDATE project SET calendar_id='synthetic@group.calendar.example.com' WHERE id=$1",
+            )
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let actor = lawyer(&pg, Some(project)).await;
+            let deadline = seed(
+                &pg,
+                project,
+                "Prepare a summary",
+                actor,
+                "internal",
+                "internal",
+            )
+            .await;
+            let ready = preview(&db, project, false).await.unwrap();
+            assert!(ready.calendar_href.as_deref().is_some_and(
+                |href| href.starts_with("https://calendar.google.com/calendar/r?cid=")
+            ));
+            let civil = ready
+                .candidates
+                .iter()
+                .find(|row| row.deadline.id == deadline)
+                .unwrap()
+                .civil_due_on;
+            let mut twins = Vec::new();
+            for _ in 0..2 {
+                twins.push(
+                    tasks::create(
+                        &pg,
+                        project,
+                        actor,
+                        &NewProjectTask {
+                            title: "Prepare a summary".into(),
+                            body: None,
+                            assignee_id: Some(actor),
+                            due_on: Some(civil),
+                            filing: None,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .id,
+                );
+            }
+
+            let mut stale = decision(Action::Convert);
+            stale.reviewed_updated_at = "2026-12-02T12:00:00Z".parse().unwrap();
+            assert!(matches!(
+                apply(&db, project, deadline, actor, stale).await,
+                Err(DeadlineError::Conflict)
+            ));
+            let mut retire = decision(Action::RetireSuperseded);
+            retire.existing_task_id = Some(twins[0]);
+            assert!(matches!(
+                apply(&db, project, deadline, actor, retire).await,
+                Err(DeadlineError::Invalid(_))
+            ));
+            assert!(
+                matches!(
+                    apply(&db, project, deadline, actor, decision(Action::Convert)).await,
+                    Err(DeadlineError::Invalid(_))
+                ),
+                "two matching Tasks need an explicit choice"
+            );
+            let mut unrelated = decision(Action::Convert);
+            unrelated.existing_task_id = Some(Uuid::now_v7());
+            assert!(matches!(
+                apply(&db, project, deadline, actor, unrelated).await,
+                Err(DeadlineError::Invalid(_))
+            ));
+            let mut chosen = decision(Action::Convert);
+            chosen.existing_task_id = Some(twins[1]);
+            assert_eq!(
+                apply(&db, project, deadline, actor, chosen)
+                    .await
+                    .unwrap()
+                    .task_id,
+                Some(twins[1])
+            );
+        })
+        .await;
+    }
 }

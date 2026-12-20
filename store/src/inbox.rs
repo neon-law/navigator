@@ -3120,6 +3120,66 @@ mod tests {
     use crate::projects::{self, NewProject};
     use crate::test_support::seed_entity;
 
+    #[test]
+    fn collaborator_errors_surface_as_store_errors_with_their_messages() {
+        let errors = [
+            InboxError::from(persons::PersonError::Postgres("synthetic people".into())),
+            InboxError::from(communications::CommunicationError::Invalid(
+                "synthetic call".into(),
+            )),
+            InboxError::from(crate::email_conversations::EmailConversationError::TokenTaken),
+            InboxError::from(ProjectStoreError::LifecycleUnavailable),
+        ];
+        let messages: Vec<_> = errors
+            .iter()
+            .map(|error| match error {
+                InboxError::Db(message) => message.as_str(),
+                other => panic!("expected a store error, got {other:?}"),
+            })
+            .collect();
+        assert!(messages[0].contains("synthetic people"));
+        assert_eq!(messages[1], "synthetic call");
+        assert!(messages[2].contains("already in use"));
+        assert!(messages[3].contains("unavailable"));
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_preview_refuses_inputs_from_another_firm_before_any_read() {
+        let db = ApplicationStore::uninitialized();
+        let firm = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let scope = MailboxPreviewScope::new(
+            firm,
+            "synthetic-brand".into(),
+            "intake@example.com".into(),
+            Some((firm, "intake@example.com")),
+        );
+        assert!(scope.includes_unbranded_intake);
+        assert!(assignment_candidates(&db, Vec::new(), Some(&scope))
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            assignment_candidates(
+                &db,
+                vec![(other, "someone@example.org".into())],
+                Some(&scope)
+            )
+            .await,
+            Err(InboxError::Denied)
+        ));
+        assert!(matches!(
+            pacer_assignment_project(other, Some(&scope), Some(Uuid::now_v7())).await,
+            Err(InboxError::Denied)
+        ));
+        assert_eq!(
+            pacer_assignment_project(firm, Some(&scope), None)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
     struct RecordingTransport {
         calls: Mutex<Vec<OutboundEnvelope>>,
         outcome: Mutex<TransportOutcome>,

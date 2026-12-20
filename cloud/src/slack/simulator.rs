@@ -375,4 +375,92 @@ mod tests {
         assert_eq!(messages[0]["text"], "Synthetic reviewed");
         server.abort();
     }
+
+    #[tokio::test]
+    async fn membership_lookups_and_refusals_answer_like_the_web_api() {
+        let simulator: Simulator = Arc::new(Mutex::new(SimulatedSlack::default()));
+        let mut authorized = HeaderMap::new();
+        authorized.insert("authorization", "Bearer ci-harness".parse().unwrap());
+        let call = |method: &str, input: Value| run_api(&simulator, method, &input, &authorized).0;
+        assert_eq!(
+            run_api(&simulator, "auth.test", &json!({}), &HeaderMap::new()).0,
+            refuse("invalid_auth")
+        );
+        let created = call("conversations.create", json!({"name": "navigator-members"}));
+        let id = created["channel"]["id"].as_str().unwrap().to_owned();
+        let user = call(
+            "users.lookupByEmail",
+            json!({"email": "someone@example.com"}),
+        );
+        let user_id = user["user"]["id"].as_str().unwrap().to_owned();
+        assert!(user_id.starts_with('U') && user_id.len() == 21);
+        assert_eq!(
+            call(
+                "users.lookupByEmail",
+                json!({"email": "someone@example.com"})
+            ),
+            user,
+            "the same address always resolves to the same member"
+        );
+        assert_eq!(
+            call("canvases.create", json!({}))["canvas_id"],
+            "FTESTCANVAS"
+        );
+        call(
+            "conversations.invite",
+            json!({"channel": id, "users": format!("{user_id},,UOTHER")}),
+        );
+        assert_eq!(
+            call("conversations.members", json!({"channel": id}))["members"],
+            json!(BTreeSet::from(["UOTHER".to_owned(), user_id.clone()]))
+        );
+        call(
+            "conversations.kick",
+            json!({"channel": id, "user": "UOTHER"}),
+        );
+        assert_eq!(
+            call("conversations.members", json!({"channel": id}))["members"],
+            json!([user_id])
+        );
+        assert_eq!(
+            call("conversations.setTopic", json!({"channel": id})),
+            json!({"ok": true})
+        );
+        assert_eq!(
+            call("conversations.bogus", json!({"channel": id})),
+            refuse("unknown_method")
+        );
+        for method in [
+            "conversations.history",
+            "chat.postMessage",
+            "conversations.info",
+        ] {
+            assert_eq!(
+                call(method, json!({"channel": "CABSENT"})),
+                refuse("channel_not_found"),
+                "{method}"
+            );
+        }
+        assert_eq!(
+            call(
+                "chat.update",
+                json!({"channel": id, "ts": "1.0", "text": "x"})
+            ),
+            refuse("message_not_found")
+        );
+
+        assert_eq!(
+            webhook(State(Arc::clone(&simulator)), Json(json!({"text": "hook"}))).await,
+            "ok"
+        );
+        let readback = messages(State(Arc::clone(&simulator)), authorized.clone())
+            .await
+            .0;
+        assert_eq!(readback["messages"][0]["channel"], CHANNEL);
+        assert_eq!(readback["messages"][0]["text"], "hook");
+        assert_eq!(
+            messages(State(simulator), HeaderMap::new()).await.0,
+            refuse("invalid_auth")
+        );
+    }
 }

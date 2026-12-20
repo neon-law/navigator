@@ -2298,9 +2298,15 @@ mod tests {
         assert_eq!(category_color(Some("tickler"), "internal"), "8");
         assert_eq!(category_color(None, "court_rule"), "11");
         assert_eq!(category_color(None, "internal"), "8");
+        let mut labels = std::collections::BTreeSet::new();
         for kind in ItemKind::ALL {
             assert_eq!(ItemKind::from_slug(kind.slug()), Some(kind));
+            assert!(
+                labels.insert(kind.label()),
+                "each filter chip has its own label"
+            );
         }
+        assert_eq!(ItemKind::from_slug("unknown"), None);
     }
 
     #[tokio::test]

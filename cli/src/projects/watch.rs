@@ -2017,4 +2017,61 @@ exec '{}' "$@"
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn the_source_sync_previews_its_path_and_refuses_a_file_workspace() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            run_source_sync(Some(temp.path()), true).await,
+            ExitCode::SUCCESS
+        );
+        let file = temp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(run_source_sync(Some(&file), false).await, ExitCode::FAILURE);
+        let occupied = temp.path().join("occupied");
+        std::fs::create_dir_all(&occupied).unwrap();
+        std::fs::write(occupied.join("Navigator"), "").unwrap();
+        let error = sync_navigator_source(&occupied, NAVIGATOR_SOURCE)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("not a directory"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_checkout_only_poll_and_an_unusable_sync_root_report_each_failure() {
+        let inventory = json!([{"id": Uuid::new_v4(), "code": "sample-matter", "status": "open"}]);
+        let (server, _login) = site(inventory).await;
+        let host = server.uri();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("checkouts");
+        std::fs::create_dir_all(&root).unwrap();
+        poll(&root, Some(&host), &mut HashMap::new(), true)
+            .await
+            .unwrap();
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert_eq!(
+            run_sync(&host, Some(&link), false, false).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            run_sync("signed-out.example.test", Some(&root), false, false).await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_inventory_fails_the_sync_and_its_preview() {
+        let server = wiremock::MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(
+            run_sync(&server.uri(), Some(temp.path()), true, false).await,
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            run_sync(&server.uri(), Some(temp.path()), false, false).await,
+            ExitCode::FAILURE
+        );
+    }
 }

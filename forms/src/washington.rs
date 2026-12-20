@@ -427,3 +427,219 @@ pub fn review_opening_questions(
     missing.retain(|field| *field != CASE_NUMBER_FIELD);
     Ok(missing)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answers(fields: &[(&str, &str)]) -> Answers {
+        fields
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn reason(result: Result<impl std::fmt::Debug, FieldMapError>) -> &'static str {
+        match result.unwrap_err() {
+            FieldMapError::InvalidAnswer { reason, .. } => reason,
+            other => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    #[test]
+    fn family_forms_are_recognized_and_carry_reviewed_layouts() {
+        assert!(is_family_form("wa__fl_divorce_201"));
+        assert!(is_family_form("wa__po_003"));
+        assert!(is_family_form(FINANCIAL_STATEMENT));
+        assert!(!is_family_form("nv__divorce"));
+        let (pin, layout) = source_layout(CONFIDENTIAL_INFORMATION).unwrap();
+        assert!(!pin.trim().is_empty());
+        assert!(!layout.trim().is_empty());
+        assert!(source_layout("wa__unknown").is_none());
+        assert_eq!(
+            form_answers("nv__divorce", &[], &Answers::new()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn addresses_assemble_from_parts_and_yes_no_answers_normalize() {
+        let input = answers(&[
+            ("address__home.line1", "1 Example Way"),
+            ("address__home.line2", "Unit 2"),
+            ("address__home.city", "Exampleton"),
+            ("address__home.state", "WA"),
+            ("address__home.zip", "99999"),
+            ("address__partial.street", "2 Example Way"),
+            ("custom_yes_no__a", "true"),
+            ("custom_yes_no__b", "no"),
+            ("custom_yes_no__c", "maybe"),
+        ]);
+        let out = form_answers(
+            "wa__fl_divorce_200",
+            &[
+                "address__home.formatted",
+                "address__partial.formatted",
+                "custom_yes_no__a",
+                "custom_yes_no__b",
+                "custom_yes_no__c",
+            ],
+            &input,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            out["address__home.formatted"],
+            "1 Example Way, Unit 2, Exampleton, WA 99999"
+        );
+        assert!(!out.contains_key("address__partial.formatted"));
+        assert_eq!(out["custom_yes_no__a"], "yes");
+        assert!(!out.contains_key("custom_yes_no__b"));
+        assert_eq!(out["custom_yes_no__c"], "maybe");
+
+        let whole = answers(&[("address__home", "3 Example Way, Exampleton, WA 99999")]);
+        let out = form_answers("wa__fl_divorce_200", &["address__home.formatted"], &whole)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            out["address__home.formatted"],
+            "3 Example Way, Exampleton, WA 99999"
+        );
+    }
+
+    #[test]
+    fn confidential_information_formats_birth_dates_and_residence_status() {
+        let out = form_answers(
+            CONFIDENTIAL_INFORMATION,
+            &[],
+            &answers(&[
+                (
+                    "custom_datetime__item_4_date_of_birth",
+                    "1980-02-03T00:00:00Z",
+                ),
+                ("custom_datetime__item_5_date_of_birth", "not a date"),
+                (HOME[0].basis, "same_as_mailing"),
+                (HOME[0].residence, "4 Example Way"),
+                (HOME[1].basis, "no_fixed_residence"),
+            ]),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(out["custom_datetime__item_4_date_of_birth"], "02/03/1980");
+        assert_eq!(out["custom_datetime__item_5_date_of_birth"], "not a date");
+        assert_eq!(out[HOME[0].same], "yes");
+        assert!(!out.contains_key(HOME[0].residence));
+        assert_eq!(out[HOME[1].residence], "No fixed residence");
+        assert_eq!(out[HOME[1].listed], "yes");
+    }
+
+    #[test]
+    fn inconsistent_residence_answers_are_refused() {
+        let cif =
+            |fields: &[(&str, &str)]| form_answers(CONFIDENTIAL_INFORMATION, &[], &answers(fields));
+        assert_eq!(
+            reason(cif(&[
+                (HOME[0].basis, "no_fixed_residence"),
+                (HOME[0].residence, "5 Example Way"),
+            ])),
+            "choose a listed residence or confirm no fixed residence"
+        );
+        assert_eq!(
+            reason(cif(&[(HOME[0].basis, "houseboat")])),
+            "choose the confirmed residence status"
+        );
+        assert_eq!(
+            reason(cif(&[(HOME[0].same, "yes"), (HOME[0].listed, "yes")])),
+            "select one residence status"
+        );
+        assert_eq!(
+            reason(cif(&[(HOME[0].mailing_type, "care_of_office")])),
+            "confirm the lawyer-approved office mailing address"
+        );
+        assert_eq!(
+            reason(cif(&[
+                (HOME[0].mailing_type, "care_of_office"),
+                (HOME[0].approved, "yes"),
+                (HOME[0].mailing, "6 Example Way"),
+                (HOME[0].residence, "6 example way"),
+            ])),
+            "an office care-of mailing address cannot serve as the residence"
+        );
+        assert_eq!(
+            reason(cif(&[
+                ("custom_yes_no__item_2_order_yes", "yes"),
+                ("custom_yes_no__item_2_order_no", "yes"),
+            ])),
+            "select one answer"
+        );
+    }
+
+    #[test]
+    fn fund_access_rows_are_validated_and_flattened() {
+        let fin =
+            |rows: &str| form_answers(FINANCIAL_STATEMENT, &[], &answers(&[(FUND_ACCESS, rows)]));
+        let out = fin(
+            r#"[{"asset":" Savings ","holder":"Bank","amount":"12.50","accessible":"yes"},
+            {"asset":"Car","holder":"Party","amount":null,"accessible":"unknown"},
+            {"asset":"Bond","holder":"Party","amount":"  ","accessible":"no"}]"#,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            out[&format!("{FUND_ACCESS}.first_asset")],
+            "Savings: available (Bank)"
+        );
+        assert_eq!(out[&format!("{FUND_ACCESS}.first_amount")], "12.50");
+        assert_eq!(
+            out[&format!("{FUND_ACCESS}.second_asset")],
+            "Car: access unconfirmed (Party)"
+        );
+        assert!(!out.contains_key(&format!("{FUND_ACCESS}.third_amount")));
+        assert_eq!(
+            reason(fin("not json")),
+            "record the asset, holder, known amount and access"
+        );
+        let four = r#"{"asset":"a","holder":"b","accessible":"yes"}"#;
+        assert_eq!(
+            reason(fin(&format!("[{four},{four},{four},{four}]"))),
+            "the form fits three access entries; attach additional confirmed values"
+        );
+        assert_eq!(
+            reason(fin(r#"[{"asset":" ","holder":"b","accessible":"yes"}]"#)),
+            "each asset needs a name and a holder"
+        );
+        assert_eq!(
+            reason(fin(
+                r#"[{"asset":"a","holder":"b","accessible":"perhaps"}]"#
+            )),
+            "mark access as yes, no or unknown"
+        );
+        assert_eq!(
+            reason(fin(
+                r#"[{"asset":"a","holder":"b","amount":[1],"accessible":"yes"}]"#
+            )),
+            "record an approved amount or leave it open"
+        );
+    }
+
+    #[test]
+    fn review_lists_hearing_and_service_facts_per_form() {
+        let missing = review_questions("wa__fl_divorce_222", &Answers::new()).unwrap();
+        assert!(missing.contains(&"custom_datetime__item_2_hearing_date"));
+        assert!(missing.contains(&"address__item_2_court_address.formatted"));
+        let missing = review_questions("wa__fl_divorce_200", &Answers::new()).unwrap();
+        assert!(missing.contains(&"address__item_service_mailing.formatted"));
+        let missing = review_questions(
+            CONFIDENTIAL_INFORMATION,
+            &answers(&[
+                ("custom_yes_no__item_2_order_yes", "yes"),
+                ("custom_yes_no__item_3_privacy_yes", "yes"),
+            ]),
+        )
+        .unwrap();
+        assert!(missing.contains(&"person__item_2_protected_person.name"));
+        assert!(missing.contains(&PRIVATE_REASON));
+        assert!(missing.contains(&"custom_yes_no__item_4_petitioner"));
+        assert!(!missing.contains(&"custom_yes_no__item_2_order_yes"));
+    }
+}

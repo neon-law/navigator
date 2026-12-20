@@ -2116,6 +2116,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn desired_pointer_refuses_a_chain_it_cannot_describe() {
+        let asset_id = Uuid::now_v7();
+        let mut hidden = operative_revision(asset_id);
+        hidden.visibility = String::new();
+        assert!(desired_pointer(None, "onboarding", &[hidden])
+            .unwrap_err()
+            .contains("no visibility"));
+        let mut orphan = operative_revision(asset_id);
+        orphan.version = 3;
+        assert!(desired_pointer(None, "onboarding", &[orphan])
+            .unwrap_err()
+            .contains("no revision 2"));
+        let mut superseded = operative_revision(asset_id);
+        superseded.operative = false;
+        assert!(desired_pointer(None, "onboarding", &[superseded])
+            .unwrap_err()
+            .contains("no operative revision"));
+        let mut second = operative_revision(Uuid::now_v7());
+        second.version = 2;
+        let mut first = operative_revision(asset_id);
+        first.operative = false;
+        let pointer = desired_pointer(None, "onboarding", &[first, second]).unwrap();
+        assert_eq!(pointer.current_version.version, 2);
+    }
+
     /// The live signing record lands on the pointer; a block recorded by
     /// hand survives while the live row has none and the pointer still
     /// names the operative revision; neither is required.

@@ -684,3 +684,128 @@ async fn typed_time_keeps_its_activity_apart_from_the_description() {
     assert_eq!(entries[1].activity.as_deref(), Some("Analysis"));
     assert_eq!(entries[0].activity, None);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn review_refuses_denials_edited_minutes_zero_billable_time_and_out_of_range_rates() {
+    let Some((options, database)) = fresh_schema().await else {
+        return;
+    };
+    let pg = connect(&options, &database).await;
+    let fixture = priced_matter(&pg).await;
+    let project = fixture.project_id;
+    let today = Utc::now().date_naive();
+    let proposal = |minutes, narrative: &str| NewProposal {
+        request_id: Uuid::new_v4(),
+        timekeeper_id: fixture.lawyer,
+        performed_on: today,
+        minutes,
+        narrative: narrative.into(),
+        activity: None,
+    };
+    for narrative in ["   ", &"x".repeat(2001)] {
+        assert!(matches!(
+            add(&pg, project, fixture.lawyer, &proposal(6, narrative)).await,
+            Err(ProposalError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        add_batch(&pg, fixture.lawyer, &[]).await,
+        Err(ProposalError::Invalid(_))
+    ));
+    let twice = proposal(6, "Synthetic batch row");
+    assert!(matches!(
+        add_batch(
+            &pg,
+            fixture.lawyer,
+            &[(project, twice.clone()), (project, twice)]
+        )
+        .await,
+        Err(ProposalError::Invalid(_))
+    ));
+    assert!(matches!(
+        add_batch(&pg, fixture.clerk, &[(project, proposal(6, "Not mine"))]).await,
+        Err(ProposalError::Invalid(_))
+    ));
+    assert!(matches!(
+        edit(&pg, project, Uuid::new_v4(), &ProposalEdit::default()).await,
+        Err(ProposalError::NotFound)
+    ));
+    assert!(matches!(
+        discard(&pg, project, fixture.lawyer, Uuid::new_v4(), None).await,
+        Err(ProposalError::NotFound)
+    ));
+
+    let pending = add(
+        &pg,
+        project,
+        fixture.lawyer,
+        &proposal(12, "Synthetic drafting"),
+    )
+    .await
+    .unwrap();
+    let zero = add(
+        &pg,
+        project,
+        fixture.lawyer,
+        &proposal(0, "Synthetic courtesy call"),
+    )
+    .await
+    .unwrap();
+    let approval = |decision, minutes, rate_cents| Approval {
+        decision,
+        claim_id: None,
+        narrative: None,
+        minutes,
+        rate_cents,
+    };
+    for refused in [
+        approval(Decision::Deny, None, None),
+        approval(Decision::Bill, Some(6), None),
+        approval(Decision::Bill, None, Some(-1)),
+        approval(Decision::Bill, None, Some(10_000_001)),
+    ] {
+        assert!(matches!(
+            approve(&pg, project, fixture.lawyer, pending.id, &refused).await,
+            Err(ProposalError::Invalid(_))
+        ));
+    }
+    assert!(matches!(
+        approve(
+            &pg,
+            project,
+            fixture.lawyer,
+            zero.id,
+            &approval(Decision::Bill, None, None)
+        )
+        .await,
+        Err(ProposalError::Invalid(_))
+    ));
+    let free = approve(
+        &pg,
+        project,
+        fixture.lawyer,
+        zero.id,
+        &approval(Decision::NoCharge, None, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(free.status, "approved");
+    let priced = approve(
+        &pg,
+        project,
+        fixture.lawyer,
+        pending.id,
+        &approval(Decision::Bill, None, Some(12_500)),
+    )
+    .await
+    .unwrap();
+    let entry = crate::time_entries::find_by_id(&pg, priced.entry_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        entry.rate_cents_per_hour, 12_500,
+        "the typed rate prices the entry"
+    );
+    pg.pool().close().await;
+}

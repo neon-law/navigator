@@ -868,6 +868,10 @@ mod tests {
             "2026.11.20_regal-invoice-88.pdf"
         );
         assert_eq!(receipt_name("???.pdf", today), "2026.12.05_receipt.pdf");
+        assert_eq!(
+            receipt_name("Parking Stub", today),
+            "2026.12.05_parking-stub"
+        );
 
         let checkout = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -1108,6 +1112,65 @@ mod tests {
             run(command(Some(&host), Some(PROJECT), receipt)).await,
             ExitCode::SUCCESS
         );
+    }
+
+    #[tokio::test]
+    async fn a_new_expense_names_its_source_and_any_issued_invoice_it_may_match() {
+        let server = MockServer::start().await;
+        let project_id = Uuid::now_v7();
+        let receipt = Uuid::now_v7();
+        let cost = Uuid::now_v7();
+        let invoice = Uuid::now_v7();
+        let _login = test_login::signed_in(&server.uri()).await;
+        let route = format!("/app/api/projects/{project_id}/costs/from-receipt");
+        let audit = format!("/app/api/projects/{project_id}/costs/audit");
+        let host = server.uri();
+        for (cost_row, audit_status) in [
+            (
+                serde_json::json!({"id": cost, "source_reference": "MERCURY-0001"}),
+                200,
+            ),
+            (
+                serde_json::json!({"id": cost, "amount_status": "estimated"}),
+                500,
+            ),
+        ] {
+            server.reset().await;
+            test_login::answer(
+                &server,
+                "GET",
+                "/app/api/projects",
+                200,
+                serde_json::json!([{"id": project_id, "code": PROJECT}]),
+            )
+            .await;
+            test_login::answer(&server, "POST", &route, 201, cost_row).await;
+            test_login::answer(
+                &server,
+                "GET",
+                &audit,
+                audit_status,
+                serde_json::json!({
+                    "unbilled_matches": [
+                        {"cost_id": cost, "invoice_lines": [{"invoice_id": invoice, "line": 2}]},
+                        {"cost_id": Uuid::now_v7(), "invoice_lines": [{"invoice_id": invoice, "line": 3}]},
+                    ],
+                    "unmatched_expense_lines": [],
+                }),
+            )
+            .await;
+            let posted = create(
+                Some(&host),
+                Some(PROJECT),
+                receipt,
+                occurred_on(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(posted, (cost, true));
+        }
     }
 
     #[tokio::test]

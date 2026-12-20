@@ -1262,6 +1262,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn brand_assets_need_the_all_projects_scan_and_staged_changes_are_read() {
+        let brand = Sources {
+            public_brand_assets: true,
+            ..Sources::default()
+        };
+        assert_eq!(
+            run(brand, &["sample marker".into()], &[], false, None).await,
+            ExitCode::from(2)
+        );
+        let staged = Sources {
+            staged: true,
+            ..Sources::default()
+        };
+        assert!(staged.read().is_ok());
+    }
+
+    #[tokio::test]
     async fn private_terms_only_keeps_generic_draft_checks_and_requires_terms() {
         let dir = tempfile::tempdir().unwrap();
         let mut draft = drafted(dir.path(), "Reply to someone@example.com.\n", "Fix rule");

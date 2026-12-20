@@ -423,7 +423,22 @@ fn absent_source_error(absent: &[Crate], total: usize) -> String {
 
 /// Entry point for `hudson ops notices`.
 pub fn run(out_path: &Path, check: bool) -> ExitCode {
-    let lockfile = match fs::read_to_string("Cargo.lock") {
+    run_with(
+        fs::read_to_string("Cargo.lock"),
+        &registry_src_roots(),
+        out_path,
+        check,
+    )
+}
+
+/// [`run`] over an already-read lockfile and the registry roots to search.
+fn run_with(
+    lockfile: std::io::Result<String>,
+    roots: &[PathBuf],
+    out_path: &Path,
+    check: bool,
+) -> ExitCode {
+    let lockfile = match lockfile {
         Ok(body) => body,
         Err(e) => {
             eprintln!("navigator: ops notices: read Cargo.lock: {e}");
@@ -435,7 +450,6 @@ pub fn run(out_path: &Path, check: bool) -> ExitCode {
         eprintln!("navigator: ops notices: no registry crates in Cargo.lock");
         return ExitCode::from(2);
     }
-    let roots = registry_src_roots();
     if roots.is_empty() {
         eprintln!(
             "navigator: ops notices: no crate sources under $CARGO_HOME/registry/src — \
@@ -443,7 +457,7 @@ pub fn run(out_path: &Path, check: bool) -> ExitCode {
         );
         return ExitCode::from(2);
     }
-    let notices = collect(&roots, &crates);
+    let notices = collect(roots, &crates);
     // Refuse before rendering. An absent source is not a licence fact about the
     // crate, so there is no honest way to put it in the file: reading a partial
     // registry and shipping the result is exactly the under-attribution this
@@ -985,5 +999,73 @@ source = "git+https://example.test/repo"
         std::fs::write(src.join("not-a-directory"), b"file").expect("file");
         std::fs::create_dir(src.join("index.example.test")).expect("index");
         assert_eq!(registry_src_roots(), vec![src.join("index.example.test")]);
+    }
+
+    #[test]
+    fn the_command_writes_once_then_checks_and_refuses_what_it_cannot_attribute() {
+        use std::process::ExitCode;
+        let lock = r#"
+[[package]]
+name = "with-licence"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let registry = tempfile::tempdir().expect("tempdir");
+        let dir = registry.path().join("with-licence-2.0.0");
+        std::fs::create_dir(&dir).expect("create crate dir");
+        std::fs::write(
+            dir.join("LICENSE-MIT"),
+            "MIT License\n\nPermission is hereby granted",
+        )
+        .expect("write licence");
+        let roots = [registry.path().to_path_buf()];
+        let work = tempfile::tempdir().expect("tempdir");
+        let out = work.path().join("THIRD-PARTY-NOTICES.txt");
+        let read = || Ok(lock.to_owned());
+
+        assert_eq!(
+            super::run_with(read(), &roots, &out, true),
+            ExitCode::from(1),
+            "a missing file is stale"
+        );
+        assert_eq!(
+            super::run_with(read(), &roots, &out, false),
+            ExitCode::SUCCESS
+        );
+        let written = std::fs::read_to_string(&out).expect("written");
+        assert!(written.contains("with-licence 2.0.0"));
+        assert_eq!(
+            super::run_with(read(), &roots, &out, true),
+            ExitCode::SUCCESS
+        );
+        std::fs::write(&out, format!("{written}edited\n")).expect("edit");
+        assert_eq!(
+            super::run_with(read(), &roots, &out, true),
+            ExitCode::from(1)
+        );
+
+        let refused = ExitCode::from(2);
+        let unreadable = Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert_eq!(super::run_with(unreadable, &roots, &out, false), refused);
+        assert_eq!(
+            super::run_with(Ok(String::new()), &roots, &out, false),
+            refused
+        );
+        assert_eq!(super::run_with(read(), &[], &out, false), refused);
+        let empty_registry = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            super::run_with(read(), &[empty_registry.path().to_path_buf()], &out, false),
+            refused,
+            "an absent source is never rendered"
+        );
+        assert_eq!(
+            super::run_with(
+                read(),
+                &roots,
+                &work.path().join("absent/notices.txt"),
+                false
+            ),
+            refused
+        );
     }
 }

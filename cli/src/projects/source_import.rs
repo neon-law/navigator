@@ -406,4 +406,29 @@ mod tests {
         assert_ne!(key, default_operation_key("matter-one", &after));
         assert_ne!(key, default_operation_key("matter-two", &before));
     }
+
+    #[tokio::test]
+    async fn the_verb_uploads_a_checkout_with_the_stored_session_or_exits_two() {
+        let server = deployment(202, serde_json::json!({ "id": "imp-1" })).await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(
+            super::run(Some(&server.uri()), "matter-one", plain.path(), None, false).await,
+            ExitCode::from(2)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "--quiet"]);
+        std::fs::write(dir.path().join("navigator.yaml"), "version: 1\n").unwrap();
+        assert_eq!(
+            super::run(
+                Some(&server.uri()),
+                "matter-one",
+                dir.path(),
+                Some("key-1"),
+                false
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+    }
 }

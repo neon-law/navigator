@@ -1233,4 +1233,32 @@ kind: filing\n\
         // Line 3 `  BEGIN:` — a marker, not a catalog step, no violation.
         assert!(hover_markup(&server, &uri, 3, 3).is_none());
     }
+
+    #[test]
+    fn unknown_documents_and_encoded_uris_degrade_quietly() {
+        let server = Server::new();
+        let missing = Uri::from_str("file:///missing.md").unwrap();
+        let origin = Position::new(0, 0);
+        assert!(server.completion(&missing, origin).is_empty());
+        assert!(server
+            .code_actions(&missing, Range::new(origin, origin))
+            .is_empty());
+        assert_eq!(
+            super::uri_to_path(&Uri::from_str("file:///a%20b.md").unwrap()),
+            std::path::PathBuf::from("/a b.md")
+        );
+        assert_eq!(super::percent_decode("%zz%4"), "%zz%4");
+        assert_eq!(
+            super::uri_to_path(&Uri::from_str("untitled:note").unwrap()),
+            std::path::PathBuf::from("untitled:note")
+        );
+        assert!(!super::in_frontmatter_block("# body", 0, "questionnaire:"));
+        assert!(!super::in_frontmatter_block(
+            "---\nno closer",
+            5,
+            "questionnaire:"
+        ));
+        assert!(!super::on_top_level_key_line("---\nkind: x", 5, "kind"));
+        assert!(!super::on_top_level_key_line("# body", 0, "kind"));
+    }
 }

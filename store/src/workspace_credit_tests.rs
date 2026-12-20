@@ -338,3 +338,63 @@ async fn transfer_to_personal_project_posts_equal_trust_legs_once() {
         assert_eq!(trust_position(&db, destination).await.unwrap().held_cents(), 1_000);
     }).await;
 }
+
+#[tokio::test]
+async fn negative_and_uncovered_amounts_are_refused_and_a_replayed_reservation_returns_itself() {
+    with_native_application_fixture(|db, pg| async move {
+        let (firm, project) = matter(&db).await;
+        assert!(matches!(
+            debit(&db, &pg, firm, project, -1, "negative").await,
+            Err(CreditError::Invalid(_))
+        ));
+        assert!(matches!(
+            reserve(&pg, firm, project, -1, "negative").await,
+            Err(CreditError::Invalid(_))
+        ));
+        assert!(matches!(
+            refund(&db, &pg, firm, project, DOLLAR, "refund-without-funds").await,
+            Err(CreditError::Insufficient {
+                available_micros: 0
+            })
+        ));
+        assert!(matches!(
+            transfer_to_personal_project(&pg, firm, project, project).await,
+            Err(CreditError::Invalid(_))
+        ));
+
+        top_up(&db, &pg, firm, project, 5 * DOLLAR, "purchase-1")
+            .await
+            .unwrap();
+        let hold = reserve(&pg, firm, project, DOLLAR, "completion-1")
+            .await
+            .unwrap();
+        let replay = reserve(&pg, firm, project, DOLLAR, "completion-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            (replay.id, replay.amount_micros),
+            (hold.id, hold.amount_micros)
+        );
+        assert!(matches!(
+            settle(&db, &pg, firm, &hold, 2 * DOLLAR).await,
+            Err(CreditError::Invalid(_))
+        ));
+        assert!(matches!(
+            settle(&db, &pg, firm, &hold, -1).await,
+            Err(CreditError::Invalid(_))
+        ));
+        release(&pg, firm, &hold).await.unwrap();
+        assert_eq!(
+            balance(&pg, firm, project)
+                .await
+                .unwrap()
+                .available_micros(),
+            5 * DOLLAR
+        );
+        assert!(refund(&db, &pg, firm, project, 5 * DOLLAR, "close-refund")
+            .await
+            .unwrap());
+        assert_eq!(balance(&pg, firm, project).await.unwrap().settled_micros, 0);
+    })
+    .await;
+}

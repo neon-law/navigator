@@ -467,4 +467,127 @@ mod tests {
             Err(ForgeError::Api { status: 503, .. })
         ));
     }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn a_citation_follows_truncated_trees_and_refuses_a_missing_path_or_a_foreign_root() {
+        let invalid = |result: Result<CitationFile, ForgeError>| {
+            matches!(result, Err(ForgeError::InvalidConfig("Forgejo citation")))
+        };
+        let pin = pin();
+        let (root, sub, blob) = (
+            "b".repeat(40),
+            "c".repeat(40),
+            "4215fa43adb196722f589dbd3bf530cd36c568a4",
+        );
+
+        // The root tree lists its directory only on its second page.
+        let paged = MockServer::start().await;
+        let origin = format!("{}/forge", paged.uri());
+        let forge = ForgejoForge::new(&origin, "fixture", "fixture-secret").unwrap();
+        response(&paged, REPO, metadata(17, "fixture")).await;
+        response(
+            &paged,
+            &format!("{REPO}/git/commits/{}", pin.commit),
+            json!({"sha": pin.commit, "commit": {"tree": {"sha": root}}}),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{REPO}/git/trees/{root}")))
+            .and(wiremock::matchers::query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sha": root, "truncated": false,
+                "tree": [{"path": "Court files", "mode": "040000", "sha": sub}]
+            })))
+            .with_priority(1)
+            .mount(&paged)
+            .await;
+        response(
+            &paged,
+            &format!("{REPO}/git/trees/{root}"),
+            json!({"sha": root, "truncated": true, "tree": [{"path": "other", "mode": "100644", "sha": sub}]}),
+        )
+        .await;
+        response(
+            &paged,
+            &format!("{REPO}/git/trees/{sub}"),
+            json!({"sha": sub, "truncated": false, "tree": [{"path": "order.pdf", "mode": "100644", "sha": blob}]}),
+        )
+        .await;
+        response(
+            &paged,
+            &format!("{REPO}/git/blobs/{blob}"),
+            json!({"sha": blob, "size": 5, "encoding": "base64", "content": "cHJvb2Y="}),
+        )
+        .await;
+        let file = forge
+            .citation_file(CitationRepository::Named("renamed"), &pin)
+            .await
+            .unwrap();
+        assert_eq!(file.bytes, b"proof");
+
+        // A path the tree does not list is not found.
+        let mut absent = pin.clone();
+        absent.path = "Court files/missing.pdf".into();
+        assert!(matches!(
+            forge
+                .citation_file(CitationRepository::Named("renamed"), &absent)
+                .await,
+            Err(ForgeError::Api { status: 404, .. })
+        ));
+
+        // A symbolic link in place of the file is refused.
+        let linked = MockServer::start().await;
+        let linked_origin = format!("{}/forge", linked.uri());
+        let linked_forge = ForgejoForge::new(&linked_origin, "fixture", "fixture-secret").unwrap();
+        response(&linked, REPO, metadata(17, "fixture")).await;
+        tree(&linked, &pin, "120000").await;
+        assert!(invalid(
+            linked_forge
+                .citation_file(CitationRepository::Named("renamed"), &pin)
+                .await
+        ));
+
+        // A commit answering with another object id is refused.
+        let moved = MockServer::start().await;
+        let moved_forge = ForgejoForge::new(
+            &format!("{}/forge", moved.uri()),
+            "fixture",
+            "fixture-secret",
+        )
+        .unwrap();
+        response(&moved, REPO, metadata(17, "fixture")).await;
+        response(
+            &moved,
+            &format!("{REPO}/git/commits/{}", pin.commit),
+            json!({"sha": "d".repeat(40), "commit": {"tree": {"sha": root}}}),
+        )
+        .await;
+        assert!(invalid(
+            moved_forge
+                .citation_file(CitationRepository::Named("renamed"), &pin)
+                .await
+        ));
+
+        // A recorded repository from another installation is never looked up.
+        assert!(invalid(
+            forge
+                .citation_file(
+                    CitationRepository::Recorded {
+                        origin: "https://forge.example.test",
+                        id: 17
+                    },
+                    &pin
+                )
+                .await
+        ));
+        let plain = ForgejoForge::new("http://forge.example.test", "fixture", "fixture-secret");
+        if let Ok(plain) = plain {
+            assert!(invalid(
+                plain
+                    .citation_file(CitationRepository::Named("renamed"), &pin)
+                    .await
+            ));
+        }
+    }
 }

@@ -647,4 +647,44 @@ mod tests {
             "Work Product/Research (Work Product)/Topic/Drafts/x.docx"
         )));
     }
+
+    /// A misnamed exhibit set is named; a Word exhibit set takes its labels
+    /// from its name, so a citation to one of them is not a missing exhibit.
+    #[test]
+    fn exhibit_sets_take_labels_from_their_names_when_no_slip_sheet_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let filing = format!("{MOTIONS}/Sample Motion");
+        write(
+            root.path(),
+            &format!("{filing}/Exhibits/loose exhibits.pdf"),
+            &pdf(&["EXHIBIT Z", "z one"]),
+        );
+        write(
+            root.path(),
+            &format!("{filing}/Exhibits/2026.12.01_exhibits-c-d-to-declaration-of-sample.docx"),
+            b"word exhibits",
+        );
+        write(
+            root.path(),
+            &format!("{filing}/Exhibits/notes.md"),
+            b"# notes",
+        );
+        write(
+            root.path(),
+            &format!("{filing}/File-Ready/2026.12.01_sample-motion.pdf"),
+            &pdf(&["Case No. __________", "See Ex. C at 4. /s/ Sample Counsel"]),
+        );
+        let findings = check(root.path()).unwrap();
+        let named = codes(&findings);
+        assert!(
+            named.contains(&(rule::NAME, "loose exhibits.pdf".into())),
+            "{findings:#?}"
+        );
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| finding.message.contains("Exhibit C pin page")),
+            "{findings:#?}"
+        );
+    }
 }

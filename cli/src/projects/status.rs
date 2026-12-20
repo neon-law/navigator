@@ -556,6 +556,39 @@ mod ownership_tests {
         );
     }
 
+    /// The command prints an open Project's status with its workspace
+    /// inspection, as JSON or as the report, and names a failed read.
+    #[tokio::test]
+    async fn the_status_command_prints_an_open_project_and_names_a_failed_read() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": "acme"}])).await;
+        let host = server.uri();
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}/status"),
+            200,
+            json!({"code": "acme", "project_status": "open", "repository_remotes": {}}),
+        )
+        .await;
+        assert_eq!(
+            run(Some(&host), Some("acme"), true, false, false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(Some(&host), Some("acme"), false, false, false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(Some(&host), Some("absent"), false, false, false).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            refresh_envelopes(Some(&host), "absent", None).await,
+            ExitCode::FAILURE
+        );
+    }
+
     /// A role that cannot list Firms still sees the id and brand.
     #[tokio::test]
     async fn a_caller_who_cannot_list_firms_still_sees_the_id_and_brand() {

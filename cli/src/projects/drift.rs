@@ -1054,6 +1054,8 @@ mod tests {
         ];
 
         for finding in &findings {
+            assert_eq!(finding.subject(), "acme");
+            assert!(!finding.detail().is_empty());
             let json = serde_json::to_value(finding).expect("a finding serializes");
             assert_eq!(
                 json["kind"],
@@ -1308,6 +1310,24 @@ mod tests {
 
         assert!(found[0].manifest_error.is_some());
         assert!(!analyze(&found, &[]).is_reconciled());
+    }
+
+    #[test]
+    fn a_blank_rowless_reason_is_refused_and_a_bare_directory_declares_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        checkout(
+            root.path(),
+            "acme",
+            Some("project: acme\nno_live_row: '  '\n"),
+        );
+        let found = super::scan_repository(&root.path().join("acme"));
+        assert!(found
+            .manifest_error
+            .as_deref()
+            .is_some_and(|error| error.contains("must give the reason")));
+        let bare = super::scan_repository(root.path());
+        assert_eq!(bare.declared_code, None);
+        assert_eq!(bare.manifest_error, None);
     }
 
     /// A manifest cannot introduce a code the rest of Navigator would refuse,

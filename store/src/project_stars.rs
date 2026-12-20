@@ -69,7 +69,11 @@ mod tests {
         assert!(set(&pg, matter.lawyer, project, true).await.unwrap());
         assert!(set(&pg, matter.lawyer, project, true).await.unwrap());
         assert_eq!(
-            starred(&pg, matter.lawyer).await.unwrap().into_iter().collect::<Vec<_>>(),
+            starred(&pg, matter.lawyer)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
             [project]
         );
         assert!(starred(&pg, matter.clerk).await.unwrap().is_empty());

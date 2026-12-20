@@ -573,6 +573,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_release_move_keeps_release_links_relative_and_leaves_firm_links_alone() {
+        let source = concat!(
+            "[release](../push-changes/SKILL.md) ",
+            "[firm](../../.firm/sample/skills/other/SKILL.md) ",
+            "[self](./demo/SKILL.md)"
+        );
+        let moved = rewrite(source, "demo", &Destination::Release).unwrap();
+        assert_eq!(
+            moved,
+            concat!(
+                "[release](../push-changes/SKILL.md) ",
+                "[firm](../../.firm/sample/skills/other/SKILL.md) ",
+                "[self](SKILL.md)"
+            )
+        );
+    }
+
+    #[test]
+    fn references_to_a_moved_skill_are_found_in_other_skills() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            ("demo", "# Demo\n"),
+            ("caller", "# Caller\n\nRun demo first.\n"),
+        ] {
+            let dir = root.path().join(SKILLS).join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), body).unwrap();
+        }
+        report_references(root.path(), home.path(), "demo").unwrap();
+    }
+
     #[tokio::test]
     async fn a_dry_run_leaves_the_local_skill_and_refuses_an_ambiguous_firm_or_unembedded_files() {
         let workspace = tempfile::tempdir().unwrap();

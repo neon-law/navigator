@@ -652,6 +652,19 @@ mod tests {
             GoogleKmsConfig::from_env(),
             Err(KmsError::DeploymentKeyNotAllowed)
         ));
+        std::env::set_var(RUNTIME_KMS_KEY_ENV, "   ");
+        assert!(matches!(
+            GoogleKmsConfig::from_env(),
+            Err(KmsError::MissingConfiguration)
+        ));
+        std::env::set_var(
+            RUNTIME_KMS_KEY_ENV,
+            " projects/p/locations/l/keyRings/r/cryptoKeys/runtime ",
+        );
+        assert_eq!(
+            GoogleKmsConfig::from_env().unwrap().key_name,
+            "projects/p/locations/l/keyRings/r/cryptoKeys/runtime"
+        );
         match old {
             Some(value) => std::env::set_var(RUNTIME_KMS_KEY_ENV, value),
             None => std::env::remove_var(RUNTIME_KMS_KEY_ENV),

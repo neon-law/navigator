@@ -258,4 +258,45 @@ mod tests {
             crate::error::EphemerisError::MalformedSegment { .. }
         ));
     }
+
+    /// Patches single words of a one-record segment so each validation
+    /// guard is the one that fires.
+    #[test]
+    fn corrupt_control_words_radius_and_record_size_are_refused() {
+        let evaluate = |patches: &[(usize, f64)]| {
+            let mut bytes = synthetic_type2(
+                3,
+                0,
+                0.0,
+                DAY,
+                &[(
+                    DAY / 2.0,
+                    DAY / 2.0,
+                    &[1.0; 2][..],
+                    &[1.0; 2][..],
+                    &[1.0; 2][..],
+                )],
+            )
+            .raw_bytes_for_test();
+            for (word, value) in patches {
+                let offset = (word - 1) * 8;
+                bytes[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            let parsed = crate::spk::SpkFile::from_bytes(bytes, "corrupt").expect("parses");
+            crate::spk::Ephemeris::new(vec![parsed])
+                .barycentric_position_id(3, crate::time::TdbSeconds(DAY / 2.0))
+                .expect_err("corrupt segment")
+        };
+        let problem = |error: crate::error::EphemerisError| match error {
+            crate::error::EphemerisError::MalformedSegment { problem, .. } => problem,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert!(problem(evaluate(&[(394, -1.0)])).contains("control words"));
+        assert!(problem(evaluate(&[(386, 0.0)])).contains("has radius"));
+        assert!(problem(evaluate(&[(395, 4.0), (396, 2.0)])).contains("is not 2 + 3"));
+        assert!(matches!(
+            evaluate(&[(393, 10.0 * DAY)]),
+            crate::error::EphemerisError::OutsideCoverage { .. }
+        ));
+    }
 }

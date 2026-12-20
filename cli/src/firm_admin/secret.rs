@@ -306,11 +306,11 @@ mod tests {
     }
 
     fn command(base: &str, args: &[&str]) -> Command {
-        let argv = ["secret"]
+        let command_line = ["secret"]
             .into_iter()
             .chain(args.iter().copied())
             .chain(["--firm", "example", "--host", base]);
-        Cli::try_parse_from(argv).unwrap().command
+        Cli::try_parse_from(command_line).unwrap().command
     }
 
     #[tokio::test]
@@ -341,14 +341,28 @@ mod tests {
 
         assert_eq!(command(&base, &["list"]).run().await, ExitCode::SUCCESS);
         let delete = [
-            "delete", "--provider", "stripe", "--account", "nevada", "--kind", "secret", "--mode",
+            "delete",
+            "--provider",
+            "stripe",
+            "--account",
+            "nevada",
+            "--kind",
+            "secret",
+            "--mode",
             "sandbox",
         ];
         assert_eq!(command(&base, &delete).run().await, ExitCode::SUCCESS);
 
         let live = [
-            "delete", "--provider", "stripe", "--account", "operating", "--kind", "secret",
-            "--mode", "live",
+            "delete",
+            "--provider",
+            "stripe",
+            "--account",
+            "operating",
+            "--kind",
+            "secret",
+            "--mode",
+            "live",
         ];
         let error = command(&base, &live).execute().await.unwrap_err();
         assert_eq!(
@@ -375,11 +389,21 @@ mod tests {
             .mount(&server)
             .await;
         let delete = [
-            "delete", "--provider", "stripe", "--account", "operating", "--kind", "webhook",
-            "--mode", "live",
+            "delete",
+            "--provider",
+            "stripe",
+            "--account",
+            "operating",
+            "--kind",
+            "webhook",
+            "--mode",
+            "live",
         ];
         let error = command(&base, &delete).execute().await.unwrap_err();
-        assert_eq!(error.to_string(), "Firm secret operation refused (403 Forbidden)");
+        assert_eq!(
+            error.to_string(),
+            "Firm secret operation refused (403 Forbidden)"
+        );
         assert_eq!(command(&base, &delete).run().await, ExitCode::FAILURE);
     }
 
@@ -427,7 +451,11 @@ mod tests {
         assert_eq!(command(&base, &delete).run().await, ExitCode::SUCCESS);
         let set = ["set", "--provider", "notion"];
         assert_eq!(
-            command(&base, &set).execute().await.unwrap_err().to_string(),
+            command(&base, &set)
+                .execute()
+                .await
+                .unwrap_err()
+                .to_string(),
             "configure the deployment runtime encryption key before setting a Notion token"
         );
     }
@@ -459,11 +487,19 @@ mod tests {
 
         let delete = ["delete", "--provider", "slack"];
         assert_eq!(
-            command(&base, &delete).execute().await.unwrap_err().to_string(),
+            command(&base, &delete)
+                .execute()
+                .await
+                .unwrap_err()
+                .to_string(),
             "Firm Slack credential operation refused (409 Conflict)"
         );
         assert_eq!(
-            command(&base, &delete).execute().await.unwrap_err().to_string(),
+            command(&base, &delete)
+                .execute()
+                .await
+                .unwrap_err()
+                .to_string(),
             "read Firm Slack credential metadata refused (404 Not Found)"
         );
     }

@@ -589,6 +589,40 @@ mod tests {
     }
 
     #[test]
+    fn a_row_without_an_id_or_with_a_malformed_part_is_refused_by_name() {
+        let mut anonymous = row();
+        anonymous["id"] = json!("");
+        assert_eq!(
+            render(&calendar(), &[anonymous]).unwrap_err(),
+            "a deadline row has no id"
+        );
+        for (key, value, expected) in [
+            ("hearing", json!("soon"), "invalid hearing"),
+            ("due_on", json!(7), "invalid civil date"),
+            (
+                "scheduling_policy",
+                json!("sometime"),
+                "invalid scheduling policy",
+            ),
+            (
+                "calendar_sequence",
+                json!("one"),
+                "unreadable calendar_sequence",
+            ),
+        ] {
+            let mut malformed = row();
+            malformed[key] = value;
+            let error = render(&calendar(), &[malformed]).unwrap_err();
+            assert!(error.contains(expected), "{key}: {error}");
+        }
+    }
+
+    #[test]
+    fn text_escaping_follows_rfc_5545() {
+        assert_eq!(super::escape("a\\b;c,d\r\ne"), "a\\\\b\\;c\\,d\\ne");
+    }
+
+    #[test]
     fn the_summary_names_the_project_code_and_nothing_about_the_client() {
         let mut hearing = row();
         hearing["calendar_role"] = json!("hearing");

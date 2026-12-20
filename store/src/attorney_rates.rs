@@ -847,6 +847,81 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn timekeepers_are_the_firm_side_and_a_default_needs_exactly_one_firm() {
+            use super::super::{has_single_rate_firm, is_matter_timekeeper, timekeepers};
+            let Some((options, database)) = fresh_schema().await else {
+                return;
+            };
+            let pg = connect(&options, &database).await;
+            let seed = seed(&pg).await;
+            let client = Uuid::new_v4();
+            sqlx::query("INSERT INTO person (id,name,email) VALUES ($1,'Synthetic Client',$2)")
+                .bind(client)
+                .bind(format!("{client}@example.com"))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'client')",
+            )
+            .bind(client)
+            .bind(seed.project_id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+
+            assert_eq!(
+                timekeepers(&pg, &[seed.project_id]).await.unwrap(),
+                vec![(seed.attorney, "Synthetic Rate Attorney".to_string())],
+                "the client is not a timekeeper"
+            );
+            assert!(timekeepers(&pg, &[]).await.unwrap().is_empty());
+            assert!(is_matter_timekeeper(&pg, seed.project_id, seed.attorney)
+                .await
+                .unwrap());
+            assert!(!is_matter_timekeeper(&pg, seed.project_id, client)
+                .await
+                .unwrap());
+
+            assert!(
+                !has_single_rate_firm(&pg, seed.attorney).await.unwrap(),
+                "a matter without a Firm gives the default no provenance"
+            );
+            let mut firms = Vec::new();
+            for _ in 0..2 {
+                let firm = Uuid::new_v4();
+                sqlx::query(
+                    "INSERT INTO firm (id,name,slug,status) VALUES ($1,'Synthetic Rate Firm',$2,'active')",
+                )
+                .bind(firm)
+                .bind(format!("rf-{}", &firm.simple().to_string()[..12]))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+                firms.push(firm);
+            }
+            sqlx::query("UPDATE project SET firm_id=$1 WHERE id=$2")
+                .bind(firms[0])
+                .bind(seed.project_id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert!(has_single_rate_firm(&pg, seed.attorney).await.unwrap());
+            sqlx::query(
+                "INSERT INTO person_firm_role (person_id, firm_id, membership) VALUES ($1, $2, 'lawyer')",
+            )
+            .bind(seed.attorney)
+            .bind(firms[1])
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert!(
+                !has_single_rate_firm(&pg, seed.attorney).await.unwrap(),
+                "a person working for two Firms needs a scoped rate"
+            );
+        }
+
+        #[tokio::test]
         #[allow(clippy::too_many_lines)]
         async fn importing_a_project_seed_is_insert_only_and_lists_rate_history() {
             use super::super::{import_project_seed, rates_for_person, resolve_hourly_rates_cents};
