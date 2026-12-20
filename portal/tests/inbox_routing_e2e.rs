@@ -693,21 +693,24 @@ async fn two_mailbox_copies_of_one_notice_file_once_and_archive_twice() {
 
         let (status, rows) = post(&app, (actor, Role::Admin), "assign-matches", json!({})).await;
         assert_eq!(status, StatusCode::OK, "{rows}");
-        let first_row = row_for(&rows, first.message_id);
-        let second_row = row_for(&rows, second.message_id);
+        let first_match = row_for(&rows, first.message_id);
+        let second_match = row_for(&rows, second.message_id);
         assert_eq!(
-            first_row["steps"][0]["step"], "already_filed",
-            "{first_row}"
-        );
-        assert_eq!(first_row["steps"][0]["outcome"], "continue", "{first_row}");
-        assert_eq!(
-            second_row["decision"], first_row["decision"],
-            "the later copy attaches to the first copy's decision: {second_row}"
+            first_match["steps"][0]["step"], "already_filed",
+            "{first_match}"
         );
         assert_eq!(
-            second_row["copy_of"],
+            first_match["steps"][0]["outcome"], "continue",
+            "{first_match}"
+        );
+        assert_eq!(
+            second_match["decision"], first_match["decision"],
+            "the later copy attaches to the first copy's decision: {second_match}"
+        );
+        assert_eq!(
+            second_match["copy_of"],
             json!(first.message_id),
-            "{second_row}"
+            "{second_match}"
         );
 
         let (status, filed) = file_notice(&app, actor, project.id, &first_raw).await;
