@@ -801,13 +801,16 @@ END: {}
         assert_eq!(
             answer(
                 "person__healthcare_agent",
-                "Health care agent: Fay Example."
+                "Health care agent: Agent Placeholder."
             ),
-            Some("Fay Example".into())
+            Some("Agent Placeholder".into())
         );
         assert_eq!(
-            answer("person__financial_agent", "Financial agent is Gil Example."),
-            Some("Gil Example".into())
+            answer(
+                "person__financial_agent",
+                "Financial agent is Fiduciary Placeholder."
+            ),
+            Some("Fiduciary Placeholder".into())
         );
         assert_eq!(answer("person__financial_agent", "Financial agent."), None);
         assert_eq!(answer("person__unknown_key", "anything: here"), None);
