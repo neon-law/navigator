@@ -236,19 +236,27 @@ async fn brand_links_keep_their_host_path_and_query_through_shared_sign_in() {
                 &client,
             ),
             (
-                "localhost:30067",
-                "/app/projects/example-invitation?as=client",
-                &lawyer,
-            ),
-            (
                 "127.0.0.1:30068",
                 "/app/projects/example-sibling?as=client-dri&source=workbench",
                 &lawyer,
             ),
         ] {
             idp.reset().await;
-            let signed_out = browser_request(&app, host, landing, "").await;
-            let welcome = location(&signed_out);
+            let workspace = landing.starts_with("/app/");
+            let welcome = if workspace {
+                // A brand host serves no workspace, signed in or not; a
+                // lawyer who starts on its sign-in page lands on the firm's.
+                let refused = browser_request(&app, host, landing, "").await;
+                assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+                let query = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("return_to", landing)
+                    .finish();
+                format!("/auth/login?{query}")
+            } else {
+                let signed_out = browser_request(&app, host, landing, "").await;
+                location(&signed_out).to_owned()
+            };
+            let welcome = welcome.as_str();
             let welcome_url = url::Url::parse(&format!("http://{host}{welcome}")).unwrap();
             assert_eq!(
                 welcome_url.query_pairs().next().unwrap(),
@@ -300,11 +308,15 @@ async fn brand_links_keep_their_host_path_and_query_through_shared_sign_in() {
                 &callback_cookies,
             )
             .await;
-            if person.role == Role::Lawyer {
+            if workspace {
+                assert_eq!(location(&callback), landing, "stays on the firm's host");
                 primary_lawyer_cookie = Some(
                     response_cookie(&callback, SESSION_COOKIE_NAME)
                         .split(';').next().unwrap().to_owned(),
                 );
+                let served = browser_request(&app, primary, landing, "").await;
+                assert_ne!(served.status(), StatusCode::NOT_FOUND);
+                continue;
             }
             let handoff = url::Url::parse(location(&callback)).unwrap();
             assert_eq!(handoff.origin(), welcome_url.origin());

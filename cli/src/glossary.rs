@@ -283,8 +283,8 @@ mod tests {
         assert!(
             rendered.contains(
                 "A postal address attached to a Person, to an Entity, or to neither (the \
-                 mailroom placeholder). The person/entity exclusivity is enforced by the \
-                 application, not the schema."
+                 mailroom placeholder). The application, not the schema, enforces that it \
+                 has at most one owner."
             ),
             "a hard-wrapped paragraph must reach Notion as one line"
         );
@@ -306,7 +306,7 @@ mod tests {
         }
         let version = env!("CARGO_PKG_VERSION");
         let repo = model::workspace::NAVIGATOR_REPOSITORY_URL;
-        assert!(rendered.contains(&format!("({repo}/blob/{version}/store/src/persons.rs)")));
+        assert!(rendered.contains(&format!("({repo}/blob/{version}/store/src/conflicts.rs)")));
         assert!(rendered.contains(&format!("({repo}/tree/{version}/store)")));
         assert!(
             !rendered.contains("/blob/main/") && !rendered.contains("/tree/main/"),

@@ -251,12 +251,12 @@ such as a `letter` sent in the client's own name (`output: client_letter`).
 - **omit it** and the document renders on its kind's default profile — plain is our standard serif, one-inch margins,
   no letterhead. The body's `{{placeholders}}` fill from the questionnaire answers.
 - **`output: letter`** renders the same body on the Project's Brand letterhead: the Brand's wordmark, the Firm's legal
-  name, the contact line, and a rule across the top. On the general software host, the Project's `project.brand` selects
-  the Brand when present. On a practice Brand host, the declared Brand must agree with `project.host`. An unknown host
-  or Brand refuses the render. This is the dressing we use for the documents that go out under the firm's name, such as
-  engagement letters and demand letters. It is typeset airily, for a document someone reads once before deciding to sign
-  it. An explicit `firm.legal_name` answer must agree with the Firm on the Project’s letterhead. `client_letter` keeps
-  the declared Firm name in the body and prints without a letterhead.
+  name, the contact line, and a rule across the top. The Project's `project.brand` selects the Brand; without it, the
+  Brand of the firm's host in `project.host` does. An unknown host or Brand refuses the render. This is the dressing we
+  use for the documents that go out under the firm's name, such as engagement letters and demand letters. It is typeset
+  airily, for a document someone reads once before deciding to sign it. An explicit `firm.legal_name` answer must agree
+  with the Firm on the Project’s letterhead. `client_letter` keeps the declared Firm name in the body and prints without
+  a letterhead.
 - **`output: client_letter`** is the `letter` frame with the letterhead left out, for a letter the client sends in their
   own name. Declare it on a `kind: letter` template; without it a letter always gets the firm letterhead. A `kind:
   declaration` or `kind: affidavit` template needs no `output:` at all — it is the party's own voice, so it derives

@@ -14,3 +14,9 @@ filegroup(
 )
 
 exports_files(["Cargo.toml"])
+
+filegroup(
+    name = "skills",
+    srcs = glob(["skills/**"]),
+    visibility = ["//cli:__pkg__"],
+)

@@ -1525,59 +1525,24 @@ fn a_project_host_frames_the_letter_with_that_brands_letterhead() {
     );
 }
 
+/// `project.brand` selects the Brand on any firm host, even one that is
+/// itself another Brand's site.
 #[test]
-fn the_general_host_prints_the_explicit_project_brand_in_word() {
+fn the_firm_host_prints_the_explicit_project_brand_in_word() {
     let key = views::brand::BrandKey::Daybridge;
-    let host = views::brand::BrandKey::Neon.hosts()[0];
-    let work = TempDir::new().unwrap();
-    let src = letter_in_project(
-        &work,
-        &format!("  host: {host}\n  brand: {}\n", key.as_str()),
-    );
-    let header = word_letterhead(&work, &src);
-    assert!(
-        header.contains(&format!("contact@{}", key.apex().unwrap())),
-        "{header}"
-    );
-}
-
-#[test]
-fn a_declared_project_brand_cannot_override_a_practice_host() {
-    let key = views::brand::BrandKey::Daybridge;
-    let practice_host = views::brand::BrandKey::Vesta.hosts()[0];
-    let work = TempDir::new().unwrap();
-    let src = letter_in_project(
-        &work,
-        &format!(
-            "  host: {practice_host}\n  firm: 00000000-0000-0000-0000-000000000001\n  brand: {}\n",
-            key.as_str()
-        ),
-    );
-    for (extension, word) in [("pdf", false), ("docx", true)] {
-        let out = work.path().join(format!("demand.{extension}"));
-        let args = [
-            "--preview".as_ref(),
-            src.as_os_str(),
-            "--out".as_ref(),
-            out.as_os_str(),
-        ];
-        let result = if word {
-            render_word(&args)
-        } else {
-            render_pdf(&args)
-        };
-        assert!(
-            !result.status.success(),
-            "contradictory Brands must refuse {extension}"
+    for firm in [
+        views::brand::BrandKey::Neon,
+        views::brand::BrandKey::GuiebShook,
+    ] {
+        let work = TempDir::new().unwrap();
+        let src = letter_in_project(
+            &work,
+            &format!("  host: {}\n  brand: {}\n", firm.hosts()[0], key.as_str()),
         );
-        let stderr = String::from_utf8_lossy(&result.stderr);
+        let header = word_letterhead(&work, &src);
         assert!(
-            stderr.contains("project.brand"),
-            "names the declaration: {stderr}"
-        );
-        assert!(
-            !out.exists(),
-            "no {extension} is written on another Brand's letterhead"
+            header.contains(&format!("contact@{}", key.apex().unwrap())),
+            "{header}"
         );
     }
 }

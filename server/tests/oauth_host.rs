@@ -1,13 +1,14 @@
-//! Browser sign-in uses the one registered callback origin, and a brand host
-//! gets the sign-in handed back for its own session.
+//! Browser sign-in uses the one registered callback origin, the firm's host.
+//! A lawyer who starts on a brand host lands in the workspace on the firm's
+//! host; the brand host serves no `/app`.
 
 /// Run against the generated worktree environment and the browser harness.
 /// Distinct loopback names exercise actual host-only cookie isolation: the
-/// sign-in passes through the primary callback and ends on the brand listener
-/// with that listener's own session.
+/// sign-in starts on the brand listener and ends on the primary callback
+/// origin with that origin's own session.
 #[tokio::test]
-async fn browser_login_from_secondary_loopback_host_is_handed_back() {
-    use features::webdriver::{base_url, new_client_or_skip, require_harness, wait_for_path};
+async fn browser_login_from_secondary_loopback_host_lands_on_the_firm_host() {
+    use features::webdriver::{base_url, new_client_or_skip, require_harness, wait_for_text};
     use std::time::Duration;
 
     let Ok(port) = std::env::var("NAVIGATOR_LOCAL_DELETE_YOUR_DATA_PORT") else {
@@ -23,42 +24,29 @@ async fn browser_login_from_secondary_loopback_host_is_handed_back() {
     let primary = url::Url::parse(&base_url()).unwrap();
     assert_eq!(primary.host_str(), Some("localhost"));
     let secondary = format!("http://127.0.0.1:{port}");
-    let secondary_origin = url::Url::parse(&secondary).unwrap().origin();
-    login_with_optional_capture(&browser, &secondary).await;
-    wait_for_path(&browser, "/app/projects", Duration::from_secs(20)).await;
+    login_with_optional_capture(&browser, &secondary, &base_url()).await;
     assert_eq!(
         browser.current_url().await.unwrap().origin(),
-        secondary_origin
+        primary.origin()
     );
     let cookies = browser.get_all_cookies().await.unwrap();
     assert!(cookies
         .iter()
         .any(|cookie| cookie.name() == "navigator_session"));
-    assert!(cookies
-        .iter()
-        .all(|cookie| cookie.name() != "navigator_handoff_nonce"));
     browser
         .goto(&format!("{secondary}/app/projects"))
         .await
         .unwrap();
-    wait_for_path(&browser, "/app/projects", Duration::from_secs(20)).await;
-    assert_eq!(
-        browser.current_url().await.unwrap().origin(),
-        secondary_origin
-    );
-    assert!(!browser
-        .source()
-        .await
-        .unwrap()
-        .contains("could not be completed"));
+    wait_for_text(&browser, "Not found", Duration::from_secs(20)).await;
     browser.close().await.unwrap();
 }
 
-async fn login_with_optional_capture(browser: &fantoccini::Client, secondary: &str) {
+async fn login_with_optional_capture(browser: &fantoccini::Client, secondary: &str, primary: &str) {
     let password = ["pass", "word"].concat();
-    let login = features::webdriver::login_as_at(
+    let login = features::webdriver::login_from(
         browser,
         secondary,
+        primary,
         "lawyer@neonlaw.com",
         &password,
         "/app/projects",

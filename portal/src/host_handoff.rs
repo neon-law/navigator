@@ -156,7 +156,9 @@ pub(crate) fn remember_return_host(
 }
 
 /// Step 3: when this sign-in started on a brand host, the redirect that hands
-/// it back. `None` keeps the sign-in on the callback origin.
+/// it back. `None` keeps the sign-in on the callback origin, which is also
+/// where a landing in the workspace (`/app`) stays: a brand host serves only
+/// the client pages under `/portal`.
 pub(crate) fn handoff_redirect(
     s: &AuthState,
     cookies: &Cookies,
@@ -166,10 +168,17 @@ pub(crate) fn handoff_redirect(
     let raw = cookies.get(RETURN_HOST_COOKIE)?.value().to_owned();
     cookies.add(scoped_expired_cookie(RETURN_HOST_COOKIE, "/auth"));
     let record: ReturnHost = serde_json::from_slice(&s.sessions.decode_signed_bytes(&raw)?).ok()?;
-    if record.exp <= now_unix_secs() || !s.canonical_host.is_handoff_host(&record.host) {
+    if record.exp <= now_unix_secs()
+        || !s.canonical_host.is_handoff_host(&record.host)
+        || is_workspace_landing(landing)
+    {
         return None;
     }
     sign_handoff(s, &record.host, record.nonce, session, landing)
+}
+
+fn is_workspace_landing(landing: &str) -> bool {
+    crate::is_app_path(landing.split(['?', '#']).next().unwrap_or_default())
 }
 
 fn brand_origin(host: &str) -> String {

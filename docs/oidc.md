@@ -22,9 +22,10 @@ This document is the canonical narrative for the system. The Rust modules link b
 
 ### Per-host sign-in on one registered callback
 
-Every identity provider knows one callback, the origin of `OAUTH_REDIRECT_URI`. Each brand host still keeps its own
-sign-in page, session, and `/app`, so a person signed in on `iep.neonlaw.com` has a session there and nowhere else. No
-provider needs one redirect URI per host.
+Every identity provider knows one callback, the origin of `OAUTH_REDIRECT_URI`. That origin is the firm's host: the only
+host that serves the workspace (`/app`) and `navigator site login` (`/auth/cli/…`). Every other host answers both with
+Not Found (404). Each brand host keeps its own sign-in page, session, and client pages (`/portal`), so a client signed
+in on `www.daybridgedivorce.com` has a session there and nowhere else. No provider needs one redirect URI per host.
 
 `/auth/login` on a live brand host renders that brand's own sign-in page, so a Vesta client never sees a Neon Law page.
 With one provider and no password door, it answers 303 to its own `/auth/login/oidc` instead. Password sign-in completes
@@ -39,6 +40,9 @@ on the brand host. Only the provider leg crosses to the callback origin, and onl
 4. The brand host checks the signature, the expiry, its own `Host:`, and its nonce cookie, then clears the cookie. It
    re-reads the role and admission from the Person row and sets its own `navigator_session`.
 
+A sign-in whose landing is in the workspace is not handed back: a lawyer who starts on a brand host's sign-in page lands
+on the callback origin with that origin's session.
+
 A captured handoff URL fails in any other browser, because the nonce lives in an `HttpOnly` cookie on the brand host.
 The handoff answers with `Referrer-Policy: no-referrer`.
 
@@ -47,9 +51,9 @@ session using the same nonce-bound handoff. The receiving Brand rechecks the Per
 original authentication time and expiry, and records the successful handoff in the audit log. If the callback origin has
 no usable browser session, the Brand's sign-in flow resumes with the preview URL as its destination.
 
-`/app` on a host that is neither the callback origin nor a live brand host still answers 303 to the callback origin. A
-303 starts a new GET; it does not replay a submitted request body across hosts. The `/app/health` and `/app/readyz`
-probes remain exempt.
+`/portal` and the sign-in entry points on a host that is neither the callback origin nor a live brand host answer 303 to
+the callback origin. A 303 starts a new GET; it does not replay a submitted request body across hosts. The `/app/health`
+and `/app/readyz` probes remain exempt from every host rule.
 
 The callback origin comes from configuration, never a forwarded host header. Host matching ignores letter case and
 normalizes the scheme's default port; local listener ports remain distinct. The configured callback host is admitted

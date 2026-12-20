@@ -97,6 +97,7 @@ async fn login(
     interactive_change: bool,
 ) -> Result<String> {
     let base = base_url(host);
+    ensure_firm_host(&base).await?;
 
     // Bind the loopback FIRST so we know which port to send the browser
     // back to. Port 0 → the OS picks a free port.
@@ -319,6 +320,27 @@ pub fn resolve_base(host: Option<&str>, creds: &credentials::Credentials) -> Res
             "multiple hosts are logged in; pass --host to choose one"
         ))
     }
+}
+
+/// Navigator sign-in answers only on the firm's host; a Brand's client site
+/// answers `/auth/cli` with 404. Say so before opening a browser.
+async fn ensure_firm_host(base: &str) -> Result<()> {
+    // Only a definite 404 refuses; an unreachable host is the browser's to show.
+    let Ok(response) = crate::remote::authenticated_client_builder(base)?
+        .timeout(Duration::from_secs(30))
+        .build()?
+        .get(format!("{base}/auth/cli/whoami"))
+        .send()
+        .await
+    else {
+        return Ok(());
+    };
+    ensure!(
+        response.status() != reqwest::StatusCode::NOT_FOUND,
+        "{base} is not a firm's Navigator host; a Brand's site serves only its client pages. \
+         Run `navigator site login --host <your firm's URL>`"
+    );
+    Ok(())
 }
 
 pub(crate) async fn fetch_whoami(base: &str, token: &str) -> Result<WhoAmI> {
@@ -720,6 +742,27 @@ mod tests {
         );
         let plaintext = fetch_whoami("http://deployment.example.com", "minted").await;
         assert!(plaintext.is_err(), "a remote plaintext origin is refused");
+    }
+
+    #[tokio::test]
+    async fn login_refuses_a_brand_site_before_opening_a_browser() {
+        use wiremock::matchers::{method, path};
+        let firm = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("GET"))
+            .and(path("/auth/cli/whoami"))
+            .respond_with(wiremock::ResponseTemplate::new(401))
+            .mount(&firm)
+            .await;
+        ensure_firm_host(&firm.uri()).await.unwrap();
+
+        let brand = wiremock::MockServer::start().await;
+        let mut progress = Vec::new();
+        let refused = login(&brand.uri(), true, &mut progress, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("your firm's URL"), "{refused}");
+        assert!(progress.is_empty(), "no browser step starts");
     }
 
     #[test]
