@@ -74,7 +74,7 @@ security-framework = "3.7.0"
 security-framework-sys = "2"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["event", "process"] }
 
 [dev-dependencies]
 cloud.workspace = true

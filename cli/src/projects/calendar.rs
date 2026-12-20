@@ -180,6 +180,9 @@ enum ProjectAction {
     },
     /// Compare local invitation files with your signed-in agenda.
     ReconcileInvitation {
+        /// Match each invitation to an accessible open Project on the selected host.
+        #[arg(long)]
+        match_project: bool,
         /// Local .ics or Gmail MCP-exported .eml files.
         #[arg(required = true)]
         files: Vec<std::path::PathBuf>,
@@ -265,6 +268,22 @@ impl PersonalCalendarArgs {
 
 impl ProjectCalendarArgs {
     pub async fn run(self) -> ExitCode {
+        if let Some(ProjectAction::ReconcileInvitation {
+            match_project: true,
+            files,
+        }) = self.action
+        {
+            let (Some(host), None) = (self.host.as_deref(), self.project.as_deref()) else {
+                return finish(
+                    "navigator project calendar reconcile-invitation",
+                    Err(anyhow::anyhow!(
+                        "--match-project requires --host and cannot be used with --project"
+                    )),
+                    false,
+                );
+            };
+            return invitation::run(Some(host), None, files).await;
+        }
         let target = super::project_target(self.host.as_deref(), self.project.as_deref());
         let (host, target_code) = match target {
             Ok(target) => target,
@@ -294,8 +313,8 @@ impl ProjectCalendarArgs {
                 )
                 .await
             }
-            ProjectAction::ReconcileInvitation { files } => {
-                invitation::run(host, &target_code, files).await
+            ProjectAction::ReconcileInvitation { files, .. } => {
+                invitation::run(host, project, files).await
             }
             ProjectAction::Ensure { dry_run } => {
                 ensure_project_calendar(host, &target_code, dry_run).await
@@ -645,6 +664,74 @@ mod tests {
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .mount(server)
             .await;
+    }
+
+    #[tokio::test]
+    async fn reconcile_invitation_can_match_without_explicit_project_scope() {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        let _login = crate::projects::test_login::signed_in(&uri).await;
+        let fixture = tempfile::tempdir().unwrap();
+        let invitation = fixture.path().join("synthetic.ics");
+        std::fs::write(
+            &invitation,
+            concat!(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:fixture@example.test\n",
+                "SUMMARY:sample-project: Conference\nDTSTART:20300601T160000Z\n",
+                "ATTENDEE:mailto:lawyer@example.test\nEND:VEVENT\nEND:VCALENDAR\n",
+            ),
+        )
+        .unwrap();
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/invitation-check"))
+            .and(body_partial_json(
+                json!({"project_hint": "sample-project", "uid": "fixture@example.test"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"project_code": null, "comparison": {"coverage": "project_ambiguous"}}),
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let args = [
+            "calendar",
+            "--host",
+            &uri,
+            "reconcile-invitation",
+            "--match-project",
+            invitation.to_str().unwrap(),
+        ];
+        assert_eq!(
+            Project::try_parse_from(args).unwrap().args.run().await,
+            ExitCode::FAILURE
+        );
+        for args in [
+            vec![
+                "calendar",
+                "reconcile-invitation",
+                "--match-project",
+                invitation.to_str().unwrap(),
+            ],
+            vec![
+                "calendar",
+                "--host",
+                &uri,
+                "--project",
+                "sample-project",
+                "reconcile-invitation",
+                "--match-project",
+                invitation.to_str().unwrap(),
+            ],
+        ] {
+            assert_eq!(
+                Project::try_parse_from(args).unwrap().args.run().await,
+                ExitCode::FAILURE
+            );
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(body.get("project_code").is_none());
     }
 
     #[test]

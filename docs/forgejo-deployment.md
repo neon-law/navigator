@@ -224,7 +224,8 @@ Existing manual configuration can use `NAVIGATOR_FORGEJO_IDENTITY_DIR` when the 
 reserved `navigator-admin` seat never mints. The deployment enforces the Forgejo-side token lifetime. The CLI's
 ten-minute reserve bounds the locally stored copy. A fleet release does not mint: `navigator sync --bump` reuses the
 lawyer's standing [`navigator-release` token](project-repositories.md#the-navigator-release-token) for each Forgejo
-host.
+host. Navigator allows up to 30 seconds for each unattended Git credential lookup, including any configured helper
+refresh. A timed-out lookup stops the helper and reports the Forgejo host and token recovery instructions.
 
 Forgejo 17 accepts short-lived Kubernetes credentials through [Authorized
 Integrations](https://forgejo.org/docs/v17.0/user/api/authorized-integrations/). Create one Generic JWT integration for

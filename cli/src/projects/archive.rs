@@ -204,10 +204,18 @@ pub(crate) struct CloseOptions {
 
 /// Check claims before applying the Deadline plan. The shared transition
 /// rechecks claim settlement when it writes the close.
-async fn check_closeout(host: Option<&str>, code: &str, reason: ClosureReason) -> Result<()> {
+async fn check_closeout(
+    host: Option<&str>,
+    code: &str,
+    reason: ClosureReason,
+    mut warn: impl FnMut(&str),
+) -> Result<()> {
     let routine = reason == ClosureReason::EngagementCompleted;
     match super::status::read(host, Some(code)).await {
         Ok(value) => {
+            if reason == ClosureReason::PitchDeclined {
+                warn_about_pitch_envelopes(&value, &mut warn);
+            }
             if routine {
                 let checks = &value["closeout"];
                 if let Some(error) = checks["error"].as_str() {
@@ -223,27 +231,55 @@ async fn check_closeout(host: Option<&str>, code: &str, reason: ClosureReason) -
             }
             let lines = super::status::closeout_lines(&value);
             if lines.iter().any(|line| line.contains("not complete")) {
-                eprintln!(
+                warn(&format!(
                     "navigator project close: before closing {code}, finish the Closeout Checks:"
-                );
+                ));
                 for line in lines {
-                    eprintln!("  {line}");
+                    warn(&format!("  {line}"));
                 }
-                eprintln!(
+                warn(&format!(
                     "  Settle billing with `navigator project billing status --project {code}` and \
                      `navigator project invoice list --project {code}`; ask the client for a testimonial \
                      from the Project portal."
-                );
+                ));
             }
         }
         Err(error) if routine => {
             return Err(error).context("Could not verify Legal Plan payment before closing");
         }
         Err(error) => {
-            eprintln!("navigator project close: could not read the Closeout Checks: {error:#}");
+            warn(&format!(
+                "navigator project close: could not read the Closeout Checks: {error:#}"
+            ));
         }
     }
     Ok(())
+}
+
+/// Use the Project's recorded envelopes. Review the provider state before deciding whether to void.
+fn warn_about_pitch_envelopes(value: &serde_json::Value, warn: &mut impl FnMut(&str)) {
+    let envelopes = value["envelopes"]
+        .as_array()
+        .or_else(|| value["adopted_envelopes"].as_array());
+    for entry in envelopes.into_iter().flatten() {
+        let envelope = &entry["envelope"];
+        let Some(state @ ("requested" | "sent" | "delivered" | "signed" | "correct")) =
+            envelope["status"].as_str()
+        else {
+            continue;
+        };
+        let Some(id) = envelope["envelopeId"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        else {
+            continue;
+        };
+        warn(&format!(
+            "navigator project close: envelope {id} is recorded as {state} and may still be out for signature.\n  \
+             Review current status and signers on the same host with `navigator project envelope read {id}`.\n  \
+             If the lawyer approves voiding it, run `navigator project envelope void {id} --reason <reason>` on that host."
+        ));
+    }
 }
 
 /// Choose, print and (unless `dry_run`) apply the plan for every open Deadline.
@@ -286,7 +322,7 @@ async fn close_without_repository(
         matches!(status, "pitch" | "open"),
         "Project is not open or in pitch (status {status})"
     );
-    check_closeout(host, code, options.reason).await?;
+    check_closeout(host, code, options.reason, |line| eprintln!("{line}")).await?;
     plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
     if options.dry_run {
         println!(
@@ -343,7 +379,7 @@ pub(crate) async fn close(
         let manifest = manifest::read(root).context("missing Project manifest")?;
         let host = host.or(manifest.host.as_deref());
         if project.status != "closed" {
-            check_closeout(host, code, options.reason).await?;
+            check_closeout(host, code, options.reason, |line| eprintln!("{line}")).await?;
             plan_deadlines(host, code, options.deadlines, options.dry_run).await?;
         }
         if options.dry_run {
@@ -665,6 +701,92 @@ mod tests {
             close(Some(&host), "matter", not_a_checkout.path(), options()).await,
             ExitCode::SUCCESS
         );
+    }
+
+    #[tokio::test]
+    async fn pitch_decline_warns_about_recorded_open_envelopes_without_writes() -> Result<()> {
+        let id = uuid::Uuid::new_v4();
+        let sent = uuid::Uuid::new_v4();
+        let observed = uuid::Uuid::new_v4();
+        let unconfirmed = uuid::Uuid::new_v4();
+        let terminal = uuid::Uuid::new_v4();
+        let draft = uuid::Uuid::new_v4();
+        let (site, _login) = crate::projects::test_login::site(
+            serde_json::json!([{ "id": id, "code": "matter", "status": "pitch" }]),
+        )
+        .await;
+        crate::projects::test_login::answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}/status"),
+            200,
+            serde_json::json!({
+                "envelopes": [
+                    {"notation_id": uuid::Uuid::new_v4(), "envelope": {"envelopeId": sent, "status": "sent"}},
+                    {"notation_id": null, "envelope": {"envelopeId": observed, "status": "delivered"}},
+                    {"notation_id": uuid::Uuid::new_v4(), "envelope": {"envelopeId": unconfirmed, "status": "requested"}},
+                    {"notation_id": null, "envelope": {"envelopeId": terminal, "status": "voided"}},
+                    {"notation_id": null, "envelope": {"envelopeId": draft, "status": "draft"}},
+                    {"notation_id": null, "envelope": {"envelopeId": "unverified", "status": "sent"}}
+                ],
+                "adopted_envelopes": [
+                    {"notation_id": uuid::Uuid::new_v4(), "envelope": {"envelopeId": sent, "status": "sent"}}
+                ]
+            }),
+        )
+        .await;
+
+        let host = site.uri();
+        let mut warnings = Vec::new();
+        check_closeout(
+            Some(&host),
+            "matter",
+            ClosureReason::PitchDeclined,
+            |line| {
+                warnings.push(line.to_owned());
+            },
+        )
+        .await?;
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        let displayed = warnings.join("\n");
+        for (envelope, state) in [
+            (sent, "sent"),
+            (observed, "delivered"),
+            (unconfirmed, "requested"),
+        ] {
+            assert!(displayed.contains(&format!("envelope {envelope} is recorded as {state}")));
+        }
+        for envelope in [terminal, draft] {
+            assert!(!displayed.contains(&envelope.to_string()));
+        }
+        assert!(!displayed.contains("unverified"));
+        assert!(displayed.contains(&format!("navigator project envelope read {sent}")));
+        assert!(displayed.contains(&format!("navigator project envelope void {sent}")));
+
+        warnings.clear();
+        check_closeout(Some(&host), "matter", ClosureReason::FirmWithdrew, |line| {
+            warnings.push(line.to_owned());
+        })
+        .await?;
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let requests = site.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+        Ok(())
+    }
+
+    #[test]
+    fn pitch_envelope_warning_reads_adopted_evidence_when_the_unified_list_is_absent() {
+        let id = uuid::Uuid::new_v4();
+        let status = serde_json::json!({
+            "adopted_envelopes": [{"envelope": {"envelopeId": id, "status": "sent"}}]
+        });
+        let mut warnings = Vec::new();
+        warn_about_pitch_envelopes(&status, &mut |line| warnings.push(line.to_owned()));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(&format!("envelope {id} is recorded as sent")));
     }
 
     #[tokio::test]
