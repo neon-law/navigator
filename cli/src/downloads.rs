@@ -12,6 +12,9 @@
 //! matches the local bytes.
 
 use std::fmt::Write as _;
+use std::fs::{File, Metadata};
+use std::io::{Read, Seek};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -71,11 +74,14 @@ pub enum DownloadsCmd {
         #[arg(long)]
         host: Option<String>,
     },
-    /// List the Downloads files whose bytes already sit on a visible matter.
+    /// Check which Downloads files match a filed document.
     Clean {
-        /// List what is confirmed on its matter.
+        /// Select files whose bytes match a filed document.
         #[arg(long)]
         already_filed: bool,
+        /// Move verified matches to the Trash.
+        #[arg(long, requires = "already_filed")]
+        confirm: bool,
         /// Directory to sweep. Defaults to the platform's Downloads directory.
         #[arg(long)]
         dir: Option<PathBuf>,
@@ -103,6 +109,8 @@ struct Candidate {
     where_froms: Option<Vec<String>>,
     /// The triage verdict the propose cascade reaches for this candidate.
     class: &'static str,
+    #[serde(skip)]
+    file_id: (u64, u64),
 }
 
 /// The triage verdict for one candidate: one ordered pass, first match wins,
@@ -328,11 +336,15 @@ fn parse_where_froms(raw: &str) -> Option<Vec<String>> {
 /// The sha256 of a file, read in bounded chunks so a large attachment never
 /// sits whole in memory.
 pub(crate) fn file_sha256(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path).with_context(|| format!("read {}", path.display()))?;
+    let file = File::open(path).with_context(|| format!("read {}", path.display()))?;
+    sha256_reader(file)
+}
+
+fn sha256_reader(mut reader: impl Read) -> Result<String> {
     let mut hasher = sha2::Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
-        let read = std::io::Read::read(&mut file, &mut buffer)?;
+        let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
         }
@@ -357,9 +369,9 @@ fn scan_dir(dir: &Path, since: Option<chrono::NaiveDate>) -> Result<Vec<Candidat
     for entry in entries {
         let entry = entry.with_context(|| format!("sweep {}", dir.display()))?;
         let path = entry.path();
-        let metadata = match std::fs::metadata(&path) {
+        let metadata = match entry.metadata() {
             Ok(metadata) if metadata.is_file() => metadata,
-            // A vanished download, a symlink loop, a socket: nothing to
+            // A vanished download, a symlink, a socket: nothing to
             // intake. The next sweep sees what remains.
             _ => continue,
         };
@@ -388,6 +400,7 @@ fn scan_dir(dir: &Path, since: Option<chrono::NaiveDate>) -> Result<Vec<Candidat
             age_days: (now - modified).num_days().max(0),
             where_froms: where_froms(&path),
             class: classify(&filename).label(),
+            file_id: (metadata.dev(), metadata.ino()),
         });
     }
     candidates.sort_by(|a, b| a.filename.cmp(&b.filename));
@@ -646,6 +659,7 @@ async fn run_inner(action: DownloadsCmd) -> Result<()> {
         }
         DownloadsCmd::Clean {
             already_filed,
+            confirm,
             dir,
             project,
             host,
@@ -654,7 +668,9 @@ async fn run_inner(action: DownloadsCmd) -> Result<()> {
                 already_filed,
                 "pass --already-filed — the only mode `downloads clean` has today"
             );
-            clean_already_filed(dir.as_deref(), project.as_deref(), host.as_deref()).await
+            let dir = resolve_dir(dir.as_deref())?;
+            let (base, token) = crate::remote::resolve(host.as_deref())?;
+            clean_already_filed(&dir, project.as_deref(), confirm, &base, &token, None).await
         }
     }
 }
@@ -847,111 +863,218 @@ struct FiledDocument {
     kind: Option<String>,
 }
 
-/// One scanned candidate's already-filed verdict.
-#[derive(Debug, PartialEq, Eq)]
-struct CleanRow {
-    path: String,
-    sha256: String,
-    project_code: Option<String>,
-    recorded_filename: Option<String>,
-    kind: Option<String>,
+/// Cleanup requires one filed match with an unambiguous destination.
+#[derive(Debug)]
+enum CleanupProof<'a> {
+    Filed(&'a FiledDocument),
+    Ambiguous,
+    Excluded,
+    Unfiled,
 }
 
-/// Match each candidate's digest against the filed documents' digests —
-/// byte-identical is the only evidence `clean` reports on, the same
-/// standard the file verb's round-trip verification holds uploads to.
-fn already_filed_rows(candidates: &[Candidate], filed: &[FiledDocument]) -> Vec<CleanRow> {
-    candidates
+fn cleanup_proof<'a>(candidate: &Candidate, filed: &'a [FiledDocument]) -> CleanupProof<'a> {
+    if matches!(candidate.class, "credential" | "office_lock") {
+        return CleanupProof::Excluded;
+    }
+    let mut matches = filed
         .iter()
-        .map(|candidate| {
-            let filed_on = filed
-                .iter()
-                .find(|document| document.sha256 == candidate.sha256);
-            CleanRow {
-                path: candidate.path.clone(),
-                sha256: candidate.sha256.clone(),
-                project_code: filed_on.map(|document| document.project_code.clone()),
-                recorded_filename: filed_on.and_then(|document| document.filename.clone()),
-                kind: filed_on.and_then(|document| document.kind.clone()),
-            }
-        })
-        .collect()
-}
-
-fn print_clean_row(row: &CleanRow) {
-    match (&row.project_code, &row.recorded_filename, &row.kind) {
-        (Some(code), Some(filename), Some(kind)) => println!(
-            "  `{}` — already filed on {code} as `{filename}` (kind `{kind}`)",
-            row.path
-        ),
-        (Some(code), Some(filename), None) => {
-            println!("  `{}` — already filed on {code} as `{filename}`", row.path);
-        }
-        (Some(code), None, kind) => println!(
-            "  `{}` — already filed on {code} (digest matches, kind {})",
-            row.path,
-            kind.as_deref().unwrap_or("unknown")
-        ),
-        _ => println!("  `{}` — not filed on any visible matter", row.path),
+        .filter(|document| document.sha256 == candidate.sha256);
+    match (matches.next(), matches.next()) {
+        (Some(document), None) => CleanupProof::Filed(document),
+        (Some(_), Some(_)) => CleanupProof::Ambiguous,
+        _ => CleanupProof::Unfiled,
     }
 }
 
-/// `downloads clean --already-filed`: every visible matter's documents,
-/// joined to the Downloads candidates by digest, so the lawyer sees which
-/// files are already confirmed on a matter and which still wait.
+fn print_clean_row(candidate: &Candidate, proof: &CleanupProof<'_>, inventory_complete: bool) {
+    let path = &candidate.path;
+    match proof {
+        CleanupProof::Filed(document) => match (&document.filename, &document.kind) {
+            (Some(filename), Some(kind)) => println!(
+                "  `{path}` — already filed on {} as `{filename}` (kind `{kind}`)",
+                document.project_code
+            ),
+            (Some(filename), None) => println!(
+                "  `{path}` — already filed on {} as `{filename}`",
+                document.project_code
+            ),
+            (None, kind) => println!(
+                "  `{path}` — already filed on {} (digest matches, kind {})",
+                document.project_code,
+                kind.as_deref().unwrap_or("unknown")
+            ),
+        },
+        CleanupProof::Ambiguous => println!("  `{path}` — multiple filed matches"),
+        CleanupProof::Excluded => println!("  `{path}` — skipped {}", candidate.class),
+        CleanupProof::Unfiled if inventory_complete => {
+            println!("  `{path}` — not filed on any visible matter");
+        }
+        CleanupProof::Unfiled => println!("  `{path}` — no visible filed match"),
+    }
+}
+
+/// Compare the Downloads snapshot with the current authenticated document inventory.
 async fn clean_already_filed(
-    dir: Option<&Path>,
+    dir: &Path,
     project: Option<&str>,
-    host: Option<&str>,
+    confirm: bool,
+    base: &str,
+    token: &str,
+    trash_root: Option<&Path>,
 ) -> Result<()> {
-    let dir = resolve_dir(dir)?;
-    let candidates = scan_dir(&dir, None)?;
-    let (base, token) = crate::remote::resolve(host)?;
-    let projects = crate::remote::visible_projects_on(&base, &token).await?;
+    let candidates = scan_dir(dir, None)?;
+    let projects = crate::remote::visible_projects_on(base, token).await?;
+    if let Some(code) = project.filter(|_| confirm) {
+        anyhow::ensure!(
+            projects
+                .iter()
+                .filter(|(_, visible)| visible == code)
+                .count()
+                == 1,
+            "select one visible matter with code `{code}`"
+        );
+    }
     let mut filed = Vec::new();
-    let mut failures: Vec<(String, String)> = Vec::new();
-    for (_, code) in projects {
-        if let Some(wanted) = project {
-            if code != wanted {
-                continue;
-            }
+    let mut failures = 0;
+    for (id, code) in projects {
+        if project.is_some_and(|wanted| code != wanted) {
+            continue;
         }
         let listed = async {
-            crate::remote::DocumentClient::with_credential(base.clone(), token.clone(), &code)
-                .await?
-                .list_documents()
-                .await
-        };
-        let documents = match listed.await {
-            Ok(documents) => documents,
-            Err(error) => {
-                failures.push((code.clone(), error.to_string()));
-                continue;
-            }
-        };
-        for document in documents {
-            filed.push(FiledDocument {
+            let client =
+                crate::remote::DocumentClient::with_credential(base.into(), token.into(), &code)
+                    .await?;
+            anyhow::ensure!(
+                client.project_id() == id,
+                "matter identity is ambiguous or changed"
+            );
+            client.list_documents().await
+        }
+        .await;
+        match listed {
+            Ok(documents) => filed.extend(documents.into_iter().map(|document| FiledDocument {
                 project_code: code.clone(),
                 sha256: document.sha256_hex,
                 filename: document.filename,
                 kind: document.kind,
-            });
+            })),
+            Err(error) => {
+                failures += 1;
+                eprintln!("could not read matter {code}: {error:#}");
+            }
         }
     }
-    let rows = already_filed_rows(&candidates, &filed);
-    let filed_count = rows.iter().filter(|row| row.project_code.is_some()).count();
+    let matches: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| {
+            let proof = cleanup_proof(candidate, &filed);
+            print_clean_row(candidate, &proof, failures == 0);
+            matches!(proof, CleanupProof::Filed(_))
+        })
+        .collect();
     println!(
-        "Scanned {}: {} candidates, {filed_count} already filed on a visible matter.",
+        "Scanned {}: {} candidates, {} already filed on a visible matter.",
         dir.display(),
-        rows.len()
+        candidates.len(),
+        matches.len()
     );
-    for row in &rows {
-        print_clean_row(row);
+    if !confirm {
+        return Ok(());
     }
-    for (code, error) in &failures {
-        eprintln!("could not read matter {code}: {error}");
+    anyhow::ensure!(
+        failures == 0,
+        "the filed inventory is incomplete; cleanup moved no files"
+    );
+    clean_confirmed(dir, &matches, trash_root)
+}
+
+/// Keep processing independent files after a local failure, reporting a partial result as a failure.
+fn clean_confirmed(dir: &Path, matches: &[&Candidate], trash_root: Option<&Path>) -> Result<()> {
+    let mut failed = 0;
+    for candidate in matches {
+        let path = dir.join(&candidate.filename);
+        match checked_cleanup_move(&path, candidate, trash_root) {
+            Ok(destination) => println!(
+                "  moved `{}` to `{}`",
+                path.display(),
+                destination.display()
+            ),
+            Err(error) => {
+                failed += 1;
+                eprintln!("  `{}`: {error:#}", path.display());
+            }
+        }
     }
+    anyhow::ensure!(
+        failed == 0,
+        "{failed} confirmed matches could not be moved to the Trash"
+    );
     Ok(())
+}
+
+fn checked_cleanup_move(
+    path: &Path,
+    candidate: &Candidate,
+    trash_root: Option<&Path>,
+) -> Result<PathBuf> {
+    use rustix::fs::{open, Mode, OFlags};
+
+    let mut file = File::from(
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .context("open the current download without following links")?,
+    );
+    verify_cleanup_file(&mut file, path, candidate)?;
+    let destination = move_to_trash(path, trash_root)?;
+    if let Err(error) = verify_cleanup_file(&mut file, &destination, candidate) {
+        let restored = rename_no_replace(&destination, path);
+        return match restored {
+            Ok(()) => Err(error.context("restored the download at its original path")),
+            Err(restore_error) => Err(error.context(format!(
+                "could not restore the download ({restore_error}); check {}",
+                destination.display()
+            ))),
+        };
+    }
+    Ok(destination)
+}
+
+fn verify_cleanup_file(file: &mut File, path: &Path, candidate: &Candidate) -> Result<()> {
+    let before = file.metadata()?;
+    anyhow::ensure!(
+        before.is_file() && (before.dev(), before.ino()) == candidate.file_id,
+        "download identity changed since the scan"
+    );
+    file.rewind()?;
+    let digest = sha256_reader(&mut *file)?;
+    let after = std::fs::symlink_metadata(path)?;
+    anyhow::ensure!(
+        digest == candidate.sha256
+            && after.is_file()
+            && (after.dev(), after.ino()) == candidate.file_id
+            && unchanged_during_verification(&before, &after),
+        "download changed during digest verification"
+    );
+    Ok(())
+}
+
+fn unchanged_during_verification(before: &Metadata, after: &Metadata) -> bool {
+    (
+        before.len(),
+        before.mtime(),
+        before.mtime_nsec(),
+        before.ctime(),
+        before.ctime_nsec(),
+    ) == (
+        after.len(),
+        after.mtime(),
+        after.mtime_nsec(),
+        after.ctime(),
+        after.ctime_nsec(),
+    )
 }
 
 /// Move one file into the Trash, without overwriting whatever may already
@@ -968,14 +1091,29 @@ fn move_to_trash(path: &Path, trash_root: Option<&Path>) -> Result<PathBuf> {
         .and_then(|name| name.to_str())
         .ok_or_else(|| anyhow!("{} has no UTF-8 filename", path.display()))?;
     let mut destination = root.join(filename);
-    let mut attempt = 0;
-    while destination.exists() {
-        attempt += 1;
-        destination = root.join(format!("{filename}-{attempt}"));
+    let mut attempt = 1u64;
+    loop {
+        match rename_no_replace(path, &destination) {
+            Ok(()) => return Ok(destination),
+            Err(rustix::io::Errno::EXIST) => {
+                destination = root.join(format!("{filename}-{attempt}"));
+                attempt = attempt.checked_add(1).context("no available Trash name")?;
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("move {} to the Trash", path.display()))
+            }
+        }
     }
-    std::fs::rename(path, &destination)
-        .with_context(|| format!("move {} to the Trash", path.display()))?;
-    Ok(destination)
+}
+
+fn rename_no_replace(source: &Path, destination: &Path) -> rustix::io::Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        source,
+        rustix::fs::CWD,
+        destination,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
 }
 
 /// The Trash directory for a given `$HOME` value: `~/.Trash` on macOS, the
@@ -1002,9 +1140,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        already_filed_rows, classify, content_type_of, file_document, file_preamble, move_to_trash,
-        names_token, parse_where_froms, proposed_slug, trash_root_for, Candidate, FiledDocument,
-        Verdict,
+        classify, content_type_of, file_document, file_preamble, move_to_trash, names_token,
+        parse_where_froms, proposed_slug, trash_root_for, Verdict,
     };
 
     fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
@@ -1164,6 +1301,20 @@ mod tests {
     }
 
     #[test]
+    fn a_trash_move_preserves_an_existing_dangling_link() {
+        let downloads = tempfile::tempdir().unwrap();
+        let trash = tempfile::tempdir().unwrap();
+        let original = write_file(downloads.path(), "notice.pdf", b"filed");
+        let occupied = trash.path().join("notice.pdf");
+        std::os::unix::fs::symlink(trash.path().join("absent"), &occupied).unwrap();
+
+        let destination = move_to_trash(&original, Some(trash.path())).unwrap();
+        assert_eq!(destination, trash.path().join("notice.pdf-1"));
+        assert_eq!(std::fs::read(destination).unwrap(), b"filed");
+        assert!(std::fs::symlink_metadata(occupied).unwrap().is_symlink());
+    }
+
+    #[test]
     fn the_default_trash_root_sits_under_home() {
         let root = trash_root_for(Some("/home/nick")).unwrap();
         let display = root.display().to_string();
@@ -1284,46 +1435,124 @@ mod tests {
     }
 
     #[test]
-    fn clean_matches_candidates_by_digest_only() {
-        let filed_sha = model::documents::sha256_hex(b"complaint");
-        let loose_sha = model::documents::sha256_hex(b"notes");
-        let candidate = |path: &str, filename: &str, sha256: String| Candidate {
-            path: path.to_owned(),
-            filename: filename.to_owned(),
-            sha256,
-            content_type: "application/pdf",
-            size_bytes: 9,
-            modified_at: "2026-10-12T12:00:00+00:00".to_owned(),
-            age_days: 26,
-            where_froms: None,
-            class: "unfiled",
-        };
-        let candidates = vec![
-            candidate(
-                "/Downloads/2026.10.12_complaint-annulment.pdf",
-                "2026.10.12_complaint-annulment.pdf",
-                filed_sha.clone(),
-            ),
-            candidate("/Downloads/notes.txt", "notes.txt", loose_sha),
-        ];
-        let filed = vec![FiledDocument {
-            project_code: "acme".to_owned(),
-            sha256: filed_sha,
-            filename: Some("2026.10.12_complaint-annulment.pdf".to_owned()),
-            kind: Some("pleading".to_owned()),
-        }];
-        let rows = already_filed_rows(&candidates, &filed);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].project_code.as_deref(), Some("acme"));
-        assert_eq!(
-            rows[0].recorded_filename.as_deref(),
-            Some("2026.10.12_complaint-annulment.pdf")
-        );
-        assert_eq!(rows[0].kind.as_deref(), Some("pleading"));
+    fn clean_accepts_explicit_confirmation() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Downloads {
+            #[command(subcommand)]
+            action: super::DownloadsCmd,
+        }
+
         assert!(
-            rows[1].project_code.is_none(),
-            "no digest match, no verdict"
+            Downloads::try_parse_from(["downloads", "clean", "--already-filed", "--confirm"])
+                .is_ok()
         );
-        assert!(rows[1].recorded_filename.is_none());
+        assert!(Downloads::try_parse_from(["downloads", "clean", "--confirm"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn confirmed_cleanup_moves_only_unambiguous_live_digest_matches() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+        let downloads = tempfile::tempdir().unwrap();
+        let trash = tempfile::tempdir().unwrap();
+        let filed = write_file(downloads.path(), "renamed-copy.pdf", b"filed");
+        let ambiguous = write_file(downloads.path(), "duplicate.pdf", b"ambiguous");
+        let loose = write_file(downloads.path(), "unfiled.pdf", b"unfiled");
+        let credential = write_file(downloads.path(), "synthetic-credential.pem", b"synthetic");
+        let symlink = downloads.path().join("symlink.pdf");
+        std::os::unix::fs::symlink(&filed, &symlink).unwrap();
+
+        let server = MockServer::start().await;
+        let project = uuid::Uuid::new_v4();
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .and(header("authorization", "Bearer synthetic"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project, "code": "example"}
+            ])))
+            .mount(&server)
+            .await;
+        let document = |filename: &str, bytes: &[u8]| {
+            serde_json::json!({
+                "id": uuid::Uuid::new_v4(), "filename": filename, "kind": "filing",
+                "sha256_hex": model::documents::sha256_hex(bytes),
+                "byte_size": bytes.len(), "visibility": "internal", "slug": filename,
+                "inserted_at": "2026-10-12T12:00:00Z"
+            })
+        };
+        let inventory = [
+            document("original.pdf", b"filed"),
+            document("one.pdf", b"ambiguous"),
+            document("two.pdf", b"ambiguous"),
+            document("synthetic-credential.pem", b"synthetic"),
+            document("unfiled.pdf", b"other bytes"),
+        ];
+        let blocked = Arc::new(AtomicBool::new(false));
+        let refuse = Arc::clone(&blocked);
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project}/documents")))
+            .and(header("authorization", "Bearer synthetic"))
+            .respond_with(move |_: &Request| {
+                if refuse.load(Ordering::Relaxed) {
+                    ResponseTemplate::new(403)
+                } else {
+                    ResponseTemplate::new(200).set_body_json(&inventory)
+                }
+            })
+            .mount(&server)
+            .await;
+        let host = server.uri();
+        let clean = |confirm| {
+            super::clean_already_filed(
+                downloads.path(),
+                Some("example"),
+                confirm,
+                &host,
+                "synthetic",
+                Some(trash.path()),
+            )
+        };
+
+        clean(false).await.unwrap();
+        assert!(filed.exists());
+        blocked.store(true, Ordering::Relaxed);
+        assert!(clean(true).await.is_err());
+        assert!(filed.exists());
+        assert!(std::fs::read_dir(trash.path()).unwrap().next().is_none());
+
+        blocked.store(false, Ordering::Relaxed);
+        clean(true).await.unwrap();
+        assert!(!filed.exists());
+        assert_eq!(
+            std::fs::read(trash.path().join("renamed-copy.pdf")).unwrap(),
+            b"filed"
+        );
+        assert!(ambiguous.exists() && loose.exists() && credential.exists());
+        assert!(std::fs::symlink_metadata(&symlink).unwrap().is_symlink());
+        clean(true).await.unwrap();
+        assert_eq!(std::fs::read_dir(trash.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn cleanup_refuses_replaced_files_and_changed_bytes() {
+        let downloads = tempfile::tempdir().unwrap();
+        let trash = tempfile::tempdir().unwrap();
+        let original = write_file(downloads.path(), "filed.pdf", b"filed");
+        let mut scanned = super::scan_dir(downloads.path(), None).unwrap();
+        let candidate = scanned.pop().unwrap();
+        std::fs::write(&original, b"changed").unwrap();
+        assert!(super::checked_cleanup_move(&original, &candidate, Some(trash.path())).is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"changed");
+
+        let replacement = write_file(downloads.path(), "replacement.pdf", b"filed");
+        std::fs::rename(replacement, &original).unwrap();
+        assert!(super::checked_cleanup_move(&original, &candidate, Some(trash.path())).is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"filed");
+        assert!(std::fs::read_dir(trash.path()).unwrap().next().is_none());
     }
 }
