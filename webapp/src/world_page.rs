@@ -812,6 +812,13 @@ mod tests {
                 "Birth place",
             ),
             ("2000-01-01", "12:00", "London", "Atlantis", "Birth country"),
+            (
+                "1850-01-01",
+                "12:00",
+                "London",
+                "United Kingdom",
+                "Birth date",
+            ),
         ] {
             let entry = BirthEntry {
                 date: date.to_string(),

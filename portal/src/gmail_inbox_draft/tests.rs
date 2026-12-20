@@ -352,3 +352,467 @@ async fn gmail_draft_start_validates_the_source_and_reply_before_consent() {
     })
     .await;
 }
+
+fn verified(pairs: &[(&str, &str)]) -> Result<super::ReplyHeaders, super::DraftError> {
+    let headers = pairs
+        .iter()
+        .map(|(name, value)| super::GmailHeader {
+            name: (*name).into(),
+            value: (*value).into(),
+        })
+        .collect::<Vec<_>>();
+    super::ReplyHeaders::verified(&headers, "source@example.test", "sender@example.test")
+}
+
+#[test]
+fn reply_headers_accept_only_one_unambiguous_sender_and_subject() {
+    let from = ("From", "Sender <sender@example.test>");
+    let subject = ("Subject", "Synthetic receipt");
+    let long = "x".repeat(501);
+    for headers in [
+        vec![subject],
+        vec![from],
+        vec![from, ("from", "sender@example.test"), subject],
+        vec![("From", "other@example.test"), subject],
+        vec![("From", "sender@example.test, other@example.test"), subject],
+        vec![("From", "Sender"), subject],
+        vec![from, ("Subject", long.as_str())],
+    ] {
+        assert!(matches!(
+            verified(&headers),
+            Err(super::DraftError::Original)
+        ));
+    }
+
+    let reply = verified(&[
+        from,
+        subject,
+        (
+            "References",
+            "<prior@example.test> bare@example.test <source@example.test> <a@b@c>",
+        ),
+    ])
+    .unwrap();
+    assert_eq!(reply.from, "sender@example.test");
+    assert_eq!(reply.subject, "Synthetic receipt");
+    assert_eq!(reply.message_id, "source@example.test");
+    assert_eq!(reply.references, ["prior@example.test"]);
+}
+
+#[test]
+fn a_non_ascii_subject_round_trips_and_an_existing_reply_prefix_is_kept() {
+    let subject = format!(
+        "RE: {}",
+        "Résumé for the synthetic récord — ünïcödé "
+            .repeat(2)
+            .trim_end()
+    );
+    let headers = super::ReplyHeaders {
+        from: "contact@example.test".into(),
+        subject: subject.clone(),
+        message_id: "message@example.test".into(),
+        references: Vec::new(),
+    };
+    let bytes = headers.mime("lawyer@example.test", "First line\r\nSecond\rThird");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("=?UTF-8?B?"), "{text}");
+    let message = MessageParser::default().parse(&bytes).unwrap();
+    assert_eq!(message.subject(), Some(subject.as_str()));
+    assert_eq!(
+        message.references().unwrap().iter().collect::<Vec<_>>(),
+        &["message@example.test"]
+    );
+    assert_eq!(message.body_text(0).unwrap(), "First line\nSecond\nThird");
+}
+
+#[test]
+fn a_gmail_draft_link_requires_a_plain_mailbox_and_provider_id() {
+    let url = super::gmail_draft_url("owner@example.test", "draft-message").unwrap();
+    assert_eq!(
+        url.as_str(),
+        "https://mail.google.com/mail/u/owner@example.test/#drafts/draft-message"
+    );
+    for mailbox in [
+        "owner",
+        "@example.test",
+        "owner@",
+        "owner@example@test",
+        "<owner@example.test>",
+        "own er@example.test",
+        "owner(x)@example.test",
+    ] {
+        assert!(
+            super::gmail_draft_url(mailbox, "draft-message").is_none(),
+            "{mailbox}"
+        );
+    }
+    let long = format!("{}@example.test", "a".repeat(250));
+    assert!(super::gmail_draft_url(&long, "draft-message").is_none());
+    assert!(super::gmail_draft_url("owner@example.test", "draft/../x").is_none());
+}
+
+#[tokio::test]
+async fn reply_headers_require_one_inbound_original_in_the_same_thread() {
+    store::test_support::with_native_application_fixture(|db, _| async move {
+        let fixture = archive_fixture(db).await;
+        let target = &fixture.target;
+        let source = "verified@example.test";
+        let original = source_thread()["messages"][0].clone();
+        let mut drafted = original.clone();
+        drafted["labelIds"] = json!(["DRAFT"]);
+        let mut elsewhere = original.clone();
+        elsewhere["threadId"] = json!("other");
+        let mut bare = original.clone();
+        bare["payload"] = Value::Null;
+        for (status, thread) in [
+            (200, json!({"id":"other","messages":[original.clone()]})),
+            (
+                200,
+                json!({"id":"thread","messages":[original.clone(), original.clone()]}),
+            ),
+            (
+                200,
+                json!({"id":"thread","messages":[drafted, elsewhere, bare]}),
+            ),
+            (500, json!({})),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/threads/thread"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(thread))
+                .mount(&server)
+                .await;
+            let gmail = Gmail {
+                http: reqwest::Client::new(),
+                root: server.uri(),
+                token: "synthetic-token".into(),
+            };
+            let error = super::reply_headers(&gmail, target, source)
+                .await
+                .err()
+                .unwrap();
+            let expected = if status == 500 {
+                "Gmail authorization or message lookup failed. Try again."
+            } else {
+                "Navigator could not verify the original Gmail message in this thread."
+            };
+            assert_eq!(error.to_string(), expected);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unconfirmed_gmail_draft_response_leaves_the_submission_uncertain() {
+    store::test_support::with_native_application_fixture(|db, _| async move {
+        let fixture = archive_fixture(db).await;
+        let target = &fixture.target;
+        let scope = Scope {
+            submission: Uuid::now_v7(),
+            actor: fixture.owner,
+            conversation: target.conversation.id,
+            mailbox: target.conversation.mailbox_id.unwrap(),
+            message: target.messages[0].id,
+            thread: &target.thread_id,
+        };
+        let (_, unknown_gmail) = gmail_server("owner@example.test").await;
+        assert!(matches!(
+            super::create_verified(&fixture.state, scope, target, &unknown_gmail).await,
+            Err(super::DraftError::Uncertain)
+        ));
+
+        submissions::begin(scope, "Synthetic reply").await.unwrap();
+        let (server, gmail) = gmail_server("OWNER@example.test").await;
+        Mock::given(method("POST"))
+            .and(path("/drafts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"provider-draft",
+                "message":{"id":"draft-message","threadId":"thread","labelIds":["SENT"]}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            super::create_verified(&fixture.state, scope, target, &gmail).await,
+            Err(super::DraftError::Uncertain)
+        ));
+        assert!(matches!(
+            submissions::find(scope).await.unwrap(),
+            Some(submissions::Submission::Claimed)
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn gmail_draft_routes_hide_from_missing_or_non_browser_sessions() {
+    use axum::extract::{Form, Path, Query, State};
+    use axum::http::{header, StatusCode};
+    use axum::Extension;
+    use tower_cookies::Cookies;
+
+    use crate::session::{SessionData, SessionSource};
+    use store::persons::Role;
+
+    store::test_support::with_native_application_fixture(|db, _| async move {
+        let fixture = archive_fixture(db).await;
+        let conversation = fixture.target.conversation.id;
+        let source = fixture.target.messages[0].id;
+        let mut owner = SessionData::fresh("owner@example.test", Role::Owner);
+        owner.person_id = Some(fixture.owner);
+        let mut ci = owner.clone();
+        ci.source = SessionSource::Ci;
+        let form = |message| {
+            Form(super::DraftForm {
+                submission: Uuid::now_v7(),
+                message,
+                body: "Synthetic reply".into(),
+            })
+        };
+
+        for session in [None, Some(ci)] {
+            let response = super::start(
+                State(fixture.state.clone()),
+                session.map(Extension),
+                Cookies::default(),
+                Path(conversation),
+                form(source),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+
+        let stranger = Uuid::now_v7();
+        let response = super::start(
+            State(fixture.state.clone()),
+            Some(Extension(owner.clone())),
+            Cookies::default(),
+            Path(stranger),
+            form(source),
+        )
+        .await;
+        let location = response.headers()[header::LOCATION].to_str().unwrap();
+        assert!(location.starts_with(&format!("/app/inbox/{stranger}?error=")));
+
+        let callback = || {
+            Query(super::Callback {
+                code: Some("synthetic-code".into()),
+                state: "synthetic-state".into(),
+            })
+        };
+        for session in [None, Some(owner.clone())] {
+            let response = super::callback(
+                State(fixture.state.clone()),
+                session.map(Extension),
+                Cookies::default(),
+                callback(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+
+        for (session, conversation) in [(None, conversation), (Some(owner), stranger)] {
+            let response = super::result(
+                State(fixture.state.clone()),
+                session.map(Extension),
+                Path((conversation, Uuid::now_v7())),
+                Query(super::ResultQuery { message: source }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_mailbox_change_during_consent_refuses_the_draft_before_posting() {
+    store::test_support::with_native_application_fixture(|db, _| async move {
+        let mut fixture = archive_fixture(db).await;
+        let thread = fixture.target.thread_id.clone();
+        let scope = Scope {
+            submission: Uuid::now_v7(),
+            actor: fixture.owner,
+            conversation: fixture.target.conversation.id,
+            mailbox: fixture.target.conversation.mailbox_id.unwrap(),
+            message: fixture.target.messages[0].id,
+            thread: &thread,
+        };
+        submissions::begin(scope, "Synthetic reply").await.unwrap();
+        fixture.target.mailbox = "other@example.test".into();
+        let (server, gmail) = gmail_server("other@example.test").await;
+        assert!(matches!(
+            super::create_verified(&fixture.state, scope, &fixture.target, &gmail).await,
+            Err(super::DraftError::Account)
+        ));
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+        assert!(matches!(
+            submissions::find(scope).await.unwrap(),
+            Some(submissions::Submission::Pending)
+        ));
+    })
+    .await;
+}
+
+/// Sets the Gmail draft OAuth client for one test; the previous environment returns on drop.
+struct DraftClient(Vec<(&'static str, Option<String>)>);
+
+impl DraftClient {
+    fn set() -> Self {
+        let pairs = [
+            ("NAVIGATOR_GMAIL_DRAFT_CLIENT_ID", "synthetic-client"),
+            ("NAVIGATOR_GMAIL_DRAFT_CLIENT_SECRET", "synthetic-secret"),
+            (
+                "NAVIGATOR_GMAIL_DRAFT_REDIRECT_URI",
+                "https://navigator.example.test/app/inbox/gmail/drafts/callback",
+            ),
+        ];
+        Self(
+            pairs
+                .iter()
+                .map(|(key, value)| {
+                    let previous = std::env::var(key).ok();
+                    std::env::set_var(key, value);
+                    (*key, previous)
+                })
+                .collect(),
+        )
+    }
+}
+
+impl Drop for DraftClient {
+    fn drop(&mut self) {
+        for (key, previous) in &self.0 {
+            match previous {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn gmail_draft_consent_asks_google_for_the_personal_mailbox_with_pkce() {
+    use axum::extract::{Form, Path, Query, State};
+    use axum::http::{header, StatusCode};
+    use axum::Extension;
+    use tower_cookies::Cookies;
+
+    use crate::session::SessionData;
+    use store::persons::Role;
+
+    store::test_support::with_native_application_fixture(|db, _| async move {
+        let fixture = archive_fixture(db).await;
+        let target = &fixture.target;
+        let conversation = target.conversation.id;
+        let source = target.messages[0].id;
+        let mut owner = SessionData::fresh("owner@example.test", Role::Owner);
+        owner.person_id = Some(fixture.owner);
+        let start = |submission, cookies: Cookies| {
+            super::start(
+                State(fixture.state.clone()),
+                Some(Extension(owner.clone())),
+                cookies,
+                Path(conversation),
+                Form(super::DraftForm {
+                    submission,
+                    message: source,
+                    body: "Synthetic reply".into(),
+                }),
+            )
+        };
+        let location = |response: &axum::response::Response| {
+            response.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+
+        let unconfigured = start(Uuid::now_v7(), Cookies::default()).await;
+        assert!(location(&unconfigured).contains("unavailable"));
+
+        let _client = DraftClient::set();
+        let submission = Uuid::now_v7();
+        let cookies = Cookies::default();
+        let response = start(submission, cookies.clone()).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let authorize = url::Url::parse(&location(&response)).unwrap();
+        assert_eq!(authorize.host_str(), Some("accounts.google.com"));
+        let query = authorize
+            .query_pairs()
+            .into_owned()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(query["client_id"], "synthetic-client");
+        assert_eq!(query["login_hint"], "owner@example.test");
+        assert_eq!(query["code_challenge_method"], "S256");
+        assert_eq!(query["scope"], super::SCOPES.join(" "));
+        let cookie = cookies.get(super::COOKIE).unwrap();
+        let consent: super::Consent = serde_json::from_slice(
+            &fixture
+                .state
+                .sessions
+                .decode_signed_bytes(cookie.value())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(query["state"], consent.nonce);
+        assert_eq!(
+            query["code_challenge"],
+            crate::oauth::pkce_challenge(&consent.verifier)
+        );
+
+        // A consent whose thread no longer matches the conversation is refused before any token exchange.
+        let stale = super::Consent {
+            thread: "other-thread".into(),
+            ..consent
+        };
+        let stale_cookies = Cookies::default();
+        stale_cookies.add(super::cookie(
+            fixture
+                .state
+                .sessions
+                .encode_signed_bytes(&serde_json::to_vec(&stale).unwrap()),
+        ));
+        let refused = super::callback(
+            State(fixture.state.clone()),
+            Some(Extension(owner.clone())),
+            stale_cookies,
+            Query(super::Callback {
+                code: Some("synthetic-code".into()),
+                state: stale.nonce.clone(),
+            }),
+        )
+        .await;
+        assert!(location(&refused).starts_with(&format!("/app/inbox/{conversation}?error=")));
+
+        // A submission already saved in Gmail goes straight to its result; one in flight is not restarted.
+        let scope = Scope {
+            submission: Uuid::now_v7(),
+            actor: fixture.owner,
+            conversation,
+            mailbox: target.conversation.mailbox_id.unwrap(),
+            message: source,
+            thread: &target.thread_id,
+        };
+        submissions::begin(scope, "Synthetic reply").await.unwrap();
+        submissions::claim(scope).await.unwrap();
+        let in_flight = start(scope.submission, Cookies::default()).await;
+        assert!(location(&in_flight).contains("error="));
+        submissions::complete(scope, "draft-message").await.unwrap();
+        let saved = start(scope.submission, Cookies::default()).await;
+        assert_eq!(
+            location(&saved),
+            format!(
+                "/app/inbox/{conversation}/gmail/drafts/{}?message={source}",
+                scope.submission
+            )
+        );
+    })
+    .await;
+}

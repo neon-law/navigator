@@ -1772,6 +1772,99 @@ pub(super) mod tests {
 
     #[cfg(feature = "server")]
     #[test]
+    fn a_coverage_offer_names_both_lawyers_and_moves_the_hearing_once_accepted() {
+        let responsible = Uuid::now_v7();
+        let substitute = Uuid::now_v7();
+        let deadline = store::project_deadlines::Deadline {
+            id: Uuid::now_v7(),
+            project_id: Uuid::nil(),
+            title: Some("Synthetic hearing".into()),
+            description: None,
+            hearing: None,
+            effort_minutes: 0,
+            effort_source: None,
+            due_on: None,
+            due_at: "2026-12-22T18:00:00Z".into(),
+            authority_kind: "court_order".into(),
+            authority: "Order setting hearing".into(),
+            source: "lawyer".into(),
+            source_document_id: None,
+            owner_person_id: Some(responsible),
+            status: "open".into(),
+            calendar_role: "firm".into(),
+            category: Some("hearing".into()),
+            internal_lead_days: None,
+            client_lead_days: None,
+            replay_key: None,
+            inserted_at: String::new(),
+            updated_at: String::new(),
+            calendar_sequence: None,
+            calendar_review_pending: false,
+            satisfied_by_efiling_id: None,
+            filing: None,
+        };
+        let project: store::projects::Project = serde_json::from_value(serde_json::json!({
+            "id": Uuid::nil(), "code": "example", "name": "Example", "status": "open",
+            "brand": "neon", "entity_id": Uuid::nil(),
+            "inserted_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z",
+        }))
+        .unwrap();
+        let owners = [
+            (responsible, "Leo Aries".to_string()),
+            (substitute, "Sam Other".to_string()),
+        ]
+        .into();
+        let mut offer = model::hearing_work::CoverageOffer {
+            id: Uuid::now_v7(),
+            responsible,
+            substitute,
+            calendar_sequence: None,
+            starts_at: "2026-12-22T18:00:00Z".parse().unwrap(),
+            offered_at: chrono::Utc::now(),
+            accepted_at: None,
+        };
+        let now = "2026-12-01T00:00:00Z".parse().unwrap();
+        let entry = |offer: &model::hearing_work::CoverageOffer, actor| {
+            recorded_deadline_entry(
+                deadline.clone(),
+                &project,
+                None,
+                &owners,
+                Some(offer),
+                Some(actor),
+                now,
+            )
+            .unwrap()
+        };
+
+        let proposed = entry(&offer, responsible);
+        assert_eq!(
+            proposed.slot.coverage.as_deref(),
+            Some("Leo Aries · Proposed coverage: Sam Other")
+        );
+        assert!(!proposed.slot.coverage_released);
+        assert!(proposed.mine);
+        assert!(!entry(&offer, substitute).mine);
+
+        offer.accepted_at = Some(chrono::Utc::now());
+        let accepted = entry(&offer, responsible);
+        assert_eq!(
+            accepted.slot.coverage.as_deref(),
+            Some("Leo Aries · Accepted coverage: Sam Other")
+        );
+        assert!(accepted.slot.coverage_released);
+        assert!(!accepted.mine);
+        assert!(entry(&offer, substitute).mine);
+
+        offer.substitute = Uuid::now_v7();
+        assert_eq!(
+            entry(&offer, responsible).slot.coverage.as_deref(),
+            Some("Leo Aries · Accepted coverage: Covering lawyer")
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
     fn a_timed_deadline_shows_on_the_matter_calendars_clock_not_utc() {
         // A 10:15 meeting in New York (UTC-4 in September) is stored as 14:15 UTC.
         let new_york = chrono::FixedOffset::west_opt(4 * 3600).unwrap();
