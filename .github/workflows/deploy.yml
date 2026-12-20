@@ -619,12 +619,14 @@ jobs:
           # `publish` already made exactly this move for the same pair; see the
           # `alias` note in its matrix.
           #
-          # The full application release build requires the larger runner's
-          # memory; the four-vCPU runner exhausts memory compiling portal.
+          # `portal` compiling alone under the heavy-crate lock, after the
+          # wasm bundle finished, still OOM-killed rustc on the 32 GB runner
+          # (exit 137, release run 50565804154), so this leg runs on the 64 GB
+          # Blacksmith runner.
           - image: neon-server
             dockerfile: images/Containerfile.neon
             alias: navigator-web
-            runner: blacksmith-8vcpu-ubuntu-2404
+            runner: blacksmith-16vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 90
@@ -1501,8 +1503,9 @@ jobs:
           # and BIN select the executable. Compatibility aliases reuse its digest.
           - image: navigator-ops
             dockerfile: images/Containerfile.trigger
-            # Hudson links the portal graph and requires the operator build capacity.
-            runner: blacksmith-8vcpu-ubuntu-2404
+            # Hudson links `portal`, whose compile alone outgrew the 32 GB
+            # runner (release runs 50466310617 and 50565804154).
+            runner: blacksmith-16vcpu-ubuntu-2404
             build-args: |
               CRATE=hudson
               BIN=hudson
