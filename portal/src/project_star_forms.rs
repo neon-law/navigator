@@ -86,6 +86,18 @@ mod tests {
                 store::test_support::seed_firm_with_new_brand(&db, "synthetic-stars").await;
             let project =
                 store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic stars").await;
+            store::test_support::grant_project_firm_admin(&db, project.id, admin).await;
+            store::participation::add_participant(
+                &db,
+                &store::participation::AddParticipantCommand {
+                    project_id: project.id,
+                    person_id: admin,
+                    dri: store::participation::DriRequest::Unchanged,
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
             let mut session = crate::session::SessionData::fresh(
                 "synthetic-admin@example.test",
                 store::persons::Role::Admin,

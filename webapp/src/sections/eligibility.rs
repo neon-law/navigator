@@ -159,36 +159,21 @@ mod tests {
                 "---\nconditions:\n  eligible:\n    all_of: [custom_yes_no__resident, custom_yes_no__adult]\n---\n\nBody.\n",
             )
             .await;
-            notation_with(
-                &db,
-                &storage,
-                project.id,
-                person,
-                "synthetic-trial-prep",
-                Some("trial_prep"),
-                "---\nkind: trial_prep\nconditions:\n  ready: custom_yes_no__witness\n---\n\nCards.\n",
-            )
-            .await;
-            notation_with(
-                &db,
-                &storage,
-                project.id,
-                person,
-                "synthetic-plain",
-                None,
-                "---\ntitle: Plain\n---\n\nNo conditions.\n",
-            )
-            .await;
-            notation_with(
-                &db,
-                &storage,
-                project.id,
-                person,
-                "synthetic-bare",
-                None,
-                "No frontmatter at all.\n",
-            )
-            .await;
+            for (code, kind, text) in [
+                (
+                    "synthetic-trial-prep",
+                    Some("trial_prep"),
+                    "---\nkind: trial_prep\nconditions:\n  ready: custom_yes_no__witness\n---\n\nCards.\n",
+                ),
+                (
+                    "synthetic-plain",
+                    None,
+                    "---\ntitle: Plain\n---\n\nNo conditions.\n",
+                ),
+                ("synthetic-bare", None, "No frontmatter at all.\n"),
+            ] {
+                notation_with(&db, &storage, project.id, person, code, kind, text).await;
+            }
             let unread = store::test_support::seed_unpinned_project_template(
                 &db,
                 project.id,

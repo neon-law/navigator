@@ -149,6 +149,32 @@ mod tests {
         assert!(message.contains("unpin one first"), "{message}");
     }
 
+    /// A Firm admin with participation in `project`, signed in on the Firm side.
+    async fn admitted_admin(
+        db: &store::application_store::ApplicationStore,
+        project: uuid::Uuid,
+        admin: uuid::Uuid,
+    ) -> crate::session::SessionData {
+        store::test_support::grant_project_firm_admin(db, project, admin).await;
+        store::participation::add_participant(
+            db,
+            &store::participation::AddParticipantCommand {
+                project_id: project,
+                person_id: admin,
+                dri: store::participation::DriRequest::Unchanged,
+                actor: store::participation::DriActor::System,
+            },
+        )
+        .await
+        .unwrap();
+        let mut session = crate::session::SessionData::fresh(
+            "synthetic-admin@example.test",
+            store::persons::Role::Admin,
+        );
+        session.person_id = Some(admin);
+        session
+    }
+
     /// A Firm admin pins and unpins a tab; an invalid key returns with a flash, and a visitor without a session or
     /// outside the Firm side gets the non-disclosing 404.
     #[tokio::test]
@@ -161,12 +187,8 @@ mod tests {
             let project =
                 store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic tab pins")
                     .await;
-            let mut session = crate::session::SessionData::fresh(
-                "synthetic-admin@example.test",
-                store::persons::Role::Admin,
-            );
-            session.person_id = Some(admin);
-            let form = |tab: &str| {
+            let session = admitted_admin(&db, project.id, admin).await;
+            let tab_form = |tab: &str| {
                 Form(super::TabForm {
                     tab: tab.into(),
                     return_to: format!("/app/projects/{}/deadlines", project.code),
@@ -176,7 +198,7 @@ mod tests {
                 State(db.clone()),
                 Some(Extension(session.clone())),
                 Path(project.code.clone()),
-                form(" court-docket "),
+                tab_form(" court-docket "),
             )
             .await;
             assert_eq!(
@@ -191,15 +213,19 @@ mod tests {
                 State(db.clone()),
                 Some(Extension(session.clone())),
                 Path(project.code.clone()),
-                form("Not A Tab"),
+                tab_form("Not A Tab"),
             )
             .await;
-            assert!(location(&refused).contains("error="), "{}", location(&refused));
+            assert!(
+                location(&refused).contains("error="),
+                "{}",
+                location(&refused)
+            );
             let unpinned = super::unpin(
                 State(db.clone()),
                 Some(Extension(session.clone())),
                 Path(project.code.clone()),
-                form("court-docket"),
+                tab_form("court-docket"),
             )
             .await;
             assert!(!location(&unpinned).contains("error="));
@@ -217,7 +243,7 @@ mod tests {
                     State(db.clone()),
                     session,
                     Path(project.code.clone()),
-                    form("court-docket"),
+                    tab_form("court-docket"),
                 )
                 .await;
                 assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
@@ -228,7 +254,7 @@ mod tests {
                 State(db.clone()),
                 Some(Extension(lawyer)),
                 Path(project.code.clone()),
-                form("court-docket"),
+                tab_form("court-docket"),
             )
             .await;
             assert_eq!(missing.status(), axum::http::StatusCode::NOT_FOUND);
@@ -236,7 +262,7 @@ mod tests {
                 State(db.clone()),
                 Some(Extension(session)),
                 Path("synthetic-no-such-matter".into()),
-                form("court-docket"),
+                tab_form("court-docket"),
             )
             .await;
             assert_eq!(unknown.status(), axum::http::StatusCode::NOT_FOUND);

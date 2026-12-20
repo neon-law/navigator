@@ -718,10 +718,58 @@ mod tests {
             store::projects::set_calendar_id(&db, project, &created.id)
                 .await
                 .unwrap();
+            let hearing_at = (Utc::now() + TimeDelta::days(10))
+                .with_timezone(&zone())
+                .date_naive()
+                .and_hms_opt(10, 0, 0)
+                .and_then(|time| zone().from_local_datetime(&time).earliest())
+                .unwrap();
+            let hearing = store::project_deadlines::create_reviewed(
+                &db,
+                &store::project_deadlines::NewDeadline {
+                    project_id: project,
+                    title: Some("Synthetic hearing".into()),
+                    description: None,
+                    due_at: hearing_at.to_rfc3339(),
+                    due_on: None,
+                    hearing: Some(store::project_deadlines::Hearing {
+                        duration_minutes: std::num::NonZeroU32::new(30),
+                        ..store::project_deadlines::Hearing::default()
+                    }),
+                    effort_minutes: Some(60),
+                    filing: None,
+                    authority_kind: "court_setting".into(),
+                    authority: "Synthetic court setting".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: Some(attorney.id),
+                    calendar_role: "hearing".into(),
+                    category: Some("hearing".into()),
+                    internal_lead_days: Some(3),
+                    client_lead_days: None,
+                    replay_key: None,
+                },
+                Some(attorney.id),
+                true,
+            )
+            .await
+            .unwrap();
+            let busy_from = (Utc::now() + TimeDelta::days(2)).fixed_offset();
+            providers.attorney_calendars.record(
+                "responsible@calendar.test",
+                busy_from,
+                busy_from + TimeDelta::hours(1),
+                Some("Synthetic busy"),
+            );
             let planned = plan(&db, &providers, attorney.id, zone(), Utc::now())
                 .await
                 .unwrap();
             assert!(!planned.booked);
+            assert!(planned.deadlines.contains_key(&hearing.id));
+            assert!(planned
+                .busy
+                .iter()
+                .any(|window| window.start == busy_from.to_utc()));
             let synced = sync(
                 &db,
                 &providers,

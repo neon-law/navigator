@@ -987,6 +987,34 @@ pub mod derive {
         }
 
         #[test]
+        fn the_closing_views_leave_out_engagement_paperwork() {
+            use store::signatures::SignatureState;
+            let mut deal = agreement("client_signature");
+            deal.signatures = vec![
+                signature(SignatureState::Voided),
+                signature(SignatureState::Expired),
+            ];
+            deal.signer_names = vec![String::new(), String::new()];
+            let mut onboarding = agreement("END");
+            onboarding.kind = "onboarding".into();
+            onboarding.title = "Synthetic engagement letter".into();
+            let holdings = [holding("Common", 100, 1)];
+            let name = |_: &Party| "Synthetic Holder".to_string();
+            let views = super::views(&super::Inputs {
+                instruments: &[deal, onboarding],
+                code: "sample-transactional",
+                lawyer: true,
+                holdings: &holdings,
+                name: &name,
+                assets: &[],
+            });
+            let states: Vec<&str> = views.signatures.iter().map(|r| r.status.as_str()).collect();
+            assert_eq!(states, ["Voided", "Expired"]);
+            assert_eq!(views.cap_table.len(), 1);
+            assert!(!format!("{views:?}").contains("Synthetic engagement letter"));
+        }
+
+        #[test]
         fn terms_read_agreed_with_their_answer_or_open() {
             let mut instrument = agreement("lawyer_review");
             instrument.agreed_terms.push(term("valuation"));

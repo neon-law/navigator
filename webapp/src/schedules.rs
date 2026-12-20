@@ -527,6 +527,16 @@ mod tests {
     }
 
     #[test]
+    fn a_known_job_notice_reads_queued_or_not() {
+        let queued = resolve_notice(Some("queued:assistant-chat-purge")).expect("a known job");
+        assert!(queued.queued);
+        assert_eq!(queued.message, "Assistant Chat purge queued.");
+        let refused = resolve_notice(Some("not_queued:assistant-chat-purge")).expect("a known job");
+        assert!(!refused.queued);
+        assert!(refused.message.contains("could not be queued"));
+    }
+
+    #[test]
     fn every_job_carries_a_schedule_cadence_and_slug() {
         for job in cron_jobs() {
             assert!(!job.schedule.is_empty(), "{} missing schedule", job.name);

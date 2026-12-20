@@ -732,4 +732,80 @@ mod tests {
             "no-answer"
         );
     }
+
+    #[test]
+    fn the_callback_host_must_be_a_bare_https_authority() {
+        assert_eq!(
+            callback_host(Some("https://calls.example.test/")).as_deref(),
+            Some("calls.example.test")
+        );
+        assert_eq!(
+            callback_host(Some("calls.example.test:8443")).as_deref(),
+            Some("calls.example.test:8443")
+        );
+        for refused in [
+            "calls.example.test/path",
+            "user:secret@calls.example.test",
+            "calls.example.test?query=1",
+            "calls.example.test#fragment",
+            "https://",
+            "   ",
+        ] {
+            assert!(callback_host(Some(refused)).is_none(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn each_phase_round_trips_through_its_callback_path() {
+        let id = Uuid::from_u128(9);
+        for phase in [Phase::Parent, Phase::Dial] {
+            let path = callback_path(id, phase);
+            let segment = path.rsplit('/').next().unwrap();
+            assert!(Phase::parse(segment) == Some(phase), "{path}");
+            assert!(path.starts_with(&format!("/webhook/twilio/voice/outbound/{id}/")));
+        }
+        assert!(Phase::parse("status").is_none());
+    }
+
+    #[test]
+    fn a_terminal_receipt_reads_its_time_and_a_non_negative_duration() {
+        let params = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect()
+        };
+        let busy = params(&[
+            ("CallStatus", "busy"),
+            ("StartTime", "not a date"),
+            ("Timestamp", "Tue, 15 Dec 2026 10:00:00 +0000"),
+            ("CallDuration", "42"),
+        ]);
+        let event = terminal_event(Phase::Parent, &busy, "sid").unwrap();
+        assert_eq!(event.duration_seconds, Some(42));
+        assert_eq!(event.at.unwrap().to_rfc3339(), "2026-12-15T10:00:00+00:00");
+        let completed = params(&[("DialCallStatus", "completed"), ("DialCallDuration", "-3")]);
+        let event = terminal_event(Phase::Dial, &completed, "sid").unwrap();
+        assert_eq!(event.duration_seconds, None);
+        assert_eq!(event.at, None);
+        let ringing = params(&[("DialCallStatus", "ringing")]);
+        assert!(terminal_event(Phase::Dial, &ringing, "sid").is_none());
+        assert!(terminal_event(Phase::Dial, &params(&[]), "sid").is_none());
+    }
+
+    #[test]
+    fn a_repeated_or_empty_field_reads_as_absent() {
+        let params: Vec<(String, String)> = vec![
+            ("To".into(), "+12025550100".into()),
+            ("To".into(), "+12025550101".into()),
+            ("From".into(), String::new()),
+            ("CallSid".into(), CALL_SID.into()),
+        ];
+        assert_eq!(field(&params, "To"), None);
+        assert_eq!(field(&params, "From"), None);
+        assert_eq!(field(&params, "Missing"), None);
+        assert_eq!(field(&params, "CallSid"), Some(CALL_SID));
+        assert!(valid_call_sid(CALL_SID));
+        assert!(!valid_call_sid("CA00112233445566778899aabbccddeefg"));
+    }
 }

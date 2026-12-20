@@ -666,4 +666,35 @@ mod tests {
         assert_eq!(cfg.local_ports().collect::<Vec<_>>(), vec![20_630]);
         assert!(CanonicalHost::new(None).local_ports().next().is_none());
     }
+
+    #[test]
+    fn another_brands_legal_page_redirects_off_site_or_is_absent() {
+        for key in [
+            BrandKey::Neon,
+            BrandKey::DeleteYourData,
+            BrandKey::Vesta,
+            BrandKey::Abhaya,
+            BrandKey::DeleteYourDebt,
+            BrandKey::Daybridge,
+            BrandKey::GuiebShook,
+        ] {
+            assert!(super::other_firm_legal_page(key, "/contact").is_none());
+            let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
+            for (path, target) in [
+                ("/privacy/", branding.privacy_url),
+                ("/terms", branding.terms_url),
+            ] {
+                let response = super::other_firm_legal_page(key, path);
+                if target == path.trim_end_matches('/') {
+                    assert!(response.is_none(), "{key:?} {path}");
+                } else if target.starts_with("https://") {
+                    let response = response.expect("an off-site legal page");
+                    assert_eq!(response.headers()[axum::http::header::LOCATION], target);
+                } else {
+                    let response = response.expect("an unpublished legal page");
+                    assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+                }
+            }
+        }
+    }
 }

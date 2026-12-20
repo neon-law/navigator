@@ -1007,6 +1007,93 @@ mod tests {
     }
 
     #[test]
+    fn the_service_list_maps_mailed_addresses_and_names_each_recipient_once() {
+        let service = |recipient: &str, counsel_for: Option<&str>, method: &str, address: &str| {
+            store::project_service::ProjectService {
+                id: uuid::Uuid::now_v7(),
+                project_id: uuid::Uuid::nil(),
+                document_id: uuid::Uuid::nil(),
+                recipient: recipient.into(),
+                recipient_person_id: None,
+                recipient_entity_id: None,
+                counsel_for: counsel_for.map(Into::into),
+                method: method.into(),
+                served_on: "2030-01-02".into(),
+                address: address.into(),
+                declarant: "Synthetic Declarant".into(),
+                declarant_person_id: None,
+                letter_id: None,
+                sent_email_id: None,
+                inserted_at: "2030-01-02T00:00:00Z".into(),
+                updated_at: "2030-01-02T00:00:00Z".into(),
+            }
+        };
+        let services = vec![
+            service(
+                "Sample Opposing Counsel",
+                Some("Defendant"),
+                "mail",
+                "1 Example Way\nSample City",
+            ),
+            service(
+                "Sample Opposing Counsel",
+                Some("Defendant"),
+                "email",
+                "counsel@example.com",
+            ),
+            service("Sample Witness", None, "email", "witness@example.com"),
+            service("Sample Agent", Some(""), "personal", "  "),
+        ];
+        let mut matter = synced_matter();
+        for (pro_per, appears_for, detail) in [
+            (true, "", "In pro per"),
+            (
+                true,
+                "Plaintiff GAMMA LLC",
+                "Plaintiff GAMMA LLC, in pro per",
+            ),
+            (false, "", "Counsel of record"),
+        ] {
+            matter.counsel.pro_per = pro_per;
+            matter.counsel.appears_for = appears_for.into();
+            let view = roster(&RosterInputs {
+                matter: Some(&matter),
+                client_entity: "GAMMA LLC",
+                team: &[],
+                items: &[],
+                services: &services,
+                references: &[],
+                client_lens: false,
+            });
+            let team = view
+                .groups
+                .iter()
+                .find(|group| group.heading == "Counsel and team")
+                .unwrap();
+            assert_eq!(team.rows[0].detail, detail);
+            let served = view
+                .groups
+                .iter()
+                .find(|group| group.heading == "Service list")
+                .unwrap();
+            let labels: Vec<&str> = served.rows.iter().map(|row| row.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                ["Sample Opposing Counsel", "Sample Witness", "Sample Agent"]
+            );
+            assert!(
+                served.rows[0].detail.starts_with("for Defendant"),
+                "{:?}",
+                served.rows[0]
+            );
+            assert!(served.addresses.contains_key(&0));
+            assert!(served.rows[1].detail.contains("witness@example.com"));
+            assert!(!served.rows[2].detail.contains("for "));
+            assert!(!served.addresses.contains_key(&2));
+        }
+    }
+
+    #[test]
     fn the_deadline_board_marks_binding_authority_hard_and_internal_targets_soft() {
         let mut internal = deadline("2026-07-01T17:00:00-07:00", "firm", None);
         internal.authority_kind = "internal".to_string();

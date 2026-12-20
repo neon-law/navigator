@@ -1025,6 +1025,65 @@ mod tests {
         assert!(!is_court_event("Hearing preparation"));
     }
 
+    fn synthetic_project() -> Project {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::from_u128(1), "code": "synthetic-matter", "name": "Synthetic matter",
+            "status": "open", "brand": "neon", "entity_id": Uuid::from_u128(2),
+            "inserted_at": "2030-01-01T00:00:00Z", "updated_at": "2030-01-01T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    fn synthetic_event(summary: &str, visibility: Option<&str>) -> cloud::ProjectCalendarEvent {
+        serde_json::from_value(serde_json::json!({
+            "id": "synthetic-event", "summary": summary, "visibility": visibility,
+            "start": {"dateTime": "2030-07-16T17:00:00Z"},
+            "end": {"dateTime": "2030-07-16T17:45:00Z"},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_private_court_event_is_titled_without_its_summary() {
+        let project = synthetic_project();
+        let zone = chrono_tz::America::Los_Angeles;
+        let private = calendar_row(
+            &project,
+            &synthetic_event("Sealed hearing", Some("private")),
+            zone,
+        )
+        .unwrap();
+        assert_eq!(private.title, "Private calendar event");
+        assert_eq!(private.duration_minutes, Some(45));
+        assert_eq!(private.project, "synthetic-matter");
+        let open = calendar_row(&project, &synthetic_event("Jury trial", None), zone).unwrap();
+        assert_eq!(open.title, "Jury trial");
+        assert!(calendar_row(&project, &synthetic_event("Client lunch", None), zone).is_none());
+        assert!(matches!(db_error("synthetic"), ApiError::Db(message) if message == "synthetic"));
+    }
+
+    #[test]
+    fn a_dated_only_or_non_hearing_deadline_has_no_board_row() {
+        let project = synthetic_project();
+        let deadline = |calendar_role: &str, category: Option<&str>| -> Deadline {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::from_u128(3), "project_id": project.id, "title": null,
+                "due_at": "2030-07-16T17:00:00Z",
+                "authority_kind": "court_setting", "authority": "Synthetic setting",
+                "calendar_role": calendar_role, "category": category, "status": "open",
+                "source": "lawyer", "inserted_at": "2030-01-01T00:00:00Z",
+                "updated_at": "2030-01-01T00:00:00Z",
+            }))
+            .unwrap()
+        };
+        let zone = chrono_tz::America::Los_Angeles;
+        let row = deadline_row(&project, &deadline("hearing", Some("hearing")), zone).unwrap();
+        assert_eq!(row.title, "Hearing");
+        assert_eq!(row.setting_evidence.as_deref(), Some("Synthetic setting"));
+        assert_eq!(row.remote_request_on_time, None);
+        assert!(deadline_row(&project, &deadline("firm", None), zone).is_none());
+    }
+
     mod store_backed {
         use super::*;
         use model::hearing_work::{BriefInput, CoverageAction, HearingRevision, ReportInput};

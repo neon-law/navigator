@@ -1674,6 +1674,51 @@ mod tests {
     }
 
     #[test]
+    fn helpers_fall_back_and_classify_failures() {
+        assert_eq!(super::non_empty_or("  ", "fallback"), "fallback");
+        assert_eq!(super::non_empty_or("kept", "fallback"), "kept");
+        assert_eq!(
+            super::combine_notes(Some("left".into()), Some("right".into())).as_deref(),
+            Some("left\n\nright")
+        );
+        assert_eq!(
+            super::combine_notes(None, Some("right".into())).as_deref(),
+            Some("right")
+        );
+        assert_eq!(super::combine_notes(None, None), None);
+        assert!(super::parse_command_line("@unknown verb").is_none());
+        assert!(!dkim_passes_for_domain("{@example.com : pass}", " @ "));
+        assert!(matches!(
+            super::ThreadError::from("synthetic".to_string()),
+            super::ThreadError::Db(message) if message == "synthetic"
+        ));
+        assert!(matches!(
+            super::ThreadError::from(store::assets::AssetError::ConcurrentAssociation),
+            super::ThreadError::Storage(_)
+        ));
+        assert!(matches!(
+            super::ThreadError::from(store::templates::TemplateError::CurrentVersionTaken),
+            super::ThreadError::Storage(_)
+        ));
+    }
+
+    #[test]
+    fn a_raw_mode_message_reads_its_body_from_the_mime() {
+        let parsed = InboundEmail {
+            text: "Parsed body".into(),
+            ..InboundEmail::default()
+        };
+        assert_eq!(super::extract_body(&parsed), "Parsed body");
+        let raw = InboundEmail {
+            raw: b"From: a@example.com\r\nTo: b@example.com\r\nSubject: Hi\r\n\r\nRaw body\r\n"
+                .to_vec(),
+            ..InboundEmail::default()
+        };
+        assert_eq!(super::extract_body(&raw).trim(), "Raw body");
+        assert_eq!(super::extract_body(&InboundEmail::default()), "");
+    }
+
+    #[test]
     fn mint_token_is_32_hex_and_unique() {
         let a = mint_token();
         let b = mint_token();

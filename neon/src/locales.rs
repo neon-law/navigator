@@ -2794,4 +2794,70 @@ mod tests {
         assert_eq!(items[0].value, "7 weeks");
         assert_eq!(items[0].note, "for many matters");
     }
+
+    #[test]
+    fn a_packaged_service_carries_its_members_and_plan_price() {
+        let neon = catalog_yaml(
+            BrandKey::Neon,
+            views::locales::services::SERVICES_CATALOG_STEM,
+        )
+        .expect("Neon ships a services catalog");
+        assert!(views::locales::services::ServicesCatalog::parse(neon).is_ok());
+        let catalog = views::locales::services::ServicesCatalog::parse(
+            "catalog_version: 2
+flat_fee: $50
+categories:
+  - value: company
+    label: Start a business
+  - value: estate
+    label: Wills and family plans
+services:
+  - id: llc-file
+    item: '1101'
+    name: Start a company
+    blurb: We set up your company.
+    category: company
+    flat_fee: form
+    period: per form
+    includes:
+      - Prepare the papers
+    package:
+      of:
+        - will
+      extras:
+        - name: An owners agreement
+          amount: $50
+    plan_price:
+      amount: $25
+      plan: Business plan
+  - id: will
+    item: '1202'
+    name: A will
+    blurb: A simple will.
+    category: estate
+    amount: $350
+    period: per will
+    includes:
+      - One will
+",
+        )
+        .expect("the synthetic catalog parses");
+        let packaged = service(&catalog, catalog.get("llc-file").unwrap());
+        assert_eq!(
+            packaged.package.map(|quote| quote.members),
+            Some(vec![
+                "A will".to_string(),
+                "An owners agreement".to_string()
+            ])
+        );
+        let price = packaged.plan_price.expect("a plan price");
+        assert_eq!(
+            (price.amount.as_str(), price.plan.as_str()),
+            ("$25", "Business plan")
+        );
+        assert_eq!(packaged.fee.as_deref(), Some("$50"));
+        let will = service(&catalog, catalog.get("will").unwrap());
+        assert!(will.package.is_none() && will.plan_price.is_none());
+        assert!(will.audience.contains("family"));
+    }
 }

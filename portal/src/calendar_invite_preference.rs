@@ -183,4 +183,24 @@ mod tests {
         })
         .await;
     }
+
+    /// A session with no Person is refused, and a refresh skips a matter that no longer exists.
+    #[tokio::test]
+    async fn a_personless_session_is_refused_and_a_missing_matter_is_skipped() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let refused = super::save(
+                axum::extract::State(state.clone()),
+                crate::api::AuthedSession(crate::SessionData::fresh(
+                    "synthetic-subject",
+                    Role::Lawyer,
+                )),
+                axum::extract::Form(std::collections::HashMap::new()),
+            )
+            .await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+            super::refresh(state, vec![Uuid::now_v7()]).await;
+        })
+        .await;
+    }
 }

@@ -1485,4 +1485,83 @@ services:
         assert_eq!(fee_cents("$100"), Some(10_000));
         assert_eq!(fee_cents("$12.50"), Some(1_250));
     }
+
+    #[test]
+    fn search_aliases_reach_only_the_shelves_that_need_them() {
+        assert!(ServiceCategory::Estate.search_aliases().contains("family"));
+        assert!(ServiceCategory::WorkVisas
+            .search_aliases()
+            .contains("employer"));
+        assert!(ServiceCategory::GreenCards
+            .search_aliases()
+            .contains("permanent"));
+        assert!(ServiceCategory::PermitsAndTravel
+            .search_aliases()
+            .contains("travel"));
+        assert_eq!(ServiceCategory::Company.search_aliases(), "");
+    }
+
+    #[test]
+    fn a_malformed_package_is_refused_with_its_reason() {
+        let package = |members: &str| {
+            fixture().replace(
+                "    keywords:\n      - LLC\n",
+                &format!("    keywords:\n      - LLC\n    package:\n{members}"),
+            )
+        };
+        for (members, refusal) in [
+            ("      of: []\n", "a package with no members"),
+            (
+                "      of:\n        - nv-address\n        - nv-address\n",
+                "lists `nv-address` twice as a package member",
+            ),
+            (
+                "      of:\n        - nv-address\n      extras:\n        - name: Extra\n          amount: $0\n",
+                "greater than zero",
+            ),
+            (
+                "      of:\n        - nv-address\n      extras:\n        - name: Extra\n          amount: $50\n    plan_price:\n      amount: free\n      plan: Business plan\n",
+                "is not a fee",
+            ),
+        ] {
+            let err = ServicesCatalog::parse(&package(members)).expect_err(refusal);
+            assert!(err.contains(refusal), "{refusal}: {err}");
+        }
+        let nested = package("      of:\n        - nv-address\n      extras:\n        - name: Extra\n          amount: $50\n")
+            .replace(
+                "    includes:\n      - A street address\n",
+                "    includes:\n      - A street address\n    package:\n      of:\n        - llc-file\n      extras:\n        - name: Extra\n          amount: $500\n",
+            );
+        let err = ServicesCatalog::parse(&nested).expect_err("a package of a package");
+        assert!(err.contains("which is itself a package"), "{err}");
+    }
+
+    #[test]
+    fn copy_that_cannot_be_published_is_refused() {
+        let err = ServicesCatalog::parse(&fixture().replace("    period: per year\n", ""))
+            .expect_err("a priced service without a period");
+        assert!(err.contains("set `period`"), "{err}");
+        let err = ServicesCatalog::parse(&fixture().replace(
+            "blurb: A Nevada street address for legal notices.",
+            "blurb: 'A \"registered\" address.'",
+        ))
+        .expect_err("a double quote");
+        assert!(err.contains("contains a double quote"), "{err}");
+        let twice = with_purchase("$29", "plan", "200").replace(
+            "      account_code: \"200\"\n",
+            "      account_code: \"200\"\n    - id: plan\n      name: Plan\n      blurb: A plan.\n      amount: \"$29\"\n      cadence: month\n      account_code: \"200\"\n",
+        );
+        let err = ServicesCatalog::parse(&twice).expect_err("a repeated offering");
+        assert!(err.contains("offering `plan` is declared twice"), "{err}");
+    }
+
+    #[test]
+    fn an_unpayable_offering_amount_has_no_cents() {
+        let mut catalog = ServicesCatalog::parse(&with_purchase("$29.50", "plan", "200")).unwrap();
+        assert_eq!(catalog.purchase.offerings[0].amount_cents(), Some(2_950));
+        catalog.purchase.offerings[0].amount = "$29.5".into();
+        assert_eq!(catalog.purchase.offerings[0].amount_cents(), None);
+        catalog.purchase.offerings[0].amount = "29".into();
+        assert_eq!(catalog.purchase.offerings[0].amount_cents(), None);
+    }
 }

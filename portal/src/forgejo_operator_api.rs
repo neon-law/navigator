@@ -261,4 +261,37 @@ mod tests {
             assert_eq!(mint_failure(&error).status(), status, "{error}");
         }
     }
+
+    /// The door refuses a scoped session first, then an unconfigured or foreign forge, before any mint.
+    #[tokio::test]
+    async fn the_door_refuses_before_minting() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let call = |session: SessionData, forge: &str| {
+                git_credential(
+                    State(state.clone()),
+                    AuthedSession(session),
+                    Ok(Json(GitCredentialRequest {
+                        forge: forge.into(),
+                    })),
+                )
+            };
+            let scoped = call(session(Role::Owner, true), FORGE).await;
+            assert_eq!(scoped.status(), StatusCode::FORBIDDEN);
+            let foreign = call(
+                session(Role::Owner, false),
+                "https://elsewhere.example.test",
+            )
+            .await;
+            assert!(
+                matches!(
+                    foreign.status(),
+                    StatusCode::SERVICE_UNAVAILABLE | StatusCode::UNPROCESSABLE_ENTITY
+                ),
+                "{}",
+                foreign.status()
+            );
+        })
+        .await;
+    }
 }

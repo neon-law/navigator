@@ -116,3 +116,72 @@ pub(crate) async fn read(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn admin(person: Option<uuid::Uuid>) -> AdminSession {
+        let mut session =
+            crate::session::SessionData::fresh("synthetic-admin", store::persons::Role::Admin);
+        session.person_id = person;
+        AdminSession(session)
+    }
+
+    /// The doors refuse a Person-less admin, an unknown phase or rollout ID, and a malformed request.
+    #[tokio::test]
+    async fn the_doors_refuse_what_they_cannot_record_or_find() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let body = |release: &str| {
+                Json(RequestReceipt {
+                    release: release.into(),
+                    rollout_id: "synthetic-rollout".into(),
+                    phase: Phase::Pre,
+                })
+            };
+            assert!(matches!(
+                request(State(state.clone()), admin(None), body("26.12.20")).await,
+                Err(ApiError::Forbidden)
+            ));
+            let malformed = request(
+                State(state.clone()),
+                admin(Some(uuid::Uuid::now_v7())),
+                body("not a release"),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(
+                    malformed.status(),
+                    StatusCode::UNPROCESSABLE_ENTITY | StatusCode::SERVICE_UNAVAILABLE
+                ),
+                "{}",
+                malformed.status()
+            );
+            for (rollout, phase) in [("synthetic-rollout", "during"), ("x", "pre")] {
+                assert!(matches!(
+                    read(
+                        State(state.clone()),
+                        admin(None),
+                        Path((rollout.into(), phase.into()))
+                    )
+                    .await,
+                    Err(ApiError::NotFound)
+                ));
+            }
+            match read(
+                State(state),
+                admin(None),
+                Path(("synthetic-unknown-rollout".into(), "post".into())),
+            )
+            .await
+            {
+                Err(ApiError::NotFound) => {}
+                Ok(response) => assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE),
+                Err(other) => panic!("unexpected refusal: {other:?}"),
+            }
+        })
+        .await;
+    }
+}

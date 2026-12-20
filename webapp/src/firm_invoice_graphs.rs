@@ -328,4 +328,29 @@ mod tests {
             );
         }
     }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_rollup_becomes_one_bar_group_per_currency() {
+        let group = |label: &str| store::matter_invoices::InvoiceGroupTotal {
+            label: label.into(),
+            invoiced_cents: 30_000,
+            paid_cents: 10_000,
+            due_cents: 20_000,
+        };
+        let view = FirmInvoiceGraphsView::from(store::matter_invoices::FirmInvoiceRollup {
+            currencies: vec![store::matter_invoices::CurrencyInvoiceRollup {
+                currency: "usd".into(),
+                total_invoiced_cents: 30_000,
+                total_paid_cents: 10_000,
+                by_brand: vec![group("Synthetic Brand")],
+                by_lawyer_dri: vec![group("Synthetic Lawyer")],
+            }],
+        });
+        assert_eq!(view.currencies.len(), 1);
+        assert_eq!(view.currencies[0].currency, "usd");
+        assert_eq!(view.currencies[0].by_brand[0].label, "Synthetic Brand");
+        assert_eq!(view.currencies[0].by_lawyer_dri[0].due_cents, 20_000);
+        assert_eq!(super::bar_width(5_000, 0), 0);
+    }
 }
