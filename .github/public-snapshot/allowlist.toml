@@ -61,6 +61,12 @@ reason = "A synthetic new-case mailbox on the court domain the Clark intake draf
 
 [[allow]]
 class = "email"
+match = '''secret@github\.com'''
+paths = ["workflows-service/src/project_slack.rs"]
+reason = "URL userinfo in a refusal test for run URLs that carry credentials, not a mailbox."
+
+[[allow]]
+class = "email"
 match = '''SM123@sms\.twilio\.com'''
 paths = ["portal/src/twilio_sms.rs"]
 reason = "A synthetic Twilio message id in the SMS intake parser's test."
