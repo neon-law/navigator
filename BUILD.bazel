@@ -4,3 +4,28 @@ exports_files([
     "MODULE.bazel",
     "NOTICE",
 ])
+
+# Files outside a crate that its sources embed at compile time.
+filegroup(
+    name = "cross_package_data",
+    srcs = glob([
+        ".agents/skills/**",
+        "LICENSE",
+        "LICENSE-APACHE-2",
+        "LICENSE-MIT",
+        "NOTICE",
+        "THIRD-PARTY-NOTICES.txt",
+        "assumptions/**",
+        "docs/**",
+        "neon/locales/**",
+        "server/public/brand/**",
+        ".github/pii/**",
+        ".github/workflows/*.yml",
+        "skills/**",
+        "store/seeds/**",
+        "templates/**",
+    ]),
+    visibility = ["//visibility:public"],
+)
+
+exports_files(glob(["*/Cargo.toml"]))

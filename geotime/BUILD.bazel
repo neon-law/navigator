@@ -30,3 +30,5 @@ rust_test(
         "@cargo_deps//:chrono-tz",
     ],
 )
+
+exports_files(["Cargo.toml"])

@@ -1,0 +1,7 @@
+# Cargo.lock is the dependency lock; crate_universe re-resolves from it instead of a MODULE.bazel.lock.
+common --lockfile_mode=off
+# One content-addressed cache shared by every worktree on the machine.
+build --disk_cache=~/.cache/navigator/bazel-disk
+build --experimental_disk_cache_gc_max_size=40G
+# Aspect Cloud's cache and build results, opt-in with --config=aspect-cloud after `aspect auth login`.
+try-import %workspace%/.aspect/bazelrc
