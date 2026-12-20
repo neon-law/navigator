@@ -146,12 +146,20 @@ pub async fn save(
         return Err(Error::NotFound);
     }
     sqlx::query(
-        "INSERT INTO claim_member_birth_date
-         (firm_id,person_id,ciphertext,wrapped_key,key_version,recorded_by)
-         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (firm_id,person_id) DO UPDATE SET
-         ciphertext=EXCLUDED.ciphertext, wrapped_key=EXCLUDED.wrapped_key,
-         key_version=EXCLUDED.key_version, recorded_by=EXCLUDED.recorded_by,
-         recorded_at=clock_timestamp()",
+        "WITH saved AS (
+             INSERT INTO claim_member_birth_date
+             (firm_id,person_id,ciphertext,wrapped_key,key_version,recorded_by)
+             VALUES ($1,$2,$3,$4,$5,$6)
+             ON CONFLICT (firm_id,person_id) DO UPDATE SET
+                 ciphertext=EXCLUDED.ciphertext, wrapped_key=EXCLUDED.wrapped_key,
+                 key_version=EXCLUDED.key_version, recorded_by=EXCLUDED.recorded_by,
+                 recorded_at=clock_timestamp()
+             RETURNING NEW.firm_id, NEW.person_id, NEW.recorded_by, NEW.recorded_at,
+                 CASE WHEN OLD.person_id IS NULL THEN 'recorded' ELSE 'replaced' END AS event_kind
+         )
+         INSERT INTO claim_member_birth_date_event
+         (firm_id,person_id,actor_person_id,occurred_at,event_kind)
+         SELECT firm_id,person_id,recorded_by,recorded_at,event_kind FROM saved",
     )
     .bind(current.firm_id)
     .bind(current.person_id)

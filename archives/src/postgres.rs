@@ -112,6 +112,7 @@ pub const POSTGRES_TABLES: &[&str] = &[
     "legal_plan",
     "legal_plan_claim_form",
     "claim_member_birth_date",
+    "claim_member_birth_date_event",
     "restricted_legal_plan_claim_draft",
     "legal_plan_claim",
     "legal_plan_claim_event",
