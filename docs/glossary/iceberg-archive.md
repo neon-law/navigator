@@ -8,6 +8,8 @@ every stored relation in each source database. Ordinary views require an explici
 materialized views, sequences, DBOS records, AGE catalogs and graph relations, and large-object storage require export.
 Added, dropped, inaccessible, unsupported, or unclassified relations fail the generation.
 
+Code: `archives::iceberg::SnapshotInput`, `workflows::dbos_engine::iceberg_archive::register`.
+
 Navigator and Forgejo have distinct source identities and independent extraction watermarks. The paired manifest is
 published after both database exports and their Iceberg metadata succeed. Its `cross_database_atomic` field is false:
 paired publication proves coverage, while a shared transactional recovery point requires a tested coordination

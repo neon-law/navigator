@@ -8,6 +8,8 @@ Each event names the [Task](task.md), actor, event kind, and before and after va
 changes retain this history instead of removing a completed Task, replacing its assignment, or overwriting a corrected
 or withdrawn Resolution.
 
+Code: `store::tasks::ProjectTaskEvent`.
+
 The table is `project_task_events`.
 
 Schema: [`project_task_events`](../../store/postgres/schema.sql).

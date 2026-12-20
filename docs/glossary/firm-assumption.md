@@ -12,6 +12,8 @@ path such as `plan.target_minutes.document_review`) plus a JSON `value`, `set_by
 `reason` they gave. A change is a new row with a higher `version`; UPDATE and DELETE are refused by trigger, so history
 is the table.
 
+Code: `store::firm_assumptions::FirmAssumption`.
+
 Keys are cataloged in the repository's `assumptions/schema.yaml` with their types and null defaults; the values
 themselves are [Firm](firm.md) data in PostgreSQL and never enter the repository. Kits reference keys and resolve the
 Firm's value at run time, so a fresh deployment renders blanks rather than another firm's economics. Recording or

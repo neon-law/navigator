@@ -7,6 +7,8 @@ A formal disclosure attached to an Entity or a Project (conflicts, related-party
 disclosure on an entity is read by the [Conflict-Check Graph](conflict-check-graph.md) and surfaced as a review-level
 finding when a new matter reaches that entity.
 
+Code: `store::disclosures::Disclosure`.
+
 - Commands: [`store::disclosures`](../../store/src/disclosures.rs) · Schema:
   [`disclosure`](../../store/postgres/schema.sql)
 

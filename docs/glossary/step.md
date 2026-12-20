@@ -10,6 +10,8 @@ render steps (`generate_pdf`, `sent_for_signature`, `intake_persisted`), `lawyer
 [`docs/retainer_intake`](../retainer_intake.md) — not the only shipped flow; the catalog of prefixes is
 `workflows::step::STEP_PREFIXES` in that same module.
 
+Code: `workflows::step::StepKind`.
+
 A `lawyer` Step means **any** lawyer-tier person in scope on the Project may advance it: the firm lens is granted by the
 firm-side [Person–Project Role](personproject-role.md) row, not by the DRI marker. A narrower set of matter-level
 accountability actions is reserved to the [Lawyer DRI](directly-responsible-individual-dri.md) — the `LawyerDri` viewer

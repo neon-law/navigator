@@ -12,6 +12,8 @@ rejected review or an unresolved conversation blocks the merge. Projects with su
 approval from the named review team. The ordinary reconciliation preserves the team's approval settings. See [supervised
 contributions](../project-repositories.md#supervised-contributions).
 
+Code: `model::forgejo_governance::RepositoryGovernance`, `model::forgejo_governance::Policy`.
+
 `cloud::forgejo_governance` holds the one copy, in [`forgejo_governance.rs`](../../cloud/src/forgejo_governance.rs).
 `reconcile` converges a repository and reads it back. `schedule` checks the governance again before it asks Forgejo to
 squash-merge a pull request once its checks pass. If the required check has already passed, it merges right away. The

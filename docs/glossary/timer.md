@@ -10,6 +10,8 @@ attorney, enforced by the database, so starting a second requires stopping or di
 the elapsed whole minutes as a [Time Entry](time-entry.md) in one transaction; discarding removes the row and records
 nothing. A Timer left running past one day is refused: the attorney discards it or logs the time by hand.
 
+Code: `store::timers::Timer`, `store::timers::start_timer`.
+
 - Vocabulary: [`store::timers`](../../store/src/timers.rs)
 
 The table is `timer`.

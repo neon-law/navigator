@@ -10,6 +10,8 @@ own contact and service levels, the way a [Case Stage](case-stage.md) vocabulary
 dictionary. The Firm responds within one business day by default. A plan can specify a response window in hours or a
 completion term in days. An accepted matter has a completion deadline only when a term is recorded.
 
+Code: `store::legal_plans::LegalPlan`, `store::legal_plans::create`.
+
 What a plan pays for one covered benefit lives in a [Plan Fee Schedule](plan-fee-schedule.md), which names its plan. A
 plan matter is a [Project](project.md) linked to its plan row, carrying the plan's [Plan Case
 Number](plan-case-number.md). The [Legal plans](../legal-plans.md) guide lists where the Firm logs into each plan and

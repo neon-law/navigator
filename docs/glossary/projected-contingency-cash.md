@@ -23,3 +23,5 @@ reaches the section, and the concentration warning states a share, never the mat
 
 - Vocabulary: [`store::projected_cash`](../../store/src/projected_cash.rs) · Component:
   [`webapp::projected_cash`](../../webapp/src/projected_cash.rs)
+
+Code: `store::projected_cash::QuarterCash`, `store::projected_cash::CashGroup`.

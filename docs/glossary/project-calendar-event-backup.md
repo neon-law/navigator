@@ -9,4 +9,6 @@ owner. Each resource includes its recurring events, exceptions, and time zone de
 PostgreSQL keys each observed revision by Firm, Project, calendar, resource, and provider ETag. The [Iceberg
 Archive](iceberg-archive.md) exports the stored revisions.
 
+Code: `store::project_calendar::backup_events`.
+
 The table is `project_calendar_event_backup`.

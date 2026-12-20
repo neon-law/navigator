@@ -11,6 +11,8 @@ Case Number](plan-case-number.md), and any member ID. The workflow records inter
 plan's service levels. A [Plan Fee Schedule](plan-fee-schedule.md) supplies a fee quote when the jurisdiction and
 confirmed [Plan Matter Type](plan-matter-type.md) match a schedule.
 
+Code: `store::plan_intake`, `portal::plan_intake`, `webapp::plan_intake::plan_intake_page`.
+
 Taking the referral sends no email. The lawyer reviews correspondence and handles provider confirmation separately. The
 lawyer can also decline with a reason. The review row records who decided and when.
 

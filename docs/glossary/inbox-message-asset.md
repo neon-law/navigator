@@ -10,4 +10,6 @@ that keeps the original filename and the attachment's position in the provider's
 primary attachment, the one a Communication projection references. Re-ingesting the same attachment bytes on a message
 reuses the link, so a retried delivery cannot duplicate one.
 
+Code: `store::inbox::IngestAttachment`, `store::inbox::ingest_attachment`.
+
 The table is `inbox_message_asset`. Schema: [`inbox_message_asset`](../../store/postgres/schema.sql).

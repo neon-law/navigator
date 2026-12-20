@@ -9,3 +9,5 @@ body returns, so a crash between the two re-runs the body. The re-run carries th
 stores it in a unique column in the same transaction, and a provider call passes it as an idempotency key. The rule is
 in [`docs/dbos-durability.md`](../dbos-durability.md); [Durable execution](durable-execution.md) is the property it
 protects.
+
+Code: `workflows::dbos_engine::effect_key`.

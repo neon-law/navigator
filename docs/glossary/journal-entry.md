@@ -6,6 +6,8 @@ description: "A Journal Entry is one immutable, balanced economic event in a Fir
 A Journal Entry belongs to one [Firm](firm.md). Its postings balance separately in each exact asset unit. A Project
 allocation identifies the matter benefiting from a posting; it does not change the Firm that owns the journal.
 
+Code: `store::firm_journal::JournalEntry`, `store::firm_journal::JournalStore`.
+
 Amounts are signed integer strings with explicit precision. Fiat currencies, network-qualified crypto tokens, and
 identified noncash assets remain separate units. An award records an entitlement; a receipt records custody. An unknown
 valuation remains unknown until dated evidence establishes a reporting value.

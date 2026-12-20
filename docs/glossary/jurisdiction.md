@@ -8,6 +8,8 @@ description: >-
 A US state, federal jurisdiction, or foreign jurisdiction that an Entity can be organized under, or that a
 [Credential](credential.md) is issued by. Identified by short code (`NV`, `CA`, `US`, …).
 
+Code: `store::jurisdictions::Jurisdiction`, `store::jurisdictions::find_by_code`.
+
 Every notation Template declares one in its `jurisdiction:` frontmatter; rule F110 refuses a Template without it. A
 Template written to work under any body of law declares `GLOBAL`, the one row of type `global`.
 

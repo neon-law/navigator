@@ -10,5 +10,7 @@ leave the Inbox and its work queues for the Done and Snoozed views; a snoozed on
 latest change records the acting Person and time. A new inbound Message returns the Conversation to the Inbox and to
 review, clearing Done and snooze. Tags selected by a person survive subsequent provider deliveries.
 
+Code: `store::inbox::work::InboxWork`, `store::inbox::work::update_work`.
+
 Work ownership does not confer mailbox access or [Project](project.md) participation. [Inbox Triage](inbox-triage.md)
 handles Project suggestions and filing approval separately.

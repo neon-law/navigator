@@ -9,6 +9,8 @@ profit. It shows one bar per outcome (win at trial, settle, lose) with that outc
 the costs at risk, where the odds came from, the date of the [Outcome Estimate](outcome-estimate.md), and a stale flag
 when the newest [Case Stage](case-stage.md) move is later than that estimate.
 
+Code: `store::matter_projections::OutcomeProjection`, `rules::dashboard::Section::OutcomeProjection`.
+
 The odds come from the lawyer's current estimate, from the current stage's Firm default when there is no estimate, or
 from the [Matter Outcome](matter-outcome.md) once the matter resolves, and the section always says which. Each net is
 the [Contingency Term](contingency-term.md) fee plus costs recovered, less the costs advanced and the logged time at its

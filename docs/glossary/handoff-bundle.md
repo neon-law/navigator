@@ -10,6 +10,8 @@ holds the current revision of every live [Document](document.md) the recipient's
 else: no source or history (a [Closed Repository](closed-repository.md)), no deleted chains, no Notation internals, no
 credentials, and none of a [Project Recovery Archive](project-recovery-archive.md)'s restore metadata.
 
+Code: `store::project_handoffs::Handoff`, `store::project_handoffs::prepare`.
+
 From a Firm-side session, run `navigator site document export-preview --project <code> --recipient <person-id>` to
 preview a participant's bundle. The preview reports the exact revision, bundle path, digest, Matter Folder, visibility,
 and Work Product flag for each selected file. Review any flagged files before preparing delivery. The preview reads

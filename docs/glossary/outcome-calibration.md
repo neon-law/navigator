@@ -10,6 +10,8 @@ force thirty days before it resolved: the newest [Outcome Estimate](outcome-esti
 against the matter's current [Matter Outcome](matter-outcome.md). A corrected outcome counts only through its current
 row; `lost` and `dismissed` both score as losing. A resolved matter with no estimate that old is counted, not scored.
 
+Code: `store::outcome_calibration::OutcomeCalibration`, `webapp::outcome_calibration`.
+
 Once at least ten matters are scored it shows:
 
 - predicted against actual win and settle rates, with each matter placed in a 20-point odds band by the probability it

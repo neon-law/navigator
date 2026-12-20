@@ -9,6 +9,8 @@ and the pull request number; every later report, the merge, and the close edit t
 A message deleted in Slack is posted again and the record replaced. The notice lists each [Pointer](pointer.md) the pull
 request files with its visibility, and calls out every one it makes `visibility: client` as a client release.
 
+Code: `store::postgres::pull_request_notices::PullRequestNotice`.
+
 - Store: [`store::postgres::pull_request_notices`](../../store/src/postgres/pull_request_notices.rs) —
   [`store/postgres/schema.sql`](../../store/postgres/schema.sql)
 

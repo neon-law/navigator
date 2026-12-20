@@ -7,6 +7,8 @@ A Project Folder binds one [Project](project.md) slot to one Google Drive folder
 [Matter Folder](matter-folder.md) in the fixed tree, and Client Submissions have separate slots. Matter Folder names
 retain their canonical paths; Client Submissions is separate from the firm working tree.
 
+Code: `store::project_folders::ProjectFolder`.
+
 PostgreSQL reserves a generated provider ID before remote create. A retry returns the same binding; a different provider
 identity or parent requires explicit reconciliation rather than overwriting the old binding. One Drive folder cannot
 belong to two Project slots. A parent in the working tree belongs to the same Project.

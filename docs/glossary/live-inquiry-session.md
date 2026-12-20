@@ -9,4 +9,6 @@ intake call — evaluated against an [Inquiry](inquiry.md) Set while the transcr
 immediately, speaker labels are provisional until mapped to a [Person](person.md), and Coverage Findings remain proposed
 until a lawyer confirms them.
 
+Code: `live_inquiry::cover_transcript_segments`, `live_inquiry::TranscriptProvider`.
+
 - Design: [`live-inquiry-coverage`](../live-inquiry-coverage.md)

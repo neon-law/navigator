@@ -12,6 +12,8 @@ PostgreSQL `clause` table is a seeded read model. A [Template](template.md) incl
 the prose before persistence, so an existing [Notation](../notation.md) keeps its saved wording when the library
 changes.
 
+Code: `store::clauses::Clause`.
+
 A retired library version stays readable for provenance and cannot be newly referenced. Its `retired_at` date appears in
 the read model and catalog; `N132` refuses new references. Retirement leaves existing expanded snapshots unchanged.
 

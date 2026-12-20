@@ -15,3 +15,5 @@ case-insensitive same-name group is refused (`name_collision`) rather than silen
 not be a document in a Project checkout is refused before its bytes move (`unusable_name`). With `--dry-run` the pass
 downloads, verifies, and screens but writes nothing, so its report is exactly what a real pass would file, leave
 unchanged, and refuse.
+
+Code: `store::drive_import::import_project_files`.

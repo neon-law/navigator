@@ -6,6 +6,8 @@ description: "An Entity is a legal organization such as an LLC, trust, corporati
 A legal organization — an LLC, trust, corporation, foundation, etc. Has a name, an [Entity Type](entity-type.md), and a
 [Jurisdiction](jurisdiction.md) it is organized under.
 
+Code: `store::entities::Entity`.
+
 - Schema and queries: [`store::entities`](../../store/src/entities.rs) — Lives in: `entity` table.
   Its `entity_type_id` and `jurisdiction_id` are foreign keys. PostgreSQL protects the firm's own row from forking with
   the partial unique `entity_firm_anchor_key` index. Explicit Source compatibility writes claim the same normalized key

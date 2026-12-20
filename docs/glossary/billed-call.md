@@ -11,6 +11,8 @@ six-minute unit, so a one-second call bills one tenth of an hour and a 6:01 call
 voicemail drop, a call that connected for nothing — is recorded with zero tenths, never skipped: the record shows the
 client reached out.
 
+Code: `store::billed_calls::BilledCall`, `store::billed_calls::record`.
+
 A call without a Project parks at the Firm level with no `project_id`: visible, computed, and unbillable. If the
 conversation already has a Project when the completed callback arrives, the row inherits it. Authorized initial
 attribution sets the Project on an unassigned call; a same-Project retry repairs an interrupted projection. This is the

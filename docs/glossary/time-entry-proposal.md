@@ -12,6 +12,8 @@ project time backfill` proposes one from a dated record: a [Communication](commu
 completed [Deadline](deadline.md), or an e-filing. It names the timekeeper, the day of the work, whole minutes, and a
 narrative. Work dated before the day it was recorded is **backfilled**; the proposal keeps its insertion time.
 
+Code: `store::time_proposals::NewProposal`, `store::time_proposals::TimeRow`.
+
 A proposal prices nothing. The lawyer edits it, then approves or discards it. Approval resolves the rate the way review
 of a [Billing Annotation](billing-annotation.md) does and creates the Time Entry in the same transaction: billable, no
 charge, or linked to a [Legal Plan Claim](legal-plan-claim.md). The reviewed proposal is retained with its decision. A

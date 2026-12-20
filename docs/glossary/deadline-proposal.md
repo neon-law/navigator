@@ -7,6 +7,8 @@ A candidate court date in a [Project](project.md). An express date cites a signe
 triggering record and a filed [Authority](authority.md). A Hearing may cite a served notice, a court calendar record or
 a clerk’s written confirmation. Each citation identifies the original file version, digest and highlighted passage.
 
+Code: `model::deadline_proposals::Kind`, `store::deadline_proposals::stage`.
+
 The table is `deadline_proposal`. Each row preserves the submitted revision and its source receipts. The lawyer's
 decision and the publication status belong to that revision.
 

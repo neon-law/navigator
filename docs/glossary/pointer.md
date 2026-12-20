@@ -11,6 +11,8 @@ Folder](matter-folder.md) selected by its `folder:` or `kind`, under the Git-ign
 document's extension and its path below that Matter Folder. With `kind: pleading`, `blobs/motion.pdf.yaml` names
 `documents/Docket Filings/motion.pdf`.
 
+Code: `model::document_pointers::DocumentPointer`.
+
 `navigator project sync` uploads or downloads those bytes. Navigator writes `.yaml` and also reads `.yml`.
 `navigator project gate --check` reports a Pointer whose path Git ignores.
 

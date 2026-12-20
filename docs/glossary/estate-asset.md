@@ -8,6 +8,8 @@ description: >-
 One line of an estate plan's asset schedule on a [Project](project.md). A line names the property by `category` and
 `description` and records two facts about it:
 
+Code: `store::estate_assets::EstateAsset`.
+
 - **How it passes** at death: `trust`, `beneficiary_designation`, `will`, `joint`, or `other`.
 - **Its funding state**: `funded`, `in_progress`, `not_funded`, or `consent_needed`.
 

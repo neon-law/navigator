@@ -11,6 +11,8 @@ database. Logical exports omit both. Restricted disaster recovery backups can te
 purges expired chats before serving requests against a restored database. See [point-in-time
 recovery](../postgres-kubernetes.md#backups-and-point-in-time-recovery).
 
+Code: `store::assistant_chat::AssistantChat`, `store::assistant_chat::create`.
+
 A chat runs at one [Firm](firm.md). It can search the Projects its owner can read at that Firm, or narrow to one
 [Project](project.md).
 

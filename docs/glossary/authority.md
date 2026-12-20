@@ -5,33 +5,22 @@ description: >-
   data.
 ---
 
-One case, statute, regulation, administrative proceeding, or secondary source, as **global reference data**. An
-Authority carries its citation, its title and publisher, its canonical URL, and an archived artifact so it survives link
-rot. It is deliberately **not case-shaped**: a statute is a first-class Authority, not a case record with its fields
-bent to fit.
+One case, statute, regulation, administrative proceeding, or secondary source, held as **global reference data**: its
+citation, title, publisher, canonical URL, and an archived artifact that survives link rot. It is **not case-shaped**; a
+statute is a first-class Authority.
 
-An Authority carries **no `project_id`**. The same authorities recur across matters, and a matter's *use* of one is a
-separate scoped record holding which side relies on it (`ours`, `adverse`, `neutral`) and what the firm did with it.
-This is the participation shape — global entity, scoped relationship — and inverting it would leak one matter's
-litigation posture into another matter's view of the same case.
+Code: `store::authorities::Authority`, `store::authorities::AuthorityUse`, `store::authorities::record`,
+`rules::citation::Disposition`.
 
-The disposition on a matter's use is a closed taxonomy. Several of its values (`reviewed-not-used`,
-`record-exhibit-not-relied-on`, `captured-exhibit-not-quoted`, `monitoring-not-relied-on`) record **firm reasoning** —
-what the firm considered and chose not to rely on. A client who sees "reviewed, not used" learns the firm's strategic
-assessment of their own matter, which discloses work product rather than merely data, so none of them may ever enter a
-client-facing allowlist.
-
-A composition references an Authority by id and the server resolves it under the lens gate. Embedding citation prose
-instead is the failure mode: it drifts from the record and cannot be re-verified.
-
-File one Authority with `navigator site authorities create`. Correct a field with `navigator site authorities update`. A
-Project checkout files `documents/cases/` and `documents/rules/` captures through `navigator project sync`, which uses
-the same create door.
-
-- Vocabulary: [`rules::citation`](../../rules/src/citation.rs) · Schema:
-  [`authority` in the PostgreSQL schema](../../store/postgres/schema.sql) Queries:
-  [`store::authorities`](../../store/src/authorities.rs) Model: the PostgreSQL `authority` table
+- An Authority carries **no `project_id`**. A matter's *use* of one is a separate scoped record naming which side relies
+  on it (`ours`, `adverse`, `neutral`) and what the firm did with it. Inverting that would leak one matter's litigation
+  posture into another matter's view of the same case.
+- The disposition on a use is a closed taxonomy. `reviewed-not-used`, `record-exhibit-not-relied-on`,
+  `captured-exhibit-not-quoted`, and `monitoring-not-relied-on` record **firm reasoning**: what the firm considered and
+  chose not to rely on. Shown to a client, they disclose work product, so none may ever enter a client-facing allowlist.
+- A composition references an Authority by id, and the server resolves it under the lens gate. Embedded citation prose
+  drifts from the record and cannot be re-verified.
+- `navigator site authorities create` files one and `update` corrects a field; `navigator project sync` files
+  `documents/cases/` and `documents/rules/` captures through the same create door.
 
 The table is `authority`.
-
-Schema: [`authority`](../../store/postgres/schema.sql).

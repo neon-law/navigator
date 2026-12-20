@@ -7,6 +7,8 @@ A Database Recovery binds a logical recovery attempt to a newly created database
 and source identity bytes. These bytes are unverified input, not an activation receipt. The target keeps its own
 immutable [Database Origin](database-origin.md); restoring source rows never transfers creation identity.
 
+Code: `archives::recovery::rehydrate`.
+
 The table is `database_recovery`. Its pending intent blocks application admission before restored rows can be written.
 It creates no fresh durable-object epoch. Pending input cannot fall back to captured-source authority.
 

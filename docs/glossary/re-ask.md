@@ -12,6 +12,8 @@ attributed [Notation Event](notation-event.md) journal (`store::reask`); the CLI
 request-changes` then `notation update`. See [`workflows::step::STEP_PREFIXES`](../../workflows/src/step.rs) and
 [`store::reask`](../../store/src/reask.rs).
 
+Code: `store::reask::ChangeRequest`, `store::reask::record_change_request`.
+
 Re-ask collects only questions on the completed questionnaire route. Corrections are checked together before writing: a
 choice may change while preserving the question chain, but a correction requiring a different chain needs a fresh
 intake. An answer from another route does not authorize re-collection on that route.

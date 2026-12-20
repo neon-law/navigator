@@ -7,6 +7,8 @@ description: >-
 A **Closeout Check** is one of two facts derived for a [Project](project.md) when it closes. Neither is stored; each is
 read from the records that hold it, so it turns complete as soon as those records do.
 
+Code: `store::closeout_checks::CloseoutChecks`.
+
 - **Billing complete**: something was billed (an issued [Matter Invoice](matter-invoice.md) or a [Legal Plan
   Claim](legal-plan-claim.md)) and nothing is left to bill or collect: no [Work In Progress](work-in-progress.md), no
   [Outstanding Balance](outstanding-balance.md), no pending, draft or disputed invoice, every Legal Plan Claim approved

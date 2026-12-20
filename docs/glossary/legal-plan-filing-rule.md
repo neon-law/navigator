@@ -8,6 +8,8 @@ A **Legal Plan Filing Rule** covers one exact benefit code on a [Legal Plan](leg
 date. The service date selects the applicable rule. A [Legal Plan Claim](legal-plan-claim.md) keeps its selected rule
 and any recorded filing [Deadline](deadline.md).
 
+Code: `model::plan_filing::FilingRule`, `store::legal_plans::set_claim_filing`.
+
 An authorized Firm administrator imports rules from a private configuration file. [Legal plans](../legal-plans.md)
 describes the import and claim workflow.
 

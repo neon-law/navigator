@@ -316,3 +316,36 @@ setup step sends a live test post.
 Official contracts: [OAuth and PKCE](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code),
 [create Posts](https://docs.x.com/x-api/posts/create-post), and [weighted
 characters](https://docs.x.com/fundamentals/counting-characters).
+
+## Publishing a Post
+
+The admin catalog, social dashboard, and calendar at `/app/admin/blog` and `/app/social` show a publishing schedule:
+what will go out, soonest first, and what went out, most recent first. The schedule reads only the `post` and [Social
+Publication](glossary/social-publication.md) rows, so it does not depend on which durable workflow engine does the
+sending. The calendar and admin catalog also provide a native form to approve copy, choose connected destinations, and
+queue immediate or future publication through the same durable command as the CLI. A refused submission preserves the
+copy for correction. Cancel holds a future schedule before it is sent. The calendar includes a month grid in UTC with
+previous/next month and Today navigation. A Brand's private publication defaults suggest its next local time with an
+explicit UTC offset. A date selection uses that day's offset. Without a saved default, selecting a date suggests 09:00
+UTC. Review the time and destinations before submitting. Expand a Post to inspect its media, eligibility, provider
+outcomes, and links. Browsing or expanding the calendar never schedules delivery.
+
+`navigator site blog preflight`, `publish`, `record`, `status`, `handle`, and `link` use the site login. `preflight`
+checks the requested destinations' stored Social Accounts and deployment configuration before an upload. It returns
+setup blockers and the Brand's connection page without sending. Provider delivery still needs a confirmed Social
+Publication receipt.
+
+`navigator site blog publish post.yaml` queues approved copy and selected providers through the Social Publisher. A
+future `publish_at` schedules delivery. Omitting it requests immediate delivery. The server checks Brand authority,
+connected accounts, approved provider `account_ids`, and uploaded video dimensions. Repeating a scheduled request
+retains its publication identity; an already-public Post cannot be sent again. `status` reads receipts; `link` records a
+public provider permalink without sending. See [publish-social-post](../.agents/skills/publish-social-post/SKILL.md).
+
+`navigator site blog export-receipts <brand> <slug>` prints deterministic YAML fields for the Post's Markdown
+frontmatter. Each link needs a confirmed receipt and a provider permalink tied to the Brand's recorded handle. A URL
+that does not identify its account needs an exact matching link already recorded on the Post. Review the generated
+`kind`, `brand`, `slug`, and `social_links` fields in the Markdown change before applying it.
+
+`navigator site blog import-receipts <post.md> --host <host>` applies those fields to the existing Post on the selected
+deployment. The destination must recognize the Brand's provider handle. The import updates public links without changing
+the Post's copy, schedule, or delivery. Applying the same Markdown again leaves the stored links unchanged.

@@ -9,6 +9,8 @@ description: >-
 serves one. Use [Matter Page](matter-page.md) instead: a Project declares each client-facing screen as a `pages:` entry
 in its `navigator.yaml`, and Navigator renders it from [Sections](section.md) through the reader's own [Lens](lens.md).
 
+Code: `store::access::ClientPortal`.
+
 Two neighbours keep their names:
 
 - The **matter page**, `/app/projects/{code}`, is Navigator's own show page for a Project, and the first tab before any

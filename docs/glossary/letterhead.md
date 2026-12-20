@@ -7,6 +7,8 @@ A **Letterhead** is what heads every [Letter](letter.md) a [Brand](brand.md) sen
 legal name of the [Firm](firm.md) that owns the Brand, one contact line (phone, email, site), the postal
 [Address](address.md), and the font the lines are set in. Each Brand carries its own.
 
+Code: `pdf::format::Letterhead`, `store::brand_letterheads::for_brand_key`.
+
 An Owner, or the Admin DRI of the Brand's own Firm, sets the runtime letterhead fields on the Brand's edit page at
 `/app/admin/brands/<key>/edit`. Every line is optional and falls back to the Brand itself: an unset wordmark is the
 Brand's name, an unset site is the Brand's approved website, and an unset email is `contact@` that website's domain. The

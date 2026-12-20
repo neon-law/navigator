@@ -11,6 +11,8 @@ requires an unchecked agreement control beside its submit button. Missing or bla
 the server refuses a purchase without the terms and explicit agreement. Prices and account codes are attorney-set.
 Buying one makes a [Purchase](purchase.md).
 
+Code: `views::locales::services::OfferingCopy`, `portal::purchases::price_label`.
+
 An Offering is not a service-catalog service: a service opens a matter through the start door, while an Offering is
 invoiced and paid.
 

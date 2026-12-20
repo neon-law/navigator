@@ -11,6 +11,8 @@ that Purchase's provider key. A Purchase becomes `active` after server-side veri
 requires an unexpired provider-confirmed paid-through date. See [privacy and recurring
 purchases](../privacy-and-purchases.md) for cancellation and provider boundaries.
 
+Code: `store::purchases::Purchase`.
+
 A Purchase is `complimentary`, `invoicing`, `invoiced`, `active`, or `expired`. An expired, unpaid Stripe Checkout
 retains its consent record and releases the reservation so the Client can try again. A complimentary Purchase is a
 [Consultation](consultation.md) waived for a Client who signed in with Google; it never reaches Stripe. The Offering's

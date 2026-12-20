@@ -8,6 +8,8 @@ erases the PKCE verifier after authorization. It snapshots the explicitly select
 also snapshots the selected linked Instagram identity; changing a saved selection cannot retarget the handshake. It
 contains no Social Account credentials.
 
+Code: `store::social_oauth_attempts::SocialOAuthAttempt`, `store::social_oauth_attempts::begin`.
+
 - Schema and lifecycle: [`store::social_oauth_attempts`](../../store/src/social_oauth_attempts.rs) —
   [`social_oauth_attempt`](../../store/postgres/schema.sql)
 

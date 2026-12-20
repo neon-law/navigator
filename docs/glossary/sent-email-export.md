@@ -10,6 +10,8 @@ Iceberg table in the archive bucket, partitioned by day. Each exported day is re
 with its row count and a digest of its row ids. A re-run over an unchanged day writes nothing. A day that gained a late
 row is exported again.
 
+Code: `archives::sent_email_export::export_day`.
+
 PostgreSQL keeps Sent Email rows for one year. The retention purge deletes an older day only when the ledger confirms
 the export and the day still matches it, and it keeps rows a [Service](service.md) record cites as evidence. The Iceberg
 table keeps every day.

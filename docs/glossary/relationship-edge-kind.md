@@ -4,14 +4,14 @@ description: >-
   A Relationship Edge Kind is one value of the closed vocabulary that names what a Relationship Edge asserts.
 ---
 
-The `kind` a [Relationship Edge](relationship-edge.md) carries, which names the tie it asserts. Every kind reads "A
-`<kind>` B": the edge is directed, from A to B, and has a [Person](person.md) or an [Entity](entity.md) on each end
-unless its entry narrows the endpoints. In the Apache AGE `navigator_graph` projection the kind is the `kind` property
-of a `RELATIONSHIP` edge.
+The `kind` a [Relationship Edge](relationship-edge.md) carries, naming the tie it asserts. Every kind reads "A `<kind>`
+B": directed from A to B, with a [Person](person.md) or an [Entity](entity.md) on each end unless its entry narrows the
+endpoints. In the Apache AGE `navigator_graph` projection it is the `kind` property of a `RELATIONSHIP` edge.
 
-The vocabulary is closed. A new kind is added by a glossary change first — an entry here and a line in this list — and
-only then written by code. More kinds are expected later; until a kind is in this list, the tie is recorded with the
-nearest kind below or as a [Relationship Log](relationship-log.md) observation.
+Code: `model::relationship_kinds::RelationshipKind`, `store::relationships::record`.
+
+The vocabulary is closed: a new kind gets a glossary entry and a line in this list before code writes it. Until then a
+tie is recorded with the nearest kind below or as a [Relationship Log](relationship-log.md) observation.
 
 - [`adverse_to`](adverse-to-edge.md) — A's interests are opposed to B's in a matter or dispute.
 - [`represents`](represents-edge.md) — A acts as counsel for B.
@@ -26,15 +26,12 @@ nearest kind below or as a [Relationship Log](relationship-log.md) observation.
 - [`reports_to`](reports-to-edge.md) — A reports to B within an organization.
 - [`related_party`](related-party-edge.md) — A and B are related: family, affiliates, or common control.
 
-Each entry names the spellings it retires. A [Project Reference](project-reference.md) `reason` maps to one of these
-kinds; that entry lists the mapping.
+A unit test fails when `RelationshipKind` and this list differ. Each kind's entry names the spellings its parser reads
+into it; any other value stays unmapped for review. A [Project Reference](project-reference.md) `reason` maps to one of
+these kinds; that entry lists the mapping.
 
-Governance and ownership are not Relationship Edge Kinds. They are [Person–Entity Roles](personentity-role.md), the
-`entity_role` tie (`HAS_ROLE` in the graph), spelled as single nouns: `manager`, `owner`, `member`, `officer`,
-`trustee`, and `beneficiary`.
+Governance and ownership are not kinds. They are [Person–Entity Roles](personentity-role.md), the `entity_role` tie
+(`HAS_ROLE` in the graph): `manager`, `owner`, `member`, `officer`, `trustee`, and `beneficiary`.
 
-[`model::relationship_kinds`](../../model/src/relationship_kinds.rs) holds this list as `RelationshipKind` and the role
-nouns as `PersonEntityRole`; a unit test fails when either enum and its glossary list differ. Its parsers read a retired
-spelling into its kind and leave any other value unmapped for review. The store accepts `kind` as open text today and
-writes only `adverse_to` and `related_party` (see [`store::relationships`](../../store/src/relationships.rs)). Refusing
-a kind outside this list is the target design.
+The store accepts `kind` as open text and writes only `adverse_to` and `related_party`; refusing a kind outside this
+list is the target design.

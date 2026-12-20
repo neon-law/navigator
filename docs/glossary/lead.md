@@ -8,6 +8,8 @@ and submission count. That row is not an identity. The human directory is [Perso
 creates a Client through `store::persons::create` and sets `lead.person_id`. When the mailbox already belongs to a
 Person, the queue links that row instead of forking a second one.
 
+Code: `store::leads::Lead`, `store::leads::record`.
+
 Guieb & Shook saves the inquiry as [Lead Intake](lead-intake.md) and offers consultation booking on the thank-you page.
 Owners and Admins can create or link a Person from the Lead queue. Guieb & Shook contact submissions skip the sign-in
 email. Other accepted submissions receive a signed, 24-hour confirmation link

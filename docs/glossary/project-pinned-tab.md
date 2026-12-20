@@ -9,6 +9,8 @@ Matter Pages (Discovery while the case is in discovery) or a built-in kept off t
 Pins belong to the matter, so everyone on its firm side sees the same tabs, and anyone there may pin or unpin one. Each
 pin records who pinned it and when.
 
+Code: `store::pinned_tabs::pin`.
+
 The table is `project_pinned_tabs`.
 
 Schema: [`project_pinned_tabs`](../../store/postgres/schema.sql).

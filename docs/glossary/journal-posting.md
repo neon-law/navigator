@@ -9,4 +9,6 @@ unspecified ownership stays explicit; new postings require reviewed ownership. P
 within their [Journal Entry](journal-entry.md). Their records live in `journal_posting`. A Project allocation does not
 change which Firm owns the entry.
 
+Code: `store::firm_journal::Posting`.
+
 The table is `journal_posting`.

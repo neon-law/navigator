@@ -8,6 +8,8 @@ practice area, a name, a version, and the [`Notation`](../notation.md#notation) 
 project skill use` pins one onto a [Project](project.md)'s `navigator.yaml`, scaffolding each bundled Notation `code`
 into `templates/` so an attorney does not assemble the shelf by hand.
 
+Code: `rules::project_skill::ProjectSkill`.
+
 For an agent procedure written for one matter, see [Project Agent Skill](project-agent-skill.md). Pinning a catalog
 playbook updates the Project manifest and scaffolds its Notations. Agent procedures live in `.agents/skills/`.
 

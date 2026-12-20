@@ -14,6 +14,8 @@ uses `blobs/<sha>`, an object-storage key that addresses a [Blob](blob.md) and i
 client's view of the matter page and "download all documents" archive; every ingest call site states it explicitly.
 Property in an estate plan is an [Estate Asset](estate-asset.md), a different table.
 
+Code: `store::assets::Asset`.
+
 - Schema: [`asset` in the PostgreSQL schema](../../store/postgres/schema.sql) · Write
   lanes: [`store::documents::ingest_bytes`](../../store/src/documents.rs) (document assets),
   [`store::assets::ingest_content`](../../store/src/assets.rs) (bare content).

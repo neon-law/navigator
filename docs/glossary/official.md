@@ -9,6 +9,8 @@ Navigator checks the completed DocuSign envelope through the owning Firm's accou
 retainer, the lawyer verifies the request and audit trail against the current filed revision and records that
 verification in Navigator. See the [import steps][import].
 
+Code: `store::onboarding::official_projects`.
+
 An open official Project reads `active`. Until execution is verified, it reads [Pitch](pitch.md). A filed PDF, client
 visibility, or signing-method declaration alone provides no execution evidence.
 

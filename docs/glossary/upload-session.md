@@ -15,6 +15,8 @@ composes the parts, verifies the whole-file SHA-256 against `declared_sha256`, f
 revision ingest, and removes the row and its parts. `received_bytes` is the resume point: a chunk must be exactly the
 length that offset names, and carries that offset explicitly, so a retried append is refused, never applied twice.
 
+Code: `store::documents::UploadSession`.
+
 A session expires 24 hours after `created_at` and is removed at completion; it is not a [Pointer](pointer.md) (no
 revision exists yet) and not a [Blob](blob.md) (no whole bytes are stored until the last chunk lands).
 

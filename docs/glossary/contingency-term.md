@@ -9,6 +9,8 @@ recovers. Rows are dated by `effective_on` and only ever added to, never edited 
 history. Resolution takes the latest row effective on or before the date asked, the same rule an [Attorney
 Rate](attorney-rate.md) follows.
 
+Code: `store::contingency_terms::ContingencyTerm`, `store::contingency_terms::resolve`.
+
 Each row holds:
 
 - **Tiers**: an ordered list of ([Case Stage](case-stage.md), fee in basis points). A tier applies from its stage onward

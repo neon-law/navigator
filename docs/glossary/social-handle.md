@@ -7,6 +7,8 @@ The public name a [`Brand`](brand.md) holds on a social provider: `NeonLawUSA` o
 and not a [`Social Account`](social-account.md): it exists before anyone connects the account, holds no token, and a
 Brand has at most one per provider.
 
+Code: `store::social_handles::SocialHandle`, `store::social_handles::set`.
+
 A [Post](post.md)'s social link may only name a handle recorded here, so a link can never point at an account the Brand
 does not hold. The handle is also what lets the link be completed after the fact: once the provider's post id is known,
 the X permalink is `https://x.com/{handle}/status/{id}`.

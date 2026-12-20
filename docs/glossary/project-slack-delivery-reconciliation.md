@@ -7,6 +7,8 @@ A Project Slack Delivery Reconciliation resolves an unresolved client-view notic
 privileged operation records its identity, ownership epoch, authorized Person actor and private evidence reference.
 Actor attribution does not authenticate an independently supplied capture or prove source quiescence.
 
+Code: `store::project_slack_deliveries::reconciliation::reconcile`.
+
 The decision and its audit record commit together under the Project lane. Exact operation replay is idempotent;
 conflicting decisions refuse. The audit record cannot be updated or deleted and retains its historical Project identity
 after canonical Project deletion. Recording the decision sends no provider notice.

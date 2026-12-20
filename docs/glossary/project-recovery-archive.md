@@ -11,6 +11,8 @@ keeps only its tombstone row), the [Notation](../notation.md#notation) source an
 rows a restore writes back, and a verified reference to the Project repository's Git bundle backup. It never holds
 credentials, another Project's or Firm's records, or the durable-execution engine's internal state.
 
+Code: `store::project_archives::Generation`.
+
 A generation is copied to content-addressed objects, read back, and checked by size and SHA-256 one item at a time. It
 commits only when every expected item verifies and its manifest has been written and read back; a committed generation
 never changes. A restore returns every identity, revision, checksum, provenance link, visibility, [Soft

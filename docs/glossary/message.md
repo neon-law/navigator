@@ -8,6 +8,8 @@ state, authorship, attachments, provider identity, and any project-scoped [`Comm
 projection. Social messages remain on the Brand's Conversation until a separate assignment operation attributes them to
 a Project.
 
+Code: `store::inbox::Message`.
+
 New inbound Messages retain their Slack notice state and receipt on the original record. A pending notice is recovered
 by the scheduled reconciler. The worker reserves it before sending, stores the Slack channel and timestamp after
 confirmation, and keeps an ambiguous send unknown until a correlated history receipt confirms it. An unknown notice is
