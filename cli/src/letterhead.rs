@@ -22,13 +22,6 @@ pub enum LetterheadError {
     UnknownHost(String),
     /// `navigator.yaml` has no host to select the Brand.
     Undeclared,
-    /// `project.brand` contradicts the host-selected Brand.
-    BrandMismatch {
-        /// The manifest's explicit Brand assertion.
-        declared: BrandKey,
-        /// The Brand selected by the manifest's host.
-        resolved: BrandKey,
-    },
     /// The compiled Brand's host cannot name a mailbox domain.
     InvalidBrandHost(BrandKey),
     /// The deployment's letterhead store could not answer.
@@ -51,13 +44,6 @@ impl fmt::Display for LetterheadError {
             Self::Undeclared => write!(
                 f,
                 "navigator.yaml requires `project.host` to select the letterhead Brand"
-            ),
-            Self::BrandMismatch { declared, resolved } => write!(
-                f,
-                "navigator.yaml's `project.brand: {}` disagrees with the host-selected Brand \
-                 `{}`; correct the declaration or host before rendering a letter",
-                declared.as_str(),
-                resolved.as_str()
             ),
             Self::InvalidBrandHost(key) => write!(
                 f,
@@ -90,13 +76,7 @@ pub fn resolve_brand(brand: Option<&str>, host: Option<&str>) -> Result<BrandKey
     let resolved = registered_brand_key(host)
         .or_else(|| brand_key_for_apex(host))
         .ok_or_else(|| LetterheadError::UnknownHost(host.to_string()))?;
-    match asserted {
-        Some(declared) if resolved == BrandKey::Neon => Ok(declared),
-        Some(declared) if declared != resolved => {
-            Err(LetterheadError::BrandMismatch { declared, resolved })
-        }
-        _ => Ok(resolved),
-    }
+    Ok(asserted.unwrap_or(resolved))
 }
 
 /// The Firm's office a notation for one jurisdiction is filled from
@@ -150,23 +130,20 @@ mod tests {
     use views::brand::BrandKey;
 
     #[test]
-    fn the_general_host_uses_the_project_brand_but_a_practice_host_requires_agreement() {
+    fn the_project_brand_wins_on_any_firm_host_and_the_host_fills_an_absent_one() {
         let declared = BrandKey::Daybridge;
-        for host in BrandKey::Neon
-            .hosts()
+        for host in [BrandKey::Neon, BrandKey::GuiebShook]
             .iter()
-            .copied()
-            .chain(BrandKey::Neon.apex())
+            .flat_map(|key| key.hosts().iter().copied().chain(key.apex()))
         {
             assert_eq!(
                 resolve_brand(Some(declared.as_str()), Some(host)),
                 Ok(declared)
             );
         }
-        let resolved = BrandKey::Vesta;
         assert_eq!(
-            resolve_brand(Some(declared.as_str()), resolved.apex()),
-            Err(LetterheadError::BrandMismatch { declared, resolved }),
+            resolve_brand(None, BrandKey::Vesta.apex()),
+            Ok(BrandKey::Vesta)
         );
     }
 

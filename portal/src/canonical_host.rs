@@ -32,7 +32,7 @@
 //! When browser OAuth is configured, the callback origin is the firm's host:
 //! the only host that serves the workspace (`/app`) and the CLI's sign-in
 //! (`/auth/cli/…`). Every other host answers both `404`. A brand host keeps
-//! its client portal (`/portal`), session, and branded `/auth/login` page;
+//! its client pages (`/portal`), session, and branded `/auth/login` page;
 //! only its provider redirect (`/auth/login/{provider}`) detours through the
 //! callback origin and is handed back (see [`crate::host_handoff`]). Any other
 //! host's `/portal` and sign-in entry points redirect to the callback origin
@@ -221,7 +221,7 @@ fn sign_in_detour(cfg: &CanonicalHost, host: &str, uri: &axum::http::Uri) -> Opt
     let path_and_query = uri
         .path_and_query()
         .map_or("/", axum::http::uri::PathAndQuery::as_str);
-    // A brand host keeps its client portal (`/portal`), its own session, and
+    // A brand host keeps its client pages (`/portal`), its own session, and
     // its own sign-in page: a client of Vesta signs in on Vesta's host under
     // Vesta's name. Only the provider redirect detours through the callback
     // origin, the one redirect URI every provider knows, and is handed back
@@ -465,7 +465,7 @@ mod tests {
     }
 
     /// The workspace and the CLI's sign-in answer only on the firm's host.
-    /// A brand host keeps its client portal and sign-in page, and every
+    /// A brand host keeps its client pages and sign-in page, and every
     /// other host answers `/app` and `/auth/cli` with the same 404.
     #[tokio::test]
     async fn only_the_firm_host_serves_the_workspace_and_cli_sign_in() {

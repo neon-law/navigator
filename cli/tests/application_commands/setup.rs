@@ -475,6 +475,13 @@ async fn login_with_confirmation(
     callback: &'static str,
     answer: Option<&'static str>,
 ) -> Ran {
+    // A firm's host answers an unauthenticated whoami with 401, not 404.
+    wiremock::Mock::given(wiremock::matchers::path("/auth/cli/whoami"))
+        .and(|request: &wiremock::Request| !request.headers.contains_key("authorization"))
+        .respond_with(wiremock::ResponseTemplate::new(401))
+        .with_priority(u8::MAX)
+        .mount(&site.server)
+        .await;
     let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin!("navigator"));
     command
         .current_dir(site.dir.path())

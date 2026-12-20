@@ -325,17 +325,19 @@ pub fn resolve_base(host: Option<&str>, creds: &credentials::Credentials) -> Res
 /// Navigator sign-in answers only on the firm's host; a Brand's client site
 /// answers `/auth/cli` with 404. Say so before opening a browser.
 async fn ensure_firm_host(base: &str) -> Result<()> {
-    let status = crate::remote::authenticated_client_builder(base)?
+    // Only a definite 404 refuses; an unreachable host is the browser's to show.
+    let Ok(response) = crate::remote::authenticated_client_builder(base)?
         .timeout(Duration::from_secs(30))
         .build()?
         .get(format!("{base}/auth/cli/whoami"))
         .send()
         .await
-        .context("GET /auth/cli/whoami")?
-        .status();
+    else {
+        return Ok(());
+    };
     ensure!(
-        status != reqwest::StatusCode::NOT_FOUND,
-        "{base} is not a firm's Navigator host; a Brand's site serves only its client portal. \
+        response.status() != reqwest::StatusCode::NOT_FOUND,
+        "{base} is not a firm's Navigator host; a Brand's site serves only its client pages. \
          Run `navigator site login --host <your firm's URL>`"
     );
     Ok(())

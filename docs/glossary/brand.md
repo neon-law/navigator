@@ -24,16 +24,15 @@ administration](../firm-and-brand-administration.md#brand-rows).
 
 ## Engagement identity
 
-The Project manifest's `project.host` selects the Brand for the engagement. On Neon's general software host, an explicit
-`project.brand` selects the Brand for the Project's legal artifacts; on each practice Brand's host, `project.brand` must
-agree with the host Brand. The live Project provides the authoritative Firm and Brand. The agreement, legal-party text
-and signature identify the legal [Firm](firm.md) associated with the Brand and Project, even when its name differs from
-the Brand's display name.
+The Project manifest's `project.brand` selects the Brand for the engagement. `project.host` names the firm's host, the
+only host that serves the workspace and `navigator` sign-in; a Brand's client site cannot stand in for it. Without
+`project.brand`, the letterhead wears the Brand of the firm's host. The live Project provides the authoritative Firm and
+Brand. The agreement, legal-party text and signature identify the legal [Firm](firm.md) associated with the Brand and
+Project, even when its name differs from the Brand's display name.
 
-The CLI letterhead resolver uses the compiled House Brand registry and refuses a missing or unknown host, an unknown
-declared key, or a declaration that disagrees with a practice Brand host. A runtime Brand row alone supplies no routable
-host or compiled letterhead. The Firm/Brand pair is checked separately against Firm Brand; a valid host does not grant
-ownership or Project access.
+The CLI letterhead resolver uses the compiled House Brand registry and refuses a missing or unknown host or an unknown
+declared key. A runtime Brand row alone supplies no routable host or compiled letterhead. The Firm/Brand pair is checked
+separately against Firm Brand; a valid host does not grant ownership or Project access.
 
 Keep an executed or filed artifact's original identity and bytes. Changing the current host or Brand does not authorize
 restyling a signed engagement. New drafts use the current resolved identity; the signed artifact remains its own record.

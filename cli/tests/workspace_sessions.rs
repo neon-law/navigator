@@ -24,6 +24,15 @@ impl Workspace {
         let temp = tempfile::tempdir().unwrap();
         let primary = MockServer::start().await;
         let other = MockServer::start().await;
+        // A firm's host answers an unauthenticated whoami with 401, not 404.
+        for site in [&primary, &other] {
+            Mock::given(path("/auth/cli/whoami"))
+                .and(|request: &wiremock::Request| !request.headers.contains_key("authorization"))
+                .respond_with(ResponseTemplate::new(401))
+                .with_priority(u8::MAX)
+                .mount(site)
+                .await;
+        }
         let now = chrono::Utc::now().timestamp();
         let mut sessions = Credentials::default();
         for (host, expiry) in [
@@ -398,12 +407,15 @@ async fn blocked_workspaces_report_all_hosts_without_changing_files() {
                 original_credentials
             );
             assert!(!stderr.contains("manifest needs a Project code"));
+            // Only the firm-host check before sign-in reaches the deployment.
             assert!(workspace
                 .primary
                 .received_requests()
                 .await
                 .unwrap()
-                .is_empty());
+                .iter()
+                .all(|request| request.url.path() == "/auth/cli/whoami"
+                    && !request.headers.contains_key("authorization")));
             assert_eq!(workspace.browser_log().exists(), canceled);
         }
     }

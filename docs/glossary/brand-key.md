@@ -15,7 +15,7 @@ Code: `store::brands::find_by_key`, `store::firms::firm_id_for_brand_key`, `view
   A command that takes a key never accepts the display `name`.
 - A key names at most one Brand and is worn by at most one Firm, so an attached key implies its Firm through [Firm
   Brand](firm-brand.md). An unattached Brand has no wearing Firm.
-- In a Project manifest, `project.brand` asserts the identity `project.host` selects; see [Brand's engagement identity
+- In a Project manifest, `project.brand` selects the Project's Brand; see [Brand's engagement identity
   contract](brand.md#engagement-identity).
 
 Finding a key, and how the CLI reports a refused Firm/Brand pair without disclosing another Firm, is in [Firm and Brand

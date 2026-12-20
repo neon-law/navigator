@@ -158,7 +158,7 @@ pub(crate) fn remember_return_host(
 /// Step 3: when this sign-in started on a brand host, the redirect that hands
 /// it back. `None` keeps the sign-in on the callback origin, which is also
 /// where a landing in the workspace (`/app`) stays: a brand host serves only
-/// the client portal.
+/// the client pages under `/portal`.
 pub(crate) fn handoff_redirect(
     s: &AuthState,
     cookies: &Cookies,

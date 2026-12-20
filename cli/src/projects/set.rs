@@ -487,8 +487,8 @@ fn write_manifest(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
-/// Record live ownership in the manifest. A matching practice host already
-/// names its Brand and Firm, while a general transport host keeps the pair.
+/// Record live ownership in the manifest as the explicit Firm and brand pair.
+/// `project.host` is the firm's host and names no Brand, so it never changes.
 fn apply_ownership(
     parsed: &manifest::Manifest,
     mut updated: String,
@@ -496,33 +496,13 @@ fn apply_ownership(
     from_live: bool,
     changed: &mut Vec<String>,
 ) -> Result<String> {
-    use views::brand::BrandKey;
-
     let diff = ownership_diff(parsed, firm, brand);
     if from_live {
         diff.print();
     }
-    let mut effective_host = parsed.registered_brand();
-    if !from_live || effective_host != Some(BrandKey::Neon) {
-        if let Some((_, new_host)) = &diff.host {
-            updated = replace_project_key(&updated, "host", new_host)?;
-            changed.push("manifest host".into());
-            effective_host = views::brand::registered_brand_key(new_host);
-        }
-    }
-    if !from_live
-        && effective_host.is_some_and(|key| key != BrandKey::Neon && key.as_str() != brand)
-    {
-        anyhow::bail!("the target Brand has no canonical host in this deployment; choose the general software host in the manifest first");
-    }
     let before = updated.clone();
-    if effective_host.is_some_and(|key| key != BrandKey::Neon && key.as_str() == brand) {
-        updated = remove_project_key(&updated, "firm");
-        updated = remove_project_key(&updated, "brand");
-    } else {
-        updated = replace_project_key(&updated, "firm", &firm.to_string())?;
-        updated = replace_project_key(&updated, "brand", brand)?;
-    }
+    updated = replace_project_key(&updated, "firm", &firm.to_string())?;
+    updated = replace_project_key(&updated, "brand", brand)?;
     if updated != before {
         changed.push("manifest Firm and brand".into());
     }
@@ -535,10 +515,6 @@ fn apply_ownership(
 struct OwnershipDiff {
     firm: Option<(String, String)>,
     brand: Option<(String, String)>,
-    /// Set only when the manifest host is registered to a different brand than
-    /// the live one: the same-environment host the live brand is registered
-    /// for, since CI mints a token only when Project and host brand agree.
-    host: Option<(String, String)>,
 }
 
 fn ownership_diff(declared: &manifest::Manifest, firm: uuid::Uuid, brand: &str) -> OwnershipDiff {
@@ -547,36 +523,16 @@ fn ownership_diff(declared: &manifest::Manifest, firm: uuid::Uuid, brand: &str) 
     let firm_current = declared_firm
         .and_then(|id| uuid::Uuid::parse_str(id).ok())
         .is_some_and(|id| id == firm);
-    let host = declared.host.as_deref().and_then(|host| {
-        let name = host
-            .split_once("://")
-            .map_or(host, |(_, rest)| rest)
-            .split(['/', ':'])
-            .next()
-            .unwrap_or(host);
-        let registered = views::brand::registered_brand_key(name)?;
-        let live = views::brand::BrandKey::parse(brand)?;
-        if registered == live {
-            return None;
-        }
-        let new_host = live.environment_host(views::brand::is_staging_host(name));
-        (new_host != name).then(|| (host.to_owned(), new_host.to_owned()))
-    });
     OwnershipDiff {
         firm: (!firm_current).then(|| pair(declared_firm, &firm.to_string())),
         brand: (declared.brand.as_deref() != Some(brand))
             .then(|| pair(declared.brand.as_deref(), brand)),
-        host,
     }
 }
 
 impl OwnershipDiff {
     fn print(&self) {
-        for (key, change) in [
-            ("firm", &self.firm),
-            ("brand", &self.brand),
-            ("host", &self.host),
-        ] {
+        for (key, change) in [("firm", &self.firm), ("brand", &self.brand)] {
             if let Some((old, new)) = change {
                 println!("  manifest {key}: {old} -> {new}");
             }
@@ -1955,86 +1911,45 @@ mod tests {
         );
     }
 
+    /// `project.host` is the firm's host: an ownership write keeps it and
+    /// records the explicit pair whatever host it names.
     #[test]
-    fn explicit_ownership_move_uses_the_target_brand_in_the_same_environment() {
+    fn ownership_write_keeps_the_firm_host_and_records_the_pair() {
         let firm = FIRM.parse().unwrap();
-        let yaml = manifest_on("www.vestaestateplanning.com");
-        let parsed = crate::projects::manifest::parse(&yaml).unwrap();
-        let mut changed = Vec::new();
-        let updated =
-            super::apply_ownership(&parsed, yaml, (firm, "daybridge"), false, &mut changed)
-                .unwrap();
-        let declared = crate::projects::manifest::parse(&updated).unwrap();
-        assert_eq!(declared.host.as_deref(), Some("www.daybridgedivorce.com"));
-        assert!(declared
-            .check_live_ownership(Some(firm), Some("daybridge"))
-            .is_ok());
-    }
-
-    #[test]
-    fn ownership_write_uses_practice_host_as_coordinate_and_keeps_general_transport() {
-        let firm = FIRM.parse().unwrap();
-        for (host, expect_explicit_pair) in [
-            ("www.vestaestateplanning.com", false),
-            ("www.neonlaw.com", true),
-        ] {
-            let yaml = format!("{}  firm: {FIRM}\n  brand: vesta\n", manifest_on(host));
+        for host in ["www.guiebshook.com", "www.neonlaw.com"] {
+            let yaml = manifest_on(host);
             let parsed = crate::projects::manifest::parse(&yaml).unwrap();
             let mut changed = Vec::new();
             let updated =
-                super::apply_ownership(&parsed, yaml, (firm, "vesta"), true, &mut changed).unwrap();
+                super::apply_ownership(&parsed, yaml, (firm, "daybridge"), false, &mut changed)
+                    .unwrap();
             let declared = crate::projects::manifest::parse(&updated).unwrap();
             assert_eq!(declared.host.as_deref(), Some(host));
-            assert_eq!(declared.firm.is_some(), expect_explicit_pair);
-            assert_eq!(declared.brand.is_some(), expect_explicit_pair);
+            assert_eq!(declared.brand.as_deref(), Some("daybridge"));
+            assert_eq!(changed, ["manifest Firm and brand"]);
             assert!(declared
-                .check_live_ownership(Some(firm), Some("vesta"))
+                .check_live_ownership(Some(firm), Some("daybridge"))
                 .is_ok());
         }
     }
 
-    /// The diff names each differing key, and proposes `host` only when the
-    /// manifest host is registered to a different brand, in the same
-    /// environment as the manifest.
     #[test]
-    fn the_ownership_diff_names_each_key_and_proposes_a_host_only_for_a_registered_mismatch() {
-        let parse = |host: &str, extra: &str| {
+    fn the_ownership_diff_names_each_differing_key() {
+        let parse = |extra: &str| {
             crate::projects::manifest::parse(&format!(
-                "project:\n  host: {host}\n  name: acme\n{extra}"
+                "project:\n  host: www.neonlaw.com\n  name: acme\n{extra}"
             ))
             .unwrap()
         };
         let firm: uuid::Uuid = FIRM.parse().unwrap();
-        let drifted = parse(
-            "www.neonlaw.com",
-            &format!("  firm: {FIRM}\n  brand: neon\n"),
+        let diff = super::ownership_diff(
+            &parse(&format!("  firm: {FIRM}\n  brand: neon\n")),
+            firm,
+            "vesta",
         );
-        let diff = super::ownership_diff(&drifted, firm, "vesta");
         assert_eq!(diff.brand, Some(("neon".to_owned(), "vesta".to_owned())));
         assert_eq!(diff.firm, None, "an equal Firm is not a change");
-        assert_eq!(
-            diff.host, None,
-            "staging serves every Brand on its one host"
-        );
-        let production = parse(
-            "www.daybridgedivorce.com",
-            &format!("  firm: {FIRM}\n  brand: daybridge\n"),
-        );
-        assert_eq!(
-            super::ownership_diff(&production, firm, "vesta")
-                .host
-                .map(|pair| pair.1),
-            Some("www.vestaestateplanning.com".to_owned())
-        );
-        for host in [
-            "staging.vestaestateplanning.com",
-            "site.example.test",
-            "127.0.0.1:8080",
-        ] {
-            let diff = super::ownership_diff(&parse(host, ""), firm, "vesta");
-            assert_eq!(diff.host, None, "{host}");
-        }
-        let bare = super::ownership_diff(&parse("site.example.test", ""), firm, "vesta");
+        let bare = super::ownership_diff(&parse(""), firm, "vesta");
         assert_eq!(bare.firm, Some(("none".to_owned(), FIRM.to_owned())));
         assert_eq!(bare.brand, Some(("none".to_owned(), "vesta".to_owned())));
     }

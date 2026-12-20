@@ -50,12 +50,7 @@ async fn check_ownership_before_fixes(dir: &Path) -> Result<()> {
     let Some(manifest) = manifest::read(dir) else {
         return Ok(());
     };
-    if manifest.firm.is_none()
-        && manifest.brand.is_none()
-        && manifest
-            .registered_brand()
-            .is_none_or(|brand| brand == views::brand::BrandKey::Neon)
-    {
+    if manifest.firm.is_none() && manifest.brand.is_none() {
         return Ok(());
     }
     let host = manifest_host(dir).map_err(anyhow::Error::msg)?;
@@ -565,6 +560,12 @@ async fn check_live_with_token(dir: &Path, base: &str, token: &str) -> Result<()
         .await
         .map_err(|error| remote::unreachable_host_error(base, "GET /app/api/projects", error))?;
     let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err(anyhow!(
+            "{base} serves no Navigator workspace; a Brand's site serves only its client pages. \
+             Set navigator.yaml project.host to your firm's host"
+        ));
+    }
     let body = response.text().await.unwrap_or_default();
     if !status.is_success() {
         return Err(anyhow!(
@@ -1184,6 +1185,26 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("GET /app/api/projects"), "{message}");
+    }
+
+    /// Only the firm's host serves `/app`; a Brand's client site answers 404.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_brand_host_in_project_host_is_named_as_not_the_firms_host() {
+        let brand = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  host: www.daybridgedivorce.com\n  name: acme\n",
+        )
+        .unwrap();
+
+        let error = super::check_live_with_token(dir.path(), &brand.uri(), "token")
+            .await
+            .expect_err("a Brand's site serves no workspace");
+
+        let message = format!("{error:#}");
+        assert!(message.contains("project.host"), "{message}");
+        assert!(message.contains("your firm's"), "{message}");
     }
 
     #[tokio::test(flavor = "current_thread")]

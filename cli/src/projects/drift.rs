@@ -757,14 +757,17 @@ mod tests {
     }
 
     #[test]
-    fn drift_reports_host_mismatch_only_for_a_visible_project() {
+    fn drift_reports_brand_mismatch_only_for_a_visible_project() {
         let root = tempfile::tempdir().unwrap();
         for code in ["sample-a", "sample-b"] {
             let path = root.path().join(code);
             std::fs::create_dir(&path).unwrap();
             std::fs::write(
                 path.join("navigator.yaml"),
-                format!("project:\n  host: www.vestaestateplanning.com\n  name: {code}\n"),
+                format!(
+                    "project:\n  host: www.neonlaw.com\n  name: {code}\n  \
+                     firm: 00000000-0000-0000-0000-000000000002\n  brand: vesta\n"
+                ),
             )
             .unwrap();
         }
@@ -781,7 +784,7 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].kind(), "brand-disagrees-with-live");
         assert_eq!(findings[0].subject(), "sample-a");
-        assert!(findings[0].detail().contains("project.host"));
+        assert!(findings[0].detail().contains("brand vesta"));
     }
 
     fn declared_rowless(name: &str) -> ScannedRepository {

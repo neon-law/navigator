@@ -691,7 +691,7 @@ command invents no entry number and does not rewrite those bytes.
 
 ### Docket entries by hand
 
-`navigator project docket list|add|link-document|supersede` reads and writes a Project's [Docket
+`navigator project docket list`, `add`, `link-document`, and `supersede` read and write a Project's [Docket
 Entries](glossary/docket-entry.md) through `GET`/`POST /app/api/projects/{id}/docket` at Lawyer tier, scoped to a
 participant; `docket ingest` records one entry per court notice through the same door. The synced `case-timeline` Agent
 Skill is how a Project keeps its timeline here rather than in a memo.
@@ -1283,7 +1283,9 @@ explicit jurisdiction, and `navigator project onboard` can open a notation from 
 or application content deliberately afterward.
 
 When scaffold writes a new tree, it keeps the configured deployment host in `project.host` and warns if the compiled
-Brand registry does not recognize it. Custom development hosts can still be scaffolded.
+Brand registry does not recognize it. Custom development hosts can still be scaffolded. `project.host` names the firm's
+host, the only one that serves the workspace; `project.brand` names the Brand. The live gate refuses a Brand's client
+site in `project.host`, because that site answers the workspace with 404.
 
 Unless `--no-repository` keeps the Project repository-less, the scaffold then asks the server to create or adopt the
 Project's source repository and prints each resource's outcome. If any step fails after the Project opened, rerun with
@@ -1767,7 +1769,7 @@ Firm name through the caller's authorized Firm directory.
 
 ## Logging Communications
 
-`navigator project communication create|list` writes and reads a [Communication](glossary/communication.md) through
+`navigator project communication create` and `list` write and read a [Communication](glossary/communication.md) through
 `GET`/`POST /app/api/projects/{id}/communications`, at Lawyer tier and scoped to a participant.
 
 - **Calls.** Log a phone call or other off-system contact on the `call` channel with its direction, counterparty and
