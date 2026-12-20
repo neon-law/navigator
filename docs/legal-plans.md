@@ -222,7 +222,7 @@ emails, court appearances, and document review, and reviews it before it is bill
 pass `--project <code-or-uuid>` and `--host <host>`.
 
 ```bash
-navigator project time add --performed-on 2026-11-20 --minutes 30 --narrative "Call with opposing counsel"
+navigator project time add --review --performed-on 2026-11-20 --minutes 30 --narrative "Call with opposing counsel"
 navigator project time list --status pending-review
 navigator project time edit <id> --hours 0.3
 navigator project time approve <id>
@@ -230,12 +230,13 @@ navigator project time approve <id> --charge plan-claim --claim <claim-uuid>
 navigator project time discard <id>
 ```
 
-`add` writes a [Time Entry Proposal](glossary/time-entry-proposal.md) for review; a past date marks it backfilled.
+`add` records a [Time Entry](glossary/time-entry.md). Use `--review` to leave a [Time Entry
+Proposal](glossary/time-entry-proposal.md) pending, as shown above. A past date marks the work as backfilled.
 `--timekeeper <email-or-uuid>` credits another firm-side participant. Pass a stable `--request-id <uuid>` when a script
-may retry: the retry returns the first proposal instead of adding a second. `approve` prices the time into a [Time
-Entry](glossary/time-entry.md) and is safe to repeat. Staged Jujutsu time appears in the same list; approving it needs
-`--narrative`, the invoice wording, and `--minutes` records less than the change attested. `list --status` reads
-`pending-review`, `approved`, `unbilled`, `billed`, or `discarded`.
+may retry so it returns the first result. `approve` prices pending time into a Time Entry and is safe to repeat.
+`list --status` reads `pending-review`, `approved`, `unbilled`, `billed`, or `discarded`. The pending list includes
+[Billing Annotations](glossary/billing-annotation.md) awaiting review. Supply the invoice wording with `--narrative`
+when approving an annotation. Use `--minutes` to record less than the change attested.
 
 `edit` changes an entry's `--hours` (or `--minutes`), `--narrative`, or `--performed-on`, the same edit the time screen
 makes. It takes any id `list` prints: pending time is changed in review, and saved time is changed on its Time Entry, by
@@ -245,8 +246,7 @@ work, or an Owner or Admin, may edit saved time, and its history keeps the earli
 `navigator project time backfill` proposes entries from the Project's dated record: each Communication, filed document,
 completed Deadline, and e-filing not yet proposed. It prints the default minutes it used. Add `--since <date>` to limit
 the record and `--dry-run` to preview without writing. Nothing is approved until the lawyer reviews each proposal, and a
-second run proposes nothing already proposed, approved, or discarded. Staged Jujutsu changes reach the list through
-their `Billing-Time` trailers, not through backfill.
+second run proposes nothing already proposed, approved, or discarded.
 
 Run `navigator legal-plans --firm <firm> collections --filing-review` to see the number of claims awaiting filing review
 and their verified dollar amount for ARAG and LegalEASE. The report includes the Projects you can access. Add

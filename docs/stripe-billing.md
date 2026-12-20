@@ -130,9 +130,8 @@ Register a hand-issued invoice with `navigator project invoice import-stripe`. U
 In **Time entries**, choose a matter and a billing period. Open **View Git history for this period** and use a commit to
 fill the matter, date, and description. Edit the description for the client, enter the actual time, and save.
 
-A verified Jujutsu push creates a Project Task with a cutoff of 5 p.m. Eastern on the next weekday. The Project's
-private Slack notice asks the lawyer to record time in Navigator. During the daily update, DBOS checks the previous
-day's saved manual entries and posts the count with a link to review history and add missing time.
+The [Daily Time Review](glossary/daily-time-review.md) on **Time entries** shows the lawyer's recorded minutes at the 5
+p.m. Eastern cutoff. Use **Add more time** to enter missing time for the review date.
 
 The invoice preview contains approved billable work and confirmed costs. A lawyer reviews its lines and destination
 before generating the batch. Review an unsent Stripe draft in the mapped account before release. To apply an advance,
