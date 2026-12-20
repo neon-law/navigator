@@ -56,6 +56,8 @@ pub use timeline::{
 #[cfg(feature = "server")]
 mod derive;
 #[cfg(feature = "server")]
+mod eligibility;
+#[cfg(feature = "server")]
 pub mod instruments;
 #[cfg(feature = "server")]
 mod litigation_pitch;

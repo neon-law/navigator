@@ -975,6 +975,9 @@ async fn load_context(
         return Ok(cx);
     }
     let storage = consume_context::<std::sync::Arc<dyn cloud::StorageService>>();
+    cx.eligibility = super::eligibility::load(application_store, &storage, project.id, lens)
+        .await
+        .map_err(ServerFnError::new)?;
     cx.notations = super::notations::load_notations(
         application_store,
         &storage,

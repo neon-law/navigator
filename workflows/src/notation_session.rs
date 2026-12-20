@@ -66,6 +66,10 @@ struct QuestionnaireDefinition {
     audiences: BTreeMap<String, String>,
     #[serde(default)]
     choices: BTreeMap<String, BTreeMap<String, String>>,
+    /// Frontmatter that declares Derived Conditions. Empty when the
+    /// template names none.
+    #[serde(default)]
+    conditions_yaml: String,
     #[serde(skip)]
     entity_signer_sources: Vec<rules::SignerRole>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -74,6 +78,25 @@ struct QuestionnaireDefinition {
     uses_client_dri: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_dri: Option<store::notations::ClientDriSnapshot>,
+}
+
+impl QuestionnaireDefinition {
+    fn derived(&self, answers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        rules::conditions::values(&self.conditions_yaml, answers)
+    }
+
+    fn question_order(&self, taken: &BTreeMap<String, String>) -> Vec<crate::StateName> {
+        self.spec
+            .question_order_with_conditions(taken, &self.derived(taken))
+    }
+
+    fn validate_routes(&self) -> Result<(), NotationSessionError> {
+        self.spec.validate_routes_with_conditions(
+            &self.choices,
+            &rules::conditions::declared(&self.conditions_yaml),
+        )?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -980,7 +1003,6 @@ pub async fn questionnaire_chain_for_notation(
     let (_, definition) = load_notation_and_spec(application_store, storage, notation_id).await?;
     let taken = recorded_answers(application_store, notation_id).await?;
     Ok(definition
-        .spec
         .question_order(&taken)
         .into_iter()
         .map(|state| state.0)
@@ -992,7 +1014,7 @@ enum RenderQuestionnaire {
         choices: BTreeMap<String, BTreeMap<String, String>>,
     },
     Present {
-        definition: QuestionnaireDefinition,
+        definition: Box<QuestionnaireDefinition>,
         route: BTreeSet<String>,
     },
 }
@@ -1097,7 +1119,6 @@ async fn answer_projection(
             }
             let values = values_for_answers(&answers, &codes);
             let route: BTreeSet<String> = definition
-                .spec
                 .question_order(&values)
                 .into_iter()
                 .map(|state| state.0)
@@ -1109,7 +1130,10 @@ async fn answer_projection(
                     .or_else(|| codes.get(&answer.question_id))
                     .is_some_and(|state| route.contains(state))
             });
-            RenderQuestionnaire::Present { definition, route }
+            RenderQuestionnaire::Present {
+                definition: Box::new(definition),
+                route,
+            }
         }
     };
     Ok(RenderAnswerProjection {
@@ -1160,7 +1184,7 @@ async fn verified_questionnaire(
     };
     if let Some(definition) = &definition {
         definition.spec.validate()?;
-        definition.spec.validate_routes(&definition.choices)?;
+        definition.validate_routes()?;
     }
     Ok((notation, definition))
 }
@@ -1204,7 +1228,6 @@ pub async fn questionnaire_chain_for_reask(
     Ok(match &projection.questionnaire {
         RenderQuestionnaire::Absent { .. } => Vec::new(),
         RenderQuestionnaire::Present { definition, .. } => definition
-            .spec
             .question_order(&values)
             .into_iter()
             .map(|state| state.0)
@@ -1330,14 +1353,14 @@ pub async fn answer_step_with_reference(
     // answer's own choice edge on a branch state, `_` on a linear
     // one — names the question being answered now.
     let taken = recorded_answers(application_store, notation_id).await?;
-    let prior = taken.get(current_state.as_str()).cloned();
+    let derived = definition.derived(&taken);
     let condition = definition
         .spec
-        .route_condition(&current_state, prior.as_deref())
+        .route_condition_from_answers(&current_state, &taken, &derived)
         .ok_or(NotationSessionError::AlreadyComplete)?;
     let expected = definition
         .spec
-        .route_from(&current_state, prior.as_deref())
+        .route_from_answers(&current_state, &taken, &derived)
         .ok_or(NotationSessionError::AlreadyComplete)?;
     if expected == StateName::end() {
         return Err(NotationSessionError::AlreadyComplete);
@@ -1405,10 +1428,15 @@ pub async fn answer_step_with_reference(
     // signal so the machine actually reaches END before we report
     // completion. The route out of the just-answered question
     // follows the answer just recorded.
-    let next_after = definition.spec.route_from(&expected, Some(value));
+    let mut taken_after = taken;
+    taken_after.insert(question_code.to_string(), value.to_string());
+    let derived_after = definition.derived(&taken_after);
+    let next_after = definition
+        .spec
+        .route_from_answers(&expected, &taken_after, &derived_after);
     let final_condition = definition
         .spec
-        .route_condition(&expected, Some(value))
+        .route_condition_from_answers(&expected, &taken_after, &derived_after)
         .ok_or_else(|| NotationSessionError::RouteDeadEnd {
             state: expected.0.clone(),
         })?;
@@ -1557,7 +1585,6 @@ async fn intake_step(
     // own choice is made).
     let taken = recorded_answers(application_store, notation_id).await?;
     let codes: Vec<String> = definition
-        .spec
         .question_order(&taken)
         .into_iter()
         .map(|state| state.0)
@@ -1790,7 +1817,6 @@ pub async fn record_intake_answer(
         load_notation_and_spec(application_store, storage, notation_id).await?;
     let taken = recorded_answers(application_store, notation_id).await?;
     if !definition
-        .spec
         .question_order(&taken)
         .iter()
         .any(|state| state.as_str() == question_code)
@@ -1864,7 +1890,7 @@ fn check_reask_route(
     taken: &BTreeMap<String, String>,
     answers: &BTreeMap<String, String>,
 ) -> Result<(), NotationSessionError> {
-    let route = definition.spec.question_order(taken);
+    let route = definition.question_order(taken);
     for (code, value) in answers {
         if !route.iter().any(|state| state.as_str() == code.as_str()) {
             return Err(NotationSessionError::QuestionNotOnRoute);
@@ -1874,7 +1900,7 @@ fn check_reask_route(
     }
     let mut corrected = taken.clone();
     corrected.extend(answers.clone());
-    if definition.spec.question_order(&corrected) != route {
+    if definition.question_order(&corrected) != route {
         return Err(NotationSessionError::QuestionnaireRouteChanged);
     }
     Ok(())
@@ -2026,17 +2052,19 @@ fn definition_from_yaml(yaml: &str) -> Result<QuestionnaireDefinition, NotationS
     let prompts = prompt_overrides_from_yaml(yaml)?;
     let choices = choices_from_yaml(yaml)?;
     let spec = questionnaire_spec_from_yaml(yaml)?;
-    spec.validate_routes(&choices)?;
-    Ok(QuestionnaireDefinition {
+    let definition = QuestionnaireDefinition {
         spec,
         prompts,
         audiences: audiences_from_yaml(yaml)?,
         choices,
+        conditions_yaml: yaml.to_string(),
         entity_signer_sources: Vec::new(),
         entity_role_signers: Vec::new(),
         uses_client_dri: false,
         client_dri: None,
-    })
+    };
+    definition.validate_routes()?;
+    Ok(definition)
 }
 
 /// Build a [`QuestionnaireDefinition`] from a template's markdown body
@@ -2046,23 +2074,27 @@ fn definition_from_body(body: &str) -> Result<QuestionnaireDefinition, NotationS
     let prompts = prompt_overrides_from_template(body)?;
     let choices = choices_from_template(body)?;
     let spec = questionnaire_spec_from_template(body)?;
-    spec.validate_routes(&choices)?;
     let entity_signer_sources = rules::signer_set(body)
         .map_err(NotationSessionError::SnapshotEncode)?
         .signers
         .into_iter()
         .filter(|signer| signer.entity_state.is_some())
         .collect();
-    Ok(QuestionnaireDefinition {
+    let definition = QuestionnaireDefinition {
         spec,
         prompts,
         audiences: audiences_from_template(body)?,
         choices,
+        conditions_yaml: rules::frontmatter::extract(body)
+            .unwrap_or(body)
+            .to_string(),
         entity_signer_sources,
         entity_role_signers: Vec::new(),
         uses_client_dri: rules::f115::uses_client_dri(body),
         client_dri: None,
-    })
+    };
+    definition.validate_routes()?;
+    Ok(definition)
 }
 
 async fn first_step(
@@ -2090,8 +2122,11 @@ async fn next_step_from(
     current_state: &StateName,
 ) -> Result<NextStep, NotationSessionError> {
     let taken = recorded_answers(application_store, notation_id).await?;
-    let prior = taken.get(current_state.as_str()).cloned();
-    let Some(next) = definition.spec.route_from(current_state, prior.as_deref()) else {
+    let derived = definition.derived(&taken);
+    let Some(next) = definition
+        .spec
+        .route_from_answers(current_state, &taken, &derived)
+    else {
         return Ok(NextStep::QuestionnaireComplete);
     };
     if next == StateName::end() {

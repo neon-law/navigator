@@ -19,7 +19,7 @@ struct Definition {
 impl Definition {
     // Route/shape refusals belong to N118 and the parse gate. Do not
     // search an invalid graph, including cycles whose walks are unbounded.
-    fn valid_routes(&self) -> bool {
+    fn valid_routes(&self, yaml: &str) -> bool {
         self.questionnaire.contains_key("BEGIN")
             && self.questionnaire.contains_key("END")
             && self
@@ -27,7 +27,12 @@ impl Definition {
                 .values()
                 .flat_map(BTreeMap::values)
                 .all(|next| self.questionnaire.contains_key(next))
-            && crate::f118::route_finding(&self.questionnaire, &self.choices).is_none()
+            && crate::f118::route_finding(
+                &self.questionnaire,
+                &self.choices,
+                &crate::conditions::declared(yaml),
+            )
+            .is_none()
     }
 }
 
@@ -48,7 +53,7 @@ pub(crate) fn findings(file: &SourceFile, code: &'static str) -> Vec<Violation> 
     let Ok(definition) = crate::questionnaire::deserialize_frontmatter::<Definition>(yaml) else {
         return Vec::new();
     };
-    if !definition.valid_routes() {
+    if !definition.valid_routes(yaml) {
         return Vec::new();
     }
     let mut branches: Vec<Branch<'_>> = Vec::new();

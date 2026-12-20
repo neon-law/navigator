@@ -349,13 +349,25 @@ impl QuestionnaireSpec {
     /// guessing a next step.
     #[must_use]
     pub fn route_from(&self, state: &StateName, value: Option<&str>) -> Option<StateName> {
-        let transitions = self.0.transitions_from(state)?;
-        if let Some(value) = value {
-            if let Some(next) = transitions.lookup(value) {
-                return Some(next.clone());
-            }
-        }
-        transitions.lookup("_").cloned()
+        self.route_from_answers(state, &answer_map(state, value), &BTreeMap::new())
+    }
+
+    /// The question state the walk lands on after the recorded answers,
+    /// following a matching choice edge, then a true Derived Condition
+    /// edge, then the `_` fallback.
+    #[must_use]
+    pub fn route_from_answers(
+        &self,
+        state: &StateName,
+        answers: &BTreeMap<String, String>,
+        derived: &BTreeMap<String, String>,
+    ) -> Option<StateName> {
+        selected_route(
+            self.0.transitions_from(state)?,
+            answers.get(state.as_str()).map(String::as_str),
+            derived,
+        )
+        .map(|(_, next)| next.clone())
     }
 
     /// The questions the walk will actually ask, in walk order, for a
@@ -370,6 +382,18 @@ impl QuestionnaireSpec {
     /// them as route-complete — the walk stops fanning at that state.
     #[must_use]
     pub fn question_order(&self, taken: &BTreeMap<String, String>) -> Vec<StateName> {
+        self.question_order_with_conditions(taken, &BTreeMap::new())
+    }
+
+    /// [`Self::question_order`], also following Derived Condition edges
+    /// whose evaluated value is `true`. Condition names never enter the
+    /// returned chain: Re-ask and Lawyer Review list the underlying answers.
+    #[must_use]
+    pub fn question_order_with_conditions(
+        &self,
+        taken: &BTreeMap<String, String>,
+        derived: &BTreeMap<String, String>,
+    ) -> Vec<StateName> {
         let mut order = Vec::new();
         let mut queue: VecDeque<StateName> = VecDeque::from([StateName::begin()]);
         while let Some(here) = queue.pop_front() {
@@ -385,15 +409,8 @@ impl QuestionnaireSpec {
                 continue;
             }
             order.push(here.clone());
-            let Some(transitions) = self.0.transitions_from(&here) else {
-                continue;
-            };
-            if let Some(next) = taken
-                .get(here.as_str())
-                .and_then(|value| transitions.lookup(value))
-                .or_else(|| transitions.lookup("_"))
-            {
-                queue.push_back(next.clone());
+            if let Some(next) = self.route_from_answers(&here, taken, derived) {
+                queue.push_back(next);
             }
         }
         order
@@ -415,19 +432,46 @@ impl QuestionnaireSpec {
         &self,
         choices: &BTreeMap<String, BTreeMap<String, String>>,
     ) -> Result<(), WorkflowSpecError> {
+        self.validate_routes_with_conditions(choices, &BTreeSet::new())
+    }
+
+    /// [`Self::validate_routes`], also accepting a named route that is a
+    /// declared Derived Condition. A condition route needs a `_` fallback
+    /// for the false or incomplete result.
+    ///
+    /// # Errors
+    /// The same route errors as [`Self::validate_routes`].
+    pub fn validate_routes_with_conditions(
+        &self,
+        choices: &BTreeMap<String, BTreeMap<String, String>>,
+        conditions: &BTreeSet<String>,
+    ) -> Result<(), WorkflowSpecError> {
         for (state, transitions) in &self.0.states {
             let named: Vec<&str> = transitions.conditions().filter(|c| *c != "_").collect();
             if named.is_empty() {
                 continue;
             }
             let declared = declared_choice_values(choices, state.as_str());
+            let mut routed_on_condition = false;
             for condition in &named {
-                if !declared.iter().any(|value| value == condition) {
+                if conditions.contains(*condition) {
+                    routed_on_condition = true;
+                    continue;
+                }
+                if !routes_by_answer(state.as_str())
+                    || !declared.iter().any(|value| value == condition)
+                {
                     return Err(WorkflowSpecError::QuestionnaireRouteUnknown {
                         state: state.as_str().to_string(),
                         condition: (*condition).to_string(),
                     });
                 }
+            }
+            if routed_on_condition && transitions.lookup("_").is_none() {
+                return Err(WorkflowSpecError::QuestionnaireRouteUncovered {
+                    state: state.as_str().to_string(),
+                    choice: "_".into(),
+                });
             }
             if transitions.lookup("_").is_some() {
                 continue;
@@ -450,13 +494,23 @@ impl QuestionnaireSpec {
     /// carries the condition while the caller carries the destination.
     #[must_use]
     pub fn route_condition(&self, state: &StateName, value: Option<&str>) -> Option<String> {
-        let transitions = self.0.transitions_from(state)?;
-        if let Some(value) = value {
-            if transitions.lookup(value).is_some() {
-                return Some(value.to_string());
-            }
-        }
-        transitions.lookup("_").map(|_| "_".to_string())
+        self.route_condition_from_answers(state, &answer_map(state, value), &BTreeMap::new())
+    }
+
+    /// [`Self::route_condition`], also naming a true Derived Condition edge.
+    #[must_use]
+    pub fn route_condition_from_answers(
+        &self,
+        state: &StateName,
+        answers: &BTreeMap<String, String>,
+        derived: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        selected_route(
+            self.0.transitions_from(state)?,
+            answers.get(state.as_str()).map(String::as_str),
+            derived,
+        )
+        .map(|(condition, _)| condition.to_string())
     }
 
     /// Borrow the underlying [`WorkflowSpec`] — useful when a
@@ -548,6 +602,36 @@ fn walk_routes(
     Ok(())
 }
 
+fn answer_map(state: &StateName, value: Option<&str>) -> BTreeMap<String, String> {
+    let mut answers = BTreeMap::new();
+    if let Some(value) = value {
+        answers.insert(state.as_str().to_string(), value.to_string());
+    }
+    answers
+}
+
+fn selected_route<'a>(
+    transitions: &'a TransitionMap,
+    value: Option<&str>,
+    derived: &BTreeMap<String, String>,
+) -> Option<(&'a str, &'a StateName)> {
+    if let Some(value) = value {
+        if let Some((key, next)) = transitions.0.get_key_value(value) {
+            return Some((key.as_str(), next));
+        }
+    }
+    for (condition, next) in &transitions.0 {
+        if condition != "_"
+            && derived
+                .get(condition)
+                .is_some_and(|result| result == "true")
+        {
+            return Some((condition.as_str(), next));
+        }
+    }
+    transitions.lookup("_").map(|next| ("_", next))
+}
+
 /// Whether a question state's answer is one declared choice value a
 /// route can match: the single-choice primitives. A multiple-choice
 /// answer selects a *set*, a free-text answer carries no declared set,
@@ -563,7 +647,7 @@ fn routes_by_answer(state: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::{
         ActorClass, MachineKind, QuestionnaireSpec, StateName, WorkflowSpec, WorkflowSpecError,
@@ -900,6 +984,62 @@ BEGIN:\n  _: custom_single_choice__path\ncustom_single_choice__path:\n  litigati
     fn an_empty_questionnaire_that_goes_straight_to_end_is_linear() {
         let q = QuestionnaireSpec::from_yaml("BEGIN:\n  _: END\nEND: {}\n").expect("valid");
         assert!(q.is_terminal(&StateName::end()));
+    }
+
+    /// A declared Derived Condition may name a questionnaire route. The
+    /// walk follows the computed result, and the question chain lists the
+    /// underlying answers rather than the condition name.
+    #[test]
+    fn a_questionnaire_route_follows_a_declared_condition() {
+        const YAML: &str = "\
+BEGIN:\n  _: custom_yes_no__first\n\
+custom_yes_no__first:\n  _: custom_yes_no__second\n\
+custom_yes_no__second:\n  elements_met: custom_text__ready\n  _: custom_text__review\n\
+custom_text__ready:\n  _: END\n\
+custom_text__review:\n  _: END\n\
+END: {}\n";
+        let spec = QuestionnaireSpec::from_yaml(YAML).expect("condition routes are valid shape");
+        let conditions = BTreeSet::from(["elements_met".to_string()]);
+        spec.validate_routes_with_conditions(&BTreeMap::new(), &conditions)
+            .expect("a declared condition is a route the walker can take");
+
+        let first = StateName::from("custom_yes_no__first");
+        let second = StateName::from("custom_yes_no__second");
+        let ready = StateName::from("custom_text__ready");
+        let review = StateName::from("custom_text__review");
+
+        let mut taken = BTreeMap::new();
+        taken.insert(first.as_str().to_string(), "yes".to_string());
+        taken.insert(second.as_str().to_string(), "yes".to_string());
+        let met = BTreeMap::from([("elements_met".to_string(), "true".to_string())]);
+        assert_eq!(
+            spec.route_from_answers(&second, &taken, &met),
+            Some(ready.clone())
+        );
+        assert_eq!(
+            spec.route_condition_from_answers(&second, &taken, &met)
+                .as_deref(),
+            Some("elements_met")
+        );
+        let met_order = spec.question_order_with_conditions(&taken, &met);
+        assert_eq!(met_order, vec![first.clone(), second.clone(), ready]);
+        assert!(
+            met_order
+                .iter()
+                .all(|state| state.as_str() != "elements_met"),
+            "Re-ask and Lawyer Review list answers, not the derived condition: {met_order:?}"
+        );
+
+        taken.insert(second.as_str().to_string(), "no".to_string());
+        let unmet = BTreeMap::from([("elements_met".to_string(), "false".to_string())]);
+        assert_eq!(
+            spec.route_from_answers(&second, &taken, &unmet),
+            Some(review.clone())
+        );
+        assert_eq!(
+            spec.question_order_with_conditions(&taken, &unmet),
+            vec![first, second, review]
+        );
     }
 
     #[test]

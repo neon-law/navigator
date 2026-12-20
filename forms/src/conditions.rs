@@ -150,6 +150,103 @@ pub fn validate_reads(
     Ok(())
 }
 
+/// Declared condition names in `yaml`. Parse failures yield an empty set.
+#[must_use]
+pub fn declared(yaml: &str) -> BTreeSet<String> {
+    definition(yaml)
+        .ok()
+        .map(|definition| definition.conditions.into_keys().collect())
+        .unwrap_or_default()
+}
+
+/// One eligibility-checklist row: an operand answer or a derived result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChecklistRow {
+    pub label: String,
+    pub detail: String,
+    pub status: String,
+}
+
+/// Each operand element and each derived result, in declaration order.
+#[must_use]
+pub fn checklist(yaml: &str, answers: &BTreeMap<String, String>) -> Vec<ChecklistRow> {
+    let Ok(definition) = definition(yaml) else {
+        return Vec::new();
+    };
+    let derived = values(yaml, answers);
+    let mut rows = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (name, expression) in &definition.conditions {
+        let mut leaves = Vec::new();
+        leaf_states(expression, &definition, &mut leaves, &mut BTreeSet::new());
+        for state in leaves {
+            if !seen.insert(state.clone()) {
+                continue;
+            }
+            let detail = answers.get(&state).cloned().unwrap_or_default();
+            rows.push(ChecklistRow {
+                status: element_status(&detail).into(),
+                label: state,
+                detail,
+            });
+        }
+        let result = derived.get(name).cloned().unwrap_or_default();
+        rows.push(ChecklistRow {
+            status: result_status(&result).into(),
+            label: name.clone(),
+            detail: result,
+        });
+    }
+    rows
+}
+
+fn leaf_states(
+    expression: &Expression,
+    definition: &Definition,
+    out: &mut Vec<String>,
+    walking: &mut BTreeSet<String>,
+) {
+    match expression {
+        Expression::Name(name) => {
+            if let Some(inner) = definition.conditions.get(name) {
+                if walking.insert(name.clone()) {
+                    leaf_states(inner, definition, out, walking);
+                    walking.remove(name);
+                }
+            } else if !out.iter().any(|state| state == name) {
+                out.push(name.clone());
+            }
+        }
+        Expression::Not(inner) => leaf_states(&inner.not, definition, out, walking),
+        Expression::All(inner) => {
+            for item in &inner.all_of {
+                leaf_states(item, definition, out, walking);
+            }
+        }
+        Expression::Any(inner) => {
+            for item in &inner.any_of {
+                leaf_states(item, definition, out, walking);
+            }
+        }
+    }
+}
+
+fn element_status(value: &str) -> &'static str {
+    match value {
+        "true" | "yes" => "Yes",
+        "false" | "no" => "No",
+        _ => "Open",
+    }
+}
+
+fn result_status(value: &str) -> &'static str {
+    match value {
+        "true" => "Met",
+        "false" => "Not met",
+        _ => "Open",
+    }
+}
+
 /// Derive render values from stored answers. An incomplete expression returns
 /// an empty value under its name, so submitted answers cannot supply a value
 /// for a condition.
@@ -181,7 +278,7 @@ pub fn values(yaml: &str, answers: &BTreeMap<String, String>) -> BTreeMap<String
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_reads, values};
+    use super::{checklist, validate_reads, values};
     use std::collections::{BTreeMap, BTreeSet};
 
     const YAML: &str = "conditions:\n  result:\n    all_of: [custom_yes_no__first, {any_of: [other, {not: custom_yes_no__third}]}]\n  other: custom_yes_no__second\n";
@@ -198,6 +295,34 @@ mod tests {
         assert_eq!(values(YAML, &answers)["result"], "true");
         answers.insert("custom_yes_no__third".into(), "yes".into());
         assert_eq!(values(YAML, &answers)["result"], "false");
+    }
+
+    #[test]
+    fn eligibility_checklist_shows_each_element_and_the_result() {
+        let answers = BTreeMap::from([
+            ("custom_yes_no__first".into(), "yes".into()),
+            ("custom_yes_no__second".into(), "yes".into()),
+            ("custom_yes_no__third".into(), "no".into()),
+        ]);
+        let rows = checklist(YAML, &answers);
+        let labels: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();
+        assert!(
+            labels.contains(&"custom_yes_no__first")
+                && labels.contains(&"custom_yes_no__second")
+                && labels.contains(&"custom_yes_no__third"),
+            "each element is listed: {rows:?}"
+        );
+        let result = rows
+            .iter()
+            .find(|row| row.label == "result")
+            .expect("the derived result is listed");
+        assert_eq!(result.status, "Met");
+        assert!(
+            rows.iter()
+                .filter(|row| row.label.starts_with("custom_yes_no__"))
+                .all(|row| !row.status.is_empty()),
+            "each element carries its own result: {rows:?}"
+        );
     }
 
     #[test]
