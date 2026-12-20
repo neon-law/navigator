@@ -203,7 +203,8 @@ FROM build-tools AS native-dependencies
 # at 21 (run 49457937221): thin LTO re-optimizes the whole dependency graph at
 # link time, and because the link holds the heavy-crate lock exclusively it also
 # stalled the parallel wasm stage for those 21 minutes. Without LTO the link is
-# a link. The binary is slightly larger and equally correct.
+# a link. The binary is slightly larger and equally correct. `portal` itself
+# stays at one unit (`Cargo.toml`): sixteen in parallel outgrew the 32 GB runner.
 # Scoped to these native stages so the wasm bundle, whose download size every
 # visitor pays, keeps the workspace profile. `builder` inherits it, so the
 # dependencies cooked here are the ones it reuses.
