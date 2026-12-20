@@ -1,16 +1,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# Cluster-scoped operators for the CloudNativePG spike (ENG-1564). No
-# namespace transform: each release manifest places itself. Apply with
-# server-side apply because the CRDs exceed the client-side annotation limit:
-#
-#   kubectl apply --server-side -k k8s/overlays/kind-cnpg-spike/operators
-#
-# The Barman Cloud plugin's webhook certificates come from cert-manager, so
-# cert-manager must be Available before the plugin's Certificate applies; a
-# second apply converges it.
+# The spike installs the same pinned operators hosted deployments do; see
+# k8s/cnpg/operators. Apply with server-side apply because the CRDs exceed
+# the client-side annotation limit, twice: the Barman Cloud plugin's
+# Certificate needs cert-manager's CRDs, which the first apply creates.
 resources:
-  - https://github.com/cert-manager/cert-manager/releases/download/v1.21.4/cert-manager.yaml
-  - https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml
-  - https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v0.16.0/manifest.yaml
+  - ../../../cnpg/operators

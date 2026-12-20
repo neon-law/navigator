@@ -1,0 +1,101 @@
+# The zero-data-loss cutover shape: `navigator-pg` starts as a streaming
+# replica of the live `navigator-postgres` StatefulSet and archives WAL to the
+# backup target while the application keeps writing to the StatefulSet.
+# `spike.sh switchover` fences writes, waits until this replica has replayed
+# the StatefulSet's last WAL position, promotes it, and moves the
+# `navigator-postgres` Service onto it.
+#
+# It serves the StatefulSet's own certificate, so clients keep their host
+# name, CA bundle, and passwords. Apply instead of `cluster/`, never with it:
+# both are `navigator-pg`.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: navigator-pg
+spec:
+  instances: 1
+  imageName: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:4ff1571095bbe735f0b34025b849485f31b7c1d879dcc6d449fdaae8a9676144
+  postgresUID: 999
+  postgresGID: 999
+  # The roles Job connects as postgres; this keeps the cloned password.
+  enableSuperuserAccess: true
+  superuserSecret:
+    name: navigator-pg-superuser
+  inheritedMetadata:
+    labels:
+      # The StatefulSet's NetworkPolicy admits only labeled clients, and the
+      # replica streams from it.
+      navigator.neonlaw.org/postgres-client: "true"
+  certificates:
+    serverTLSSecret: navigator-postgres-tls
+    serverCASecret: navigator-postgres-app
+  postgresql:
+    parameters:
+      max_slot_wal_keep_size: 4GB
+    pg_hba:
+      - hostssl replication navigator_backup all scram-sha-256
+      - hostnossl all all 0.0.0.0/0 reject
+      - hostnossl all all ::/0 reject
+  replica:
+    enabled: true
+    source: legacy
+  bootstrap:
+    pg_basebackup:
+      source: legacy
+      database: navigator
+      owner: navigator_owner
+  externalClusters:
+    - name: legacy
+      connectionParameters:
+        host: navigator-postgres.navigator.svc.cluster.local
+        user: navigator_backup
+        dbname: postgres
+        sslmode: verify-full
+      sslRootCert:
+        name: navigator-postgres-app
+        key: ca.crt
+      password:
+        name: navigator-postgres-backup
+        key: password
+  storage:
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: navigator-pg-backups
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: navigator-pg
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: navigator-pg
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              navigator.neonlaw.org/postgres-client: "true"
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: navigator-pg
+      ports:
+        - protocol: TCP
+          port: 5432
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+      ports:
+        - protocol: TCP
+          port: 8000

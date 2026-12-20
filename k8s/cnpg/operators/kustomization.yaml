@@ -1,0 +1,96 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# The cluster-scoped operators behind `navigator-pg`: cert-manager (the Barman
+# Cloud plugin's webhook certificates), CloudNativePG, and the Barman Cloud
+# plugin. Each release manifest is vendored unchanged and places itself, so
+# there is no namespace transform. `hudson ops postgres-cnpg operators`
+# applies this with server-side apply, which the CRDs' size requires.
+resources:
+  - vendor/cert-manager-v1.21.4.yaml
+  - vendor/cloudnative-pg-v1.31.0.yaml
+  - vendor/plugin-barman-cloud-v0.16.0.yaml
+
+images:
+  - name: quay.io/jetstack/cert-manager-cainjector
+    digest: sha256:453ca3e493397081a3331ae22109eda02c37cda0f6798d6117c2645f3127f520
+  - name: quay.io/jetstack/cert-manager-controller
+    digest: sha256:797e6681925f16de9db1661c1aa59404ee47588e0a0a2ab2223a5747bc81a287
+  - name: quay.io/jetstack/cert-manager-webhook
+    digest: sha256:28d1af89de94754473c10924624a9089cf6eaaf5881e119ec2ea89a53ce71924
+  - name: ghcr.io/cloudnative-pg/cloudnative-pg
+    digest: sha256:6ed63fb1eabc68487e1abdc5ca70973ccb8caced885f887a8953f0260ca9293e
+  - name: ghcr.io/cloudnative-pg/plugin-barman-cloud
+    digest: sha256:6404a416718bd7aad943c67a25a7bb20d0558b43edfeab0bf167f013ca435882
+
+# GKE Autopilot bills a container that requests nothing at 0.5 vCPU and
+# 2 GiB. These three Deployments ship without requests.
+patches:
+  - target:
+      kind: Deployment
+      namespace: cert-manager
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/resources
+        value: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 256Mi}}
+  # GKE Autopilot manages kube-system and refuses leases there, so
+  # cert-manager's leader election, and the Roles it needs, live in its own
+  # namespace.
+  - target:
+      kind: Deployment
+      name: cert-manager-cainjector
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/args/1
+        value: --leader-election-namespace=cert-manager
+  - target:
+      kind: (Role|RoleBinding)
+      namespace: kube-system
+      name: cert-manager.*:leaderelection
+    patch: |-
+      - op: replace
+        path: /metadata/namespace
+        value: cert-manager
+  # The ACME HTTP-01 solver image cert-manager would start, pinned too.
+  - target:
+      kind: Deployment
+      name: cert-manager
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/2
+        value: --leader-election-namespace=kube-system
+      - op: replace
+        path: /spec/template/spec/containers/0/args/2
+        value: --leader-election-namespace=cert-manager
+      - op: test
+        path: /spec/template/spec/containers/0/args/3
+        value: --acme-http01-solver-image=quay.io/jetstack/cert-manager-acmesolver:v1.21.4
+      - op: replace
+        path: /spec/template/spec/containers/0/args/3
+        value: --acme-http01-solver-image=quay.io/jetstack/cert-manager-acmesolver@sha256:f057492e8473fdb09018bd534fa293dfe554356a90a0e753b3bdd3b680a7c3fa
+  - target:
+      kind: Deployment
+      name: barman-cloud
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/resources
+        value: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 256Mi}}
+  # The operator copies its own image into each instance pod's bootstrap
+  # container from this variable, which `images:` does not rewrite.
+  - target:
+      kind: Deployment
+      name: cnpg-controller-manager
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/env/0
+        value:
+          name: OPERATOR_IMAGE_NAME
+          value: ghcr.io/cloudnative-pg/cloudnative-pg@sha256:6ed63fb1eabc68487e1abdc5ca70973ccb8caced885f887a8953f0260ca9293e
+  # The sidecar each instance runs, pinned by digest like the rest.
+  - target:
+      kind: Secret
+      name: plugin-barman-cloud-.*
+    patch: |-
+      - op: replace
+        path: /data/SIDECAR_IMAGE
+        value: Z2hjci5pby9jbG91ZG5hdGl2ZS1wZy9wbHVnaW4tYmFybWFuLWNsb3VkLXNpZGVjYXJAc2hhMjU2OmM2NjkyNTllMjBlZDFlMTFmYWQ4MjFmNzM1YzM5NmMxOWQ5Mjk5ODVhYTA1Yjk1NDRiMTNlY2M4YjVhMzg2ZDA=

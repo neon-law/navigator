@@ -279,13 +279,14 @@ read by that path and their values are never added to a web/workflow `envFrom` S
 Secrets consumed by the selected infrastructure service; it does not deploy or restart pods.
 
 The PostgreSQL file contains `NAVIGATOR_POSTGRES_PASSWORD`, `NAVIGATOR_POSTGRES_TLS_CERTIFICATE`, and
-`NAVIGATOR_POSTGRES_TLS_PRIVATE_KEY`. It may add the client logins as a complete set of four:
-`NAVIGATOR_POSTGRES_CA_CERT`, `NAVIGATOR_POSTGRES_APP_PASSWORD`, `NAVIGATOR_POSTGRES_MIGRATOR_PASSWORD`, and
-`NAVIGATOR_POSTGRES_BACKUP_PASSWORD`. With them, the same apply also writes `navigator-postgres-app`,
-`navigator-postgres-migrator`, and `navigator-postgres-backup`, each holding one login's `password` and the `ca.crt`
-bundle; [`postgres-kubernetes.md`](postgres-kubernetes.md) names their consumers. It may also add
-`NAVIGATOR_POSTGRES_DBOS_PASSWORD`, the DBOS executor's login, which the same apply writes to `navigator-postgres-dbos`
-with the client set's `ca.crt`.
+`NAVIGATOR_POSTGRES_TLS_PRIVATE_KEY`. The apply writes the password to `navigator-postgres-auth` and, as the `postgres`
+basic-auth login CloudNativePG reads, to `navigator-pg-superuser` ([`postgres-cnpg.md`](postgres-cnpg.md)). It may add
+the client logins as a complete set of four: `NAVIGATOR_POSTGRES_CA_CERT`, `NAVIGATOR_POSTGRES_APP_PASSWORD`,
+`NAVIGATOR_POSTGRES_MIGRATOR_PASSWORD`, and `NAVIGATOR_POSTGRES_BACKUP_PASSWORD`. With them, the same apply also writes
+`navigator-postgres-app`, `navigator-postgres-migrator`, and `navigator-postgres-backup`, each holding one login's
+`password` and the `ca.crt` bundle; [`postgres-kubernetes.md`](postgres-kubernetes.md) names their consumers. It may
+also add `NAVIGATOR_POSTGRES_DBOS_PASSWORD`, the DBOS executor's login, which the same apply writes to
+`navigator-postgres-dbos` with the client set's `ca.crt`.
 
 Forgejo's file requires `NAVIGATOR_FORGEJO_DATABASE_PASSWORD`, `NAVIGATOR_FORGEJO_SECRET_KEY`,
 `NAVIGATOR_FORGEJO_INTERNAL_TOKEN`, `NAVIGATOR_FORGEJO_OAUTH2_JWT_SECRET`, and `NAVIGATOR_FORGEJO_POSTGRES_CA_CERT`.

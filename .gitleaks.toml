@@ -32,3 +32,11 @@ condition = "AND"
 regexTarget = "line"
 paths = ['''store/src/ssh_public_keys\.rs$''']
 regexes = ['''BEGIN OPENSSH PRIVATE KEY-----\\nb3BlbnNzaC1rZXktdjEAAAAA\\n-----END''']
+
+[[allowlists]]
+description = "The vendored Barman Cloud Secret stores the public sidecar image reference."
+targetRules = ["kubernetes-secret-yaml"]
+condition = "AND"
+regexTarget = "match"
+paths = ['''(^|/)k8s/cnpg/operators/vendor/plugin-barman-cloud-v0\.16\.0\.yaml$''']
+regexes = ['''(?m)^data:\s*\n  SIDECAR_IMAGE: \|\s*\n    Z2hjci5pby9jbG91ZG5hdGl2ZS1wZy9wbHVnaW4tYmFybWFuLWNsb3VkLXNpZGVjYXI6dj\r?\n    AuMTYuMA==\r?\nkind: Secret$''']
