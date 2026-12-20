@@ -497,7 +497,11 @@ mod tests {
             (brand, "/auth/login", StatusCode::NO_CONTENT),
             (brand, "/app/health", StatusCode::NO_CONTENT),
             ("other.example.test", "/app/projects", StatusCode::NOT_FOUND),
-            ("other.example.test", "/auth/cli/start", StatusCode::NOT_FOUND),
+            (
+                "other.example.test",
+                "/auth/cli/start",
+                StatusCode::NOT_FOUND,
+            ),
         ] {
             let response = app
                 .clone()

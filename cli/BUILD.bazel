@@ -4,7 +4,7 @@ navigator_lib(
     crate_name = "cli",
     rustc_env = {"NAVIGATOR_CLI_VERSION": VERSION},
     deps = ["//cloud", "//forms", "//model", "//pdf", "//project-scaffold", "//rules", "//views", "//word"],
-    compile_data = ["//:cross_package_data", "//model:fixtures"],
+    compile_data = ["//:cross_package_data", "//model:fixtures", "//project-scaffold:skills"],
 )
 
 navigator_bin(
@@ -12,7 +12,7 @@ navigator_bin(
     crate_root = "src/main.rs",
     deps = [":cli", "//cloud", "//forms", "//model", "//pdf", "//project-scaffold", "//rules", "//views", "//word"],
     rustc_env = {"NAVIGATOR_CLI_VERSION": VERSION},
-    compile_data = ["//:cross_package_data", "//model:fixtures"],
+    compile_data = ["//:cross_package_data", "//model:fixtures", "//project-scaffold:skills"],
 )
 
 exports_files(["Cargo.toml"])
