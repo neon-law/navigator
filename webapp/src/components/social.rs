@@ -79,12 +79,22 @@ pub fn SocialMeta(
         // Twitter / X. `summary` renders the square logo as a small thumbnail;
         // the wide card expects a 1.91:1 banner, which a square mark would
         // letterbox.
-        document::Meta { name: "twitter:card", content: "summary" }
+        document::Meta { name: "twitter:card", content: twitter_card(&image) }
         document::Meta { name: "twitter:title", content: "{title}" }
         document::Meta { name: "twitter:description", content: "{description}" }
         if !image.is_empty() {
             document::Meta { name: "twitter:image", content: "{image}" }
         }
+    }
+}
+
+/// A brand's 1.91:1 share card is named `share.png` (`SiteBrand::share_image`);
+/// any other image is the square mark.
+fn twitter_card(image: &str) -> &'static str {
+    if image.ends_with("/share.png") {
+        "summary_large_image"
+    } else {
+        "summary"
     }
 }
 
@@ -94,6 +104,18 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use dioxus::document::{Document, Eval, LinkProps, MetaProps, NoOpDocument};
+
+    #[test]
+    fn only_the_wide_share_image_gets_the_large_twitter_card() {
+        assert_eq!(
+            twitter_card("https://example.com/public/share.png"),
+            "summary_large_image"
+        );
+        assert_eq!(
+            twitter_card("https://example.com/public/logo.png"),
+            "summary"
+        );
+    }
 
     /// The recorder the head-component tests observe through. Dioxus hoists
     /// `document::Meta` into the head via a [`Document`] provider, and a bare
