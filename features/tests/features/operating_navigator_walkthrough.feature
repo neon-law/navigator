@@ -46,6 +46,11 @@ Feature: Workshop "Operating Neon Law Navigator"
     Then the rendered workshop shows the command "cargo run -p hudson -- ops gcp setup --project-id"
     And the rendered workshop shows the "--dry-run" flag
 
+  Scenario: Apply — a lawyer verifies workstation access
+    Then the rendered workshop shows the command "navigator mail login"
+    And the rendered workshop shows the command "navigator journal receipts missing"
+    And the rendered workshop shows the command "navigator jj push"
+
   Scenario: Verify — the markdown twin serves raw markdown
     When a reader visits "/workshops/operating-navigator.md"
     Then the response status is 200

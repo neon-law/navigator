@@ -202,6 +202,42 @@ fn every_published_navigator_command_parses() {
 }
 
 #[test]
+fn operating_workshop_renders_lawyer_workstation_setup() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../server/content/workshops");
+    let materials = portal::workshops::loader::load_navigator(&root).unwrap();
+    let workshop = materials
+        .iter()
+        .find(|material| material.slug == "operating-navigator")
+        .expect("load the public operating workshop");
+
+    let code_block = scraper::Selector::parse("pre code").unwrap();
+    for (title, command) in [
+        ("Set up Gmail for lawyers", "navigator mail login"),
+        (
+            "Verify Mercury receipt access",
+            "navigator journal receipts missing",
+        ),
+        ("Verify Forgejo access", "navigator jj push"),
+    ] {
+        let slide = workshop
+            .sections
+            .iter()
+            .find(|section| section.title == title)
+            .unwrap_or_else(|| panic!("the operating workshop must render the {title} slide"));
+        let face = scraper::Html::parse_fragment(&slide.body_html);
+        assert!(
+            face.select(&code_block)
+                .any(|block| block.text().collect::<String>().contains(command)),
+            "the {title} slide must show {command} on screen"
+        );
+        assert!(
+            !slide.notes_html.is_empty(),
+            "the {title} slide must retain its presenter notes"
+        );
+    }
+}
+
+#[test]
 fn the_deploy_workshop_promises_no_phantom_bin_wrapper() {
     // DEPLOY.md once told readers to `export PATH="$PWD/bin:$PATH"` and call a
     // `bin/navigator` wrapper that never shipped — there is no `bin/` dir, and a
