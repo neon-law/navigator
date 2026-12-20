@@ -113,6 +113,61 @@ fn declared_conditions(doc: &Value) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+fn check_input_binding(
+    alias: &str,
+    name: &str,
+    state: &str,
+    input: &Input,
+    conditions: &BTreeSet<String>,
+) -> Result<(), String> {
+    // A direct Project binding (`project.onboarding_jurisdiction`,
+    // `project.client_dri`) answers no questionnaire question: the
+    // render context supplies the value from the notation's live
+    // Project row. Only those two fields bind directly, each only
+    // to an input of the field's own kind.
+    if let Some((table, field)) = state.split_once('.') {
+        let required = match (table, field) {
+            ("project", "onboarding_jurisdiction") => "jurisdiction",
+            ("project", "client_dri") => "person",
+            _ => {
+                return Err(format!(
+                    "Clause `{alias}` input `{name}` binds `{state}`; only `project.onboarding_jurisdiction` and `project.client_dri` bind directly to the Project"
+                ));
+            }
+        };
+        if !input.types.iter().any(|allowed| allowed == required) {
+            return Err(format!(
+                "Clause `{alias}` input `{name}` binds `{state}`, which is a {required} and must bind a `{required}` input"
+            ));
+        }
+        return Ok(());
+    }
+    let Some((question_type, role)) = state.split_once("__") else {
+        if conditions.contains(state) {
+            if input.types.iter().any(|allowed| allowed == "custom_yes_no") {
+                return Ok(());
+            }
+            return Err(format!(
+                "Clause `{alias}` input `{name}` has incompatible state `{state}`"
+            ));
+        }
+        return Err(format!(
+            "Clause `{alias}` input `{name}` must name a typed questionnaire state"
+        ));
+    };
+    if role.is_empty()
+        || !role
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        || !input.types.iter().any(|allowed| allowed == question_type)
+    {
+        return Err(format!(
+            "Clause `{alias}` input `{name}` has incompatible state `{state}`"
+        ));
+    }
+    Ok(())
+}
+
 fn references(doc: &Value) -> Result<BTreeMap<String, Reference>, String> {
     doc.get("clauses").map_or_else(
         || Ok(BTreeMap::new()),
@@ -206,62 +261,7 @@ fn selections(
             ));
         }
         for (name, state) in &reference.inputs {
-            // A direct Project binding (`project.onboarding_jurisdiction`,
-            // `project.client_dri`) answers no questionnaire question: the
-            // render context supplies the value from the notation's live
-            // Project row. Only those two fields bind directly, each only
-            // to an input of the field's own kind.
-            if let Some((table, field)) = state.split_once('.') {
-                let required = match (table, field) {
-                    ("project", "onboarding_jurisdiction") => "jurisdiction",
-                    ("project", "client_dri") => "person",
-                    _ => {
-                        return Err(format!(
-                            "Clause `{alias}` input `{name}` binds `{state}`; only `project.onboarding_jurisdiction` and `project.client_dri` bind directly to the Project"
-                        ));
-                    }
-                };
-                if !clause.inputs[name]
-                    .types
-                    .iter()
-                    .any(|allowed| allowed == required)
-                {
-                    return Err(format!(
-                        "Clause `{alias}` input `{name}` binds `{state}`, which is a {required} and must bind a `{required}` input"
-                    ));
-                }
-                continue;
-            }
-            let Some((question_type, role)) = state.split_once("__") else {
-                if conditions.contains(state) {
-                    if clause.inputs[name]
-                        .types
-                        .iter()
-                        .any(|allowed| allowed == "custom_yes_no")
-                    {
-                        continue;
-                    }
-                    return Err(format!(
-                        "Clause `{alias}` input `{name}` has incompatible state `{state}`"
-                    ));
-                }
-                return Err(format!(
-                    "Clause `{alias}` input `{name}` must name a typed questionnaire state"
-                ));
-            };
-            if role.is_empty()
-                || !role
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-                || !clause.inputs[name]
-                    .types
-                    .iter()
-                    .any(|allowed| allowed == question_type)
-            {
-                return Err(format!(
-                    "Clause `{alias}` input `{name}` has incompatible state `{state}`"
-                ));
-            }
+            check_input_binding(&alias, name, state, &clause.inputs[name], &conditions)?;
         }
         selected.insert(alias, (reference, clause));
     }
