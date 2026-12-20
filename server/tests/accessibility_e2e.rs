@@ -935,7 +935,7 @@ async fn audit_signed_in_public_routes(routes: &[String]) {
         };
         login_as_lawyer(&c).await;
         for route in routes {
-            if audited > 0 && audited % PUBLIC_AXE_SESSION_BATCH == 0 {
+            if audited > 0 && audited.is_multiple_of(PUBLIC_AXE_SESSION_BATCH) {
                 c.close().await.unwrap();
                 let Some(next) = session_in_scheme(scheme, &base_url()).await else {
                     return;
