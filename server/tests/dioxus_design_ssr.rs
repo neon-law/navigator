@@ -494,12 +494,15 @@ async fn gallery_renders_people_list_and_social_meta() {
     // SocialMeta: og + twitter tags in the head.
     assert!(html.contains(r#"property="og:title""#), "og:title: {html}");
     assert!(
-        html.contains(r#"name="twitter:card""#),
-        "twitter:card: {html}"
+        html.split("<meta").any(|tag| {
+            let tag = tag.split('>').next().unwrap_or_default();
+            tag.contains(r#"name="twitter:card""#)
+                && tag.contains(r#"content="summary_large_image""#)
+        }),
+        "Twitter metadata selects the large card: {html}"
     );
     // The share tags carry the deploy's brand identity (default: Neon Law),
-    // resolved from branding rather than a hard-coded neonlaw.com asset URL, so
-    // a white-label install emits its own site name and logo.
+    // resolved from branding so a white-label install emits its own metadata.
     assert!(
         html.contains(r#"property="og:site_name""#),
         "og:site_name present: {html}"
@@ -509,8 +512,11 @@ async fn gallery_renders_people_list_and_social_meta() {
         "social image must come from branding, not a hard-coded URL: {html}"
     );
     assert!(
-        html.contains("/public/logo.png"),
-        "og:image resolves from the firm brand's raster mark: {html}"
+        html.split("<meta").any(|tag| {
+            let tag = tag.split('>').next().unwrap_or_default();
+            tag.contains(r#"property="og:image""#) && tag.contains(r#"/public/share.png""#)
+        }),
+        "Open Graph metadata uses the firm's wide share image: {html}"
     );
     assert!(
         !html.contains("class=\"form-control"),
