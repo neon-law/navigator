@@ -1,0 +1,49 @@
+name: code-graph
+
+# Keeps the shared SpannerCG code graph current with main. See docs/code-graph.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - 'Cargo.lock'
+      - 'spannercg.json'
+      - '.github/workflows/code-graph.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: code-graph
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  sync:
+    name: sync code graph
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 45
+    env:
+      SPANNERCG_SPANNER_BACKEND: cloud
+      SPANNERCG_SPANNER_PROJECT: ${{ secrets.CODE_GRAPH_PROJECT }}
+      SPANNERCG_SPANNER_INSTANCE: spanner-code-knowledge
+      SPANNERCG_REGISTRY_DATABASE: codegraph-registry
+    if: ${{ vars.CODE_GRAPH_ENABLED == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install rust-analyzer for the pinned toolchain
+        run: rustup component add rust-analyzer
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      - name: Build the Rust SCIP index
+        run: rust-analyzer scip . --output "$RUNNER_TEMP/rust.scip"
+      # Direct workload identity: the main branch of this repository holds
+      # roles/spanner.databaseUser on the instance; no service account key.
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.CODE_GRAPH_WIF_PROVIDER }}
+      - name: Sync the graph
+        run: npx -y @google-cloud/spannercg@0.1.19 sync --scip "$RUNNER_TEMP/rust.scip"
