@@ -205,8 +205,8 @@ fn plan(path: &str) -> AuditPlan {
     // write, and the form a visitor actually fills in is rendered *on* the
     // marketing pages this gate already audits. A `GET /leads` is a 405, which
     // renders no `main` at all — so auditing it does not report a contrast
-    // defect, it hangs until `assert_route_passes_axe_at`'s ten-second wait
-    // gives up. That is the shape every POST-only route takes here, and it is
+    // defect, it hangs until `assert_route_passes_axe_at`'s wait gives up.
+    // That is the shape every POST-only route takes here, and it is
     // why a write handler has to be skipped by name rather than left to fall
     // through into `Audit`.
     if matches!(
@@ -482,7 +482,7 @@ async fn assert_route_passes_axe_at(
             panic!("could not open {route} for the accessibility audit: {error}")
         });
     c.wait()
-        .at_most(Duration::from_secs(10))
+        .at_most(Duration::from_secs(20))
         .for_element(Locator::Css(scope))
         .await
         .unwrap_or_else(|error| panic!("`{scope}` never rendered on {route}: {error}"));
@@ -804,7 +804,7 @@ fn every_declared_public_path_is_classified() {
 /// write-only route looks exactly like a page to the classifier and falls
 /// through into `Audit` unless something names it. What follows is not a
 /// readable failure: the browser lands on a 405, no `main` ever renders, and
-/// the route's audit spends the full ten-second wait before panicking about a
+/// the route's audit spends the full wait before panicking about a
 /// missing selector — a message that says nothing about the method.
 ///
 /// `every_declared_public_path_is_classified` cannot catch this; it only
@@ -918,7 +918,39 @@ fn the_incomplete_policy_separates_undecidable_from_unmeasurable() {
     );
 }
 
-/// The whole public surface, in one signed-in session.
+/// How many public URLs one Chrome session audits before it is replaced.
+///
+/// Catalog pages hydrate a large wasm module. After many axe injections in
+/// the same process, later routes miss `main` within the ordinary wait.
+const PUBLIC_AXE_SESSION_BATCH: usize = 8;
+
+/// Walk the derived public surface as Lawyer, replacing the Chrome session
+/// every [`PUBLIC_AXE_SESSION_BATCH`] URLs so a catalog page is not audited
+/// in a process that has already instantiated wasm many times.
+async fn audit_signed_in_public_routes(routes: &[String]) {
+    for scheme in ColorScheme::both() {
+        let mut audited = 0usize;
+        let Some(mut c) = session_in_scheme(scheme, &base_url()).await else {
+            return;
+        };
+        login_as_lawyer(&c).await;
+        for route in routes {
+            if audited > 0 && audited.is_multiple_of(PUBLIC_AXE_SESSION_BATCH) {
+                c.close().await.unwrap();
+                let Some(next) = session_in_scheme(scheme, &base_url()).await else {
+                    return;
+                };
+                c = next;
+                login_as_lawyer(&c).await;
+            }
+            assert_route_passes_axe(&c, route, PUBLIC_AXE_SCOPE, scheme).await;
+            audited += 1;
+        }
+        c.close().await.unwrap();
+    }
+}
+
+/// The whole public surface as Lawyer, with Chrome recycled across batches.
 ///
 /// Derived from `neon::PUBLIC_PATHS`. A lawyer session reads every page a
 /// stranger can plus the gated ones, so one pass covers the host;
@@ -926,17 +958,7 @@ fn the_incomplete_policy_separates_undecidable_from_unmeasurable() {
 /// anonymous chrome.
 #[tokio::test]
 async fn neon_public_pages_pass_axe_wcag_a_and_aa() {
-    let routes = audit_urls(neon::PUBLIC_PATHS);
-    for scheme in ColorScheme::both() {
-        let Some(c) = session_in_scheme(scheme, &base_url()).await else {
-            return;
-        };
-        login_as_lawyer(&c).await;
-        for route in &routes {
-            assert_route_passes_axe(&c, route, PUBLIC_AXE_SCOPE, scheme).await;
-        }
-        c.close().await.unwrap();
-    }
+    audit_signed_in_public_routes(&audit_urls(neon::PUBLIC_PATHS)).await;
 }
 
 #[path = "common/practice_preview.rs"]
@@ -1006,17 +1028,7 @@ async fn prepared_practice_brands_pass_axe_in_light_and_dark_schemes() {
 /// reading surface; workshops and presentations themselves are anonymous.
 #[tokio::test]
 async fn public_pages_pass_axe_wcag_a_and_aa() {
-    let routes = audit_urls(neon::PUBLIC_PATHS);
-    for scheme in ColorScheme::both() {
-        let Some(c) = session_in_scheme(scheme, &base_url()).await else {
-            return;
-        };
-        login_as_lawyer(&c).await;
-        for route in &routes {
-            assert_route_passes_axe(&c, route, PUBLIC_AXE_SCOPE, scheme).await;
-        }
-        c.close().await.unwrap();
-    }
+    audit_signed_in_public_routes(&audit_urls(neon::PUBLIC_PATHS)).await;
 }
 
 /// The portal and lawyer surfaces, one route per archetype.
