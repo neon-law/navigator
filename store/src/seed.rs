@@ -7311,7 +7311,7 @@ records:
             projects::add_participation(&application_store, project.id, lawyer.id, "lawyer")
                 .await
                 .unwrap();
-            persons::create(&application_store, &NewPerson::new("Sam Stranger", "sam@example.com"))
+            persons::create(&application_store, &NewPerson::new("Sam Other", "sam@example.com"))
                 .await
                 .unwrap();
             let stranger_entity = crate::test_support::seed_entity(&application_store).await;

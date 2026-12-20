@@ -814,6 +814,8 @@ mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use serde_json::json;
 
+    const CLERK_MAILBOX: &str = "newcase@clark.wa.gov"; // pii-scan: allow synthetic court mailbox
+
     fn manifest() -> Manifest {
         serde_yaml::from_str(
             "court: wa-clark-superior
@@ -1230,24 +1232,24 @@ new_case:
         paper("Cover").write(&folder.join("cover.pdf"));
         paper("Petition").write(&folder.join("petition.pdf"));
         let case = manifest.new_case.clone().unwrap();
-        let draft = case.draft(&folder, "newcase@clark.wa.gov").unwrap();
-        assert!(draft.contains("To: newcase@clark.wa.gov"), "{draft}");
+        let draft = case.draft(&folder, CLERK_MAILBOX).unwrap();
+        assert!(draft.contains(&format!("To: {CLERK_MAILBOX}")), "{draft}");
         assert!(draft.contains(&folder.join("petition.pdf").display().to_string()));
         assert!(case.draft(&folder, "someone@example.test").is_err());
-        assert_eq!(intake(&folder, "newcase@clark.wa.gov"), ExitCode::SUCCESS);
+        assert_eq!(intake(&folder, CLERK_MAILBOX), ExitCode::SUCCESS);
         assert_ne!(intake(&folder, "other@example.test"), ExitCode::SUCCESS);
 
         let required = manifest.new_case.as_mut().unwrap();
         required.confidential_information_required = true;
         let required = required.clone();
         assert!(required
-            .draft(&folder, "newcase@clark.wa.gov")
+            .draft(&folder, CLERK_MAILBOX)
             .unwrap_err()
             .to_string()
             .contains("Confidential Information Form"));
         let mut attached = required;
         attached.confidential_information = Some("cover.pdf".into());
-        assert!(attached.draft(&folder, "newcase@clark.wa.gov").is_ok());
+        assert!(attached.draft(&folder, CLERK_MAILBOX).is_ok());
     }
 
     #[tokio::test]
