@@ -10,7 +10,7 @@ metadata:
 spec:
   instances: 1
   # CNPG reads the major version from the tag; the digest pins the content.
-  imageName: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:4ff1571095bbe735f0b34025b849485f31b7c1d879dcc6d449fdaae8a9676144
+  imageName: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:0d12232c1da964df264f3f572f67f0bdc1699132ba15c41a8adf4789467ca128
   # The image derives from the Debian `postgres` image, whose user is 999;
   # CNPG defaults to 26 for its own Red Hat-based images.
   postgresUID: 999

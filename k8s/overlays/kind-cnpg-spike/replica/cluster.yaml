@@ -14,7 +14,7 @@ metadata:
   name: navigator-pg
 spec:
   instances: 1
-  imageName: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:4ff1571095bbe735f0b34025b849485f31b7c1d879dcc6d449fdaae8a9676144
+  imageName: ghcr.io/neon-law/navigator/postgres:18.7-age1.8.0-vector1.0.0@sha256:0d12232c1da964df264f3f572f67f0bdc1699132ba15c41a8adf4789467ca128
   postgresUID: 999
   postgresGID: 999
   # The roles Job connects as postgres; this keeps the cloned password.
