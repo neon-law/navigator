@@ -1,34 +1,43 @@
 #![allow(clippy::doc_markdown)]
-//! Browser-driven end-to-end test against a live KIND cluster.
+//! Browser-driven end-to-end test against a live worktree KIND tier and host `web`.
 //!
-//! The whole workspace is Rust only, and the WebDriver protocol
-//! gets us a real Chromium session against `localhost:8080`.
+//! The whole workspace is Rust only, and the WebDriver protocol gets us a real
+//! Chromium session against the worktree brand URL.
 //!
 //! ## Prerequisites
 //!
-//! 1. KIND cluster up and seeded:
-//!    `cargo run --release -p hudson -- dev deploy` (see `AGENTS.md`, Local KIND development).
-//! 2. Lawyer has the `lawyer` role granted in the store (see `AGENTS.md`, Authentication and lawyer access).
-//! 3. `chromedriver` (or `geckodriver`) running on
-//!    `http://localhost:9515`:
-//!
-//!    ```sh
-//!    chromedriver --port=9515
-//!    ```
+//! 1. Worktree KIND tier up and seeded: `hudson dev worktree-env up --path "$PWD"`,
+//!    then `set -a; source .devx/env; set +a` (see `AGENTS.md`, Cursor Cloud
+//!    specific instructions, and the `kind-local-dev` skill).
+//! 2. Host `web` running: `cargo run -p neon`. Read the brand URL from `.devx/env`.
+//! 3. Lawyer has the `lawyer` role. `hudson dev browser-e2e` grants it against
+//!    the same store `web` reads.
+//! 4. The pinned Chrome for Testing browser and matching chromedriver. Install
+//!    caches them under `~/.cache/navigator/chrome-for-testing`; `hudson dev
+//!    browser-e2e` starts that driver.
 //!
 //! ## Run
+//!
+//! Prefer the repository gate:
+//!
+//! ```sh
+//! hudson dev browser-e2e
+//! ```
 //!
 //! These tests are not `#[ignore]`'d: each probes for the harness
 //! ([`new_client_or_skip`]) and skips cleanly when chromedriver or the
 //! web server isn't reachable, so a plain `cargo test` (and CI without
-//! the harness) stays green. With the harness up they run automatically:
+//! the harness) stays green. `NAV_REQUIRE_HARNESS=1` turns that skip into
+//! a failure. With the harness up they run automatically:
 //!
 //! ```sh
 //! cargo test -p server --test browser_e2e -- --test-threads=1
 //! ```
 //!
-//! `NAV_BASE_URL` overrides the target (default `http://localhost:8080`);
-//! `WEBDRIVER_URL` overrides the chromedriver location.
+//! `NAV_BASE_URL` overrides the target (the helper default remains
+//! `http://localhost:8080` when unset); `WEBDRIVER_URL` overrides the
+//! chromedriver location. The worktree loop sets both from `.devx/env` and
+//! the Chrome for Testing driver.
 
 use std::env;
 use std::time::Duration;
