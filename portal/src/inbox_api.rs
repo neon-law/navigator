@@ -560,8 +560,66 @@ pub(crate) struct AssignMatchView {
     /// The court receipt category, when the sender matched a court rule.
     #[serde(skip_serializing_if = "Option::is_none")]
     receipt_kind: Option<court_receipts::ReceiptKind>,
+    /// The first copy of this original in the current page, when this row
+    /// is a later mailbox copy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    copy_of: Option<Uuid>,
+    /// True when the original is already a filed Communication and the
+    /// message can leave the inbox with no new filing.
+    archive: bool,
     /// Always false. Retained for clients that display the proposal status.
     pub applied: bool,
+}
+
+/// RFC 5322 Message-ID and original SHA-256 for one Inbox Message.
+struct OriginalRef {
+    message_id: Option<String>,
+    sha256: Option<String>,
+}
+
+impl OriginalRef {
+    fn collapse_key(&self) -> Option<String> {
+        self.message_id.clone().or_else(|| self.sha256.clone())
+    }
+}
+
+fn rfc_message_id(raw: &[u8]) -> Option<String> {
+    let message = mail_parser::MessageParser::default().parse(raw)?;
+    message
+        .message_id()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| id.trim_matches(['<', '>']).to_string())
+}
+
+async fn original_ref(
+    state: &ApiState,
+    row: &store::inbox::UnprocessedRow,
+) -> Result<OriginalRef, ApiError> {
+    let raw = crate::nef_pipeline::raw_source(state, row).await?;
+    let sha256 = raw.as_ref().map(|bytes| store::assets::sha256_hex(bytes));
+    let message_id = raw.as_deref().and_then(rfc_message_id).or_else(|| {
+        row.provider_message_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| id.contains('@'))
+            .map(|id| id.trim_matches(['<', '>']).to_string())
+    });
+    Ok(OriginalRef { message_id, sha256 })
+}
+
+fn already_filed_continue() -> store::inbox::assign_match::StepLog {
+    store::inbox::assign_match::StepLog {
+        step: store::inbox::assign_match::TriageStep::AlreadyFiled,
+        outcome: store::inbox::assign_match::StepOutcome::Continue,
+        reason: None,
+        project_id: None,
+        jurisdiction: None,
+        court: None,
+        court_state: None,
+        sender_rule: None,
+        jev_options: None,
+    }
 }
 
 /// Use the archived envelope when available, keeping the stored From in the
@@ -1006,57 +1064,88 @@ pub(crate) async fn assign_matches(
     let mut first_suggestion_ms = None;
     let mut jev_ms = 0.0;
     let mut choices_by_firm = HashMap::new();
+    let mut copies: HashMap<(Uuid, String), (Uuid, store::inbox::assign_match::MatchOutcome)> =
+        HashMap::new();
     let mut views = Vec::with_capacity(rows.len());
     for (row, (candidates, mut outcome)) in rows.into_iter().zip(matches) {
         let triage_span = tracing::info_span!("inbox triage", message_id = %row.id);
-        let address_outcome = outcome.clone();
-        let court = court_receipts::lookup(&state, &row, scope.as_ref()).await?;
-        if let Some(court) = &court {
-            use store::inbox::assign_match::{LeftReason, MatchOutcome};
-            let reason = if court.pacer_account {
-                LeftReason::NoAdministrativeProject
-            } else {
-                LeftReason::NoMatch
-            };
-            outcome = court
-                .project
-                .map_or(MatchOutcome::LeftInInbox { reason }, |project_id| {
-                    MatchOutcome::Assigned { project_id }
-                });
-        }
-        let jev_fill = if request.scheduled {
-            if let store::inbox::assign_match::MatchOutcome::Assigned { project_id } = outcome {
-                outcome = store::inbox::assign_match::MatchOutcome::Proposed { project_id };
+        let identity = original_ref(&state, &row).await?;
+        let filed = store::inbox::filing::filed_original(
+            row.firm_id,
+            identity.message_id.as_deref(),
+            identity.sha256.as_deref(),
+        )
+        .await
+        .map_err(map_inbox)?;
+        let mut copy_of = None;
+        let mut archive = false;
+        let mut court = None;
+        let mut jev_fill = None;
+        let mut address_outcome = outcome.clone();
+        if let Some(project_id) = filed {
+            outcome = store::inbox::assign_match::MatchOutcome::AlreadyFiled { project_id };
+            archive = true;
+        } else if let Some(key) = identity.collapse_key() {
+            if let Some((first, decision)) = copies.get(&(row.firm_id, key)) {
+                copy_of = Some(*first);
+                outcome = decision.clone();
             }
-            None
-        } else if court.as_ref().is_some_and(|court| court.pacer_account) {
-            None
-        } else {
-            let projects = async {
-                let choices = match choices_by_firm.entry(row.firm_id) {
-                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                        store::inbox::projects_in_firm(&state.application_store, row.firm_id)
-                            .await
-                            .map_err(map_inbox)?,
-                    ),
+        }
+        if filed.is_none() && copy_of.is_none() {
+            court = court_receipts::lookup(&state, &row, scope.as_ref()).await?;
+            if let Some(court) = &court {
+                use store::inbox::assign_match::{LeftReason, MatchOutcome};
+                let reason = if court.pacer_account {
+                    LeftReason::NoAdministrativeProject
+                } else {
+                    LeftReason::NoMatch
                 };
-                Ok(choices.clone())
+                outcome = court
+                    .project
+                    .map_or(MatchOutcome::LeftInInbox { reason }, |project_id| {
+                        MatchOutcome::Assigned { project_id }
+                    });
+            }
+            address_outcome = outcome.clone();
+            jev_fill = if request.scheduled {
+                if let store::inbox::assign_match::MatchOutcome::Assigned { project_id } = outcome {
+                    outcome = store::inbox::assign_match::MatchOutcome::Proposed { project_id };
+                }
+                None
+            } else if court.as_ref().is_some_and(|court| court.pacer_account) {
+                None
+            } else {
+                let projects = async {
+                    let choices = match choices_by_firm.entry(row.firm_id) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                            store::inbox::projects_in_firm(&state.application_store, row.firm_id)
+                                .await
+                                .map_err(map_inbox)?,
+                        ),
+                    };
+                    Ok(choices.clone())
+                };
+                let jev_started = Instant::now();
+                let fill = jev_step(
+                    state.jev.as_ref(),
+                    court.as_ref().and_then(|court| court.choices.as_deref()),
+                    projects,
+                    &row,
+                    &candidates,
+                    &mut outcome,
+                )
+                .instrument(triage_span.clone())
+                .await?;
+                jev_ms += jev_started.elapsed().as_secs_f64() * 1000.0;
+                fill
             };
-            let jev_started = Instant::now();
-            let fill = jev_step(
-                state.jev.as_ref(),
-                court.as_ref().and_then(|court| court.choices.as_deref()),
-                projects,
-                &row,
-                &candidates,
-                &mut outcome,
-            )
-            .instrument(triage_span.clone())
-            .await?;
-            jev_ms += jev_started.elapsed().as_secs_f64() * 1000.0;
-            fill
-        };
+            if let Some(key) = identity.collapse_key() {
+                copies
+                    .entry((row.firm_id, key))
+                    .or_insert((row.id, outcome.clone()));
+            }
+        }
         if matches!(
             outcome,
             store::inbox::assign_match::MatchOutcome::Assigned { .. }
@@ -1065,14 +1154,36 @@ pub(crate) async fn assign_matches(
             first_suggestion_ms.get_or_insert_with(|| started.elapsed().as_secs_f64() * 1000.0);
         }
         let steps = triage_span.in_scope(|| {
-            record_triage(
-                row.id,
-                (&address_outcome, &outcome),
-                jev_fill.as_ref(),
-                request.scheduled,
-                state.jev.is_some(),
-                court.as_ref(),
-            )
+            if archive {
+                let steps = vec![store::inbox::assign_match::StepLog::concluding(
+                    store::inbox::assign_match::TriageStep::AlreadyFiled,
+                    &outcome,
+                )];
+                for step in &steps {
+                    log_triage_step(row.id, step);
+                }
+                log_assign_decision(row.id, &outcome, None);
+                steps
+            } else if copy_of.is_some() {
+                let steps = vec![already_filed_continue()];
+                for step in &steps {
+                    log_triage_step(row.id, step);
+                }
+                log_assign_decision(row.id, &outcome, None);
+                steps
+            } else {
+                let mut steps = record_triage(
+                    row.id,
+                    (&address_outcome, &outcome),
+                    jev_fill.as_ref(),
+                    request.scheduled,
+                    state.jev.is_some(),
+                    court.as_ref(),
+                );
+                steps.insert(0, already_filed_continue());
+                log_triage_step(row.id, &steps[0]);
+                steps
+            }
         });
         views.push(assignment_view(
             row,
@@ -1080,6 +1191,8 @@ pub(crate) async fn assign_matches(
             steps,
             request.scheduled,
             court.and_then(|decision| decision.kind),
+            copy_of,
+            archive,
         ));
     }
     tracing::info!(
@@ -1112,6 +1225,8 @@ fn assignment_view(
     steps: Vec<store::inbox::assign_match::StepLog>,
     scheduled: bool,
     receipt_kind: Option<court_receipts::ReceiptKind>,
+    copy_of: Option<Uuid>,
+    archive: bool,
 ) -> AssignMatchView {
     AssignMatchView {
         message: row.id,
@@ -1125,6 +1240,8 @@ fn assignment_view(
         decision,
         steps,
         receipt_kind,
+        copy_of,
+        archive,
         applied: false,
     }
 }

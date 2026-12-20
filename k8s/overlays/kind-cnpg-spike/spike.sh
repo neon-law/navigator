@@ -9,6 +9,10 @@
 #   spike.sh verify      the restore-drill verify.sql report from navigator-pg
 #   spike.sh pitr        base backup, marker rows, PITR into navigator-pg-restore
 #   spike.sh cutover     pg_basebackup the legacy StatefulSet into a Cluster
+#   spike.sh replica     navigator-pg as a streaming replica of the StatefulSet,
+#                        plus a writer that commits through the Service
+#   spike.sh switchover  fence, wait for replay, promote, move the Service,
+#                        then prove every acknowledged write survived
 #   spike.sh down        delete the spike's Clusters and Secrets
 #
 # Every kubectl call names the KIND context explicitly and refuses any other:
@@ -167,6 +171,59 @@ cutover)
     fi
   done
   ;;
+replica)
+  # The writer's table, on the StatefulSet, before the replica clones it.
+  pod_psql navigator-postgres-0 -d navigator <<'SQL'
+DROP SCHEMA IF EXISTS cnpg_cutover CASCADE;
+CREATE SCHEMA cnpg_cutover AUTHORIZATION navigator_owner;
+CREATE TABLE cnpg_cutover.writes (id bigint PRIMARY KEY, at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE cnpg_cutover.writes OWNER TO navigator_owner;
+SQL
+  kn delete cluster navigator-pg --ignore-not-found --wait=true
+  k apply -k "$here/replica"
+  wait_cluster navigator-pg
+  pod_psql navigator-postgres-0 -d postgres -c \
+    "SELECT application_name, state, sync_state, replay_lag FROM pg_stat_replication"
+  kn scale deployment/navigator-pg-cutover-writer --replicas=1
+  kn rollout status deployment/navigator-pg-cutover-writer --timeout=5m
+  ;;
+switchover)
+  for _ in $(seq 1 60); do
+    first_commit=$(kn logs deployment/navigator-pg-cutover-writer | awk '$1 == "ok" {print $2; exit}')
+    [ -z "$first_commit" ] || break
+    sleep 1
+  done
+  [ -n "$first_commit" ] || { echo "the synthetic writer never committed" >&2; exit 1; }
+  pod_psql navigator-postgres-0 -d postgres -q -c "SELECT pg_switch_wal()" > /dev/null
+  kn wait --for=condition=ContinuousArchiving cluster/navigator-pg --timeout=5m
+  # The fixture writer changes only cnpg_cutover.writes. Record other tables
+  # before the real Rust command retires the source pod.
+  databases=$(pod_psql navigator-postgres-0 -d postgres -At -c \
+    "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres' ORDER BY 1")
+  for database in $databases; do
+    table_counts navigator-postgres-0 "$database" | { grep -v '^cnpg_cutover\.' || true; } > "$scratch/$database"
+  done
+
+  (cd "$root" && cargo test -p hudson --bin hudson \
+    devx::postgres_cnpg::tests::kind_admission_fence_rehearsal -- --ignored --exact --nocapture)
+
+  # Every write acknowledged by the source or promoted primary is on the
+  # new primary. Take the writer log snapshot before reading the table.
+  kn logs deployment/navigator-pg-cutover-writer | awk '$1 == "ok" {print $2}' | sort > "$scratch/acked.txt"
+  kn logs deployment/navigator-pg-cutover-writer | awk '$1 == "fail" || $1 == "fenced"' |
+    wc -l | tr -d ' ' > "$scratch/failed.txt"
+  pod_psql navigator-pg-1 -d navigator -At -c "SELECT id FROM cnpg_cutover.writes" | sort > "$scratch/stored.txt"
+  missing=$(comm -23 "$scratch/acked.txt" "$scratch/stored.txt" | wc -l | tr -d ' ')
+  echo "acknowledged $(wc -l < "$scratch/acked.txt" | tr -d ' '), refused $(cat "$scratch/failed.txt"),"\
+    "stored on navigator-pg $(wc -l < "$scratch/stored.txt" | tr -d ' '), missing $missing"
+  [ -s "$scratch/acked.txt" ] && [ "$missing" = 0 ] || { echo "no acknowledged writes or a missing write" >&2; exit 1; }
+  for database in $databases; do
+    table_counts navigator-pg-1 "$database" | { grep -v '^cnpg_cutover\.' || true; } > "$scratch/new.txt"
+    diff "$scratch/$database" "$scratch/new.txt"
+    echo "$database: $(wc -l < "$scratch/$database" | tr -d ' ') tables, row counts match the source"
+  done
+  ;;
+
 down)
   kn delete cluster navigator-pg navigator-pg-restore navigator-pg-cutover --ignore-not-found
   kn delete -k "$here/cluster" --ignore-not-found

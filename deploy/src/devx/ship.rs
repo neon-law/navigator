@@ -4203,7 +4203,9 @@ fn roll(
     let firm_roll = super::firm_certificate_roll::begin(cfg, &target, dry_run)?;
 
     // 5. Reconcile services in dependency order, then apply the application.
-    reconcile_ordered_services(cfg, dry_run, &rendered, opts, &tag, &target)?;
+    super::postgres_cnpg::with_postgres_operation(cfg, dry_run, "ship", || {
+        reconcile_ordered_services(cfg, dry_run, &rendered, opts, &tag, &target)
+    })?;
     retire_legacy_jobs(cfg, dry_run)?;
     retire_firm_only_brand_certificates(cfg, dry_run)?;
 
@@ -4299,8 +4301,14 @@ fn reconcile_ordered_services(
     tag: &str,
     target: &Path,
 ) -> Result<()> {
-    let postgres = render_service_overlay(&rendered.application, cfg, "postgres")?;
-    require_postgres_rollout(cfg, &postgres)?;
+    let postgres = if super::postgres_cnpg::service_moved(cfg)? {
+        None
+    } else {
+        super::postgres_cnpg::ensure_no_pending_fence(cfg)?;
+        let overlay = render_service_overlay(&rendered.application, cfg, "postgres")?;
+        require_postgres_rollout(cfg, &overlay)?;
+        Some(overlay)
+    };
     // Reconcile the collector first, followed by PostgreSQL, its roles and
     // migrations, Forgejo's database and service, then the application.
     let collector_changed = reconcile_collector_manifest(
@@ -4314,8 +4322,19 @@ fn reconcile_ordered_services(
     }
     run_ordered_release(|step| match step {
         ReleaseStep::Postgres => {
-            ensure_required_manifest(&postgres, "StatefulSet", "navigator-postgres")?;
-            let recreating = grow_postgres_volume(cfg, dry_run, &postgres)?;
+            // After `ops postgres-cnpg switchover` the Service selects the
+            // CloudNativePG primary and the StatefulSet is fenced at zero
+            // replicas; applying this stage would point clients back at it.
+            let Some(postgres) = postgres.as_ref() else {
+                eprintln!(
+                    "==> navigator-postgres serves the CloudNativePG Cluster {}; \
+                     leaving the retired StatefulSet stage alone",
+                    super::postgres_cnpg::CLUSTER
+                );
+                return Ok(());
+            };
+            ensure_required_manifest(postgres, "StatefulSet", "navigator-postgres")?;
+            let recreating = grow_postgres_volume(cfg, dry_run, postgres)?;
             if dry_run && recreating {
                 // The live StatefulSet still carries the old, immutable claim
                 // template, so its server-side diff would refuse the change
@@ -4326,7 +4345,7 @@ fn reconcile_ordered_services(
                 );
                 return Ok(());
             }
-            reconcile_manifests(cfg, dry_run, &postgres)?;
+            reconcile_manifests(cfg, dry_run, postgres)?;
             wait_statefulset(cfg, dry_run, "navigator-postgres", ROLLOUT_TIMEOUT)
         }
         ReleaseStep::PostgresRoles => {

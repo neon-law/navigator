@@ -937,6 +937,7 @@ fn ops_help_lists_operator_members() {
             "notices",
             "observability",
             "postgres",
+            "postgres-cnpg",
             "private-terms",
             "project-slack",
             "public-snapshot",

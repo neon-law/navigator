@@ -30,6 +30,7 @@ pub(crate) mod chrome;
 mod deployment_config;
 mod deployment_derivation;
 pub mod deployments;
+pub use postgres_cnpg::Step as PostgresCnpgStep;
 mod dns;
 mod doctor;
 mod e2e;
@@ -47,6 +48,7 @@ mod native_profile;
 // `navigator jj setup` installs jj with the same Homebrew seam.
 mod observability;
 mod orchestrate;
+mod postgres_cnpg;
 mod postgres_fixture;
 mod postgres_volume;
 pub(crate) mod project_slack_reconcile;
@@ -1538,6 +1540,21 @@ fn dispatch_with_dns_provider(
             deployments_dir.as_deref(),
             project_id.as_deref(),
             timeout_minutes,
+            dry_run,
+        ),
+        crate::Command::Ops(crate::OpsCmd::PostgresCnpg {
+            step,
+            deployment,
+            deployments_dir,
+            project_id,
+            replay_timeout_minutes,
+            dry_run,
+        }) => postgres_cnpg::run_for_deployment(
+            step,
+            &deployment,
+            deployments_dir.as_deref(),
+            project_id.as_deref(),
+            replay_timeout_minutes,
             dry_run,
         ),
         crate::Command::Ops(crate::OpsCmd::Rebrand(cmd)) => brand::run(cmd),

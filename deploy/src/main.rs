@@ -1798,6 +1798,33 @@ enum OpsCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Move PostgreSQL from the `navigator-postgres` `StatefulSet` onto the
+    /// `CloudNativePG` Cluster `navigator-pg` without losing an acknowledged
+    /// write, one step at a time: `operators`, then `replica`, then
+    /// `switchover` (or `abort` to lift a fence left by a switchover that
+    /// stopped before its promotion). See docs/postgres-cnpg.md.
+    PostgresCnpg {
+        /// The step to run.
+        #[arg(value_enum)]
+        step: devx::PostgresCnpgStep,
+        /// Deployment directory under `deployments/`, such as `example-deployment`.
+        #[arg(long)]
+        deployment: String,
+        /// The directory CONTAINING `deployments/`. Defaults to
+        /// `NAVIGATOR_DEPLOYMENTS_DIR`, then to the discovered workspace root.
+        #[arg(long, value_name = "DIR")]
+        deployments_dir: Option<PathBuf>,
+        /// Read the row from this project's published record.
+        #[arg(long, conflicts_with = "deployments_dir")]
+        project_id: Option<String>,
+        /// How long the switchover waits for the replica to replay through
+        /// the fenced position before it stops, still fenced.
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..))]
+        replay_timeout_minutes: u32,
+        /// Check every precondition and print the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Distribute the `navigator-lsp` editor binary.
     Lsp {
         #[command(subcommand)]

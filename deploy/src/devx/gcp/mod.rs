@@ -1338,7 +1338,24 @@ mod tests {
         };
         super::run(&client, "my-project", &config).await.unwrap();
 
-        let calls = client.recorded_calls();
+        let cnpg_member = "my-project.svc.id.goog[navigator/navigator-pg]";
+        let (cnpg, calls): (Vec<_>, Vec<_>) = client
+            .recorded_calls()
+            .into_iter()
+            .partition(|call| call.url.contains(cnpg_member));
+        assert_eq!(cnpg.len(), 4, "expected four CNPG backup bindings");
+        for (call, role) in cnpg.iter().zip([
+            "roles/storage.objectCreator",
+            "roles/storage.objectViewer",
+            "roles/storage.objectUser",
+            "roles/storage.legacyBucketReader",
+        ]) {
+            assert_eq!(call.method, "SHELL");
+            assert!(call.url.contains("gs://my-project-postgres-backups"));
+            assert!(call.url.contains(role), "unexpected CNPG binding: {call:?}");
+        }
+        assert!(cnpg[2].url.contains("/objects/cnpg/"));
+        assert!(cnpg[2].url.contains("endsWith('/backup.info')"));
         // REST: 2 services.batchEnable + network + subnet + router/NAT + 6 storage inserts
         // (assets, documents, exports, logs, postgres-backups, applications) + 1
         // assets CORS read + 1 assets CORS patch + 1 postgres-backups lifecycle

@@ -37,9 +37,12 @@ checkout.
    the blocker.
 2. **Get a proposal.** Import the verified file with `navigator inbox import --source gmail --mailbox <mailbox> --file
    <file> --host <host>`. Record the returned Navigator Message ID. Run `navigator inbox assign-matches --host <host>`
-   after importing the queued messages. Navigator checks participant addresses, then uses its gated Jev matcher with the
-   live Project names and descriptions. Join proposals to imports by Navigator Message ID. Resolve a proposed Project ID
-   to a verified workspace checkout through `navigator project list --json --host <host>`.
+   after importing the queued messages. Navigator first looks up the RFC 5322 Message-ID, then the original SHA-256,
+   against filed Communications and the Inbox. An `already_filed` decision archives with no new filing. A later copy of
+   a message in this run attaches to the first copy's decision. Otherwise Navigator checks participant addresses, then
+   uses its gated Jev matcher with the live Project names and descriptions. Join proposals to imports by Navigator
+   Message ID. Resolve a proposed Project ID to a verified workspace checkout through `navigator project list --json
+   --host <host>`.
 3. **Escalate unresolved matches.** Hand weak, missing, refused, or out-of-workspace proposals to the supervising agent
    running the frontier model in the main session. Give it the message metadata, matching reason, and eligible Project
    descriptions. Read only the message detail needed to resolve it. The supervisor can propose a Project or mark the

@@ -519,6 +519,13 @@ fn print_assignment_matches(views: &[AssignMatchView], scheduled: bool, explain:
                 Some(reason) => println!("Decision     left in the inbox ({reason})"),
                 None => println!("Decision     left in the inbox"),
             },
+            "already_filed" => println!(
+                "Decision     already filed on matter {}",
+                view.decision
+                    .project_id
+                    .as_ref()
+                    .map_or_else(|| "with no served project id".to_owned(), Uuid::to_string,)
+            ),
             other => println!("Decision     {other}"),
         }
         let verb = if view.applied { "assigned" } else { "proposed" };

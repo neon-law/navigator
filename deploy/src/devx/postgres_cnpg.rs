@@ -1,0 +1,1944 @@
+//! `hudson ops postgres-cnpg`: move a deployment's PostgreSQL from the
+//! `navigator-postgres` `StatefulSet` onto the `CloudNativePG` Cluster
+//! `navigator-pg` while preserving acknowledged application writes.
+//!
+//! The Cluster first runs as a streaming replica of the `StatefulSet` and backs
+//! up on its own (`replica`). The switchover then fences the `StatefulSet`,
+//! waits until the replica has replayed the `StatefulSet`'s last WAL position,
+//! promotes it, and points the `navigator-postgres` Service at it, so every
+//! client keeps its host name, CA bundle, and password. A commit the
+//! `StatefulSet` acknowledged sits at or before the fenced position, and the
+//! promotion waits for replay through it. See `docs/postgres-cnpg.md`.
+
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use include_dir::{include_dir, Dir};
+use serde_json::{json, Value};
+
+use super::ship::{kubectl, kubectl_ctx, kubectl_json_if_present, ShipConfig};
+
+static CNPG_MANIFESTS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../k8s/cnpg");
+
+/// The `CloudNativePG` Cluster that takes over.
+pub(crate) const CLUSTER: &str = "navigator-pg";
+/// The Service every client connects through, before and after.
+const SERVICE: &str = "navigator-postgres";
+const STATEFULSET: &str = "navigator-postgres";
+const STATEFULSET_POD: &str = "navigator-postgres-0";
+const SOURCE_CONFIG: &str = "navigator-postgres-config";
+const HBA_ORIGINAL: &str = "navigator.neonlaw.org/cnpg-original-hba";
+const FENCE_CLUSTER: &str = "navigator.neonlaw.org/cnpg-fence-cluster";
+const FENCE_REPLAYED: &str = "navigator.neonlaw.org/cnpg-replayed";
+const POSTGRES_OPERATION: &str = "navigator-postgres-operation";
+const SOURCE_HBA_FENCE: &str = "local all postgres peer\n\
+hostssl replication navigator_backup all scram-sha-256\n\
+host all all all reject\n";
+/// The namespace the manifests carry, in each object and in the
+/// `StatefulSet`'s host name; the command replaces it with the row's, as
+/// `ops ship` does.
+const NAMESPACE: &str = "navigator";
+const BUCKET_PLACEHOLDER: &str = "gs://BACKUP_BUCKET/cnpg";
+const REQUIRED_SECRETS: &[&str] = &[
+    "navigator-pg-superuser",
+    "navigator-postgres-tls",
+    "navigator-postgres-app",
+    "navigator-postgres-backup",
+];
+const REQUIRED_CRDS: &[&str] = &[
+    "clusters.postgresql.cnpg.io",
+    "objectstores.barmancloud.cnpg.io",
+];
+const POLL: Duration = Duration::from_secs(5);
+
+/// Require a successful termination for every client in the snapshot.
+/// Physical WAL senders are separate from client backends and remain connected.
+const TERMINATE_CLIENTS_SQL: &str =
+    "SELECT coalesce(bool_and(pg_terminate_backend(pid, 5000)), true) FROM pg_stat_activity
+WHERE backend_type = 'client backend' AND pid <> pg_backend_pid();";
+/// The `StatefulSet`'s backup workloads, retired once `navigator-pg` is primary.
+const LEGACY_WAL_ARCHIVE: &str = "navigator-postgres-wal-archive";
+const LEGACY_BASE_BACKUP: &str = "navigator-postgres-base-backup";
+const STREAMING_SQL: &str =
+    "SELECT state FROM pg_stat_replication WHERE application_name = 'navigator-pg'";
+const SUBSCRIPTIONS_SQL: &str = "SELECT NOT EXISTS (SELECT FROM pg_subscription WHERE subenabled)";
+
+/// The cluster effects the cutover needs, behind a seam so tests script them.
+pub(crate) trait Cluster {
+    /// An object in the deployment's namespace as JSON, or `None` when absent.
+    fn get(&mut self, kind: &str, name: &str) -> Result<Option<Value>>;
+    /// The same in another namespace; an empty one reads a cluster-scoped kind.
+    fn get_json(&mut self, namespace: &str, kind: &str, name: &str) -> Result<Option<Value>>;
+    /// Server-side apply of a multi-document manifest that names its own
+    /// namespaces.
+    fn apply(&mut self, document: &str) -> Result<()>;
+    fn patch(&mut self, kind: &str, name: &str, patch_type: &str, patch: &str) -> Result<()>;
+    fn scale_statefulset(&mut self, name: &str, replicas: u32) -> Result<()>;
+    /// `psql -At` as `postgres` on the pod's local socket, trimmed output.
+    fn psql(&mut self, pod: &str, sql: &str) -> Result<String>;
+    /// Whether the source explicitly rejects an SSL SQL connection in `pg_hba.conf`.
+    fn source_rejects_tcp(&mut self) -> Result<bool>;
+    /// Request a clean fast shutdown. Kubernetes restarts the container.
+    fn restart_source(&mut self) -> Result<()>;
+    fn sleep(&mut self, duration: Duration);
+}
+
+struct KubectlCluster<'a> {
+    cfg: &'a ShipConfig,
+}
+
+impl KubectlCluster<'_> {
+    fn run(mut command: std::process::Command, input: Option<&str>, what: &str) -> Result<String> {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        command.stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("run kubectl {what}"))?;
+        if let Some(input) = input {
+            child
+                .stdin
+                .take()
+                .ok_or_else(|| anyhow!("kubectl {what} has no stdin"))?
+                .write_all(input.as_bytes())
+                .with_context(|| format!("write to kubectl {what}"))?;
+        }
+        let out = child
+            .wait_with_output()
+            .with_context(|| format!("wait for kubectl {what}"))?;
+        ensure!(
+            out.status.success(),
+            "kubectl {what} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+}
+
+impl Cluster for KubectlCluster<'_> {
+    fn get(&mut self, kind: &str, name: &str) -> Result<Option<Value>> {
+        kubectl_json_if_present(self.cfg, kind, name)
+    }
+
+    fn get_json(&mut self, namespace: &str, kind: &str, name: &str) -> Result<Option<Value>> {
+        let mut command = kubectl_ctx(self.cfg);
+        if !namespace.is_empty() {
+            command.args(["-n", namespace]);
+        }
+        command.args(["get", kind, name, "--ignore-not-found", "-o", "json"]);
+        let out = Self::run(command, None, &format!("get {kind} {name}"))?;
+        if out.is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_str(&out)
+            .map(Some)
+            .with_context(|| format!("parse kubectl get {kind} {name}"))
+    }
+
+    fn apply(&mut self, document: &str) -> Result<()> {
+        let mut command = kubectl_ctx(self.cfg);
+        command.args([
+            "apply",
+            "--server-side",
+            "--field-manager=hudson-postgres-cnpg",
+            "-f",
+            "-",
+        ]);
+        Self::run(command, Some(document), "apply").map(drop)
+    }
+
+    fn patch(&mut self, kind: &str, name: &str, patch_type: &str, patch: &str) -> Result<()> {
+        let mut command = kubectl(self.cfg);
+        command.args([
+            "patch",
+            kind,
+            name,
+            "--type",
+            patch_type,
+            "--patch-file",
+            "/dev/stdin",
+        ]);
+        Self::run(command, Some(patch), &format!("patch {kind} {name}")).map(drop)
+    }
+
+    fn scale_statefulset(&mut self, name: &str, replicas: u32) -> Result<()> {
+        let mut command = kubectl(self.cfg);
+        command.args([
+            "scale",
+            &format!("statefulset/{name}"),
+            &format!("--replicas={replicas}"),
+        ]);
+        Self::run(command, None, &format!("scale statefulset {name}")).map(drop)
+    }
+
+    fn psql(&mut self, pod: &str, sql: &str) -> Result<String> {
+        let mut command = kubectl(self.cfg);
+        command.args([
+            "exec",
+            "-i",
+            pod,
+            "-c",
+            "postgres",
+            "--",
+            "psql",
+            "--no-psqlrc",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "postgres",
+            "-d",
+            "postgres",
+            "-At",
+            "-f",
+            "-",
+        ]);
+        Self::run(command, Some(sql), &format!("exec psql on {pod}"))
+    }
+
+    fn source_rejects_tcp(&mut self) -> Result<bool> {
+        let output = kubectl(self.cfg)
+            .args([
+                "exec",
+                STATEFULSET_POD,
+                "-c",
+                "postgres",
+                "--",
+                "psql",
+                "--no-psqlrc",
+                "--no-password",
+                "--dbname=host=127.0.0.1 dbname=postgres user=postgres sslmode=require connect_timeout=3",
+                "-c",
+                "SELECT 1",
+            ])
+            .output()
+            .context("probe source PostgreSQL SSL client admission")?;
+        let error = String::from_utf8_lossy(&output.stderr);
+        if error.contains("pg_hba.conf rejects connection") {
+            return Ok(true);
+        }
+        ensure!(
+            output.status.success() || error.contains("no password supplied"),
+            "could not verify source PostgreSQL SSL client admission"
+        );
+        Ok(false)
+    }
+
+    fn restart_source(&mut self) -> Result<()> {
+        let mut command = kubectl(self.cfg);
+        command.args([
+            "exec",
+            STATEFULSET_POD,
+            "-c",
+            "postgres",
+            "--",
+            "sh",
+            "-ec",
+            "pg_ctl --pgdata=\"$PGDATA\" stop --mode=fast --no-wait",
+        ]);
+        Self::run(command, None, "request clean source PostgreSQL restart").map(drop)
+    }
+
+    fn sleep(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+}
+
+/// Whether the `navigator-postgres` Service already selects `navigator-pg`.
+/// `ops ship` reads this to leave the retired `StatefulSet` stage alone.
+pub(crate) fn service_moved(cfg: &ShipConfig) -> Result<bool> {
+    Ok(kubectl_json_if_present(cfg, "service", SERVICE)?
+        .as_ref()
+        .is_some_and(selects_cluster))
+}
+
+pub(super) fn ensure_no_pending_fence(cfg: &ShipConfig) -> Result<()> {
+    let source = kubectl_json_if_present(cfg, "configmap", SOURCE_CONFIG)?;
+    ensure!(
+        !source
+            .as_ref()
+            .is_some_and(|map| map["metadata"]["annotations"][HBA_ORIGINAL].is_string()),
+        "PostgreSQL switchover is incomplete; resume or abort it before shipping"
+    );
+    Ok(())
+}
+
+/// A Kubernetes create serializes ship and CNPG operations in the namespace.
+/// Keep the record on abrupt exit so a replacement cannot race a surviving owner.
+pub(super) fn with_postgres_operation<T>(
+    cfg: &ShipConfig,
+    dry_run: bool,
+    operation: &str,
+    run: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if dry_run {
+        return run();
+    }
+    let mut create = kubectl(cfg);
+    create.args([
+        "create",
+        "configmap",
+        POSTGRES_OPERATION,
+        &format!("--from-literal=operation={operation}"),
+        "-o",
+        "json",
+    ]);
+    let created = KubectlCluster::run(create, None, "reserve PostgreSQL operation").context(
+        "PostgreSQL operation could not be reserved; check the namespace's operation record",
+    )?;
+    let lock: Value =
+        serde_json::from_str(&created).context("parse PostgreSQL operation record")?;
+    let uid = required_string(&lock["metadata"]["uid"], "PostgreSQL operation UID")?;
+    let result = run();
+    let mut release = kubectl_ctx(cfg);
+    release.args([
+        "delete",
+        "--raw",
+        &format!(
+            "/api/v1/namespaces/{}/configmaps/{POSTGRES_OPERATION}",
+            cfg.namespace
+        ),
+        "-f",
+        "-",
+    ]);
+    let options = json!({
+        "apiVersion": "v1",
+        "kind": "DeleteOptions",
+        "preconditions": {"uid": uid}
+    });
+    let released = KubectlCluster::run(
+        release,
+        Some(&options.to_string()),
+        "release PostgreSQL operation",
+    );
+    if let Err(error) = released {
+        if result.is_ok() {
+            return Err(error);
+        }
+        eprintln!("PostgreSQL operation record could not be released: {error:#}");
+    }
+    result
+}
+
+fn selects_cluster(service: &Value) -> bool {
+    service["spec"]["selector"]["cnpg.io/cluster"] == CLUSTER
+}
+
+fn required_string<'a>(value: &'a Value, what: &str) -> Result<&'a str> {
+    value
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .with_context(|| format!("missing {what}"))
+}
+
+/// Render one embedded kustomization (`operators` or `cluster`).
+fn render(part: &str) -> Result<String> {
+    let tmp = tempfile::tempdir().context("create a temp dir for the CNPG manifests")?;
+    CNPG_MANIFESTS
+        .extract(tmp.path())
+        .context("write the CNPG manifests")?;
+    super::ship::kustomize_build(&tmp.path().join(part))
+}
+
+/// The Cluster manifest in the row's namespace: each object's and the
+/// `StatefulSet` host's, as `ops ship` places the PostgreSQL overlays.
+fn place(rendered: &str, namespace: &str) -> String {
+    rendered
+        .replace(
+            &format!("namespace: {NAMESPACE}\n"),
+            &format!("namespace: {namespace}\n"),
+        )
+        .replace(
+            &format!(".{NAMESPACE}.svc.cluster.local"),
+            &format!(".{namespace}.svc.cluster.local"),
+        )
+}
+
+/// The operator manifests' cert-manager controller image.
+fn bundled_cert_manager_image(operators: &str) -> Option<&str> {
+    operators
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix("image: "))
+        .find(|image| image.starts_with("quay.io/jetstack/cert-manager-controller"))
+}
+
+fn ready(object: &Value, condition: &str) -> bool {
+    object["status"]["conditions"]
+        .as_array()
+        .is_some_and(|conditions| {
+            conditions
+                .iter()
+                .any(|c| c["type"] == condition && c["status"] == "True")
+        })
+}
+
+fn available(deployment: Option<&Value>) -> bool {
+    deployment.is_some_and(|d| d["status"]["availableReplicas"].as_u64().unwrap_or(0) >= 1)
+}
+
+fn wait_until<C: Cluster>(
+    cluster: &mut C,
+    timeout: Duration,
+    what: &str,
+    mut done: impl FnMut(&mut C) -> Result<bool>,
+) -> Result<()> {
+    let attempts = (timeout.as_secs() / POLL.as_secs()).max(1);
+    for _ in 0..attempts {
+        if done(cluster)? {
+            return Ok(());
+        }
+        cluster.sleep(POLL);
+    }
+    bail!("{what} within {} minutes", timeout.as_secs() / 60)
+}
+
+fn wait_deployment<C: Cluster>(cluster: &mut C, namespace: &str, name: &str) -> Result<()> {
+    wait_until(
+        cluster,
+        Duration::from_secs(600),
+        &format!("deployment {namespace}/{name} did not become available"),
+        |cluster| {
+            Ok(available(
+                cluster.get_json(namespace, "deployment", name)?.as_ref(),
+            ))
+        },
+    )
+}
+
+/// Install cert-manager, `CloudNativePG`, and the Barman Cloud plugin. Refuses
+/// a cluster whose cert-manager is another build, which this would replace.
+pub(crate) fn operators<C: Cluster>(cluster: &mut C, rendered: &str, dry_run: bool) -> Result<()> {
+    let ours = bundled_cert_manager_image(rendered)
+        .ok_or_else(|| anyhow!("the operator manifests carry no cert-manager controller"))?;
+    if let Some(live) = cluster.get_json("cert-manager", "deployment", "cert-manager")? {
+        let image = live["spec"]["template"]["spec"]["containers"][0]["image"]
+            .as_str()
+            .unwrap_or_default();
+        ensure!(
+            image == ours,
+            "The existing cert-manager installation uses a different image and this command would replace it. \
+             Install CloudNativePG and the Barman Cloud plugin by hand instead"
+        );
+    }
+    if dry_run {
+        eprintln!("DRY-RUN: would server-side apply cert-manager, CloudNativePG, and the Barman Cloud plugin");
+        return Ok(());
+    }
+    // The plugin's Certificate needs cert-manager's CRDs and webhook, which
+    // the same apply creates; the second apply converges it.
+    if cluster.apply(rendered).is_err() {
+        eprintln!("==> waiting for cert-manager before the second apply");
+    }
+    wait_deployment(cluster, "cert-manager", "cert-manager-webhook")?;
+    // The webhook answers only once cainjector has written its CA bundle.
+    wait_until(
+        cluster,
+        Duration::from_secs(600),
+        "cert-manager's webhook CA bundle was not injected",
+        |cluster| {
+            Ok(cluster
+                .get_json("", "validatingwebhookconfiguration", "cert-manager-webhook")?
+                .is_some_and(|hook| {
+                    hook["webhooks"][0]["clientConfig"]["caBundle"]
+                        .as_str()
+                        .is_some_and(|bundle| !bundle.is_empty())
+                }))
+        },
+    )?;
+    cluster.apply(rendered)?;
+    wait_deployment(cluster, "cnpg-system", "cnpg-controller-manager")?;
+    wait_deployment(cluster, "cnpg-system", "barman-cloud")?;
+    eprintln!("==> cert-manager, CloudNativePG, and the Barman Cloud plugin are available");
+    Ok(())
+}
+
+fn valid_bucket(bucket: &str) -> bool {
+    (3..=222).contains(&bucket.len())
+        && bucket
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+}
+
+fn cluster_object<C: Cluster>(cluster: &mut C) -> Result<Option<Value>> {
+    cluster.get("cluster", CLUSTER)
+}
+
+fn is_replica(object: &Value) -> bool {
+    object["spec"]["replica"]["enabled"] == true
+}
+
+fn source_config<C: Cluster>(cluster: &mut C) -> Result<Value> {
+    cluster
+        .get("configmap", SOURCE_CONFIG)?
+        .with_context(|| format!("{SOURCE_CONFIG} is missing"))
+}
+
+fn patch_source_config<C: Cluster>(
+    cluster: &mut C,
+    config: &Value,
+    hba: &str,
+    annotations: &Value,
+) -> Result<()> {
+    let resource_version = required_string(
+        &config["metadata"]["resourceVersion"],
+        "source configuration version",
+    )?;
+    let patch = json!({
+        "metadata": {
+            "resourceVersion": resource_version,
+            "annotations": annotations,
+        },
+        "data": {"pg_hba.conf": hba},
+    });
+    cluster.patch("configmap", SOURCE_CONFIG, "merge", &patch.to_string())
+}
+
+fn observe_source_hba<C: Cluster>(cluster: &mut C, hba: &str, reject: bool) -> Result<()> {
+    let expected = format!("hba:{hba}:end");
+    wait_until(
+        cluster,
+        Duration::from_secs(300),
+        "the source PostgreSQL admission file was not projected",
+        |cluster| {
+            Ok(cluster.psql(
+                STATEFULSET_POD,
+                "SELECT 'hba:' || pg_read_file(current_setting('hba_file')) || ':end'",
+            )? == expected)
+        },
+    )?;
+    ensure!(
+        cluster.psql(STATEFULSET_POD, "SELECT pg_reload_conf()")? == "t",
+        "could not reload source PostgreSQL admission"
+    );
+    wait_until(
+        cluster,
+        Duration::from_secs(60),
+        "source PostgreSQL did not adopt the expected SSL admission",
+        |cluster| Ok(cluster.source_rejects_tcp()? == reject),
+    )
+}
+
+fn fence_source<C: Cluster>(cluster: &mut C, config: &Value, uid: &str) -> Result<()> {
+    let annotations = &config["metadata"]["annotations"];
+    let hba = required_string(&config["data"]["pg_hba.conf"], "source admission file")?;
+    if annotations[HBA_ORIGINAL].is_string() {
+        ensure!(
+            annotations[FENCE_CLUSTER] == uid,
+            "source is fenced for a different replica"
+        );
+        ensure!(
+            hba == SOURCE_HBA_FENCE,
+            "source admission restoration is in progress; finish abort"
+        );
+    } else {
+        ensure!(
+            !cluster.source_rejects_tcp()?,
+            "source SSL admission already rejects the local probe; cannot verify an admission change"
+        );
+        patch_source_config(
+            cluster,
+            config,
+            SOURCE_HBA_FENCE,
+            &json!({
+                (HBA_ORIGINAL): hba,
+                (FENCE_CLUSTER): uid,
+            }),
+        )?;
+    }
+    observe_source_hba(cluster, SOURCE_HBA_FENCE, true)
+}
+
+fn drain_source<C: Cluster>(cluster: &mut C) -> Result<()> {
+    ensure!(
+        cluster.psql(STATEFULSET_POD, TERMINATE_CLIENTS_SQL)? == "t",
+        "could not confirm that all source PostgreSQL client sessions ended"
+    );
+    // A startup process forked before HBA reload can still carry the old
+    // admission policy. A clean fast shutdown flushes WAL and removes those
+    // processes before we measure the source. The new container loads the fence.
+    let generation = cluster.psql(STATEFULSET_POD, "SELECT pg_postmaster_start_time()")?;
+    ensure!(
+        !generation.is_empty(),
+        "source PostgreSQL returned no start time"
+    );
+    cluster.restart_source()?;
+    wait_until(
+        cluster,
+        Duration::from_secs(300),
+        "the fenced source PostgreSQL did not restart",
+        |cluster| {
+            Ok(cluster
+                .psql(STATEFULSET_POD, "SELECT pg_postmaster_start_time()")
+                .is_ok_and(|current| !current.is_empty() && current != generation))
+        },
+    )?;
+    observe_source_hba(cluster, SOURCE_HBA_FENCE, true)?;
+    require_no_logical_subscriptions(cluster)?;
+    wait_until(
+        cluster,
+        Duration::from_secs(300),
+        "the replica did not resume streaming after the source restart",
+        |cluster| Ok(cluster.psql(STATEFULSET_POD, STREAMING_SQL)? == "streaming"),
+    )
+}
+
+fn require_not_moved<C: Cluster>(cluster: &mut C) -> Result<()> {
+    let moved = cluster
+        .get("service", SERVICE)?
+        .as_ref()
+        .is_some_and(selects_cluster);
+    ensure!(
+        !moved,
+        "{SERVICE} already selects {CLUSTER}; the switchover is done"
+    );
+    Ok(())
+}
+
+/// Start (or update) `navigator-pg` as a streaming replica of the
+/// `StatefulSet`, backing up to the deployment's PostgreSQL bucket.
+pub(crate) fn replica<C: Cluster>(cluster: &mut C, template: &str, dry_run: bool) -> Result<()> {
+    for crd in REQUIRED_CRDS {
+        ensure!(
+            cluster.get_json("", "crd", crd)?.is_some(),
+            "{crd} is missing; run `hudson ops postgres-cnpg operators` first"
+        );
+    }
+    for secret in REQUIRED_SECRETS {
+        ensure!(
+            cluster.get("secret", secret)?.is_some(),
+            "secret {secret} is missing; `hudson ops secrets apply --service postgres` writes it"
+        );
+    }
+    require_not_moved(cluster)?;
+    if let Some(source) = cluster.get("configmap", SOURCE_CONFIG)? {
+        ensure!(
+            !source["metadata"]["annotations"][HBA_ORIGINAL].is_string(),
+            "source PostgreSQL is fenced; resume or abort the switchover"
+        );
+    }
+    if let Some(existing) = cluster_object(cluster)? {
+        ensure!(
+            is_replica(&existing),
+            "{CLUSTER} is already promoted; refusing to turn it back into a replica"
+        );
+    }
+    let target = cluster
+        .get("configmap", "navigator-postgres-backup-target")?
+        .ok_or_else(|| anyhow!("configmap navigator-postgres-backup-target is missing"))?;
+    let bucket = target["data"]["bucket"].as_str().unwrap_or_default();
+    ensure!(
+        valid_bucket(bucket),
+        "navigator-postgres-backup-target has no valid bucket"
+    );
+    ensure!(
+        template.contains(BUCKET_PLACEHOLDER),
+        "the Cluster manifest has no backup bucket placeholder"
+    );
+    let document = template.replace(BUCKET_PLACEHOLDER, &format!("gs://{bucket}/cnpg"));
+    if dry_run {
+        eprintln!("DRY-RUN: would apply {CLUSTER} as a replica backing up to gs://{bucket}/cnpg");
+        return Ok(());
+    }
+    cluster.apply(&document)?;
+    wait_until(
+        cluster,
+        Duration::from_secs(3600),
+        &format!("{CLUSTER} did not become Ready"),
+        |cluster| {
+            Ok(cluster_object(cluster)?
+                .as_ref()
+                .is_some_and(|c| ready(c, "Ready")))
+        },
+    )?;
+    let state = cluster.psql(STATEFULSET_POD, STREAMING_SQL)?;
+    ensure!(
+        state == "streaming",
+        "{CLUSTER} is Ready but not streaming from {STATEFULSET} (state {state:?})"
+    );
+    eprintln!("==> {CLUSTER} is streaming from {STATEFULSET}; the application still writes to the StatefulSet");
+    Ok(())
+}
+
+/// A `pg_lsn` as PostgreSQL prints it: two hex numbers around a slash. The
+/// fenced position is interpolated into SQL, so nothing else passes.
+fn valid_lsn(lsn: &str) -> bool {
+    lsn.split_once('/').is_some_and(|(high, low)| {
+        [high, low].iter().all(|part| {
+            (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    })
+}
+
+/// Everything the switchover checks before it changes anything. Returns
+/// the replica's pod.
+fn primary_pod(object: &Value) -> Result<&str> {
+    object["status"]["currentPrimary"]
+        .as_str()
+        .filter(|pod| pod.starts_with(CLUSTER))
+        .ok_or_else(|| anyhow!("{CLUSTER} reports no current instance"))
+}
+
+fn replica_preflight<C: Cluster>(cluster: &mut C, object: &Value) -> Result<()> {
+    ensure!(ready(object, "Ready"), "{CLUSTER} is not Ready");
+    ensure!(
+        ready(object, "ContinuousArchiving"),
+        "{CLUSTER} is not archiving WAL; its backups must run before it takes writes"
+    );
+    let state = cluster.psql(STATEFULSET_POD, STREAMING_SQL)?;
+    ensure!(
+        state == "streaming",
+        "{CLUSTER} is not streaming from {STATEFULSET}"
+    );
+    require_no_logical_subscriptions(cluster)
+}
+
+fn require_no_logical_subscriptions<C: Cluster>(cluster: &mut C) -> Result<()> {
+    ensure!(
+        cluster.psql(STATEFULSET_POD, SUBSCRIPTIONS_SQL)? == "t",
+        "source PostgreSQL has an enabled logical subscription that can write without client admission"
+    );
+    Ok(())
+}
+
+fn replay_and_request_promotion<C: Cluster>(
+    cluster: &mut C,
+    pod: &str,
+    uid: &str,
+    replay_timeout: Duration,
+) -> Result<()> {
+    drain_source(cluster)?;
+    let fence = cluster.psql(STATEFULSET_POD, "SELECT pg_current_wal_insert_lsn()")?;
+    ensure!(
+        valid_lsn(&fence),
+        "unexpected WAL position {fence:?}; {STATEFULSET} stays fenced"
+    );
+    eprintln!("==> {STATEFULSET} fenced at {fence}");
+    let replayed = format!("SELECT pg_last_wal_replay_lsn() >= '{fence}'::pg_lsn");
+    wait_until(
+        cluster,
+        replay_timeout,
+        &format!(
+            "{CLUSTER} did not replay through {fence}; {STATEFULSET} stays fenced and \
+             {SERVICE} unchanged. `hudson ops postgres-cnpg abort` lifts the fence"
+        ),
+        |cluster| Ok(cluster.psql(pod, &replayed)? == "t"),
+    )?;
+    let config = source_config(cluster)?;
+    ensure!(
+        config["data"]["pg_hba.conf"] == SOURCE_HBA_FENCE
+            && config["metadata"]["annotations"][FENCE_CLUSTER] == uid,
+        "source admission changed while waiting for WAL replay; refusing promotion"
+    );
+    patch_source_config(
+        cluster,
+        &config,
+        SOURCE_HBA_FENCE,
+        &json!({(FENCE_REPLAYED): fence}),
+    )?;
+    eprintln!("==> {CLUSTER} replayed through {fence}; promoting");
+    let promotion = json!([
+        {"op": "test", "path": "/metadata/uid", "value": uid},
+        {"op": "test", "path": "/spec/replica/enabled", "value": true},
+        {"op": "replace", "path": "/spec/replica/enabled", "value": false},
+    ]);
+    cluster.patch("cluster", CLUSTER, "json", &promotion.to_string())
+}
+
+/// Fence, wait for replay, promote, move the Service, and stop the
+/// `StatefulSet`'s pod. A failure before the promotion leaves the `StatefulSet`
+/// fenced and the Service unchanged; `abort` lifts the fence.
+pub(crate) fn switchover<C: Cluster>(
+    cluster: &mut C,
+    replay_timeout: Duration,
+    dry_run: bool,
+) -> Result<()> {
+    let object = cluster_object(cluster)?.ok_or_else(|| {
+        anyhow!("{CLUSTER} is missing; run `hudson ops postgres-cnpg replica` first")
+    })?;
+    let pod = primary_pod(&object)?;
+    let uid = required_string(&object["metadata"]["uid"], "replica UID")?;
+    let service = cluster
+        .get("service", SERVICE)?
+        .with_context(|| format!("{SERVICE} is missing"))?;
+    let config = source_config(cluster)?;
+    let annotations = &config["metadata"]["annotations"];
+    let verified_fence = annotations[FENCE_CLUSTER] == uid
+        && annotations[FENCE_REPLAYED].as_str().is_some_and(valid_lsn)
+        && config["data"]["pg_hba.conf"] == SOURCE_HBA_FENCE;
+    if selects_cluster(&service) {
+        ensure!(
+            verified_fence
+                && !is_replica(&object)
+                && cluster.psql(pod, "SELECT NOT pg_is_in_recovery()")? == "t",
+            "{SERVICE} already selects {CLUSTER} without a recorded switchover"
+        );
+        if !dry_run {
+            cluster.scale_statefulset(STATEFULSET, 0)?;
+        }
+        return Ok(());
+    }
+    let source = cluster
+        .get("statefulset", STATEFULSET)?
+        .with_context(|| format!("{STATEFULSET} is missing"))?;
+    ensure!(
+        service["spec"]["selector"]["app"] == STATEFULSET && source["spec"]["replicas"] == 1,
+        "{SERVICE} must select the single PostgreSQL source instance"
+    );
+    if is_replica(&object) {
+        replica_preflight(cluster, &object)?;
+    } else {
+        ensure!(
+            verified_fence,
+            "{CLUSTER} already promoted without a recorded switchover"
+        );
+    }
+    if dry_run {
+        eprintln!(
+            "DRY-RUN: would fence {STATEFULSET}, verify replay, and move {SERVICE} to {CLUSTER} ({pod})"
+        );
+        return Ok(());
+    }
+    fence_source(cluster, &config, uid)?;
+    if is_replica(&object) {
+        replay_and_request_promotion(cluster, pod, uid, replay_timeout)?;
+    }
+    wait_until(
+        cluster,
+        Duration::from_secs(600),
+        &format!("{CLUSTER} was not promoted; {SERVICE} still selects the fenced {STATEFULSET}"),
+        |cluster| {
+            Ok(cluster
+                .psql(pod, "SELECT NOT pg_is_in_recovery()")
+                .unwrap_or_default()
+                == "t")
+        },
+    )?;
+    // The StatefulSet's own WAL receiver would follow the Service onto the
+    // new primary and create an unmanaged replication slot there; CNPG now
+    // archives and takes base backups itself, so stop both before the move.
+    if cluster.get("statefulset", LEGACY_WAL_ARCHIVE)?.is_some() {
+        cluster.scale_statefulset(LEGACY_WAL_ARCHIVE, 0)?;
+    }
+    if cluster.get("cronjob", LEGACY_BASE_BACKUP)?.is_some() {
+        cluster.patch(
+            "cronjob",
+            LEGACY_BASE_BACKUP,
+            "merge",
+            r#"{"spec":{"suspend":true}}"#,
+        )?;
+    }
+    let service_move = json!([
+        {"op": "test", "path": "/spec/selector", "value": service["spec"]["selector"]},
+        {"op": "replace", "path": "/spec/selector",
+         "value": {"cnpg.io/cluster": CLUSTER, "cnpg.io/instanceRole": "primary"}},
+        {"op": "replace", "path": "/spec/ports/0/targetPort", "value": 5432},
+    ]);
+    cluster.patch("service", SERVICE, "json", &service_move.to_string())?;
+    eprintln!("==> {SERVICE} selects the {CLUSTER} primary");
+    cluster.scale_statefulset(STATEFULSET, 0)?;
+    eprintln!(
+        "==> {STATEFULSET} scaled to 0 with its volume retained; {CLUSTER} takes every write"
+    );
+    Ok(())
+}
+
+/// Lift the fence after a switchover stopped before the promotion.
+pub(crate) fn abort<C: Cluster>(cluster: &mut C, dry_run: bool) -> Result<()> {
+    require_not_moved(cluster)?;
+    let config = source_config(cluster)?;
+    let annotations = &config["metadata"]["annotations"];
+    let Some(original) = annotations[HBA_ORIGINAL].as_str() else {
+        eprintln!("==> source PostgreSQL has no recorded switchover fence");
+        return Ok(());
+    };
+    ensure!(
+        config["data"]["pg_hba.conf"] == SOURCE_HBA_FENCE
+            || config["data"]["pg_hba.conf"] == original,
+        "source admission changed outside the switchover; refusing to overwrite it"
+    );
+    let object = cluster_object(cluster)?
+        .with_context(|| format!("{CLUSTER} is missing; cannot verify safe abort"))?;
+    ensure!(
+        is_replica(&object)
+            && object["metadata"]["uid"] == annotations[FENCE_CLUSTER]
+            && cluster.psql(primary_pod(&object)?, "SELECT pg_is_in_recovery()")? == "t",
+        "{CLUSTER} is no longer the same standby; reopening the source could create two writers"
+    );
+    if dry_run {
+        eprintln!("DRY-RUN: would lift the fence on {STATEFULSET}");
+        return Ok(());
+    }
+    patch_source_config(cluster, &config, original, &json!({}))?;
+    observe_source_hba(cluster, original, false)?;
+    let restored = source_config(cluster)?;
+    patch_source_config(
+        cluster,
+        &restored,
+        original,
+        &json!({
+            (HBA_ORIGINAL): null,
+            (FENCE_CLUSTER): null,
+            (FENCE_REPLAYED): null,
+        }),
+    )?;
+    eprintln!("==> {STATEFULSET} accepts writes again; {CLUSTER} keeps streaming");
+    Ok(())
+}
+
+/// Which step `hudson ops postgres-cnpg` runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Step {
+    Operators,
+    Replica,
+    Switchover,
+    Abort,
+}
+
+/// Resolve the deployment and run one step against its cluster.
+pub fn run_for_deployment(
+    step: Step,
+    deployment: &str,
+    deployments_dir: Option<&std::path::Path>,
+    project_id: Option<&str>,
+    replay_timeout_minutes: u32,
+    dry_run: bool,
+) -> Result<()> {
+    let loaded = if let Some(project) = project_id {
+        super::deployment_config::load(project, deployment)?
+    } else {
+        let root = super::deployments::root(deployments_dir)?;
+        super::deployments::Deployment::load(&root, deployment)?
+    };
+    let cfg = ShipConfig::from_deployment(&loaded)
+        .with_context(|| format!("resolve ShipConfig for deployment {deployment}"))?;
+    let _credentials = super::ship::ShipCredentials::cluster(&cfg)?;
+    with_postgres_operation(&cfg, dry_run, "postgres-cnpg", || {
+        let mut cluster = KubectlCluster { cfg: &cfg };
+        match step {
+            Step::Operators => operators(&mut cluster, &render("operators")?, dry_run),
+            Step::Replica => replica(
+                &mut cluster,
+                &place(&render("cluster")?, &cfg.namespace),
+                dry_run,
+            ),
+            Step::Switchover => switchover(
+                &mut cluster,
+                Duration::from_secs(u64::from(replay_timeout_minutes) * 60),
+                dry_run,
+            ),
+            Step::Abort => abort(&mut cluster, dry_run),
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::{BTreeMap, VecDeque};
+
+    const ORIGINAL_HBA: &str = "local all all peer\nhostssl all all all scram-sha-256\n";
+    const CLUSTER_UID: &str = "replica-fixture";
+
+    #[derive(PartialEq, Eq)]
+    enum FixtureFault {
+        FirstApply,
+        AdmissionReload,
+        AdmissionChangedDuringReplay,
+        Restart,
+        ServiceMove,
+    }
+
+    #[derive(Default)]
+    struct FakeCluster {
+        objects: BTreeMap<(String, String, String), Value>,
+        psql: BTreeMap<String, VecDeque<String>>,
+        calls: Vec<String>,
+        fault: Option<FixtureFault>,
+        reject_after_reload: bool,
+        source_generation: u32,
+    }
+
+    impl FakeCluster {
+        fn with(mut self, namespace: &str, kind: &str, name: &str, value: Value) -> Self {
+            self.objects
+                .insert((namespace.into(), kind.into(), name.into()), value);
+            self
+        }
+
+        fn answers(mut self, sql_prefix: &str, answers: &[&str]) -> Self {
+            self.psql.insert(
+                sql_prefix.into(),
+                answers.iter().map(|a| (*a).to_owned()).collect(),
+            );
+            self
+        }
+
+        fn ready_replica() -> Self {
+            Self::default()
+                .with(
+                    NAMESPACE,
+                    "service",
+                    SERVICE,
+                    json!({"spec": {"selector": {"app": "navigator-postgres"}}}),
+                )
+                .with(
+                    NAMESPACE,
+                    "cluster",
+                    CLUSTER,
+                    json!({
+                        "metadata": {"uid": CLUSTER_UID},
+                        "spec": {"replica": {"enabled": true}},
+                        "status": {
+                            "currentPrimary": "navigator-pg-1",
+                            "conditions": [
+                                {"type": "Ready", "status": "True"},
+                                {"type": "ContinuousArchiving", "status": "True"}
+                            ]
+                        }
+                    }),
+                )
+                .with(
+                    NAMESPACE,
+                    "configmap",
+                    SOURCE_CONFIG,
+                    json!({
+                        "metadata": {"resourceVersion": "1", "annotations": {}},
+                        "data": {"pg_hba.conf": ORIGINAL_HBA},
+                    }),
+                )
+                .with(NAMESPACE, "statefulset", LEGACY_WAL_ARCHIVE, json!({}))
+                .with(
+                    NAMESPACE,
+                    "statefulset",
+                    STATEFULSET,
+                    json!({"spec": {"replicas": 1}}),
+                )
+                .with(NAMESPACE, "cronjob", LEGACY_BASE_BACKUP, json!({}))
+                .answers("SELECT state", &["streaming"])
+                .answers(SUBSCRIPTIONS_SQL, &["t"])
+                .answers("SELECT pg_reload_conf", &["t"])
+                .answers("SELECT coalesce(bool_and(pg_terminate_backend", &["t"])
+                .answers("SELECT pg_current_wal_insert_lsn", &["0/60087E8"])
+                .answers("SELECT pg_last_wal_replay_lsn", &["f", "t"])
+                .answers("SELECT NOT pg_is_in_recovery", &["f", "t"])
+                .answers("SELECT pg_is_in_recovery()", &["t"])
+        }
+
+        fn position(&self, prefix: &str) -> usize {
+            self.calls
+                .iter()
+                .position(|call| call.starts_with(prefix))
+                .unwrap_or_else(|| panic!("no call {prefix}: {:?}", self.calls))
+        }
+    }
+
+    impl Cluster for FakeCluster {
+        fn get(&mut self, kind: &str, name: &str) -> Result<Option<Value>> {
+            self.get_json(NAMESPACE, kind, name)
+        }
+
+        fn get_json(&mut self, namespace: &str, kind: &str, name: &str) -> Result<Option<Value>> {
+            Ok(self
+                .objects
+                .get(&(namespace.into(), kind.into(), name.into()))
+                .cloned())
+        }
+
+        fn apply(&mut self, document: &str) -> Result<()> {
+            self.calls.push(format!("apply {document}"));
+            if self.fault == Some(FixtureFault::FirstApply) {
+                self.fault = None;
+                bail!("no matches for kind Certificate");
+            }
+            Ok(())
+        }
+
+        fn patch(&mut self, kind: &str, name: &str, patch_type: &str, patch: &str) -> Result<()> {
+            self.calls
+                .push(format!("patch {kind} {name} {patch_type} {patch}"));
+            if kind == "service" && self.fault == Some(FixtureFault::ServiceMove) {
+                self.fault = None;
+                bail!("service patch interrupted");
+            }
+            let key = (NAMESPACE.into(), kind.into(), name.into());
+            if let Some(object) = self.objects.get_mut(&key) {
+                let patch: Value = serde_json::from_str(patch)?;
+                match kind {
+                    "configmap" => {
+                        object["data"]["pg_hba.conf"] = patch["data"]["pg_hba.conf"].clone();
+                        let annotations =
+                            object["metadata"]["annotations"].as_object_mut().unwrap();
+                        for (key, value) in patch["metadata"]["annotations"].as_object().unwrap() {
+                            if value.is_null() {
+                                annotations.remove(key);
+                            } else {
+                                annotations.insert(key.clone(), value.clone());
+                            }
+                        }
+                    }
+                    "cluster" => object["spec"]["replica"]["enabled"] = json!(false),
+                    "service" => object["spec"]["selector"] = patch[1]["value"].clone(),
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+
+        fn scale_statefulset(&mut self, name: &str, replicas: u32) -> Result<()> {
+            self.calls.push(format!("scale {name} {replicas}"));
+            Ok(())
+        }
+
+        fn psql(&mut self, pod: &str, sql: &str) -> Result<String> {
+            self.calls.push(format!("psql {pod} {sql}"));
+            let answers = self
+                .psql
+                .iter_mut()
+                .find(|(prefix, _)| sql.starts_with(prefix.as_str()))
+                .map(|(_, answers)| answers);
+            let result = match answers {
+                Some(answers) if answers.len() > 1 => answers.pop_front().unwrap_or_default(),
+                Some(answers) => answers.front().cloned().unwrap_or_default(),
+                None if sql.contains("pg_read_file") => {
+                    let hba = source_config(self)?["data"]["pg_hba.conf"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    format!("hba:{hba}:end")
+                }
+                None if sql.contains("pg_postmaster_start_time") => {
+                    self.source_generation.to_string()
+                }
+                None => String::new(),
+            };
+            if sql.starts_with("SELECT pg_last_wal_replay_lsn")
+                && result == "t"
+                && self.fault == Some(FixtureFault::AdmissionChangedDuringReplay)
+            {
+                let key = (NAMESPACE.into(), "configmap".into(), SOURCE_CONFIG.into());
+                self.objects.get_mut(&key).unwrap()["metadata"]["annotations"][FENCE_CLUSTER] =
+                    json!("replacement-replica");
+            }
+            if sql == "SELECT pg_reload_conf()"
+                && result == "t"
+                && self.fault != Some(FixtureFault::AdmissionReload)
+            {
+                self.reject_after_reload =
+                    source_config(self)?["data"]["pg_hba.conf"] == SOURCE_HBA_FENCE;
+            }
+            Ok(result)
+        }
+
+        fn source_rejects_tcp(&mut self) -> Result<bool> {
+            self.calls.push(format!(
+                "probe source rejects SSL: {}",
+                self.reject_after_reload
+            ));
+            Ok(self.reject_after_reload)
+        }
+
+        fn restart_source(&mut self) -> Result<()> {
+            self.calls.push("restart source".into());
+            if self.fault != Some(FixtureFault::Restart) {
+                self.source_generation += 1;
+            }
+            Ok(())
+        }
+
+        fn sleep(&mut self, _duration: Duration) {}
+    }
+
+    #[test]
+    fn switchover_promotes_only_after_replay_through_the_fenced_position() {
+        let mut cluster = FakeCluster::ready_replica();
+        switchover(&mut cluster, Duration::from_secs(60), false).unwrap();
+        let fence = cluster.position("patch configmap navigator-postgres-config");
+        let rejected = cluster.position("probe source rejects SSL: true");
+        let drain = cluster
+            .position("psql navigator-postgres-0 SELECT coalesce(bool_and(pg_terminate_backend");
+        let restart = cluster.position("restart source");
+        let position =
+            cluster.position("psql navigator-postgres-0 SELECT pg_current_wal_insert_lsn");
+        let replay =
+            cluster.position("psql navigator-pg-1 SELECT pg_last_wal_replay_lsn() >= '0/60087E8'");
+        let promote = cluster.position("patch cluster navigator-pg json");
+        let archiver = cluster.position("scale navigator-postgres-wal-archive 0");
+        let base_backup = cluster.position("patch cronjob navigator-postgres-base-backup merge");
+        let service = cluster.position("patch service navigator-postgres json");
+        let scale = cluster.position("scale navigator-postgres 0");
+        assert!(fence < rejected && rejected < drain && drain < restart && restart < position);
+        assert!(position < replay);
+        assert!(replay < promote && promote < service && service < scale);
+        // The old backup workloads stop after the promotion and before the
+        // Service would lead the WAL receiver to the new primary.
+        assert!(promote < archiver && archiver < service);
+        assert!(promote < base_backup && base_backup < service);
+        assert!(cluster.calls[base_backup].contains(r#""suspend":true"#));
+        // The replay check ran until it answered `t`, then promoted once.
+        let replay_checks = cluster
+            .calls
+            .iter()
+            .filter(|c| c.contains("pg_last_wal_replay_lsn"))
+            .count();
+        assert_eq!(replay_checks, 2);
+        assert!(cluster.calls[service].contains(r#""cnpg.io/instanceRole":"primary""#));
+        assert!(cluster.calls[service].contains(r#"/spec/ports/0/targetPort","value":5432"#));
+    }
+
+    #[test]
+    fn switchover_refuses_to_measure_wal_when_the_source_fence_cannot_be_confirmed() {
+        for (mut cluster, message) in [
+            (
+                FakeCluster::ready_replica().answers("SELECT pg_reload_conf", &["f"]),
+                "could not reload",
+            ),
+            (
+                FakeCluster {
+                    fault: Some(FixtureFault::AdmissionReload),
+                    ..FakeCluster::ready_replica()
+                },
+                "did not adopt",
+            ),
+            (
+                FakeCluster::ready_replica()
+                    .answers("SELECT coalesce(bool_and(pg_terminate_backend", &["f"]),
+                "could not confirm that all source PostgreSQL client sessions ended",
+            ),
+            (
+                FakeCluster {
+                    fault: Some(FixtureFault::Restart),
+                    ..FakeCluster::ready_replica()
+                },
+                "did not restart",
+            ),
+            (
+                FakeCluster::ready_replica().answers(SUBSCRIPTIONS_SQL, &["t", "f"]),
+                "enabled logical subscription",
+            ),
+        ] {
+            let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+            assert!(!cluster
+                .calls
+                .iter()
+                .any(|c| c.contains("pg_current_wal_insert_lsn")));
+            assert!(!cluster.calls.iter().any(|c| c.starts_with("patch cluster")));
+            assert!(!cluster.calls.iter().any(|c| c.starts_with("patch service")));
+            assert!(!cluster.calls.iter().any(|c| c.starts_with("scale")));
+        }
+    }
+
+    #[test]
+    fn switchover_that_never_replays_keeps_the_fence_and_the_service() {
+        let mut cluster =
+            FakeCluster::ready_replica().answers("SELECT pg_last_wal_replay_lsn", &["f"]);
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("stays fenced"), "{error}");
+        assert!(error.to_string().contains("abort"), "{error}");
+        assert!(!cluster.calls.iter().any(|c| c.starts_with("patch cluster")));
+        assert!(!cluster.calls.iter().any(|c| c.starts_with("patch service")));
+        assert!(!cluster.calls.iter().any(|c| c.starts_with("scale")));
+    }
+
+    #[test]
+    fn switchover_refuses_promotion_when_fence_ownership_changes_during_replay() {
+        let mut cluster = FakeCluster {
+            fault: Some(FixtureFault::AdmissionChangedDuringReplay),
+            ..FakeCluster::ready_replica()
+        };
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("changed while waiting for WAL"));
+        let config = source_config(&mut cluster).unwrap();
+        assert!(config["metadata"]["annotations"][FENCE_REPLAYED].is_null());
+        assert!(cluster.source_rejects_tcp().unwrap());
+        assert!(is_replica(&cluster_object(&mut cluster).unwrap().unwrap()));
+        assert!(!selects_cluster(
+            &cluster.get("service", SERVICE).unwrap().unwrap()
+        ));
+        assert!(!cluster.calls.iter().any(|call| call.starts_with("scale")));
+    }
+
+    #[test]
+    fn unconfirmed_promotion_leaves_service_on_the_fenced_source() {
+        let mut cluster =
+            FakeCluster::ready_replica().answers("SELECT NOT pg_is_in_recovery", &["f"]);
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("was not promoted"));
+        let config = source_config(&mut cluster).unwrap();
+        assert!(config["metadata"]["annotations"][FENCE_REPLAYED].is_string());
+        assert!(cluster.source_rejects_tcp().unwrap());
+        assert!(!selects_cluster(
+            &cluster.get("service", SERVICE).unwrap().unwrap()
+        ));
+        assert!(!cluster.calls.iter().any(|call| call.starts_with("scale")));
+        assert!(abort(&mut cluster, false)
+            .unwrap_err()
+            .to_string()
+            .contains("two writers"));
+    }
+
+    #[test]
+    fn switchover_resumes_after_promotion_only_with_the_durable_fence() {
+        let mut cluster = FakeCluster {
+            fault: Some(FixtureFault::ServiceMove),
+            ..FakeCluster::ready_replica()
+        };
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert_eq!(error.to_string(), "service patch interrupted");
+        assert!(abort(&mut cluster, false)
+            .unwrap_err()
+            .to_string()
+            .contains("two writers"));
+        switchover(&mut cluster, Duration::from_secs(60), false).unwrap();
+        switchover(&mut cluster, Duration::from_secs(60), false).unwrap();
+        assert_eq!(
+            cluster
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("restart source"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            cluster
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("patch cluster"))
+                .count(),
+            1
+        );
+        assert!(selects_cluster(
+            &cluster.get("service", SERVICE).unwrap().unwrap()
+        ));
+    }
+
+    #[test]
+    fn switchover_refuses_before_fencing_when_the_replica_is_not_ready_to_take_writes() {
+        for (condition, message) in [
+            ("Ready", "not Ready"),
+            ("ContinuousArchiving", "not archiving"),
+        ] {
+            let mut cluster = FakeCluster::ready_replica();
+            let key = (
+                NAMESPACE.to_owned(),
+                "cluster".to_owned(),
+                CLUSTER.to_owned(),
+            );
+            let object = cluster.objects.get_mut(&key).unwrap();
+            for c in object["status"]["conditions"].as_array_mut().unwrap() {
+                if c["type"] == condition {
+                    c["status"] = json!("False");
+                }
+            }
+            let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+            assert!(cluster.calls.is_empty(), "{:?}", cluster.calls);
+        }
+        let mut cluster = FakeCluster::ready_replica().answers("SELECT state", &["catchup"]);
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("not streaming"), "{error}");
+        assert!(!cluster.calls.iter().any(|c| c.starts_with("patch")));
+        let mut cluster = FakeCluster::ready_replica()
+            .answers("SELECT NOT EXISTS (SELECT FROM pg_subscription", &["f"]);
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(
+            error.to_string().contains("enabled logical subscription"),
+            "{error}"
+        );
+        assert!(!cluster.calls.iter().any(|c| c.starts_with("patch")));
+    }
+
+    #[test]
+    fn switchover_dry_run_checks_everything_and_changes_nothing() {
+        let mut cluster = FakeCluster::ready_replica();
+        switchover(&mut cluster, Duration::from_secs(60), true).unwrap();
+        assert!(
+            cluster.calls.iter().all(|c| {
+                c.contains("SELECT state")
+                    || c.contains("SELECT NOT EXISTS (SELECT FROM pg_subscription")
+            }),
+            "{:?}",
+            cluster.calls
+        );
+    }
+
+    #[test]
+    fn a_moved_service_ends_every_step_that_would_change_the_statefulset() {
+        let moved = || {
+            FakeCluster::ready_replica().with(
+                NAMESPACE,
+                "service",
+                SERVICE,
+                json!({"spec": {"selector": {"cnpg.io/cluster": "navigator-pg"}}}),
+            )
+        };
+        for result in [
+            switchover(&mut moved(), Duration::from_secs(60), false),
+            abort(&mut moved(), false),
+        ] {
+            assert!(result.unwrap_err().to_string().contains("already selects"));
+        }
+        assert!(selects_cluster(
+            &json!({"spec": {"selector": {"cnpg.io/cluster": "navigator-pg"}}})
+        ));
+        assert!(!selects_cluster(
+            &json!({"spec": {"selector": {"app": "navigator-postgres"}}})
+        ));
+    }
+
+    #[test]
+    fn abort_lifts_the_fence_only_while_the_cluster_is_still_a_replica() {
+        let mut cluster = FakeCluster::ready_replica();
+        let config = source_config(&mut cluster).unwrap();
+        fence_source(&mut cluster, &config, CLUSTER_UID).unwrap();
+        assert!(cluster.source_rejects_tcp().unwrap());
+        abort(&mut cluster, false).unwrap();
+        let restored = source_config(&mut cluster).unwrap();
+        assert_eq!(restored["data"]["pg_hba.conf"], ORIGINAL_HBA);
+        assert!(restored["metadata"]["annotations"][HBA_ORIGINAL].is_null());
+        assert!(!cluster.source_rejects_tcp().unwrap());
+
+        for replica in [
+            json!({"metadata": {"uid": CLUSTER_UID}, "spec": {"replica": {"enabled": false}}}),
+            json!({"metadata": {"uid": "unrelated-replica"}, "spec": {"replica": {"enabled": true}}}),
+        ] {
+            let mut cluster =
+                FakeCluster::ready_replica().with(NAMESPACE, "cluster", CLUSTER, replica);
+            let config = source_config(&mut cluster).unwrap();
+            fence_source(&mut cluster, &config, CLUSTER_UID).unwrap();
+            assert!(abort(&mut cluster, false)
+                .unwrap_err()
+                .to_string()
+                .contains("two writers"));
+            assert_eq!(
+                source_config(&mut cluster).unwrap()["data"]["pg_hba.conf"],
+                SOURCE_HBA_FENCE
+            );
+        }
+    }
+
+    #[test]
+    fn interrupted_abort_keeps_its_record_until_active_admission_is_restored() {
+        let mut cluster = FakeCluster::ready_replica();
+        let config = source_config(&mut cluster).unwrap();
+        fence_source(&mut cluster, &config, CLUSTER_UID).unwrap();
+        cluster.fault = Some(FixtureFault::AdmissionReload);
+
+        let error = abort(&mut cluster, false).unwrap_err();
+        assert!(error.to_string().contains("expected SSL admission"));
+        let config = source_config(&mut cluster).unwrap();
+        assert_eq!(config["data"]["pg_hba.conf"], ORIGINAL_HBA);
+        assert_eq!(
+            config["metadata"]["annotations"][FENCE_CLUSTER],
+            CLUSTER_UID
+        );
+        assert!(cluster.source_rejects_tcp().unwrap());
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("finish abort"));
+
+        cluster.fault = None;
+        abort(&mut cluster, false).unwrap();
+        let config = source_config(&mut cluster).unwrap();
+        assert_eq!(config["data"]["pg_hba.conf"], ORIGINAL_HBA);
+        assert!(config["metadata"]["annotations"][FENCE_CLUSTER].is_null());
+        assert!(!cluster.source_rejects_tcp().unwrap());
+
+        cluster.calls.clear();
+        abort(&mut cluster, false).unwrap();
+        assert!(cluster.calls.is_empty());
+    }
+
+    #[test]
+    fn kubectl_runner_pipes_requests_and_reports_refusals() {
+        use std::process::Command;
+
+        let result = KubectlCluster::run(Command::new("cat"), Some("  fixture request\n"), "patch");
+        assert_eq!(result.unwrap(), "fixture request");
+        assert!(KubectlCluster::run(Command::new("cat"), None, "get")
+            .unwrap()
+            .is_empty());
+
+        let mut rejected = Command::new("sh");
+        rejected.args(["-c", "printf 'mutation refused\\n' >&2; exit 1"]);
+        let error = KubectlCluster::run(rejected, None, "patch").unwrap_err();
+        assert_eq!(error.to_string(), "kubectl patch failed: mutation refused");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = Command::new(tmp.path().join("missing-kubectl"));
+        let error = KubectlCluster::run(missing, None, "patch").unwrap_err();
+        assert_eq!(error.to_string(), "run kubectl patch");
+    }
+
+    #[test]
+    fn kubectl_enforces_operation_ownership_and_classifies_source_admission() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::process::Command;
+
+        const FIXTURE: &str = "NAVIGATOR_CNPG_KUBECTL_FIXTURE";
+        if let Some(directory) = std::env::var_os(FIXTURE) {
+            check_kubectl_fixture(std::path::Path::new(&directory));
+            return;
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let kubectl = directory.path().join("kubectl");
+        std::fs::write(
+            &kubectl,
+            r#"#!/bin/sh
+set -eu
+fixture=$NAVIGATOR_CNPG_KUBECTL_FIXTURE
+case "$*" in
+  "--context cnpg-fixture -n cnpg-fixture create configmap navigator-postgres-operation --from-literal=operation=fixture -o json")
+    mkdir "$fixture/lock"
+    printf '%s\n' '{"metadata":{"uid":"fixture-lock-uid"}}'
+    ;;
+  "--context cnpg-fixture delete --raw /api/v1/namespaces/cnpg-fixture/configmaps/navigator-postgres-operation -f -")
+    cat > "$fixture/release.json"
+    if [ -f "$fixture/replaced" ]; then
+      printf '%s\n' 'UID precondition failed' >&2
+      exit 1
+    fi
+    rmdir "$fixture/lock"
+    ;;
+  "--context cnpg-fixture -n cnpg-fixture exec navigator-postgres-0 -c postgres -- psql --no-psqlrc --no-password "*)
+    case "$(cat "$fixture/admission")" in
+      fenced) printf '%s\n' 'FATAL: pg_hba.conf rejects connection' >&2 ;;
+      open) printf '%s\n' 'fe_sendauth: no password supplied' >&2 ;;
+      disconnected) printf '%s\n' 'connection refused' >&2 ;;
+    esac
+    exit 1
+    ;;
+  *) printf '%s\n' 'unexpected fixture command' >&2; exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path =
+            std::env::join_paths([directory.path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
+        let test_name =
+            "devx::postgres_cnpg::tests::kubectl_enforces_operation_ownership_and_classifies_source_admission";
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name])
+            .env(FIXTURE, directory.path())
+            .env("PATH", path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn check_kubectl_fixture(directory: &std::path::Path) {
+        let cfg = ShipConfig {
+            name: "cnpg-fixture".into(),
+            environment: store::DeploymentEnvironment::Production,
+            capabilities: store::deployment::DeploymentCapabilities::default(),
+            project_id: String::new(),
+            location: String::new(),
+            cluster: String::new(),
+            registry: String::new(),
+            namespace: "cnpg-fixture".into(),
+            web_image_name: String::new(),
+            public_host: String::new(),
+            asset_base_url: String::new(),
+            google_service_account_id: String::new(),
+            primary_domain: String::new(),
+            secret_name: String::new(),
+            context: "cnpg-fixture".into(),
+        };
+        let lock = directory.join("lock");
+        with_postgres_operation(&cfg, true, "fixture", || {
+            assert!(!lock.exists());
+            Ok(())
+        })
+        .unwrap();
+        with_postgres_operation(&cfg, false, "fixture", || {
+            assert!(lock.exists());
+            let error = with_postgres_operation(&cfg, false, "fixture", || -> Result<()> {
+                panic!("concurrent switchover acquired the operation record")
+            })
+            .unwrap_err();
+            assert!(error.to_string().contains("could not be reserved"));
+            Ok(())
+        })
+        .unwrap();
+        assert!(!lock.exists());
+        let release: Value =
+            serde_json::from_slice(&std::fs::read(directory.join("release.json")).unwrap())
+                .unwrap();
+        assert_eq!(release["kind"], "DeleteOptions");
+        assert_eq!(release["preconditions"]["uid"], "fixture-lock-uid");
+
+        let error = with_postgres_operation(&cfg, false, "fixture", || {
+            std::fs::write(directory.join("replaced"), "")?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("UID precondition failed"));
+        assert!(lock.exists());
+
+        let mut cluster = KubectlCluster { cfg: &cfg };
+        let admission = directory.join("admission");
+        std::fs::write(&admission, "fenced").unwrap();
+        assert!(cluster.source_rejects_tcp().unwrap());
+        std::fs::write(&admission, "open").unwrap();
+        assert!(!cluster.source_rejects_tcp().unwrap());
+        std::fs::write(&admission, "disconnected").unwrap();
+        assert!(cluster
+            .source_rejects_tcp()
+            .unwrap_err()
+            .to_string()
+            .contains("could not verify source PostgreSQL SSL client admission"));
+    }
+
+    fn replica_prerequisites() -> FakeCluster {
+        let mut cluster = FakeCluster::default()
+            .with(
+                NAMESPACE,
+                "service",
+                SERVICE,
+                json!({"spec": {"selector": {"app": "navigator-postgres"}}}),
+            )
+            .with(
+                NAMESPACE,
+                "configmap",
+                "navigator-postgres-backup-target",
+                json!({"data": {"bucket": "example-prod-postgres-backups"}}),
+            )
+            .answers("SELECT state", &["streaming"]);
+        for crd in REQUIRED_CRDS {
+            cluster = cluster.with("", "crd", crd, json!({}));
+        }
+        for secret in REQUIRED_SECRETS {
+            cluster = cluster.with(NAMESPACE, "secret", secret, json!({}));
+        }
+        cluster
+    }
+
+    #[test]
+    fn replica_fills_the_bucket_waits_for_ready_and_requires_streaming() {
+        let template = render("cluster").unwrap();
+        assert!(
+            template.contains("enabled: true"),
+            "the manifest starts as a replica"
+        );
+        let mut cluster = replica_prerequisites().with(
+            NAMESPACE,
+            "cluster",
+            CLUSTER,
+            json!({"spec": {"replica": {"enabled": true}}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}),
+        );
+        replica(&mut cluster, &template, false).unwrap();
+        let applied = &cluster.calls[0];
+        assert!(applied.contains("gs://example-prod-postgres-backups/cnpg"));
+        assert!(!applied.contains(BUCKET_PLACEHOLDER));
+
+        let mut not_streaming = replica_prerequisites()
+            .answers("SELECT state", &[""])
+            .with(
+                NAMESPACE,
+                "cluster",
+                CLUSTER,
+                json!({"spec": {"replica": {"enabled": true}}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}),
+            );
+        assert!(replica(&mut not_streaming, &template, false)
+            .unwrap_err()
+            .to_string()
+            .contains("not streaming"));
+    }
+
+    #[test]
+    fn replica_refuses_missing_prerequisites_and_a_promoted_cluster() {
+        let template = render("cluster").unwrap();
+        let cases: Vec<(FakeCluster, &str)> = vec![
+            (
+                {
+                    let mut c = replica_prerequisites();
+                    c.objects.retain(|(_, kind, _), _| kind != "crd");
+                    c
+                },
+                "operators` first",
+            ),
+            (
+                {
+                    let mut c = replica_prerequisites();
+                    c.objects
+                        .retain(|(_, _, name), _| name != "navigator-pg-superuser");
+                    c
+                },
+                "--service postgres",
+            ),
+            (
+                replica_prerequisites().with(
+                    NAMESPACE,
+                    "cluster",
+                    CLUSTER,
+                    json!({"spec": {"replica": {"enabled": false}}}),
+                ),
+                "already promoted",
+            ),
+            (
+                replica_prerequisites().with(
+                    NAMESPACE,
+                    "configmap",
+                    "navigator-postgres-backup-target",
+                    json!({"data": {"bucket": "gs://x/../y"}}),
+                ),
+                "no valid bucket",
+            ),
+        ];
+        for (mut cluster, message) in cases {
+            let error = replica(&mut cluster, &template, false).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+            assert!(cluster.calls.is_empty());
+        }
+        let mut dry = replica_prerequisites();
+        replica(&mut dry, &template, true).unwrap();
+        assert!(dry.calls.is_empty());
+    }
+
+    #[test]
+    fn operators_apply_twice_and_never_replace_another_cert_manager() {
+        let rendered = render("operators").unwrap();
+        let ours = bundled_cert_manager_image(&rendered).unwrap();
+        assert!(
+            ours.contains("@sha256:"),
+            "expected a pinned cert-manager controller image"
+        );
+        let available = json!({"status": {"availableReplicas": 1}});
+        let healthy = |c: FakeCluster| {
+            c.with(
+                "",
+                "validatingwebhookconfiguration",
+                "cert-manager-webhook",
+                json!({"webhooks": [{"clientConfig": {"caBundle": "LS0t"}}]}),
+            )
+            .with(
+                "cert-manager",
+                "deployment",
+                "cert-manager-webhook",
+                available.clone(),
+            )
+            .with(
+                "cnpg-system",
+                "deployment",
+                "cnpg-controller-manager",
+                available.clone(),
+            )
+            .with(
+                "cnpg-system",
+                "deployment",
+                "barman-cloud",
+                available.clone(),
+            )
+        };
+        let mut fresh = healthy(FakeCluster {
+            fault: Some(FixtureFault::FirstApply),
+            ..FakeCluster::default()
+        });
+        operators(&mut fresh, &rendered, false).unwrap();
+        assert_eq!(fresh.calls.len(), 2);
+
+        let foreign = json!({"spec": {"template": {"spec": {"containers": [{"image": "quay.io/jetstack/cert-manager-controller:v1.15.0"}]}}}});
+        let mut other = healthy(FakeCluster::default()).with(
+            "cert-manager",
+            "deployment",
+            "cert-manager",
+            foreign,
+        );
+        let error = operators(&mut other, &rendered, false).unwrap_err();
+        assert!(error.to_string().contains("would replace it"), "{error}");
+        assert!(other.calls.is_empty());
+
+        // A webhook without its CA bundle stops the install before the
+        // second apply.
+        let mut uninjected = healthy(FakeCluster {
+            fault: Some(FixtureFault::FirstApply),
+            ..FakeCluster::default()
+        })
+        .with(
+            "",
+            "validatingwebhookconfiguration",
+            "cert-manager-webhook",
+            json!({"webhooks": [{"clientConfig": {}}]}),
+        );
+        let error = operators(&mut uninjected, &rendered, false).unwrap_err();
+        assert!(error.to_string().contains("CA bundle"), "{error}");
+        assert_eq!(uninjected.calls.len(), 1);
+        // Nothing the bundle installs lands in the managed kube-system.
+        assert!(!rendered.contains("namespace: kube-system"));
+        assert!(!rendered.contains("--leader-election-namespace=kube-system"));
+
+        let mut dry = FakeCluster::default();
+        operators(&mut dry, &rendered, true).unwrap();
+        assert!(dry.calls.is_empty());
+    }
+
+    #[test]
+    fn the_cluster_manifest_moves_into_the_row_namespace() {
+        let placed = place(&render("cluster").unwrap(), "example-a");
+        assert!(!placed.contains("namespace: navigator\n"), "{placed}");
+        assert!(placed.contains("namespace: example-a\n"));
+        assert!(placed.contains("host: navigator-postgres.example-a.svc.cluster.local"));
+        // Object names keep their `navigator-` prefix.
+        assert!(placed.contains("name: navigator-pg\n"));
+    }
+
+    #[test]
+    fn only_a_printed_pg_lsn_reaches_sql() {
+        assert!(valid_lsn("0/60087E8"));
+        assert!(valid_lsn("1A/0"));
+        for bad in ["", "0", "0/", "/1", "0/1'; DROP TABLE x; --", "123456789/0"] {
+            assert!(!valid_lsn(bad), "{bad}");
+        }
+        let mut cluster = FakeCluster::ready_replica()
+            .answers("SELECT pg_current_wal_insert_lsn", &["0/1' OR true"]);
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("stays fenced"), "{error}");
+        assert!(!cluster
+            .calls
+            .iter()
+            .any(|c| c.contains("pg_last_wal_replay_lsn")));
+    }
+
+    fn kind_rehearsal_config() -> Result<ShipConfig> {
+        let context = std::env::var("CNPG_SPIKE_CONTEXT")?;
+        ensure!(
+            context.starts_with("kind-"),
+            "a disposable KIND context is required"
+        );
+        Ok(ShipConfig {
+            name: "cnpg-rehearsal".into(),
+            environment: store::DeploymentEnvironment::Dev,
+            capabilities: store::deployment::DeploymentCapabilities::default(),
+            project_id: String::new(),
+            location: String::new(),
+            cluster: String::new(),
+            registry: String::new(),
+            namespace: NAMESPACE.into(),
+            web_image_name: String::new(),
+            public_host: String::new(),
+            asset_base_url: String::new(),
+            google_service_account_id: String::new(),
+            primary_domain: String::new(),
+            secret_name: String::new(),
+            context,
+        })
+    }
+
+    fn writer_counts(cfg: &ShipConfig) -> Result<(usize, usize)> {
+        let mut command = kubectl(cfg);
+        command.args(["logs", "deployment/navigator-pg-cutover-writer"]);
+        let log = KubectlCluster::run(command, None, "read synthetic writer observations")?;
+        Ok((
+            log.lines().filter(|line| line.starts_with("ok ")).count(),
+            log.lines()
+                .filter(|line| line.starts_with("fenced "))
+                .count(),
+        ))
+    }
+
+    #[test]
+    #[ignore = "uses a disposable KIND replica and synthetic writer from spike.sh"]
+    fn kind_admission_fence_rehearsal() -> Result<()> {
+        let cfg = kind_rehearsal_config()?;
+        let mut cluster = KubectlCluster { cfg: &cfg };
+        require_not_moved(&mut cluster)?;
+        let source = source_config(&mut cluster)?;
+        let original = required_string(&source["data"]["pg_hba.conf"], "source admission file")?;
+        let replica = cluster_object(&mut cluster)?.context("rehearsal replica is missing")?;
+        ensure!(
+            is_replica(&replica),
+            "rehearsal requires a fresh streaming replica"
+        );
+        let uid = required_string(&replica["metadata"]["uid"], "replica UID")?;
+        wait_until(
+            &mut cluster,
+            Duration::from_secs(60),
+            "writer never committed before the fence",
+            |_| Ok(writer_counts(&cfg)?.0 > 0),
+        )?;
+        let before = writer_counts(&cfg)?;
+        with_postgres_operation(&cfg, false, "postgres-cnpg", || {
+            let competing = with_postgres_operation::<()>(&cfg, false, "ship", || {
+                panic!("concurrent ship entered the PostgreSQL mutation section")
+            });
+            ensure!(
+                competing.is_err(),
+                "ship lock did not refuse a concurrent command"
+            );
+            fence_source(&mut cluster, &source, uid)
+        })?;
+        ensure!(cluster.source_rejects_tcp()?, "source still admits SSL SQL");
+        wait_until(
+            &mut cluster,
+            Duration::from_secs(60),
+            "writer did not reach the source fence",
+            |_| Ok(writer_counts(&cfg)?.1 > before.1),
+        )?;
+        let fenced = writer_counts(&cfg)?;
+        cluster.sleep(POLL);
+        let rejected = writer_counts(&cfg)?;
+        ensure!(
+            rejected.0 == fenced.0 && rejected.1 > fenced.1,
+            "source accepted a write after the active fence"
+        );
+        ensure!(
+            ensure_no_pending_fence(&cfg).is_err(),
+            "ship would overwrite an unfinished fence"
+        );
+        with_postgres_operation(&cfg, false, "postgres-cnpg", || abort(&mut cluster, false))?;
+        ensure!(
+            !cluster.source_rejects_tcp()?,
+            "abort did not reopen the source"
+        );
+        ensure!(
+            source_config(&mut cluster)?["data"]["pg_hba.conf"] == original,
+            "abort did not restore the exact source admission file"
+        );
+        ensure_no_pending_fence(&cfg)?;
+        wait_until(
+            &mut cluster,
+            Duration::from_secs(60),
+            "writer never committed after abort",
+            |_| Ok(writer_counts(&cfg)?.0 > rejected.0),
+        )?;
+        let aborted = writer_counts(&cfg)?;
+        with_postgres_operation(&cfg, false, "postgres-cnpg", || {
+            switchover(&mut cluster, Duration::from_secs(120), false)
+        })?;
+        ensure!(service_moved(&cfg)?, "Service did not move after promotion");
+        wait_until(
+            &mut cluster,
+            Duration::from_secs(60),
+            "writer never committed after promotion",
+            |_| Ok(writer_counts(&cfg)?.0 > aborted.0),
+        )?;
+        let promoted = writer_counts(&cfg)?;
+        ensure!(
+            promoted.1 > aborted.1,
+            "writer did not reach the switchover fence"
+        );
+        let source = cluster
+            .get("statefulset", STATEFULSET)?
+            .context("source StatefulSet is missing")?;
+        ensure!(
+            source["spec"]["replicas"] == 0,
+            "source StatefulSet still accepts traffic"
+        );
+        ensure!(
+            abort(&mut cluster, false).is_err(),
+            "abort reopened the source after promotion"
+        );
+        eprintln!(
+            "synthetic writer commits and admission failures: before {before:?}, fenced {rejected:?}, resumed {aborted:?}, promoted {promoted:?}"
+        );
+        Ok(())
+    }
+}

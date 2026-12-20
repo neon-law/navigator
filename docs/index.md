@@ -30,6 +30,7 @@ cannot decay the way the old seven-line stub did.
 - [`multi-cloud.md`](multi-cloud.md) — running Navigator on AWS, Azure, or self-hosted Kubernetes.
 - [`gke-prod.md`](gke-prod.md) — the GKE production deployment shape.
 - [`postgres-kubernetes.md`](postgres-kubernetes.md) — the pinned PostgreSQL image and retained Kubernetes storage.
+- [PostgreSQL on CloudNativePG](postgres-cnpg.md) — replica setup, switchover, and recovery before promotion.
 - [PostgreSQL ownership](postgres-tenancy.md) — per-table scope and ownership checks.
 - [PostgreSQL tooling](postgres-tooling.md) — SQLx access and explicit timestamped migration execution.
 - [PostgreSQL compatibility](postgres-compatibility.md) — application, extension and durable-state recovery tests.

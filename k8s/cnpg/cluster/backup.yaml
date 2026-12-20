@@ -1,0 +1,33 @@
+# WAL and base backups go to the deployment's existing PostgreSQL backup
+# bucket under `cnpg/`, beside the StatefulSet's archive. `hudson ops
+# postgres-cnpg replica` fills the bucket from the
+# `navigator-postgres-backup-target` ConfigMap, so no storage coordinate is
+# committed here.
+#
+# On GKE the sidecar authenticates as the `navigator-pg` Kubernetes service
+# account through Workload Identity; `hudson ops gcp setup` grants it the
+# backup account's create and read roles and nothing that deletes. There is
+# no retentionPolicy for that reason: the bucket's lifecycle rule expires
+# old objects. Elsewhere the same object accepts an S3 `endpointURL` and
+# `s3Credentials` in place of `googleCredentials`.
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: navigator-pg-backups
+spec:
+  configuration:
+    destinationPath: gs://BACKUP_BUCKET/cnpg
+    googleCredentials:
+      gkeEnvironment: true
+    wal:
+      compression: zstd
+    data:
+      compression: zstd
+  instanceSidecarConfiguration:
+    # Autopilot bills a container that requests nothing at 0.5 vCPU, 2 GiB.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
