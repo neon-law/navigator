@@ -402,7 +402,17 @@ pub(crate) fn marketing_copy(key: &str) -> String {
 /// never falls back to the relative path a scraper drops.
 #[cfg(feature = "server")]
 fn social_image_url(brand: &views::brand::SiteBrand) -> String {
-    let resolved = views::assets::absolute_url(brand.social_image);
+    let path = if brand.share_image.is_empty() {
+        brand.social_image
+    } else {
+        brand.share_image
+    };
+    // A brand without a raster publishes no `og:image`; resolving the empty
+    // path would advertise the site's origin as the image.
+    if path.is_empty() {
+        return String::new();
+    }
+    let resolved = views::assets::absolute_url(path);
     if resolved.starts_with('/') {
         format!(
             "https://{}{resolved}",
@@ -678,6 +688,22 @@ where
 mod tests {
     use super::*;
     use views::brand::JTA_STANDING;
+
+    #[test]
+    fn a_brand_without_a_raster_publishes_no_social_image() {
+        let brand = views::brand::SiteBrand {
+            social_image: "",
+            share_image: "",
+            ..views::brand::ABHAYA_BRANDING.firm
+        };
+        assert_eq!(social_image_url(&brand), "");
+    }
+
+    #[test]
+    fn the_wide_share_image_wins_over_the_square_mark() {
+        let url = social_image_url(&views::brand::DEFAULT_BRANDING.firm);
+        assert!(url.ends_with("/public/share.png"), "{url}");
+    }
 
     fn ssr(app: fn() -> Element) -> String {
         let mut dom = VirtualDom::new(app);

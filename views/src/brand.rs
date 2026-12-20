@@ -62,6 +62,11 @@ pub struct SiteBrand {
     /// won't rasterize SVG, so the share card needs its own PNG. It is also
     /// the full-resolution mark, where [`logo_href`] is header-sized.
     pub social_image: &'static str,
+    /// Path to a 1.91:1 (1200×627) PNG share card under `/public/`, named
+    /// `share.png`. LinkedIn and X show a wide image as the large link card
+    /// and a square one as a small thumbnail. Empty falls back to
+    /// [`social_image`](Self::social_image).
+    pub share_image: &'static str,
     pub nav: &'static [NavLink],
     /// When true, the layout renders firm-only portal links. A brand that does
     /// not practise law leaves this false. The legal-advice disclaimer is not
@@ -670,6 +675,7 @@ pub static DEFAULT_BRANDING: Branding = Branding {
         // one references nothing.
         logo_href: "/public/logo.svg",
         social_image: "/public/logo.png",
+        share_image: "/public/share.png",
         nav: NEON_NAV,
         is_law_firm: true,
         // The professional corporation a client engages and the entity that renders the
@@ -721,6 +727,7 @@ pub static DELETE_YOUR_DATA_BRANDING: Branding = Branding {
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/delete-your-data/logo.svg",
         social_image: "/public/brand/delete-your-data/logo.png",
+        share_image: "",
         nav: &[],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
@@ -759,6 +766,7 @@ pub static GUIEB_SHOOK_BRANDING: Branding = Branding {
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/guieb-shook/logo.svg",
         social_image: "/assets/brand/guieb-shook/logo.png",
+        share_image: "",
         nav: &[],
         is_law_firm: true,
         legal_entity: "Guieb & Shook P.C.",
@@ -797,6 +805,7 @@ pub static VESTA_BRANDING: Branding = Branding {
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/vesta.svg",
         social_image: "/public/brand/vesta.png",
+        share_image: "",
         nav: &[
             NavLink::leaf("Estate Planning", "/#estate-plan"),
             NavLink::leaf("Probate", "/probate#probate"),
@@ -839,6 +848,7 @@ pub static ABHAYA_BRANDING: Branding = Branding {
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/abhaya/logo.svg",
         social_image: "",
+        share_image: "",
         nav: FIRM_NAV,
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
@@ -876,6 +886,7 @@ pub static DELETE_YOUR_DEBT_BRANDING: Branding = Branding {
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/delete-your-debt/logo.svg",
         social_image: "",
+        share_image: "",
         nav: &[NavLink::leaf("How it works", "/#states"), NavLink::leaf("Talk to PandA Law", "https://www.pandalawfirm.com/contact/")],
         is_law_firm: true,
         legal_entity: DEFAULT_BRANDING.firm.legal_entity,
@@ -911,6 +922,7 @@ pub static DAYBRIDGE_BRANDING: Branding = Branding {
         postal_address: "5150 Mae Anne Ave Ste 405-9002, Reno, NV 89523",
         logo_href: "/public/brand/daybridge/logo.svg",
         social_image: "/public/brand/daybridge/logo.png",
+        share_image: "",
         nav: &[
             NavLink::leaf("Pricing", "/#prices"),
             NavLink::leaf("Reduced fees", "/#ppp"),
@@ -1742,6 +1754,7 @@ impl Branding {
                 ),
                 logo_href: firm_logo,
                 social_image: firm_raster,
+                share_image: "",
                 // A mounted bundle that renames the firm but declares no
                 // corporate name falls back to *its own* wordmark, never to this
                 // firm's legal entity. The built-in default is only right when
