@@ -1,6 +1,7 @@
 //! `S107` — a court-filing Agent Skill declares searchable metadata.
 //!
-//! Every `.agents/skills/<name>/SKILL.md` whose name ends in `-efiling`,
+//! Every `.agents/skills/<name>/SKILL.md`, and every court file
+//! `skills/court-filing/courts/<name>.md`, whose name ends in `-efiling`,
 //! `-filing`, or `-ecf` declares `metadata.kind`, and a `court-filing` card
 //! declares its jurisdiction, court, e-filing system, vendor, whether
 //! e-filing is mandatory, and its pleading frame, each from the closed lists
@@ -15,8 +16,11 @@ impl S107CourtFilingMetadata {
     pub const CODE: &'static str = "S107";
 }
 
-/// The skill directory name when `path` is an Agent Skill's `SKILL.md`.
+/// The skill's name when `path` is an Agent Skill's `SKILL.md` or a court file.
 fn skill_name(path: &str) -> Option<&str> {
+    if let Some(rest) = path.split("skills/court-filing/courts/").nth(1) {
+        return rest.strip_suffix(".md").filter(|name| !name.contains('/'));
+    }
     let rest = path.split(".agents/skills/").nth(1)?;
     let (name, file) = rest.split_once('/')?;
     (file == "SKILL.md").then_some(name)
@@ -92,6 +96,15 @@ mod tests {
     }
 
     #[test]
+    fn a_court_file_is_linted_by_its_own_name() {
+        let found = lint(
+            ".agents/skills/court-filing/courts/kern-county-ca-efiling.md",
+            "---\nname: kern-county-ca-efiling\ndescription: x\n---\n",
+        );
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
     fn other_files_and_skills_are_silent() {
         let body = "---\nname: email-draft\ndescription: x\n---\n";
         assert!(lint(".agents/skills/email-draft/SKILL.md", body).is_empty());
@@ -101,7 +114,7 @@ mod tests {
 
     #[test]
     fn registration_entry_points_require_a_real_section() {
-        let path = ".agents/skills/california-court-filing/SKILL.md";
+        let path = "project-scaffold/skills/court-filing/courts/california-court-filing.md";
         let guide = "---\nname: california-court-filing\ndescription: x\nmetadata:\n  kind: filing-guide\n---\n\n# California\n";
         assert_eq!(
             lint(path, guide)[0].message,
