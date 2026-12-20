@@ -348,12 +348,16 @@ fn card_lists<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
             (Event::Start(Tag::Paragraph), CardLead::Tag)
             | (_, CardLead::InTag | CardLead::InTitle) => {}
             (Event::Start(Tag::Emphasis), CardLead::Tag) => {
-                out.push(Event::InlineHtml("<em class=\"workshop-cards__tag\">".into()));
+                out.push(Event::InlineHtml(
+                    "<em class=\"workshop-cards__tag\">".into(),
+                ));
                 lead = CardLead::InTag;
                 continue;
             }
             (Event::Start(Tag::Strong), CardLead::Tag | CardLead::Title) => {
-                out.push(Event::InlineHtml("<strong class=\"workshop-cards__title\">".into()));
+                out.push(Event::InlineHtml(
+                    "<strong class=\"workshop-cards__title\">".into(),
+                ));
                 lead = CardLead::InTitle;
                 continue;
             }
