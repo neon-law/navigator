@@ -72,9 +72,10 @@ git diff --name-status origin/main...review-pr-<N>
 
 Record `headRefOid` (the head every later step is measured against) and `headRefName` (the branch step 7 pushes to).
 
-Read the full changed files, their callers, and their covering tests at `review-pr-<N>`. Check whether the PR is behind
-`origin/main`, whether it has merge conflicts, and whether the GitHub checks describe the current head. A green check on
-a stale SHA proves nothing.
+Read the full changed files, their callers, and their covering tests at `review-pr-<N>`; `spannercg callers <symbol>`
+and `spannercg affected <files>` find them ([`docs/code-graph.md`](../../../docs/code-graph.md)). Check whether the PR
+is behind `origin/main`, whether it has merge conflicts, and whether the GitHub checks describe the current head. A
+green check on a stale SHA proves nothing.
 
 ## 2. Read the complete conversation
 
