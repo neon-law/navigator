@@ -855,8 +855,9 @@ system removes from a routine matter is one that a person who could not otherwis
 ## Reusable Clauses
 
 A notation can declare versioned `clauses:` and place `{{> alias}}` in its body. Each Clause binds explicit inputs to
-questionnaire states; composition expands its prose before rendering and persistence. See [Clauses](clauses.md) for the
-authoring syntax, source inventory, and jurisdiction boundaries.
+questionnaire states; a yes-or-no input may also bind a declared Derived Condition. Composition expands its prose before
+rendering and persistence. See [Clauses](clauses.md) for the authoring syntax, source inventory, and jurisdiction
+boundaries.
 
 Declare a [Derived Condition](glossary/derived-condition.md) under `conditions:` to reuse a test across a document, its
 expanded Clauses, a questionnaire route, and an eligibility checklist. Use `all_of`, `any_of`, or `not` with declared

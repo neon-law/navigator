@@ -1,8 +1,9 @@
 # Clauses
 
 A Clause is a reusable block of legal prose. The glossary defines words; the Clause library supplies wording. A Template
-chooses a pinned source and binds its inputs to typed questionnaire states. Composition happens before persistence and
-before preview or rendering. The document renderer then uses its ordinary placeholders, conditions, and iterators.
+chooses a pinned source and binds its inputs to typed questionnaire states. A yes-or-no input may also bind a declared
+[Derived Condition](glossary/derived-condition.md). Composition happens before persistence and before preview or
+rendering. The document renderer then uses its ordinary placeholders, conditions, and iterators.
 
 ## Include a Clause
 

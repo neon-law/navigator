@@ -106,6 +106,68 @@ pub fn parse_library(source: &str) -> Result<Vec<LibraryClause>, String> {
     Ok(clauses)
 }
 
+fn declared_conditions(doc: &Value) -> BTreeSet<String> {
+    serde_yaml::to_string(doc)
+        .ok()
+        .map(|yaml| crate::conditions::declared(&yaml))
+        .unwrap_or_default()
+}
+
+fn check_input_binding(
+    alias: &str,
+    name: &str,
+    state: &str,
+    input: &Input,
+    conditions: &BTreeSet<String>,
+) -> Result<(), String> {
+    // A direct Project binding (`project.onboarding_jurisdiction`,
+    // `project.client_dri`) answers no questionnaire question: the
+    // render context supplies the value from the notation's live
+    // Project row. Only those two fields bind directly, each only
+    // to an input of the field's own kind.
+    if let Some((table, field)) = state.split_once('.') {
+        let required = match (table, field) {
+            ("project", "onboarding_jurisdiction") => "jurisdiction",
+            ("project", "client_dri") => "person",
+            _ => {
+                return Err(format!(
+                    "Clause `{alias}` input `{name}` binds `{state}`; only `project.onboarding_jurisdiction` and `project.client_dri` bind directly to the Project"
+                ));
+            }
+        };
+        if !input.types.iter().any(|allowed| allowed == required) {
+            return Err(format!(
+                "Clause `{alias}` input `{name}` binds `{state}`, which is a {required} and must bind a `{required}` input"
+            ));
+        }
+        return Ok(());
+    }
+    let Some((question_type, role)) = state.split_once("__") else {
+        if conditions.contains(state) {
+            if input.types.iter().any(|allowed| allowed == "custom_yes_no") {
+                return Ok(());
+            }
+            return Err(format!(
+                "Clause `{alias}` input `{name}` has incompatible state `{state}`"
+            ));
+        }
+        return Err(format!(
+            "Clause `{alias}` input `{name}` must name a typed questionnaire state"
+        ));
+    };
+    if role.is_empty()
+        || !role
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        || !input.types.iter().any(|allowed| allowed == question_type)
+    {
+        return Err(format!(
+            "Clause `{alias}` input `{name}` has incompatible state `{state}`"
+        ));
+    }
+    Ok(())
+}
+
 fn references(doc: &Value) -> Result<BTreeMap<String, Reference>, String> {
     doc.get("clauses").map_or_else(
         || Ok(BTreeMap::new()),
@@ -149,6 +211,7 @@ fn selections(
         return Ok(BTreeMap::new());
     }
     let library = library()?;
+    let conditions = declared_conditions(doc);
     let mut selected = BTreeMap::new();
     for (alias, reference) in references {
         if alias.is_empty()
@@ -198,50 +261,7 @@ fn selections(
             ));
         }
         for (name, state) in &reference.inputs {
-            // A direct Project binding (`project.onboarding_jurisdiction`,
-            // `project.client_dri`) answers no questionnaire question: the
-            // render context supplies the value from the notation's live
-            // Project row. Only those two fields bind directly, each only
-            // to an input of the field's own kind.
-            if let Some((table, field)) = state.split_once('.') {
-                let required = match (table, field) {
-                    ("project", "onboarding_jurisdiction") => "jurisdiction",
-                    ("project", "client_dri") => "person",
-                    _ => {
-                        return Err(format!(
-                            "Clause `{alias}` input `{name}` binds `{state}`; only `project.onboarding_jurisdiction` and `project.client_dri` bind directly to the Project"
-                        ));
-                    }
-                };
-                if !clause.inputs[name]
-                    .types
-                    .iter()
-                    .any(|allowed| allowed == required)
-                {
-                    return Err(format!(
-                        "Clause `{alias}` input `{name}` binds `{state}`, which is a {required} and must bind a `{required}` input"
-                    ));
-                }
-                continue;
-            }
-            let Some((question_type, role)) = state.split_once("__") else {
-                return Err(format!(
-                    "Clause `{alias}` input `{name}` must name a typed questionnaire state"
-                ));
-            };
-            if role.is_empty()
-                || !role
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-                || !clause.inputs[name]
-                    .types
-                    .iter()
-                    .any(|allowed| allowed == question_type)
-            {
-                return Err(format!(
-                    "Clause `{alias}` input `{name}` has incompatible state `{state}`"
-                ));
-            }
+            check_input_binding(&alias, name, state, &clause.inputs[name], &conditions)?;
         }
         selected.insert(alias, (reference, clause));
     }
@@ -277,7 +297,9 @@ fn merge_selected_questions(
     for (reference, clause) in selected.values() {
         for (name, state) in &reference.inputs {
             // A direct Project binding answers no questionnaire question.
-            if state.contains('.') {
+            // A Derived Condition is computed at render time and is never a
+            // questionnaire state.
+            if state.contains('.') || !state.contains("__") {
                 continue;
             }
             if !questionnaire.contains_key(Value::String(state.clone())) {
@@ -959,6 +981,68 @@ mod tests {
         assert!(super::pinned_sources("no frontmatter").is_empty());
         assert!(super::pinned_sources("---\nkind: agreement\n---\nbody").is_empty());
         assert!(super::pinned_sources("---\nclause_sources: [oops\n---\nbody").is_empty());
+    }
+
+    fn privacy_condition_source(applies: &str) -> String {
+        format!(
+            "---\nkind: agreement\nconditions:\n  elements_met:\n    all_of: [custom_yes_no__first, custom_yes_no__second]\nquestionnaire:\n  BEGIN:\n    _: custom_yes_no__first\n  custom_yes_no__first:\n    _: custom_yes_no__second\n  custom_yes_no__second:\n    _: custom_text__disclosures\n  custom_text__disclosures:\n    _: END\n  END: {{}}\nclauses:\n  privacy:\n    source: privacy_us_states@1\n    inputs:\n      applies: {applies}\n      disclosures: custom_text__disclosures\n---\n{{{{> privacy}}}}\n{{{{custom_yes_no__first}}}} {{{{custom_yes_no__second}}}} {{{{custom_text__disclosures}}}}\n"
+        )
+    }
+
+    #[test]
+    fn a_yes_no_clause_input_binds_a_declared_condition() {
+        let compiled = compile(&privacy_condition_source("elements_met"))
+            .expect("a declared Derived Condition binds a yes/no Clause input");
+        assert!(
+            compiled.contains("{{#if elements_met}}"),
+            "composition rewrites the Clause conditional: {compiled}"
+        );
+        assert!(
+            !compiled.contains("{{#if applies}}"),
+            "the Clause input name is rewritten: {compiled}"
+        );
+        let yaml = crate::frontmatter::extract(&compiled).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+        assert!(
+            doc["questionnaire"].get("elements_met").is_none(),
+            "a condition is not appended as a questionnaire state: {yaml}"
+        );
+        let file = crate::SourceFile {
+            path: "synthetic.md".into(),
+            contents: privacy_condition_source("elements_met"),
+        };
+        let findings = crate::Rule::lint(&super::ClauseReferences::default(), &file);
+        assert!(
+            findings.is_empty(),
+            "N132 accepts a yes/no Clause bound to a declared condition: {findings:?}"
+        );
+        let expanded = crate::SourceFile {
+            path: file.path,
+            contents: compiled,
+        };
+        let path_findings = crate::Rule::lint(&crate::F115PathResolution, &expanded);
+        assert!(
+            path_findings.is_empty(),
+            "F115 accepts the rewritten condition: {path_findings:?}"
+        );
+    }
+
+    #[test]
+    fn undeclared_and_incompatible_condition_bindings_are_refused() {
+        let undeclared = compile(&privacy_condition_source("missing_condition")).unwrap_err();
+        assert!(
+            undeclared.contains("must name a typed questionnaire state"),
+            "{undeclared}"
+        );
+        let incompatible = privacy_condition_source("elements_met").replace(
+            "disclosures: custom_text__disclosures",
+            "disclosures: elements_met",
+        );
+        let incompatible = compile(&incompatible).unwrap_err();
+        assert!(
+            incompatible.contains("incompatible state `elements_met`"),
+            "{incompatible}"
+        );
     }
 
     #[test]
