@@ -303,8 +303,9 @@ lto = "thin"
 codegen-units = 1
 
 # `portal` is Axum glue around crates that keep opt-level 3 (`pdf`, `word`, `forms`).
-# At opt-level 3 with LTO off, optimizing its 181k lines peaked past 30 GB and
-# OOM-killed the 32 GB baseline runner (kind-release run 50589526725).
+# At opt-level 3 its codegen peaked past 30 GB and OOM-killed the 32 GB baseline
+# runner (kind-release run 50589526725), with or without thin LTO; opt-level 1
+# peaks at 18 GB and compiles in about 7 minutes (run 50592564369).
 [profile.release.package.portal]
 opt-level = 1
 

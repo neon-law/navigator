@@ -60,7 +60,7 @@ exec 9>"$lock"
 flock --exclusive 9
 
 # A heavy crate reports its peak resident memory (VmHWM) and fails the build
-# above RUSTC_HEAVY_MEMORY_BUDGET_MB (default 28672, set empty to disable), so
+# above RUSTC_HEAVY_MEMORY_BUDGET_MB (default 24576, set empty to disable), so
 # growth shows up as a number in the log before it OOM-kills the 32 GB
 # baseline runner (AGENTS.md, "Build within the baseline").
 # Every ten seconds it also logs its own and the machine's memory, so a run
@@ -89,7 +89,7 @@ wait "$pid" || status=$?
 [ "$peak_kb" -gt 0 ] || exit "$status"
 
 peak_mb=$((peak_kb / 1024))
-budget_mb=${RUSTC_HEAVY_MEMORY_BUDGET_MB-28672}
+budget_mb=${RUSTC_HEAVY_MEMORY_BUDGET_MB-24576}
 echo "rustc-heavy-lock: $crate peaked at ${peak_mb} MB${budget_mb:+ (budget ${budget_mb} MB)}" >&2
 if [ "$status" -eq 0 ] && [ -n "$budget_mb" ] && [ "$peak_mb" -gt "$budget_mb" ]; then
   echo "rustc-heavy-lock: $crate exceeded the ${budget_mb} MB budget; reduce its peak rather than enlarge the runner" >&2

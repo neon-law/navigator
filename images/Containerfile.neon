@@ -204,7 +204,7 @@ FROM build-tools AS native-dependencies
 # link time, and because the link holds the heavy-crate lock exclusively it also
 # stalled the parallel wasm stage for those 21 minutes. Without LTO the link is
 # a link. The binary is slightly larger and equally correct. `portal` itself
-# stays at one unit (`Cargo.toml`): sixteen in parallel outgrew the 32 GB runner.
+# builds at opt-level 1 (`Cargo.toml`) to fit the 32 GB baseline runner.
 # Scoped to these native stages so the wasm bundle, whose download size every
 # visitor pays, keeps the workspace profile. `builder` inherits it, so the
 # dependencies cooked here are the ones it reuses.
@@ -229,7 +229,7 @@ COPY --from=workspace /src/ /src/
 # Full parallelism: `rustc-heavy-lock` compiles `portal` and the binaries alone,
 # which is what two Cargo jobs could not do (release run 48753093195).
 RUN --mount=type=cache,id=navigator-rustc-heavy-lock,target=/rustc-heavy-lock,sharing=shared \
-    RUSTC_HEAVY_PEER_LOCK=/rustc-heavy-lock/wasm-bundle.lock RUSTC_HEAVY_TIME_PASSES=1 \
+    RUSTC_HEAVY_PEER_LOCK=/rustc-heavy-lock/wasm-bundle.lock \
     cargo build --locked --release --target "$(cat /tmp/rust-target)" -p neon --bin neon -p store --bin navigator-migrate \
       -p repos --example runtime_smoke \
     && cp "target/$(cat /tmp/rust-target)/release/neon" /usr/local/bin/neon \
