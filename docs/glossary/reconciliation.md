@@ -8,4 +8,6 @@ Reconciliation records the Firm, period, linked sources, expected and actual qua
 exceptions. A Project statement does not prove complete account or IOLTA reconciliation. Repairs require exact approved
 commands; posted accounting changes through balanced corrections. Audit records live in `journal_reconciliation`.
 
+Code: `store::firm_journal::Reconciliation`.
+
 The table is `journal_reconciliation`.

@@ -14,5 +14,7 @@ I`, `### A`). `N123` holds every kind that must carry an outline to its scheme. 
 one indent from its parent: a lettered subsection hangs its marker (`A.`), and a numbered item under it starts beneath
 that subsection's text, so wrapped lines align to the text after the marker.
 
+Code: `views::harvard_outline::OutlineDocument`, `views::harvard_outline::parse`.
+
 - Parser: [`views::harvard_outline`](../../views/src/harvard_outline.rs)
 - How to author: [`notation-authoring`](../notation-authoring.md#harvard-outline)

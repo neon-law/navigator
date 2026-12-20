@@ -17,6 +17,8 @@ Calibration](outcome-calibration.md) when the Firm has an open contingent matter
 - the Brier score, or how many more resolved matters calibration needs;
 - a link to the Firm page.
 
+Code: `workflows::dbos_engine::profit_digest::ProfitDigestReport`.
+
 It reads both rollups as the Firm's Admin DRI and only formats them, so it names no Project code, matter, or client. A
 day with no open contingent matter posts nothing.
 

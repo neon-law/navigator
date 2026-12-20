@@ -7,6 +7,8 @@ A **Project Code Rename** changes one [Project](project.md)'s `code` and keeps t
 the previous spelling. The code is unique within the owning [Firm](firm.md). It is also unique across Firms, because
 `/app/projects/{code}` addresses one Project. `project_code_available` is the check matter-open and rename both run.
 
+Code: `store::project_code_rename::ProjectCodeRename`, `store::project_code_rename::rename_project_code`.
+
 The rename is one transaction. It writes the new code and this row together. The row's `follow_ups` name the Forgejo
 repository (`<firm-slug>/<code>`), the [Project Folder](project-folder.md) names (the working root, and Client
 Submissions), the documents prefix `projects/<code>/documents`, the finance prefix `finance/<code>`, and

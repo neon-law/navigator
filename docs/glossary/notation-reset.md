@@ -8,6 +8,8 @@ The daily reset deletes [Notation](../notation.md#notation) drafts created more 
 Eligible drafts are in `BEGIN` or `intake_persisted`, below [Lawyer Review](lawyer-review.md), with no imported
 document, rendered PDF, or signature. The job also clears stored preview drafts.
 
+Code: `store::notation_reset::list_drafts`, `workflows::notation_reset::run_key`.
+
 DBOS starts the `NotationReset` [Workflow](workflow.md) at 04:20 UTC daily, keyed on the UTC date. The run records one
 cutoff for discovery, deletion, and retries. Each delete re-checks eligibility and removes the Notation, answers,
 events, clauses, and sources in one transaction. The Firm that owns the deployment's reporting channel can opt in to a

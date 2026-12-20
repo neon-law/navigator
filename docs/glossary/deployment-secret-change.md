@@ -9,6 +9,8 @@ An Owner-authored encrypted replacement for a preset production application key.
 `deployment_secret_change`, sealed by the deployment's dedicated runtime KMS key. Secret values are never returned to
 the browser. Blank inputs preserve deployed values and earlier pending changes.
 
+Code: `store::deployment_secret_changes::EncryptedChange`, `store::deployment_secret_changes::save`.
+
 The Owner downloads encrypted changes from `/app/owner/keys`. A Deployment Operator imports them into production SOPS
 through `hudson ops secrets import-social-changes`, reviews the encrypted diff, and applies and restarts the selected
 deployment separately. Saving a change does not deploy it, verify provider credentials, or authorize a Brand account.

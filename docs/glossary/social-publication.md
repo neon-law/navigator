@@ -15,6 +15,8 @@ error, may be retried; an ambiguous outcome requires reconciliation before anoth
 deployment over real matters sends one: a simulated, development, or misconfigured deployment records the destination as
 a known pre-send failure and makes no provider request.
 
+Code: `store::social_publications::SocialPublication`, `store::social_publications::admit`.
+
 A confirmed publication can then be encoded onto its Post as a link through the Brand's [Social
 Handle](social-handle.md).
 

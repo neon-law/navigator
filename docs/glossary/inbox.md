@@ -7,6 +7,8 @@ description: >-
 The Firm's queue of inbound Conversations across supported channels. An unassigned Conversation stays on the Firm. A
 separate Project attribution operation links it to a Project in the same Firm and records who moved it.
 
+Code: `store::inbox::Conversation`, `store::inbox::ingest_inbound`, `webapp::inbox`.
+
 Lawyers open `/app/inbox` from the Inbox card on `/app/lawyer`, also reached through `/app/lawyers`. Channel, Brand, and
 unread filters work together. Conversations show their receiving account, sender, interaction type, provider
 identifiers, and message timestamps. Select My Inbox or a shared [Inbox Mailbox](inbox-mailbox.md) to see its own

@@ -6,6 +6,8 @@ description: A Receipt Document holds expense evidence in the Costs Matter Folde
 A Receipt Document is a [Document](document.md) with kind `receipt`. Its [Matter Folder](matter-folder.md) is `Costs` by
 default. Uploads default to internal visibility.
 
+Code: `model::documents::ReceiptMetadata`.
+
 The [Pointer](pointer.md) can carry `amount_cents`, `currency`, `payee`, and an [Expense Category](expense-category.md).
 Include `transaction_id` or `journal_entry_id` when the source is known.
 

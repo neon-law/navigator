@@ -13,6 +13,8 @@ against its [Firm Assumption](firm-assumption.md) and reports one of three verdi
 the assumption, or change the work. A weekday companion, the [Daily Alert](daily-alert.md), posts only when something
 needs the Owner.
 
+Code: `workflows::dbos_engine::ceo_digest::CeoDigestReport`.
+
 ## Sections
 
 The digest ships the sections it can source: numbers, needs-you, matter by matter, deadlines, and plan. Sections whose

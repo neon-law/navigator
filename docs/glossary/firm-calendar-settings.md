@@ -8,6 +8,8 @@ A Firm Owner reads the shared [Project Calendar](project-calendar.md) mailbox wi
 <slug>`. Use `--owner <mailbox>` to select Google Calendar for that Firm with either mail suite. Use `--clear` to clear
 shared Calendar ownership. A consumer Gmail account cannot grant Workspace delegation.
 
+Code: `store::firms::calendar_owner`.
+
 Deadline sync requires the Firm's shared calendar owner. A Firm without a shared calendar can export its recorded
 Deadlines as ICS files.
 

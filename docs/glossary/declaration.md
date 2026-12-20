@@ -10,6 +10,8 @@ and its default render profile is `plain` (`Kind::default_output`): no letterhea
 and `output: letter` is refused. An affidavit, its sworn twin, follows the same rule. The same rule keeps a contract off
 the firm's letterhead (LAW-14).
 
+Code: `rules::kind::Kind`.
+
 Distinct from a `kind: pleading` motion or brief, which is court paper rendered through court-calibrated geometry (see
 [Pleading paper](../notation-authoring.md#pleading-paper)); a declaration is a party's statement. See [`output:` and the
 render profiles](../frontmatter.md#how-the-finished-document-looks-output).

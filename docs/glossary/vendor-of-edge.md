@@ -7,6 +7,8 @@ description: >-
 The Relationship Edge kind `vendor_of`: A supplies goods or services to B. A supplier is often also a creditor; when the
 two are opposed in a dispute, an [Adverse To Edge](adverse-to-edge.md) records that as well.
 
+Code: `model::relationship_kinds::RelationshipKind`.
+
 - Kind: `vendor_of`, one value of the closed [Relationship Edge Kind](relationship-edge-kind.md) vocabulary.
 - Direction: A (the supplier) to B (the customer).
 - Endpoints: A [Person](person.md) or [Entity](entity.md) on each end.

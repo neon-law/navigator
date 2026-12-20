@@ -429,6 +429,33 @@ account convention does not apply to them:
   [`deployment-secrets.md`](deployment-secrets.md)), DNSimple holds DNS records. Neither is a code dependency, and a
   fork can swap both freely.
 
+## Rotating Firm credentials from the CLI
+
+The Firm's Admin DRI rotates a [Firm Integration Secret](glossary/firm-integration-secret.md) from a logged-in Navigator
+CLI by piping the value into the command. Each version records the actor and time.
+
+```sh
+pbpaste | navigator site firm secret set --firm example --provider stripe --account nevada --kind secret --mode sandbox
+```
+
+For Stripe, choose `nevada` or `operating` and `publishable` or `secret`. Staging accepts sandbox keys. Production with
+real matters accepts live keys. The `secret` kind accepts standard and restricted server keys in the selected mode. For
+an invoice draft, grant write access to Customers, Invoices, and Invoice Items, and read access to the account identity.
+If the key also serves balance checks, give it read access to the `Balance` resource. See [Stripe restricted API
+keys](https://docs.stripe.com/keys#limit-access). Use `navigator site firm secret list --firm example` to see key
+metadata, and `secret delete` with the same selectors to revoke the stored credential.
+
+A Notion token is set the same way. Select the Firm and deployment explicitly; the command checks runtime encryption
+before reading the value.
+
+```sh
+pbpaste | navigator site firm secret set --firm example --host staging.example.test --provider notion
+navigator site firm secret list --firm example --host staging.example.test --provider notion
+```
+
+Notion status includes the active version and update time, and whether the deployment has runtime encryption configured.
+It returns metadata only.
+
 ## Related
 
 - `.env.example` — the canonical per-variable reference; this convention is stated in its top "Conventions" block.

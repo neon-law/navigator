@@ -11,6 +11,8 @@ Multiple claims can share one case number. A correction stays on the same claim.
 the sent message's id and takes its provider reference when the plan answers. Its [Claim Packet](claim-packet.md) and
 the provider's original submission confirmation are filed on the Project and linked to it.
 
+Code: `store::plan_claims::Claim`, `store::plan_claims::list`.
+
 Evidence records the authenticated actor, event date, and structured facts about the work, submission, decision, or cash
 received. An estimate, claimed amount, approved outstanding amount, and confirmed net cash are separate amounts. The
 claim stays on the Project through closure. [Legal plans](../legal-plans.md#claims-and-collections) explains the

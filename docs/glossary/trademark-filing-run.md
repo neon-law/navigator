@@ -19,4 +19,6 @@ A Trademark Filing Run takes one [Trademark Application](trademark-application.m
 7. `invoice`: the `navigator project invoice create` command for the fee quote is offered for review, then `navigator
    project invoice send`.
 
+Code: `cli::projects::trademark_filing::import`, `cli::projects::trademark_filing::file`.
+
 The browser entry follows the `trademark-center-filing` Agent Skill.

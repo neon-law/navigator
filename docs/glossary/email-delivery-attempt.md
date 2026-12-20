@@ -6,6 +6,8 @@ description: "An Email Delivery Attempt records one admitted send of an Email Re
 An Email Delivery Attempt records the correlation key, state, and provider outcome for one admitted send. A repeated
 request does not create an attempt unless the delivery state permits a new send.
 
+Code: `store::email_deliveries::EmailDeliveryAttempt`.
+
 - Store: [`store::email_deliveries`](../../store/src/email_deliveries.rs)
 - PostgreSQL mirror: `email_delivery_attempt`.
 

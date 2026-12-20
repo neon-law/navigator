@@ -4,23 +4,19 @@ description: "A point in a draft that names where a record says it: a page and l
 ---
 
 A point in a draft that names where a [record document](authority.md) says what the draft says it says: `Complaint at
-4:12–19` (a page and line range), `Roe Declaration paragraphs 6–8` (a paragraph range), `Exhibit A at 3` (a page of an
-exhibit), or a shorthand — `Id.`, `Ibid.`, `supra` — that leans on an earlier citation in the same draft. The cite-check
-view renders a draft beside the record page it cites and marks each record citation with what its check says, the way
-[Authority use](authority-use.md) marks a drafted assertion beside its source.
+4:12–19` (page and line), `Roe Declaration paragraphs 6–8`, `Exhibit A at 3`, or a shorthand (`Id.`, `Ibid.`, `supra`)
+that leans on an earlier citation in the same draft. The cite-check view renders the draft beside the cited record page
+and marks each citation with its check result, as [Authority use](authority-use.md) does for a drafted assertion.
 
-The parser is `views::record_citation`. It walks a draft once and returns the citations in reading order, each carrying
-its character span (so the view can mark the draft text), the typed record it names, the sentence that contains it, and
-the document it resolved to. Document names are matched by their drafted shape — capitalized words, optionally joined by
-`of` — and resolved through the matter's alias table, so the same draft parses against any [Matter](matter.md)'s
-documents without hardcoding spellings.
+Code: `views::record_citation::RecordCitation`, `views::record_citation::CitationParser`,
+`webapp::components::citation_highlight::CitationHighlight`.
 
-The **Citation highlight** component shows the cited passage on the archived page. Opening the passage shows the whole
-page with the same highlights. Court date review uses it for both the matter record and filed Authorities. The design
-gallery includes an interactive example. A citation can open the exact Forgejo commit and file in the matter repository
-or its owning Firm Library. See [Review court dates](../deadline-proposals.md).
-
-A shorthand with no earlier citation in the draft is **flagged for review, not rejected**: `Id. at 5` at the top of a
-section may legitimately continue a thread the reader reached from elsewhere. The view renders the flag; the lawyer
-decides. A drafted name that matches no document in the alias table leaves the citation unresolved — rendered without a
-link, never silently guessed at.
+- The parser walks a draft once and returns citations in reading order, each with its character span, the typed record
+  it names, its sentence, and the document it resolved to. Names are matched by drafted shape (capitalized words,
+  optionally joined by `of`) and resolved through the matter's alias table, so no [Matter](matter.md)'s spellings are
+  hardcoded.
+- A shorthand with no earlier citation is **flagged for review, not rejected**; the lawyer decides. A name that matches
+  no document stays unresolved and unlinked, never guessed.
+- The Citation highlight shows the cited passage on the archived page and can open the exact Forgejo commit and file in
+  the matter repository or Firm Library. Court date review uses it for the matter record and filed Authorities; see
+  [Review court dates](../deadline-proposals.md).

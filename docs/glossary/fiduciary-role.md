@@ -11,6 +11,8 @@ it, and the successor order. The role is one of `trustee`, `successor_trustee`, 
 such as a corporate trustee. Successor order starts at 1 for the first named, and a Project holds one row for each role
 and order. A row may name the instrument Notation the appointment comes from.
 
+Code: `store::fiduciary_roles::FiduciaryRole`.
+
 A Fiduciary Role grants no lens on the matter. A fiduciary who reads a client's matter for them does so through a
 delegation (`person_delegate`), and a fiduciary's role in an entity is an `entity_role` tie.
 

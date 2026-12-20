@@ -13,6 +13,8 @@ Entries](time-entry.md) priced at each entry's snapshotted rate (`rate_cents_per
 is confirmed and whose billing status is still unbilled. An estimated cost is not yet the firm's money and stays out of
 the projection; a written-off entry is a deliberate non-collection and stays out too.
 
+Code: `store::matter_financials::MatterFinancials`.
+
 The projection is read-only and it is derived in `store::matter_financials` for the matter dashboard's summary strip and
 Billing surface.
 

@@ -12,6 +12,8 @@ drafts left out — not yet billed — and voided invoices left out — an invoi
 invoice contributes its negative remainder rather than being clamped, so the sum stays honest about the matter's true
 position.
 
+Code: `store::matter_financials::outstanding_cents`, `store::matter_financials::MatterFinancials`.
+
 The balance reads the invoice ledger, never Stripe live, and it is derived in `store::matter_financials` for the matter
 dashboard's summary strip and Billing surface.
 

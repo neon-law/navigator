@@ -10,6 +10,8 @@ twice. `consumed_at` stays NULL until consumption succeeds; `attempts` and `last
 without halting the sweep. The boot-time replay sweep drains unconsumed receipts oldest-first, so a death
 mid-consumption leaves the receipt replayable rather than lost.
 
+Code: `store::signature_webhook_journal::WebhookReceipt`, `store::signature_webhook_journal::journal_verified_receipt`.
+
 - Store: [`store::signature_webhook_journal`](../../store/src/signature_webhook_journal.rs) —
   [`store/postgres/schema.sql`](../../store/postgres/schema.sql)
 

@@ -9,6 +9,8 @@ source block hashes. `navigator notation import` verifies the hash against the c
 refuses drafts with unresolved tracked changes or review comments and rejects edits that add, remove, or alter a
 placeholder or Clause include.
 
+Code: `word::import::plan_import`, `word::import::apply_import`, `cli::notation_import::run`.
+
 The importer splices valid edits into the template's Markdown. Changed text retains bold and italic runs, and simple
 rectangular Word tables become Markdown pipe tables. A stale-template refusal lists changed source blocks for drafts
 with a block map. `--dry-run` prints the block-level diff without writing.

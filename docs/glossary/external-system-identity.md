@@ -8,6 +8,8 @@ The identifier a third-party system issues for a [Person](person.md) — a GitHu
 and putting the right people on it means telling GitHub *which* user, and the API wants an id, not an email address;
 inviting someone to a Slack channel, or as a Docusign envelope recipient, is the same problem.
 
+Code: `store::external_identities::ExternalIdentity`, `store::external_identities::ExternalSystem`.
+
 Always the provider's **immutable** id, never the handle. Handles are renameable, and a mapping keyed on one breaks
 quietly — the provisioning call simply fails to find a user, at exactly the moment a matter is opening. A display
 `handle` is kept beside the id and is expected to drift.

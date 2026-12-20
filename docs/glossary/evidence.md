@@ -9,6 +9,8 @@ The provenance a lawyer records for an [Exhibit](exhibit.md) when filing it: the
 letter's own date, a photograph's capture date — never the filing date), where it came from, how confidently the exhibit
 was identified, and the claim references in the matter's theory it bears on.
 
+Code: `model::documents::Evidence`.
+
 Recorded at upload through the evidence flags, stored as a nested `evidence` block on the [Asset](asset.md) row and on
 the committed document pointer, and mirrored to PostgreSQL in the same change. A stored value the running build cannot
 read reads back as unrecorded rather than failing the document. Every field is optional: an exhibit with no evidence

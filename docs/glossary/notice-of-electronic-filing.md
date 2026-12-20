@@ -9,6 +9,8 @@ The email a federal court's CM/ECF system sends to every registered recipient wh
 made. It names the court, the case number, the entry number, the docket text, the filer, and each document's original
 filename. The bulk of its body is the [Service List](service-list.md).
 
+Code: `cli::projects::docket::ingest`.
+
 The entry number links to a **free look**: one download of the document without a PACER fee. The link is single-use. It
 closes after the first view or after fifteen days, so a failed run that spent it falls back to a paid download.
 

@@ -8,6 +8,8 @@ A **Forgejo Organization** is the namespace a [Firm](firm.md)'s Project [reposit
 installation's Forgejo, at `<firm-slug>/<project-code>`. The Firm's `slug` names the organization. A display-name edit
 keeps the slug. Each Firm has at most one.
 
+Code: `store::firms::forgejo_organization::ForgejoOrganization`.
+
 The installation lets only a site administrator create organizations, so Navigator's provisioning identity creates or
 reconciles it (`hudson site firm provision-forgejo <firm-slug>`). That identity also keeps the account the Firm's own
 Forgejo access token authenticates in the organization's owners team. Re-running converges: nothing is created or added

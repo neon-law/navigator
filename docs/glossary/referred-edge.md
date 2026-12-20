@@ -7,6 +7,8 @@ description: >-
 The Relationship Edge kind `referred`: A referred B to the Firm, so A is a referral source. It runs the opposite way
 from a [Referral](referral.md), which is a Matter the Firm hands to outside counsel.
 
+Code: `model::relationship_kinds::RelationshipKind`.
+
 - Kind: `referred`, one value of the closed [Relationship Edge Kind](relationship-edge-kind.md) vocabulary.
 - Direction: A (the referral source) to B (the referred prospect or client).
 - Endpoints: A [Person](person.md) or [Entity](entity.md) on each end.

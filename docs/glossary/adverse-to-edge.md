@@ -9,6 +9,8 @@ conflict signal: a confident, direct `adverse_to` link to a current client block
 Graph](conflict-check-graph.md). `navigator project adverse add` writes one from the Project's client to a party the
 Project has referenced.
 
+Code: `model::relationship_kinds::RelationshipKind`.
+
 - Kind: `adverse_to`, one value of the closed [Relationship Edge Kind](relationship-edge-kind.md) vocabulary.
 - Direction: A to B. Adversity is often mutual, but the edge records the side that asserted it: the client is A.
 - Endpoints: A [Person](person.md) or [Entity](entity.md) on each end.

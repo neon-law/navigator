@@ -7,4 +7,6 @@ One append-only chunk of text captured during a [Live Inquiry Session](live-inqu
 provider speaker label such as `speaker_1`, but that label is not identity; a lawyer can later map it to a Person or
 session role before confirming an Answer.
 
+Code: `live_inquiry::TranscriptSegment`.
+
 - Design: [`live-inquiry-coverage`](../live-inquiry-coverage.md)

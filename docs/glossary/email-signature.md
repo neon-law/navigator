@@ -7,6 +7,8 @@ An attorney's configured email footer, including the approved confidentiality no
 one copy in the draft, refuses missing configuration and keeps the email unsent for attorney review. Matching trailing
 copies are consolidated; other prose, supplied recipients, reply headers and attachment bytes remain intact.
 
+Code: `store::mail_signatures::MailSignature`, `store::mail_signatures::for_person`.
+
 A matching standalone signature before other text requires review before Gmail access. Clearly quoted history and inline
 prose are preserved; an ambiguous body leaves the existing draft untouched.
 

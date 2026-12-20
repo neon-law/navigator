@@ -9,6 +9,8 @@ gross recovery, the fee received, and the costs recovered, all in integer cents.
 Allocation](iolta-allocation.md) the recovery passed through, and it names the firm-side [Person](person.md) who
 recorded it.
 
+Code: `store::matter_outcomes::MatterOutcome`, `store::matter_outcomes::record`.
+
 A matter has one Matter Outcome. A correction is a new row that supersedes the current one, never an edit, so the chain
 of rows is the audit trail and its newest link is the outcome. [Outcome Calibration](outcome-calibration.md) compares
 these actual figures against the matter's [Outcome Estimates](outcome-estimate.md). Once a Matter Outcome exists, its

@@ -16,6 +16,8 @@ three places, by what the record is for:
 - **As a participant** — a [Person–Project Role](personproject-role.md), for the client side and the firm side. Only
   this one grants a lens on the matter.
 
+Code: `word::matter::Party`, `store::project_references::Party`.
+
 Keeping the three apart is what stops a counterparty named on a caption from ever reading the matter.
 
 - Caption: [`word::matter`](../../word/src/matter.rs) · Schema: [`project_reference`,

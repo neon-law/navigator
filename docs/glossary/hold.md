@@ -10,4 +10,6 @@ fill-in blanks, not holds, and a bracketed link is prose. A hold is flagged in w
 whose text starts `Resolved.` is a checked step. Not a [Legal Hold](legal-hold.md), which keeps a document out of the
 retention purge.
 
+Code: `views::harvard_outline::hold_body`.
+
 - Parser: [`views::harvard_outline::hold_body`](../../views/src/harvard_outline.rs)

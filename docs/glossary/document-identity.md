@@ -8,6 +8,8 @@ duplicates. Deliberately **not unique**: every `assets` row under a slug is one 
 document, S3-style. A null or blank `slug` means a one-off artifact (an inbound attachment, an executed PDF nobody will
 revise) that is a revision of nothing.
 
+Code: `store::documents::DocumentIdentity`.
+
 The slug is lawyer-chosen and never derived from the filename: a re-upload named `captable_final_v2.pdf` must not fork a
 chain, and two unrelated `agreement.pdf` files on one matter must not merge into one. `kind` is immutable across a chain
 — a changed kind is a different document, and belongs under its own slug.

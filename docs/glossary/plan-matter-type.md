@@ -11,4 +11,6 @@ closed. A [Plan Fee Schedule](plan-fee-schedule.md) row prices one type. A [Proj
 `plan_matter_type`, and the Firm's assumption keys name it as their last path segment. The shared vocabulary lets the
 Firm compare work of the same type across those three surfaces.
 
+Code: `store::legal_plans::PlanMatterType`.
+
 - Vocabulary: [`store::legal_plans`](../../store/src/legal_plans.rs)

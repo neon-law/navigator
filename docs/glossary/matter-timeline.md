@@ -8,6 +8,8 @@ description: >-
 The Timeline tab of a [Matter](matter.md) (`/app/projects/{code}/matter-timeline`). It reads stored records only and
 derives no date.
 
+Code: `webapp::matter_redesign::MatterTimeline`.
+
 The firm's Timeline lists the matter's [Docket Entries](docket-entry.md), its [Deadlines](deadline.md) and court dates,
 the events on its [Project Calendar](project-calendar.md), and its other activity: communications, documents, Deadline
 changes, and signed Notations. Each kind has a filter. Calendar events come from the latest backed-up revision of each

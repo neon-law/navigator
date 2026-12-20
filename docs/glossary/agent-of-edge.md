@@ -7,6 +7,8 @@ description: >-
 The Relationship Edge kind `agent_of`: A acts on B's behalf with authority — a registered agent, a collector, or a
 signatory. Where B engaged A to act, a [Retains Edge](retains-edge.md) runs the other way, from B to A.
 
+Code: `model::relationship_kinds::RelationshipKind`.
+
 - Kind: `agent_of`, one value of the closed [Relationship Edge Kind](relationship-edge-kind.md) vocabulary.
 - Direction: A (the agent) to B (the principal).
 - Endpoints: A [Person](person.md) or [Entity](entity.md) on each end.

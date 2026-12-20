@@ -5,6 +5,8 @@ description: "A direct Legal Plan member inquiry screened for conflicts before c
 
 A Plan First Contact links the member's first inbound email to the Firm's [Staged Assignment](staged-assignment.md).
 
+Code: `store::plan_first_contacts::prepare`.
+
 The lookup uses the [Plan Case Number](plan-case-number.md) and the member's address.
 
 The record holds a [Conflict Check](conflict-check.md) and a reply template version. The draft starts a two-day

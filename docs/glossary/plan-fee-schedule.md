@@ -9,6 +9,8 @@ letter, an uncontested divorce, a court appearance — in one state. Rows are da
 to, never edited or deleted, so the table is its own history. Resolution takes the latest row effective on or before the
 date asked, the same rule an [Attorney Rate](attorney-rate.md) follows.
 
+Code: `store::legal_plans::PlanFeeSchedule`.
+
 Each row holds the [matter type](plan-matter-type.md), the state's jurisdiction code, the benefit it covers, what the
 plan pays (`plan_fee_cents`), and the supplemental amounts the Firm may bill beyond the benefit. Amounts are integer
 cents, never floats. A row must name a plan of the same [Firm](firm.md) — the database refuses a schedule row that

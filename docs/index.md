@@ -9,6 +9,7 @@ cannot decay the way the old seven-line stub did.
 
 - [`glossary/`](glossary/README.md) — canonical vocabulary, one file per term, published on one page at `/glossary`.
 - [`deadline-proposals.md`](deadline-proposals.md) — cited date proposals and lawyer confirmation.
+- [`deadlines.md`](deadlines.md) — recording Deadlines, Hearings and Tasks, and the Project and Attorney Calendars.
 - [`agent-workflows.md`](agent-workflows.md) — the five action recipes every agent task reduces to.
 - [`gitops.md`](gitops.md) — branch, PR, release, and deploy flow.
 - [`workspace-layout.md`](workspace-layout.md) — what each crate in the monorepo owns.
@@ -70,6 +71,10 @@ cannot decay the way the old seven-line stub did.
 ## Authorization and policy
 
 - [`access-model.md`](access-model.md) — the role and participation model: who can see what.
+- [`firm-and-brand-administration.md`](firm-and-brand-administration.md) — Firm and Brand admin doors, presentation,
+  approved domains, and host resolution.
+- [`people-administration.md`](people-administration.md) — People, mailboxes, phones, addresses, Firm and Project
+  membership, and Relationship Log observations.
 - [`app-access-boundary.md`](app-access-boundary.md) — network access for client and firm routes.
 - [`rego-policy.md`](rego-policy.md) — the embedded Rego policy that decides authorization.
 - [`oidc.md`](oidc.md) — OIDC sign-in and database-role authorization.
@@ -108,6 +113,8 @@ cannot decay the way the old seven-line stub did.
 ## Project repositories and Matter Pages
 
 - [`project-repositories.md`](project-repositories.md) — the Project workspace and repository contract.
+- [`filing-packets.md`](filing-packets.md) — Filing Packet manifests, the `packet` verbs, and Clark County initial
+  filings.
 - [`project-skills.md`](project-skills.md) — the Project Skill catalog: layout, frontmatter, jurisdiction codes, and
   pinning a playbook onto a Project.
 - [`design-mockups.md`](design-mockups.md) — the one UX lane: an approved design translated into Dioxus.
@@ -152,6 +159,8 @@ cannot decay the way the old seven-line stub did.
 - [`write-only-iceberg.md`](write-only-iceberg.md) — sealed local generations and create-only offsite copies.
 - [`email-summary.md`](email-summary.md) — the support-email summary lane and its end-to-end proof on KIND.
 - [`email-events-pipeline.md`](email-events-pipeline.md) — the email delivery event stream into BigQuery.
+- [`ephemeris.md`](ephemeris.md) — the pinned ephemeris sources, private chart calculation, and `scorpio` reference
+  tables.
 
 ## Worked demos
 

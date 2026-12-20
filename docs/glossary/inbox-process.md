@@ -10,6 +10,8 @@ route — `nef`, `claims_agent`, `chambers`, or `other` — is computed from tra
 body markers), never posted by a client, so the plan a lawyer reviews and the verdict that is applied are the same
 computation. It is advisory: it names the desk a message belongs to, and it files nothing by itself.
 
+Code: `store::inbox::ProcessState`, `store::inbox::UnprocessedRow`.
+
 `other` is the explicit fallback, not a silence: applying it still records the route and the processing time, so the
 backlog stays honest about what was reviewed. The route and processing time ride on the message row as `route` and
 `processed_at`, and a re-run overwrites them with the same truth. A Slack notice to the assigned matter's channel is

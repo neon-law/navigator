@@ -3,44 +3,28 @@ title: "Directly Responsible Individual (DRI)"
 description: "\"DRI\" names two distinct accountability markers, one per domain, and neither implies the other."
 ---
 
-"DRI" names two distinct accountability markers, one per domain, and neither implies the other:
+"DRI" names two distinct accountability markers, and neither implies the other:
 
-- **A matter's DRI** — this entry. `person_project_role.is_lawyer_dri` / `is_client_dri`, seeded at matter-open, scoped
-  to one [Project](project.md).
-- **A Firm's Admin DRI** — `person_firm_role.is_dri`, scoped to one [Firm](firm.md), unrelated to any matter.
-  See [Person–Firm Role](personfirm-role.md) for its invariant (exactly one per active Firm) and the commands that
-  enforce it.
+- **A matter's DRI** — this entry: `person_project_role.is_lawyer_dri` / `is_client_dri`, scoped to one
+  [Project](project.md).
+- **A Firm's Admin DRI** — `person_firm_role.is_dri`, scoped to one [Firm](firm.md). See [Person–Firm
+  Role](personfirm-role.md).
 
-The rest of this entry is the matter-level marker. The natural [Person](person.md) accountable for a [Matter](matter.md)
-— the name to ask "where does this stand?". Every matter carries **two sides** of accountability, seeded at matter-open,
-and each side is a **set**:
+A matter's DRI is the [Person](person.md) accountable for a [Matter](matter.md), the one to ask "where does this
+stand?". Each matter has two sides, each a **set**, seeded at matter-open: **Lawyer DRIs** (the opening lawyer by
+default, else the firm principal) and **Client DRIs** (pre-existing Persons with `role = client`, never a firm
+attorney). The markers live on the participation row, so a DRI is always a matter participant. Participation answers
+"who is involved and what can they see?"; the markers answer "who owns this?".
 
-- **Lawyer DRIs** — the attorneys/admins accountable for the matter inside the firm. The opening lawyer by default
-  (else the firm principal, resolved by role). A matter always has at least one; it may have several, which is how one
-  matter is genuinely two lawyers' responsibility rather than one lawyer's with a note.
-- **Client DRIs** — the **client-side** people accountable for the matter. Each must be a real, pre-existing
-  [Person](person.md) with `role = client` (never a firm attorney — a matter's client of record is a client). The client
-  field exists before the project; the matter is opened *for* that client.
+Code: `store::projects::designate_dri`, `store::participation::add_participant`.
 
-Each is an **accountability marker on the person's participation row** — `person_project_role.is_lawyer_dri` and
-`is_client_dri`, booleans any number of rows per matter may carry. A DRI is therefore a matter person **by
-construction**: the marker lives on the membership row, so there is no way to name a DRI who is not on the matter. The
-participation ledger still records the broader involvement/access it always did (a `client` participation for matter
-visibility, co-counsel, other lawyers); the DRI flags single out *who is accountable* on each side. Participation
-answers "who's involved and what can they see?"; the flags answer "who owns this?".
+- **The lawyer set is never empty.** The last accountable lawyer cannot step off or be removed.
+- **Changes are authorized and audited.** Any lawyer DRI may add or remove another; the client side takes the lawyer
+  tier and above; Owner and Admin pass both. When the lawyer set is empty, a lawyer-tier participant already on the
+  matter, or Owner/Admin, names the first. Every designation and removal appends a `relationship_log` entry naming the
+  actor, the matter, and the person moved.
 
-Two rules bound the sets, both enforced in `store::participation` through tested cardinality checks:
-
-- **The lawyer set is never empty.** The last accountable lawyer cannot step off and cannot be removed from the matter.
-- **Changing either side is authorized and audited.** A matter's lawyer DRIs govern their own side — any of them may
-  add or remove any other — while the client side takes the lawyer tier and above. Owner and Admin pass both. A matter
-  whose lawyer set is empty is named by a lawyer-tier participant already on it, or by Owner/Admin. Every designation
-  and removal appends a `relationship_log` entry naming the actor, the matter, and the person moved.
-
-A matter is opened against a pre-existing [Entity](entity.md), **for** a pre-existing client, **and** always on a
-[retainer](engagement--retainer.md). Execution follows the [Official](official.md) rule. The matter-open service
-validates the entity and the client role before any row is created.
-
-- Schema and command: [`store::projects`](../../store/src/projects.rs) (the `is_lawyer_dri` / `is_client_dri` fields);
-  `store::projects::designate_dri_in_surreal` writes the membership record and its marker as one act
-- Rules, authorization, and the audit write: [`store::participation`](../../store/src/participation.rs)
+A matter is opened against a pre-existing [Entity](entity.md), for a pre-existing client, always on a
+[retainer](engagement--retainer.md); execution follows the [Official](official.md) rule. The open validates the entity
+and the client role before any row is created. See [Designating a DRI after the
+open](../access-model.md#designating-a-dri-after-the-open).

@@ -7,6 +7,8 @@ An Email Receipt identifies one inbound message within a deployment and receivin
 redelivery reuse the archive, letter, and workflow key. It exists before archiving finishes, so a pending receipt can
 identify interrupted intake.
 
+Code: `store::email_receipts::EmailReceipt`.
+
 The receipt ID correlates operational telemetry without exposing the sender or message. `email_delivery.state` is the
 authoritative Slack delivery status. Receipt lookups resolve that status when a delivery record exists; before delivery,
 the receipt reports its initial `not_attempted` value.

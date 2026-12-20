@@ -10,4 +10,6 @@ still resolves through the store-Template binding it was opened against, and a T
 lifecycle, not a stale run. The notation board's STALE column flags such runs, and `navigator project notations` refuses
 its pre-flight while one is open.
 
+Code: `store::templates::run_is_stale`.
+
 No table of its own — staleness is computed for the `notation` run and its Template.

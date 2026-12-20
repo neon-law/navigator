@@ -11,6 +11,8 @@ court assigns, the filing and trial dates, each caption [Party](party.md) with i
 of record. `notation pdf` and `notation word` compose each pleading's caption from it, and `Y019` checks that it is
 complete.
 
+Code: `store::matter_captions::MatterCaption`, `store::matter_captions::replace_for_project`.
+
 `navigator project sync` stores the block with the Project, one per Project, so the matter page never reads git. The
 `case_caption` and `party_roster` [Sections](section.md) prefer each fact it declares over the stored case row. A
 manifest with no `matter:` key leaves the stored caption alone; `matter: {}` clears it. A caption party is caption text

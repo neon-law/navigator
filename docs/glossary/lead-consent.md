@@ -8,6 +8,8 @@ Evidence of the SMS wording, policy version, and opt-in choice, the callback wor
 the source page presented when a [Lead](lead.md) submitted a request. A choice counts only when the submission carries a
 phone number to reach.
 
+Code: `store::leads::ConsentEvent`.
+
 The table is `lead_consent`.
 
 Schema: [`lead_consent`](../../store/postgres/schema.sql).

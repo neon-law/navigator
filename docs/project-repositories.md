@@ -689,6 +689,27 @@ Docket Entry.
 reconciles existing names; ambiguous links and colliding names stop it. An unresolved docket link is left as filed: the
 command invents no entry number and does not rewrite those bytes.
 
+### Docket entries by hand
+
+`navigator project docket list|add|link-document|supersede` reads and writes a Project's [Docket
+Entries](glossary/docket-entry.md) through `GET`/`POST /app/api/projects/{id}/docket` at Lawyer tier, scoped to a
+participant; `docket ingest` records one entry per court notice through the same door. The synced `case-timeline` Agent
+Skill is how a Project keeps its timeline here rather than in a memo.
+
+An eFileNV service notice can link a filed PDF while its court entry number is pending. Use `navigator project docket
+add --number-pending` when the number is missing and supply the date the court set for a hearing. A pending entry
+retains its filing and remains visible on the timeline. Renumber leaves its filename in place until a known number is
+recorded against the same document.
+
+Docket ingest queues each person on a saved court notice's service list after recording the numbered Docket Entry. A
+retry reuses the entry's contact job. Run `navigator project docket service-list-status` for written, pending, and
+failed counts. The job writes a Person and a Relationship Log observation without granting Project access.
+
+`docket renumber` lists each filing made under the older `docket/<case>/di-<n>[-<att>]-<slug>.pdf` name beside its [DKT
+Number](glossary/dkt-number.md) name; ingest still recognises those filings, so nothing is filed twice. Pass `--apply`
+to reconcile linked filings. An [Unresolved Docket Link](glossary/unresolved-docket-link.md) stops that rename and
+leaves the filed bytes in place.
+
 ## Existing Project setup
 
 Setup reconciles a Project's Drive, source repository, Slack, calendar, contacts, and Notion resources.
@@ -1678,3 +1699,132 @@ Project code is the floor.
 
 This contract deliberately leaves deployment provisioning, access reconciliation, and migration to their own
 implementations. Those changes must preserve these authorities and may not reintroduce legal files into Git.
+
+## Project lifecycle commands
+
+These are the commands behind the [Project](glossary/project.md) lifecycle.
+
+**Close.** Status changes go through `store::projects::transition_project_with_reason`. The REST door is `POST
+/app/api/projects/{id}/lifecycle`, which `navigator project close` calls; the `close_project` MCP tool calls the command
+directly. `PATCH /app/api/projects/{id}` rejects a `status` field, so `closed_at` is derived only inside the transition
+command. Close and archive may carry an RFC 3339 `effective_at` between matter-open and now; the command derives
+`closed_at` from it, which corrects an existing retention start. Without it, a new close starts at the server's current
+time and an existing stamp is preserved. A first close requires one of four pitch reasons or three active-matter
+reasons, matching the pre-close onboarding classification. An active-matter close requires a completed e-signature
+envelope tied to the Project's onboarding notation. A pitch requires an offboarding document on file. For a pitch closed
+as declined, lapsed, or withdrawn, the REST lifecycle endpoint files an internal letter before the transition, and
+retries reuse that letter. Other pitch reasons and the `close_project` MCP tool require an offboarding document already
+on file.
+
+**Close with a Closed Repository.** `navigator project close <code>` fetches `origin/main` and archives that commit when
+it equals the local `HEAD` and `main` on each recorded forge, then closes the Project, files the [Closed
+Repository](glossary/closed-repository.md) ZIP, and verifies that each repository is archived. A mismatch names both
+commits and holds the close. Re-archiving files a new revision of the existing `closed_repository` asset, and the
+readback reports the commit on each configured forge. `--dry-run` verifies the repositories and main commits without
+filing or archiving; `--no-archive` closes and files while leaving the forges writable. For an already closed Project,
+`navigator project repository archive <code> --dir <checkout>` (also `--dry-run`) resumes filing and archiving after the
+reported refusal is fixed. `navigator project status <code>` reports the archived flag and commit on each configured
+forge when the site and forge sessions can verify them. `project close <code> --no-repository` closes a Project with no
+checkout, or whose Brand host is retired, through the signed-in session; it files no snapshot and records a note that
+none was filed. `navigator site firm retire <slug> --to <firm>` or `--close --reason <reason>` empties a Firm of every
+Project without checkouts, then deletes it; `--dry-run` prints the plan.
+
+**Offboard.** `navigator project offboard --filed` finishes a close from an offboarding PDF already on the Project, and
+`navigator project offboard --cancel` retires an [Offboarding](glossary/offboarding.md) Notation still at BEGIN.
+
+**Reopen.** `navigator project reopen <code> --reason new_matter_event` accepts an optional `--effective-at` and appends
+a [Project Status Transition](glossary/project-status-transition.md). It clears the current close date and reason,
+preserves previous entries and filed repository archives, and leaves unarchiving to the operator. `navigator project
+status` shows the transition history.
+
+**Delete a closed pitch.** Preview with `navigator project delete <code> --dry-run`; to delete, drop `--dry-run` and
+type the Project code in an interactive terminal. Deletion removes the portal mount and Deadlines, retires Tasks from
+the live workspace, and keeps the immutable Task Events. The command works without a source repository and leaves
+object-storage archives in place.
+
+**Rename.** `navigator project rename` and `POST /app/api/projects/{id}/code` record a [Project Code
+Rename](glossary/project-code-rename.md) in the same transaction: the follow-up for the Forgejo repository
+(`<firm-slug>/<code>`), the Project Folder names, the documents prefix (`projects/<code>/documents`), the finance prefix
+(`finance/<code>`), and `repository_url` when its last segment is the old code. `hudson ops forgejo
+apply-project-code-rename` renames the Forgejo repository and writes that URL. Folder names and object prefixes stay on
+the job until the operator marks each one complete. A second rename waits until the open follow-up is finished.
+
+**List, describe, and set.** `navigator project list` scans the Projects visible to the session, with lifecycle, opening
+date, one-line summary, and whether the configured workspace holds a checkout; `--query` filters by code or summary,
+`--status` by lifecycle, and `--json` emits structured output. The Project description is a client-safe scope summary of
+about 200 words, edited in the web app or with `navigator project set <code> --description "…"` and read on the lawyer
+Overview or with `navigator project status <code>`; the [Nightly Project Update](glossary/nightly-project-update.md)
+copies it to the internal Slack channel. `navigator project set --timezone` sets the Project calendar's IANA zone.
+Without one, the calendar uses the governing jurisdiction's single zone, then the zone shared by the current case
+venues, then `America/New_York`; changing the default leaves saved Deadline dates and hearing instants in place.
+`navigator project create --onboarding-jurisdiction <state>` and `navigator project set --jurisdiction <state>` set the
+onboarding jurisdiction; Project status and the lawyer's matter details show it.
+
+**Firm assignment.** `store::schema::apply` assigns each unowned Project to the Firm wearing its brand, then to the
+anchor Firm only when no Firm wears that brand. It never creates a Firm and preserves existing assignments.
+`UpdateProjectCommand` and `navigator project set --firm <name> --brand <key>` change the pair; the CLI resolves the
+Firm name through the caller's authorized Firm directory.
+
+## Logging Communications
+
+`navigator project communication create|list` writes and reads a [Communication](glossary/communication.md) through
+`GET`/`POST /app/api/projects/{id}/communications`, at Lawyer tier and scoped to a participant.
+
+- **Calls.** Log a phone call or other off-system contact on the `call` channel with its direction, counterparty and
+  role (`opposing_counsel`, `client`, `court`, or `other`), start and duration, whether it was recorded and with whose
+  consent, the meet-and-confer issue, and what was agreed.
+- **Email.** Record the counterparty's role and the external message identifier with `--source-ref`. Link an inbound
+  acknowledgment of an outbound email in the same Project with `--acknowledges`. When a hand-logged email resembles
+  another active entry, the CLI names the possible duplicate Communication IDs for review.
+- **Text messages.** `navigator project communication create --channel sms --direction inbound|outbound` logs an
+  existing text; the stored channel is `sms_inbound` or `sms_outbound`. `--asset-id` links a filed document from the
+  same Project, such as a photo; a photo-only text can use an empty `--body-file`.
+- **Retire a mistaken entry** with `navigator project communication retire <id> --reason <reason>`.
+- **Correct a misfiled direction** with `navigator project communication correct <id> --direction <inbound|outbound>
+  --reason <reason>`. The channel follows the direction, and `--counterparty` replaces a wrongly named other party.
+
+## Trademark Applications
+
+A [Trademark Application](glossary/trademark-application.md) lives at `trademarks/<slug>.yaml`. The rules and parsers
+are in [`model::trademark`](../model/src/trademark/mod.rs).
+
+- `navigator project trademark check <path>` applies the offline `TM` rules, classifies each identification against the
+  machine's ID Manual copy as `exact`, `fill_in`, or `free_form`, quotes the USPTO fees per class with any Firm fee on
+  separate lines, and exits non-zero on any error. With a Firm fee it also prints the `navigator project invoice create`
+  command that drafts the matching invoice lines, for the lawyer to review and run.
+- The quote prices the application as it would be filed now: the base fee per class, the free-form surcharge for each
+  `free_form` class, the long-wording surcharge, and the insufficient-information surcharge on every class while a
+  required element is missing. Free-form wording is a warning.
+- Before checking, download the entire [USPTO ID Manual](https://idm-tmng.uspto.gov/) as CSV with the Term ID, Class,
+  Description, and Status columns, and load it with `navigator project trademark id-refresh --from <export.csv>
+  --version-date <date>`. The check prints the copy's date and verifies any `id_manual` Term ID against the class and
+  wording. Statuses M and X remain acceptable and are reported for review; status D identifies deleted wording.
+  `navigator project trademark id-search <words>` searches the dated copy.
+- `navigator project trademark sheet <path>` prints the Trademark Center input sheet, screen by screen in entry order,
+  ending at the signature screen, where the signatory signs and the lawyer pays and submits. `--json` prints the same
+  fields as an ordered list. The sheet refuses an application `check` fails.
+- `navigator project trademark file <path>` files the application as a
+  [Trademark Filing Run](glossary/trademark-filing-run.md).
+- `navigator project trademark parse-tsdr <file.xml>` reads a saved TSDR WIPO ST.96 record into the application shape.
+  `navigator project trademark import <path> --serial <n>` reads the filed application's TSDR record with the Firm's key
+  from `USPTO_TSDR_API_KEY` (`--xml <file>` reads a saved record). It stages the record as an internal document under
+  `documents/Work Product/Trademarks/` for `navigator project sync`, and folds the owner, classes, and filed record into
+  the application: TSDR wins for what it reports, and the file keeps specimens, ID Manual references, the license, and
+  the signer. It queues each Deadline the record calls for on the court-date review queue as a calendar-day proposal:
+  the first-examination check, the office action response, the opposition period, the Statement of Use, and the Section
+  8 and Section 8 and 9 windows. The `filed` block records each queued replay key, so importing the same record again
+  changes nothing.
+- `navigator project trademark wording <dir>` lists the identification wording of every registered application under a
+  directory, such as a Firm Workspace, for a new application to reuse.
+
+## Distribution copies and OCR transcripts
+
+For a distribution copy of a [Document](glossary/document.md), run
+`navigator site document sanitize --project <code> --file <source.pdf> --out <new.pdf> --letterhead <approved.pdf>` from
+the Project checkout. Poppler and Tesseract run locally. The command checks the first-page header against the approved
+reference and the Project Brand, checks for draft text, and writes a new PDF from rendered pages. The report lists
+source structures omitted from the new PDF. Resolve redaction annotations and optional layers in a PDF editor first. Add
+`--record` to file the checked copy as a separate internal Document.
+
+`navigator site document transcribe <pointer>` renders and OCRs each PDF page locally and files the text as a
+`transcript` revision. Use `--text-file` to file a reviewed UTF-8 transcript against the same source revision.

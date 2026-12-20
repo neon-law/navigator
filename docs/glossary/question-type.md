@@ -17,3 +17,5 @@ Route](questionnaire-route.md). `N117` requires every `custom_text__*` role to b
 acyclic routing graph with complete choice coverage and paths to `END`. Use the glossary model and its dotted fields —
 `person__client` plus `{{person__client.email}}` — before reaching for a custom primitive. See
 [`notation-authoring`](../notation-authoring.md).
+
+Code: `model::question_registry::QuestionType`.

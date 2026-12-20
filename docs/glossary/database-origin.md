@@ -7,6 +7,8 @@ A Database Origin records how an application database acquired initial authority
 actually newly created database to its creation operation, verified tier, and initial authority and schema contracts. It
 is distinct from captured-source enrollment and durable-object ownership.
 
+Code: `store::postgres::native_origin::create`.
+
 Only a successful unique database creation can initialize a fresh-native origin, before application data is seeded. An
 empty database, a runtime flag, or an existing connection cannot establish that origin. Unknown, foreign, partial, or
 ambiguous authority fails admission. Restoring rows into another database does not transfer its creation identity.

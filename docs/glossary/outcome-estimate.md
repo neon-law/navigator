@@ -14,6 +14,8 @@ with a probability in basis points and a gross recovery in integer cents:
 | `settle` | The matter settles before trial. |
 | `lose` | The client recovers nothing; its recovery is always 0. |
 
+Code: `store::outcome_estimates::OutcomeEstimate`.
+
 The three probabilities sum to 10000. Each estimate also records its author, when it was recorded, the expected
 resolution date, and an optional note. Rows are only ever added to, like a [Case Stage](case-stage.md)'s history: the
 newest row is the current estimate, and the older rows are the record of how the lawyer's view moved.

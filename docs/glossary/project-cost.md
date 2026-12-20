@@ -12,6 +12,8 @@ Reference](cost-source-reference.md). A receipt-backed cost awaiting a Mercury m
 A lawyer can link a later charge to the issued invoice line that already billed it. Select the matching line and give a
 reason. The Project Cost audit shows unmatched invoice lines and candidate matches for unbilled charges.
 
+Code: `store::project_costs::ProjectCost`.
+
 Confirmed, unbilled costs pass through to a matter invoice at their recorded amount, with quantity one. They remain
 separate from the legal-services fee, including when an agreed flat fee covers the work. The invoice review binds the
 cost's amount, description, payee, and date; changing those inputs requires a fresh review before generation.

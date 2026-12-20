@@ -8,4 +8,6 @@ resume scanning for [DocuSign completions](docusign-completion.md). The same acc
 acknowledged [Connect delivery](../docusign-esignature.md#connect-health-and-recovery) and when Navigator last attempted
 an operations notice. A delivery or notice can precede the first completed scan.
 
+Code: `store::docusign_completion::cursor`, `store::docusign_completion::checkpoint`.
+
 The table is `docusign_completion_cursor`.

@@ -8,6 +8,9 @@ given pair `(notation_id, machine_kind)` moved from one state to another via som
 JSON payload (the respondent's answer for questionnaire signals; `None` for workflow signals). The durable runtime
 appends these so replay is deterministic, and the "current state" of a pair is the `to_state` of its latest row.
 
+Code: `store::notation_events::NotationEvent`, `store::notation_events::append_event`,
+`workflows::runtime::WorkflowEvent`.
+
 The on-disk shape mirrors the runtime type [`workflows::runtime::WorkflowEvent`](../../workflows/src/runtime.rs); both
 layers stay in sync because the worker writes them through `ctx.run`.
 

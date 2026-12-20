@@ -8,4 +8,6 @@ the [Legal Plan Claim Form](legal-plan-claim-form.md). Navigator stores the edit
 participating lawyer in a signed-in browser. The preparation workflow receives the browser link and missing field
 labels.
 
+Code: `store::restricted_claim_drafts::Draft`, `store::restricted_claim_drafts::file`.
+
 The table is `restricted_legal_plan_claim_draft`.

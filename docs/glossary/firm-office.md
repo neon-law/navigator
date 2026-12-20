@@ -11,6 +11,8 @@ serves. The public footer lists every one. A notation fills `{{firm.office.addre
 Caption](matter-caption.md) takes the same office for any counsel firm, address, telephone, or email it leaves out. A
 jurisdiction where the Firm has no office takes its default office, and the render names the office it used.
 
+Code: `views::brand::FirmOffice`.
+
 - Shape: [`views::brand::FirmOffice`](../../views/src/brand.rs) · Resolver:
   [`cli::letterhead::office_for_project`](../../cli/src/letterhead.rs)
 

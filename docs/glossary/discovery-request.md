@@ -8,6 +8,8 @@ description: >-
 One served set of written discovery on a litigation case, with its numbered items and the responses and objections to
 each. Its kind (`device`) is one of three:
 
+Code: `store::cases::DiscoveryRequest`.
+
 - **Interrogatories** — written questions the responding party answers under oath.
 - **Requests for production** — demands to produce documents or things for inspection.
 - **Requests for admission** — statements the responding party must admit or deny.

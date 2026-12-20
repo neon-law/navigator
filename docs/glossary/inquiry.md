@@ -9,6 +9,8 @@ Inquiry Session tracks whether the transcript answered it. The term is broader t
 because deposition outline items, witness-prep prompts, and intake checklist items can also be Inquiries. An ordered
 group of Inquiries is an **Inquiry Set**.
 
+Code: `live_inquiry::Inquiry`, `live_inquiry::cover_transcript_text`.
+
 Use Inquiry rather than "interrogatory" for the generic product noun: an interrogatory is already a formal written
 discovery device in litigation.
 

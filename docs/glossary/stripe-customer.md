@@ -8,6 +8,8 @@ When Navigator drafts a [Stripe Invoice](stripe-invoice.md), it bills the matter
 Stripe Customer on the account the invoice collects into. The Customer's id is saved per Firm, Stripe account, and
 Person, so the next invoice on that account reuses it; a Customer deleted in Stripe is replaced and the new id saved.
 
+Code: `store::stripe_customers::find`, `store::stripe_customers::lock_identity`.
+
 The table is `stripe_customer`.
 
 Schema: [`stripe_customer`](../../store/postgres/schema.sql).

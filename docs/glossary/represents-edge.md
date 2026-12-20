@@ -8,6 +8,8 @@ The Relationship Edge kind `represents`: A acts as counsel for B. It records opp
 another matter, and co-counsel's client, so a later matter can collide with the lawyer or law firm as well as with the
 party.
 
+Code: `model::relationship_kinds::RelationshipKind`.
+
 - Kind: `represents`, one value of the closed [Relationship Edge Kind](relationship-edge-kind.md) vocabulary.
 - Direction: A (counsel) to B (the represented party).
 - Endpoints: A [Person](person.md) or [Entity](entity.md) on each end; A is a lawyer or a law firm.

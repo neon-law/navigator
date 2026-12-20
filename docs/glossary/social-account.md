@@ -7,6 +7,8 @@ A provider account authorized to publish and manage social interactions for one 
 are encrypted with the owning Firm's runtime KMS key; readers see account identity and granted scopes, never tokens.
 Revocation disables Navigator's use of the connection while preserving its audit metadata.
 
+Code: `store::social_accounts::SocialAccount`, `store::social_accounts::connect`.
+
 Every provider request re-reads the account, its Brand, and the Brand's Firm, and checks the granted permissions against
 the provider's required set. Facebook and Instagram connect through Facebook Login and hold Page tokens issued from a
 long-lived user token, which do not expire. A Threads token is refreshed in its last week and a YouTube token from its

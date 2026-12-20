@@ -5,6 +5,8 @@ description: One saved invoice request and the matter work reserved for it, reta
 
 ## Matter Billing Batch
 
+Code: `store::billing_batches::MatterBillingBatch`, `store::billing_batches::insert`.
+
 A **Matter Billing Batch** freezes the billed [Person](person.md)'s name and email, the invoice lines, the [Time
 Entries](time-entry.md) and [Project Costs](project-cost.md) it reserves, and the payment destination before calling
 Stripe. Its identifier supplies every Stripe write's idempotency key (`{batch}/{step}`). Reserved work cannot be written

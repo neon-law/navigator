@@ -9,6 +9,8 @@ day, newest first, built from the records already stored on the matter. It is th
 page kind — the one section that page requires — and reads history rather than working it: there is no per-item status
 to set and nothing firm-only to hide from a lens.
 
+Code: `rules::dashboard::Section`.
+
 The vocabulary is closed: `rules::dashboard::Section` names it `activity_log`, and its component in `webapp::sections`
 renders an empty state until the matter has records to show.
 

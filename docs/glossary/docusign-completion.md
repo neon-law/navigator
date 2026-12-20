@@ -7,4 +7,6 @@ A verified Connect delivery and a scheduled account poll register the same compl
 The worker records the Project assignment before filing the signed PDF and completion certificate. Unresolved
 assignments go to the Firm for review.
 
+Code: `store::docusign_completion::enqueue`, `store::docusign_completion::claim`.
+
 The table is `docusign_completion`.

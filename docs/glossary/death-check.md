@@ -4,15 +4,14 @@ description: "A Death Check starts a Vesta estate plan's triggers when a DeleteY
 ---
 
 An optional service that sets the triggers in a [Vesta Estate Planning](vesta-estate-planning.md) estate plan in motion
-when the client dies. The client and the firm write those triggers together while drafting the plan: who to tell, which
-claims to file, such as a life insurance claim, and which accounts to close. The check runs only while the client holds
-an active DeleteYourData.com subscription and only if the client turns it on.
+when the client dies. The client and the firm write those triggers while drafting the plan: who to tell, which claims to
+file (such as life insurance), and which accounts to close. The check runs only while the client holds an active
+DeleteYourData.com subscription and has turned it on.
 
-It is **client-English, not a schema noun** — like [Referral](referral.md), it names an offer a lawyer makes out loud,
-not a table. The offer is authored as a `sibling_practices` card in the DeleteYourData.com home catalog
-([`neon/locales/en/delete-your-data/home.yaml`](../../neon/locales/en/delete-your-data/home.yaml)) pointing at Vesta,
-and Vesta's home carries the reciprocal card back to DeleteYourData.com. The copy promises the check, not any particular
-probate, tax, insurance, or removal outcome.
+It is client-English, not a schema noun: like [Referral](referral.md), it names an offer, authored as a
+`sibling_practices` card in the DeleteYourData.com home catalog
+([`neon/locales/en/delete-your-data/home.yaml`](../../neon/locales/en/delete-your-data/home.yaml)) with a reciprocal
+card on Vesta's home. The copy promises the check, not any probate, tax, insurance, or removal outcome.
 
 ## Why a life insurance claim needs a trigger
 

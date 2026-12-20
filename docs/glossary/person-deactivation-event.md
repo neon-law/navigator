@@ -8,6 +8,8 @@ deactivated Person, such as a former employee, cannot sign in, and every session
 and person pickers leave them out, and they come off their matters. Their record and history stay, and Admin → People →
 Former members lists them for reactivation.
 
+Code: `store::persons::deactivation`.
+
 The table is `person_deactivation_events`.
 
 Schema: [`person_deactivation_events`](../../store/postgres/schema.sql).

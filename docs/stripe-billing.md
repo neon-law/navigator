@@ -152,3 +152,41 @@ navigator project invoice attach-pdf <invoice-uuid> <document-uuid> --invoice-nu
 ```
 
 The link points to that exact Document revision. Project Cost receipts retain their own receipt links.
+
+## Stripe webhooks and the missed-event check
+
+Stripe notifications at `/webhook/stripe/{firm}/{account}` refresh the Firm's invoices from their authenticated provider
+account. Point each account's Stripe webhook destination there for the `invoice.*` events, then store its signing secret
+with `navigator site firm secret set --kind webhook`. A draft deleted in Stripe before it was sent becomes void in
+Navigator, and its Time Entries and Project Costs return to unbilled.
+
+An hourly missed-event check reads every provider-bound open invoice and every recently updated one from Stripe, as
+Refresh from Stripe does, so a payment, a send, or a draft deleted in Stripe shows within the hour. It runs unless
+`NAVIGATOR_DBOS_STRIPE_INVOICE_RECONCILIATION_ENABLED=false`.
+
+## Link existing Stripe charges to time and costs
+
+For work billed directly in Stripe, import the issued invoice with `navigator project invoice import-stripe
+<stripe-invoice-id>`; choose `--account operating` for an invoice issued on Operating. Navigator verifies the invoice on
+that account and records it once. On the matter's Finances tab, select that invoice beside each unbilled Time Entry or
+confirmed expense it covers, or run `navigator project invoice link-time <invoice-uuid> <entry-uuid>` and `link-cost
+<invoice-uuid> <cost-uuid>`. Linked work leaves the next invoice preview. Linking records the existing charge without
+sending an invoice or collecting payment.
+
+## Invoice credits and replacements
+
+A credit line takes `--credit`, `--credit-reason`, and one source: `--credit-payment <payment-uuid>` for an unused
+payment balance or `--credit-transfer <journal-entry-uuid>` for a cleared trust transfer. Find a recorded payment UUID
+with `navigator project invoice payments <invoice-uuid>`.
+
+To replace an issued invoice, create a Stripe draft with `--replaces-invoice <original-uuid>` and lines that match the
+original total. The draft shows the original total, payments carried, and the replacement balance. Disable collection on
+the original, then the responsible lawyer runs `navigator project invoice approve-replacement <draft-uuid>
+--original-inactive`. Send the reviewed draft after approval.
+
+## Two-account provider test
+
+Run `cargo test -p billing two_account_invoice_lifecycle -- --nocapture`. It reads `STRIPE_SANDBOX_NEVADA_SECRET_KEY`
+and `STRIPE_SANDBOX_OPERATING_SECRET_KEY` from the environment. Each must be an `sk_test_` key for a distinct account.
+The test skips when a key is absent and rejects malformed keys before making requests. Each run creates isolated
+test-clock customers, checks invoice ownership and balances, and removes its clocks and coupon.

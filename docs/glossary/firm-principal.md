@@ -9,6 +9,8 @@ firm-wide [Attorney Rate](attorney-rate.md) for the Firm's people, their own rat
 type a rate on a single [Time Entry](time-entry.md) (Waleed, 2026-12-05). Everyone else on the Firm reads the rates on
 `/app/portal/rates` but sees no form; an entry they save takes the resolved rate.
 
+Code: `store::firm_principals::set_principal`, `store::firm_principals::may_set_rate`.
+
 It is `person_firm_role.is_principal`, a per-Firm designation on the membership, not a deployment tier and not a list of
 names, so each Firm using Navigator controls its own rates. A deployment Owner or Admin who is not a principal of a Firm
 sets no rate there. When principals were introduced (2026-12-06), every admin member of a Firm became one; a Firm

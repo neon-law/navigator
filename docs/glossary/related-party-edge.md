@@ -8,6 +8,8 @@ The Relationship Edge kind `related_party`: A and B are related — family, affi
 It is a softer signal than an [Adverse To Edge](adverse-to-edge.md): the conflict check flags it for lawyer review
 rather than blocking.
 
+Code: `model::relationship_kinds::RelationshipKind`.
+
 - Kind: `related_party`, one value of the closed [Relationship Edge Kind](relationship-edge-kind.md) vocabulary.
 - Direction: A to B. The tie is symmetric in meaning, so it is recorded once.
 - Endpoints: A [Person](person.md) or [Entity](entity.md) on each end.

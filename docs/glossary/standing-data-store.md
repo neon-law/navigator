@@ -7,6 +7,8 @@ Where Navigator's persistent rows live. PostgreSQL is the relational model for n
 connection pool and timestamped migrations; Apache AGE supplies relationship graph traversal. Use the supported
 PostgreSQL write path for a domain whose authority is configured there.
 
+Code: `store::application_store::ApplicationStore`.
+
 PostgreSQL owns the stored state. See [Storage models and writes](../storage-models.md).
 
 - Model: [`store/postgres/schema.sql`](../../store/postgres/schema.sql)

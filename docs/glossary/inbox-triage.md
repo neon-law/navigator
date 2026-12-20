@@ -14,6 +14,8 @@ Client email and SMS may be flagged privileged by a confident classifier, while 
 A suggested Project is never applied on its own. A person confirms or corrects it, and the row remains in the review
 queue until privilege is settled too. The row records these decisions as an auditable disposition.
 
+Code: `store::inbox_triage::InboxTriage`, `store::inbox_triage::record`.
+
 When DBOS Inbox triage is enabled, a Firm-side Project participant can approve filing one reviewed Message as an
 internal [Communication](communication.md). The approved filing names the Message, Project, review revision and current
 [Inbox Assignment](inbox-assignment.md). The worker rechecks that scope and the approver's access before it writes.

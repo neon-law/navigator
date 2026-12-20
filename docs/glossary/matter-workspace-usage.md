@@ -8,6 +8,8 @@ description: "One completion's model usage in a Matter Workspace, recorded at th
 input, output, five-minute and one-hour cache writes, and cache reads). It also records the rate charged for each class
 in integer USD micros per million tokens, and the completion's cost. A failed completion records nothing.
 
+Code: `store::matter_workspace::NewWorkspaceUsage`, `store::matter_workspace::record_usage`.
+
 Rates come from the gateway's dated rate table (`gateway::rates::RATE_TABLE`), one row per model, Vertex location, and
 effective date, read from Google's partner-model price page. The workspace completes on the US multi-region endpoint
 (`us`) at that endpoint's rates. A model or location with no row refuses to run. A completion's cost is every token

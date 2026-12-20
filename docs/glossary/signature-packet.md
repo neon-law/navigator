@@ -10,3 +10,5 @@ the rendered text layer and reports its absolute page and position before anythi
 the unsent envelope in the Firm's DocuSign account with each field at the reported position. Sending stays the lawyer's
 act. A packet is not a [Notation](notation.md): no Template, questionnaire, or workflow state backs it. See [Assemble a
 Signature Packet](../docusign-esignature.md#assemble-a-signature-packet).
+
+Code: `cli::projects::signature_packet::Packet`, `cli::projects::signature_packet::assemble`.

@@ -7,6 +7,8 @@ A Document Chain Archive tracks one chain and deletion time through archiving, r
 [items](document-chain-archive-item.md) record the verified copies of individual revisions. It belongs to one
 [Project](project.md) and its Firm.
 
+Code: `store::document_retention::reconcile_soft_deleted`, `store::document_retention::restore_chain`.
+
 The table is `document_chain_archive`.
 
 Schema: [`document_chain_archive`](../../store/postgres/schema.sql).

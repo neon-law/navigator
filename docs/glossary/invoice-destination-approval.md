@@ -12,6 +12,8 @@ rules allow it. A missing trust route never moves unearned money to Operating; i
 earned, any firm lawyer on the matter may approve Operating for it with a reason. A lawyer may still keep any invoice in
 trust.
 
+Code: `store::invoice_destinations::OperatingApproval`, `store::invoice_destinations::choose`.
+
 The approval is the audit record: who approved, when, why, the destination, and the reviewed invoice digest. The invoice
 or [Matter Billing Batch](matter-billing-batch.md) that collects under it references it, and every retry stays pinned to
 it. It is never edited or deleted.

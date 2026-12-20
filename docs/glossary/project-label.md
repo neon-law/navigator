@@ -8,6 +8,8 @@ filtering. A [Project](project.md) can carry several labels. Each label has a st
 category. Retiring a label hides it from active filters and prevents new assignments. Existing assignments remain
 available on the Project.
 
+Code: `store::project_labels::Label`.
+
 Assignments are visible within the label's Firm. Firm administrators manage the catalog, and firm-side Project
 participants manage assignments. The Projects page displays active labels and groups its filters by category. A
 selection matches any chosen label within each category and requires a match in every selected category.

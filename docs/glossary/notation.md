@@ -7,6 +7,8 @@ description: >-
 One [Template](template.md) filled in for a [Person](person.md) inside a [Project](project.md). It keeps its pinned
 Template and questionnaire snapshot as its workflow advances.
 
+Code: `store::notations::Notation`.
+
 An unfinished engagement has one current run per Template version on its Project. A duplicate create for that version
 returns its ID while preserving the respondent and answers. A change to a repository Draft can open a fresh Notation
 with its own source pin.
