@@ -104,6 +104,12 @@ helpers into the sanctioned seams, and name a test before the change that satisf
 on the required source scope and reports expanded workspace coverage. Re-verify coverage when subtracting tests. See
 [`docs/agent-workflows.md`](docs/agent-workflows.md).
 
+## Build within the baseline
+
+Every Rust build fits one baseline machine: `blacksmith-8vcpu-ubuntu-2404`, 8 vCPU and 32 GB. CI/CD, the coding
+factories, and the macOS devices that build Navigator features size their memory and CPU to it. When a crate outgrows
+it, measure the peak and reduce it; a larger runner raises the cost of every release, so propose one only with its cost.
+
 ## Helpful commands
 
 ### Reading the ontology
