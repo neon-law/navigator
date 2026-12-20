@@ -357,3 +357,33 @@ mod tests {
         assert!(served(K::None).is_empty());
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::{matter_list_kind, MatterListKind};
+    use crate::people::ViewerRole;
+    use crate::workspace_agenda::server_harness::serve;
+    use store::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn each_tier_reads_its_own_matter_list() {
+        for (role, expected) in [
+            (ViewerRole::Owner, MatterListKind::Firm),
+            (ViewerRole::Admin, MatterListKind::Firm),
+            (ViewerRole::Lawyer, MatterListKind::Firm),
+            (ViewerRole::Clerk, MatterListKind::Clerk),
+            (ViewerRole::Client, MatterListKind::Client),
+        ] {
+            let kind = serve(
+                role,
+                None,
+                "",
+                ApplicationStore::uninitialized(),
+                matter_list_kind(),
+            )
+            .await
+            .unwrap();
+            assert!(kind == expected, "{role:?}");
+        }
+    }
+}

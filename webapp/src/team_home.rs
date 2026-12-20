@@ -361,3 +361,35 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::team_home_view;
+    use crate::people::ViewerRole;
+    use crate::workspace_agenda::server_harness::serve;
+    use store::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn the_home_admits_firm_people_and_refuses_clients() {
+        let view = serve(
+            ViewerRole::Clerk,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            team_home_view(),
+        )
+        .await
+        .expect("a clerk reaches the team home");
+        assert_eq!(view.role, ViewerRole::Clerk);
+        assert!(!view.tokens_href.is_empty());
+        assert!(serve(
+            ViewerRole::Client,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            team_home_view(),
+        )
+        .await
+        .is_err());
+    }
+}

@@ -446,4 +446,96 @@ mod tests {
         // 12 modeled columns.
         assert_eq!(batches[0].num_columns(), 12);
     }
+
+    async fn state(secret: Option<&str>) -> crate::AppState {
+        let mut state = crate::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        state.email_events_secret = secret.map(str::to_owned);
+        state.storage = crate::test_support::fs_storage().await;
+        state
+    }
+
+    async fn post(
+        state: crate::AppState,
+        provided: &str,
+        body: &'static [u8],
+    ) -> Result<axum::http::StatusCode, super::EventError> {
+        super::webhook(
+            axum::extract::State(state),
+            axum::extract::Path(provided.to_owned()),
+            HeaderMap::new(),
+            axum::body::Bytes::from_static(body),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn webhook_refuses_a_wrong_path_secret_before_reading_the_body() {
+        let error = post(state(Some("configured-secret")).await, "guess", SAMPLE)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, super::EventError::Unauthorized));
+        let response = axum::response::IntoResponse::into_response(error);
+        assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn webhook_lands_one_parquet_object_per_batch_and_skips_empty_ones() {
+        let state = state(Some("configured-secret")).await;
+        let storage = state.storage.clone();
+        let stored = post(state.clone(), "configured-secret", SAMPLE)
+            .await
+            .unwrap();
+        assert_eq!(stored, axum::http::StatusCode::NO_CONTENT);
+        let key = storage_key(SAMPLE, &parse_events(SAMPLE).unwrap());
+        let object = storage.get(&key).await.expect("batch object written");
+        assert!(object.bytes.starts_with(b"PAR1"));
+        assert_eq!(
+            post(state, "configured-secret", b"[]").await.unwrap(),
+            axum::http::StatusCode::NO_CONTENT
+        );
+    }
+
+    #[tokio::test]
+    async fn webhook_rejects_a_malformed_batch_as_a_bad_request() {
+        let error = post(state(None).await, "anything", b"[{\"timestamp\":\"soon\"}]")
+            .await
+            .unwrap_err();
+        let response = axum::response::IntoResponse::into_response(error);
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn storage_and_encoding_failures_are_server_errors() {
+        for error in [
+            super::EventError::Encode("schema".into()),
+            super::EventError::Storage("bucket".into()),
+        ] {
+            let response = axum::response::IntoResponse::into_response(error);
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            );
+        }
+        let response =
+            axum::response::IntoResponse::into_response(super::EventError::UnauthorizedSignature);
+        assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn a_missing_timestamp_header_is_rejected_when_a_key_is_configured() {
+        let (pk, signed) = signed_request("1716940800", SAMPLE);
+        let mut headers = HeaderMap::new();
+        headers.insert(SIGNATURE_HEADER, signed[SIGNATURE_HEADER].clone());
+        assert!(verify_signature(Some(&pk), &headers, SAMPLE).is_err());
+    }
+
+    #[test]
+    fn a_batch_without_timestamps_partitions_on_the_epoch() {
+        let events = parse_events(br#"[{"event":"open"}]"#).unwrap();
+        assert_eq!(partition_date(&events), "1970-01-01");
+        assert_eq!(partition_date(&[]), "1970-01-01");
+    }
 }

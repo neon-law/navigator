@@ -456,3 +456,59 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod render_tests {
+    use super::{ClientTimeline, ClientTimelineKind, ClientTimelineProps, ClientTimelineRow};
+    use dioxus::prelude::*;
+
+    fn render(rows: Vec<ClientTimelineRow>) -> String {
+        let mut dom = VirtualDom::new_with_props(ClientTimeline, ClientTimelineProps { rows });
+        dom.rebuild_in_place();
+        dioxus_ssr::render(&dom)
+    }
+
+    #[test]
+    fn each_row_is_badged_with_its_source_and_links_only_a_shared_document() {
+        let html = render(vec![
+            ClientTimelineRow {
+                date: "2026-03-01".into(),
+                kind: ClientTimelineKind::Docket,
+                title: "Complaint filed".into(),
+                detail: "Entry 1".into(),
+                href: Some("/portal/projects/sample-litigation/documents/1".into()),
+            },
+            ClientTimelineRow {
+                date: "2026-03-02".into(),
+                kind: ClientTimelineKind::OtherSide,
+                title: "Letter from opposing counsel".into(),
+                detail: String::new(),
+                href: None,
+            },
+            ClientTimelineRow {
+                date: "2026-03-03".into(),
+                kind: ClientTimelineKind::Event,
+                title: "Status conference".into(),
+                detail: "All day".into(),
+                href: None,
+            },
+        ]);
+        for (key, label) in [
+            ("docket", "Court docket"),
+            ("other-side", "Other side"),
+            ("event", "Calendar"),
+        ] {
+            assert!(html.contains(&format!("data-kind=\"{key}\"")), "{key}");
+            assert!(html.contains(label), "{label}");
+        }
+        assert!(html.contains(r#"href="/portal/projects/sample-litigation/documents/1""#));
+        assert_eq!(html.matches("<a ").count(), 1);
+        assert!(html.contains(" · Entry 1"));
+        assert!(!html.contains("Nothing to show yet."));
+    }
+
+    #[test]
+    fn an_empty_timeline_says_so() {
+        assert!(render(Vec::new()).contains("Nothing to show yet."));
+    }
+}

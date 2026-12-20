@@ -295,3 +295,44 @@ mod tests {
         assert!(!out.contains("Presenter notes"), "no notes: {out}");
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::{catalog_display_view, CatalogDisplayView, DisplayContent, InjectedDisplay};
+    use crate::people::ViewerRole;
+    use crate::workspace_agenda::server_harness::{serve, serve_with};
+    use store::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn the_display_reads_back_the_injected_slide_or_renders_nothing() {
+        let content = DisplayContent {
+            workshop_title: "Sample Workshop".into(),
+            title: "Opening".into(),
+            body_html: "<h1>Opening</h1>".into(),
+            ..DisplayContent::default()
+        };
+        let view = serve_with(
+            InjectedDisplay(content.clone()),
+            ViewerRole::Client,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            catalog_display_view(),
+        )
+        .await
+        .unwrap();
+        assert!(view.content == content);
+        assert!(view.practices.is_empty());
+
+        let bare = serve(
+            ViewerRole::Client,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            catalog_display_view(),
+        )
+        .await
+        .unwrap();
+        assert!(bare == CatalogDisplayView::default());
+    }
+}

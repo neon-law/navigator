@@ -772,3 +772,50 @@ mod tests {
         assert!(invalid.contains("Request a new reset link"));
     }
 }
+
+#[cfg(test)]
+mod signup_tests {
+    use super::{password_reset_sent, signup, signup_age, SignInProvider, SignupError};
+
+    #[test]
+    fn the_age_gate_posts_its_token_and_explains_a_block() {
+        let open = signup_age("synthetic-csrf", false).0;
+        assert!(open.contains("synthetic-csrf"));
+        assert!(open.contains("signup-age"));
+        let blocked = signup_age("synthetic-csrf", true).0;
+        assert!(blocked.contains("role=\"alert\""));
+        assert!(!open.contains("role=\"alert\""));
+    }
+
+    #[test]
+    fn each_signup_refusal_reads_its_own_message() {
+        let providers = [SignInProvider {
+            href: "/auth/login/oidc?return_to=/app".into(),
+            label: "Continue with a sample provider".into(),
+        }];
+        let clean = signup("synthetic-csrf", None, &providers).0;
+        assert!(clean.contains("Continue with a sample provider"));
+        assert!(clean.contains("new-password"));
+        let mut messages = Vec::new();
+        for error in [
+            SignupError::Invalid,
+            SignupError::Rejected,
+            SignupError::SignInRequired,
+        ] {
+            let message = error.message();
+            assert!(!message.is_empty());
+            let html = signup("synthetic-csrf", Some(error), &[]).0;
+            assert_ne!(html, clean);
+            messages.push(message);
+        }
+        messages.dedup();
+        assert_eq!(messages.len(), 3, "each refusal names its own cause");
+    }
+
+    #[test]
+    fn the_reset_confirmation_offers_another_link() {
+        let html = password_reset_sent().0;
+        assert!(html.contains("Check your inbox"));
+        assert!(html.contains("/auth/password/reset"));
+    }
+}

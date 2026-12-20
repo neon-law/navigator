@@ -494,3 +494,56 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::{get_walker_step, InjectedWalkerStep, WalkerStepData};
+    use crate::people::ViewerRole;
+    use crate::workspace_agenda::server_harness::{serve, serve_with};
+    use store::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn the_loader_assembles_the_injected_step_for_lawyers_only() {
+        let step = WalkerStepData {
+            notation_id: "00000000-0000-0000-0000-00000000002a".into(),
+            flow_label: "Retainer Agreement".into(),
+            question_code: "client_name".into(),
+            question_prompt: "Client name".into(),
+            answer_type: "string".into(),
+            ..WalkerStepData::default()
+        };
+        let view = serve_with(
+            InjectedWalkerStep(step.clone()),
+            ViewerRole::Admin,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            get_walker_step(),
+        )
+        .await
+        .expect("an admin opens the step");
+        assert!(view.step == step);
+        assert_eq!(view.csrf_token, "synthetic-csrf");
+        assert_eq!(view.role, ViewerRole::Admin);
+
+        let empty = serve(
+            ViewerRole::Lawyer,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            get_walker_step(),
+        )
+        .await
+        .unwrap();
+        assert!(empty.step == WalkerStepData::default());
+        assert!(serve(
+            ViewerRole::Clerk,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            get_walker_step(),
+        )
+        .await
+        .is_err());
+    }
+}

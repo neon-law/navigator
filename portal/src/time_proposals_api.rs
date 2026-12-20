@@ -340,3 +340,134 @@ pub(crate) async fn backfill(
         project,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store::postgres::PostgresError;
+    use store::time_entries::TimeEntryError;
+
+    async fn body(response: Response) -> (StatusCode, String) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .expect("body");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        (
+            status,
+            value["error"].as_str().unwrap_or_default().to_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn refusal_maps_each_proposal_error_to_its_status_and_hides_storage_detail() {
+        let project = Uuid::nil();
+        let cases = [
+            (
+                ProposalError::Invalid("minutes must be positive"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                ProposalError::NotParticipant,
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                ProposalError::Time(TimeEntryError::Invalid("bad")),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                ProposalError::Time(TimeEntryError::NotParticipant),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (ProposalError::NotFound, StatusCode::NOT_FOUND),
+            (
+                ProposalError::Time(TimeEntryError::NotFound),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                ProposalError::Decided("already approved"),
+                StatusCode::CONFLICT,
+            ),
+            (ProposalError::RequestReused, StatusCode::CONFLICT),
+            (
+                ProposalError::Time(TimeEntryError::Conflict),
+                StatusCode::CONFLICT,
+            ),
+            (
+                ProposalError::Time(TimeEntryError::Postgres(PostgresError::Connection)),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProposalError::Time(TimeEntryError::Database(sqlx::Error::RowNotFound)),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                ProposalError::Database(sqlx::Error::PoolTimedOut),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (error, expected) in cases {
+            let described = error.to_string();
+            let (status, message) = body(refusal(&error, "add_time", project)).await;
+            assert_eq!(status, expected, "{described}");
+            if expected.is_server_error() {
+                assert_eq!(message, "time storage failed");
+            } else {
+                assert_eq!(message, described);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reply_distinguishes_created_ok_and_refused_results() {
+        let project = Uuid::nil();
+        let created = reply(
+            Ok::<_, ProposalError>(serde_json::json!({"id": 1})),
+            true,
+            "add_time",
+            project,
+        );
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let listed = reply(
+            Ok::<_, ProposalError>(Vec::<u8>::new()),
+            false,
+            "list_time",
+            project,
+        );
+        assert_eq!(listed.status(), StatusCode::OK);
+        let refused = reply(
+            Err::<(), _>(ProposalError::NotFound),
+            false,
+            "edit_time",
+            project,
+        );
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn inputs_refuse_unknown_fields_and_default_optional_ones() {
+        let add: AddInput = serde_json::from_value(serde_json::json!({
+            "request_id": Uuid::nil(),
+            "performed_on": "2026-01-02",
+            "minutes": 30,
+            "narrative": "Drafted the response",
+        }))
+        .expect("minimal add input");
+        assert!(add.timekeeper.is_none() && add.charge.is_none() && add.rate_cents.is_none());
+        assert!(serde_json::from_value::<AddInput>(serde_json::json!({
+            "request_id": Uuid::nil(),
+            "performed_on": "2026-01-02",
+            "minutes": 30,
+            "narrative": "x",
+            "billable": true,
+        }))
+        .is_err());
+        let backfill: BackfillInput =
+            serde_json::from_value(serde_json::json!({})).expect("empty backfill");
+        assert!(backfill.since.is_none() && !backfill.dry_run);
+        let discard: DiscardInput =
+            serde_json::from_value(serde_json::json!({"reason": "duplicate"})).expect("discard");
+        assert_eq!(discard.reason.as_deref(), Some("duplicate"));
+        assert!(serde_json::from_value::<DiscardInput>(serde_json::json!({"why": "x"})).is_err());
+    }
+}

@@ -551,3 +551,53 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::{cron_jobs, get_schedules};
+    use crate::people::ViewerRole;
+    use crate::workspace_agenda::server_harness::serve;
+    use store::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn the_page_resolves_a_known_notice_and_refuses_non_lawyers() {
+        let job = cron_jobs()
+            .into_iter()
+            .find(|job| job.slug.is_some())
+            .expect("a runnable schedule");
+        let slug = job.slug.unwrap();
+        let view = serve(
+            ViewerRole::Lawyer,
+            None,
+            &format!("notice=queued:{slug}"),
+            ApplicationStore::uninitialized(),
+            get_schedules(),
+        )
+        .await
+        .expect("a lawyer opens the schedules");
+        let notice = view.notice.expect("a known notice renders");
+        assert!(notice.queued);
+        assert_eq!(notice.message, format!("{} queued.", job.name));
+        assert_eq!(view.csrf_token, "synthetic-csrf");
+
+        let forged = serve(
+            ViewerRole::Owner,
+            None,
+            "notice=queued:not-a-schedule",
+            ApplicationStore::uninitialized(),
+            get_schedules(),
+        )
+        .await
+        .unwrap();
+        assert!(forged.notice.is_none());
+        assert!(serve(
+            ViewerRole::Clerk,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            get_schedules(),
+        )
+        .await
+        .is_err());
+    }
+}

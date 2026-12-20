@@ -172,3 +172,66 @@ pub(super) async fn send(workflow: &Workflow, project: Uuid, invoice: Uuid) -> R
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store::matter_invoices::MatterInvoiceError;
+
+    async fn error_body(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = body::to_bytes(response.into_body(), 4096).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_refused_invoice_keeps_its_status_and_reason_across_the_workflow() {
+        let project = Uuid::nil();
+        let invalid =
+            Failure::from_invoice(InvoiceError::Invalid("the invoice has no lines"), project).await;
+        assert_eq!(invalid.status, 422);
+        assert_eq!(invalid.message, "the invoice has no lines");
+        let (status, body) = error_body(invalid.response()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(body["error"], "the invoice has no lines");
+
+        let missing =
+            Failure::from_invoice(InvoiceError::Ledger(MatterInvoiceError::NotFound), project)
+                .await;
+        assert_eq!(missing.status, 404);
+
+        let moved = Failure::from_invoice(InvoiceError::DestinationChanged, project).await;
+        assert_eq!(moved.status, 409);
+        assert!(moved.to_string().contains("HTTP 409"));
+    }
+
+    #[test]
+    fn an_unavailable_database_is_a_retryable_service_failure() {
+        let dbos::Error::Application(failure) = Failure::database_unavailable() else {
+            panic!("an application failure");
+        };
+        assert_eq!(failure.status, 503);
+        let unknown = Failure {
+            status: 42,
+            message: "no such status".into(),
+        };
+        assert_eq!(unknown.response().status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn the_request_round_trips_through_the_workflow_queue() {
+        let request = Request {
+            project: Uuid::nil(),
+            invoice: Uuid::max(),
+            approved_at: DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+        };
+        let encoded = serde_json::to_value(request).unwrap();
+        let decoded: Request = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.invoice, Uuid::max());
+        assert_eq!(decoded.approved_at, request.approved_at);
+        let failure: Failure =
+            serde_json::from_value(serde_json::json!({"status": 502, "message": "upstream"}))
+                .unwrap();
+        assert_eq!(failure.status, 502);
+    }
+}
