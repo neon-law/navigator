@@ -1,0 +1,6 @@
+{
+  "repoId": "neon-law/navigator",
+  "exclude": [
+    "**/fixtures/"
+  ]
+}

@@ -30,6 +30,118 @@ The source is public at [neon-law/navigator](https://github.com/neon-law/navigat
 it. Outside pull requests are closed for now, so the ways below run through conversation and use rather than the merge
 queue. Anyone may write to <support@neonlaw.com>.
 
+## Know the Problem
+
+### Routine but high-stakes
+
+Most legal problems people bring to a lawyer are routine but high-stakes: the right form, the right words, filed before
+the deadline. Navigator lays out that routine work so a lawyer spends judgment where it matters.
+
+---
+
+Getting the routine part wrong costs someone their license, their home, their children's schedule, or an inheritance.
+Doing it well and cheaply is how more people can afford help. This chapter explains the problem domain plainly enough
+that any contributor, and any software factory (Claude Code, Codex, Cursor, Devin, Obvious, or whatever comes next), can
+pick up a ticket from the same words. When a factory misreads the domain, treat it as a gap in this explanation, the
+glossary, or a skill, and fix it in the repository rather than in one vendor's prompt.
+
+### Common consumer flows
+
+| Flow | What the work is |
+| --- | --- |
+| Divorce | Petition, disclosures, custody and support, decree. An uncontested case is mostly forms and signatures. |
+| Probate and estates | Open the estate, notify heirs and creditors, inventory, distribute; or plan ahead with a will. |
+| DUI | Two tracks at once: the criminal case in court and the separate license hearing at the DMV. |
+| Misdemeanors | Notice of appearance, discovery requests, continuances, plea or trial, then record sealing. |
+| Layoffs | Read the severance offer, check notice rules, and push back on terms the law doesn't allow. |
+| Letters and reviews | Demand letters, responses, and a lawyer's read of a lease, contract, or notice. |
+
+---
+
+Each flow maps to Project Skills: playbooks for one place and practice area, such as New York uncontested divorce, Texas
+probate, Nevada estates, or Clark County family court. Court-specific Agent Skills cover filing in particular courts.
+Run the catalog to see the current set:
+
+```bash
+navigator project skill list
+```
+
+### One shape for every flow
+
+Divorce, probate, and a DUI move through the same six steps:
+
+1. **Intake**: ask the client plain questions, once.
+2. **Draft**: pick the Template for this court and task.
+3. **Fill**: the answers flow into the form or letter.
+4. **Lawyer Review**: a lawyer approves, or asks again.
+5. **Send**: sign, file, serve, or mail.
+6. **Deadlines**: record what the court or the law sets next.
+
+---
+
+Lawyer Review is the gate: nothing is signed, filed, mailed, or sent until a lawyer approves it. Changes requested at
+review do not dead-end; the workflow re-asks the client only the flagged answers, and a rejection is reserved for a real
+withdrawal. A contribution usually adds or improves one step of one flow: a new form, a better question, a workflow
+step, or a deadline rule.
+
+### Fill out forms, assert rights
+
+Two jobs sit under every flow:
+
+- **Filling out forms.** Courts and agencies publish official PDF forms. Navigator maps each field to a question, fills
+  it from the client's answers, and pins the exact blank so a changed form fails loudly.
+- **Asserting rights.** Where no form exists, the lawyer's words do the work: a demand letter, a notice of appearance, a
+  discovery request, a response to a claim objection.
+
+---
+
+A divorce petition, an LLC formation, and a probate inventory are form work; a records subpoena or a severance pushback
+letter is rights work. Both are Templates: a form-backed Template names its official blank and field map, and a prose
+Template carries the lawyer's words with placeholders for the answers. Either becomes a Notation once a client is bound
+to it. The [Add a fillable government PDF](#add-a-fillable-government-pdf) slide walks the form path end to end.
+
+### Six nouns to learn first
+
+| Term | What it means |
+| --- | --- |
+| Project | One legal matter, kept as its own Git repository of YAML and Markdown. |
+| Person | A client, opposing party, or anyone else; one firm-wide record checked for conflicts. |
+| Template | A blueprint: the questions to ask, the workflow, and the prose. A lawyer may call it a Draft. |
+| Notation | One Template filled in for one Person in one Project, moving through its workflow. |
+| Lawyer Review | The required human gate before anything is signed, filed, mailed, or sent. |
+| Project Skill | A playbook for one place and practice area, such as Texas probate. |
+
+---
+
+Use these words in code, tests, issues, and copy. Before naming a table, field, state, or screen, search the glossary;
+when no term fits, add a glossary entry in the same change instead of inventing a synonym.
+
+```bash
+navigator glossary list
+navigator glossary show "Lawyer Review"
+```
+
+### Rules every factory follows
+
+- A lawyer approves before anything leaves the firm.
+- Email is draft-only; the lawyer reviews and sends.
+- No client data in Git, fixtures, issues, PRs, or screenshots.
+- Glossary terms before new names.
+- Name the test first; line coverage stays at or above 95 percent.
+
+---
+
+These rules live in `AGENTS.md`, the Covenants, and `.agents/skills`, which are plain Markdown any agent can read. They
+bind every software factory equally because the repository holds them, not a vendor's settings. Before a pull request,
+run the same checks CI runs:
+
+```bash
+navigator validate
+```
+
+Agents also get a shared code graph of the repository over MCP, which answers "who calls this?" and "what breaks if I
+change it?" without reading whole files. `docs/code-graph.md` covers connecting to it.
+
 ## Improve the Corpus
 
 ### Contribute to the product repository

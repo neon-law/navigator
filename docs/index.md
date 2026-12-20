@@ -16,6 +16,7 @@ cannot decay the way the old seven-line stub did.
 ## Engineering practice
 
 - [`rust-programming.md`](rust-programming.md) — the workspace's Rust conventions and error-handling rules.
+- [`code-graph.md`](code-graph.md) — the shared SpannerCG code graph agents query over MCP, and how CI keeps it current.
 - [`observability.md`](observability.md) — how Navigator emits and reads telemetry.
 - [`test-database.md`](test-database.md) — the one-engine-per-test SurrealDB contract.
 - [`licensing.md`](licensing.md) — the MIT OR Apache-2.0 grant and what it means operationally.
