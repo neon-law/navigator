@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use telemetry::vertex::{self, Failure, Operation, TokenUsage};
 use thiserror::Error;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -107,6 +108,19 @@ pub enum VertexError {
     InvalidResponse,
     #[error("vertex model output was invalid")]
     InvalidModelOutput,
+}
+
+impl From<&VertexError> for Failure {
+    fn from(error: &VertexError) -> Self {
+        match error {
+            VertexError::Configuration => Self::Configuration,
+            VertexError::Authentication { .. } => Self::Authentication,
+            VertexError::Retryable { .. } => Self::Retryable,
+            VertexError::TransportRetryable => Self::Transport,
+            VertexError::InvalidResponse => Self::InvalidResponse,
+            VertexError::InvalidModelOutput => Self::InvalidModelOutput,
+        }
+    }
 }
 
 /// Short-lived access-token source used by both provider adapters.
@@ -220,7 +234,21 @@ impl GeminiVertexAdapter {
         &self,
         request: &VertexRequest,
     ) -> Result<VertexResponse, VertexError> {
-        self.send(request).await
+        let started = Instant::now();
+        let result = self.send(request).await;
+        let usage = result.as_ref().map(|reply| TokenUsage {
+            input: reply.input_tokens,
+            output: reply
+                .output_tokens
+                .map(|output| output.saturating_add(reply.thought_tokens.unwrap_or_default())),
+        });
+        vertex::record(
+            Operation::GenerateContent,
+            &request.model,
+            started.elapsed(),
+            usage.map_err(Failure::from),
+        );
+        result
     }
 
     async fn send(&self, request: &VertexRequest) -> Result<VertexResponse, VertexError> {
@@ -580,6 +608,27 @@ impl ClaudeVertexAdapter {
     /// Send one request. The model is named by the URL, so the body carries
     /// none; the API version travels in the body as Vertex requires.
     pub async fn send(&self, request: &ClaudeChatRequest) -> Result<ClaudeReply, VertexError> {
+        let started = Instant::now();
+        let result = self.send_request(request).await;
+        let usage = result.as_ref().map(|reply| TokenUsage {
+            input: reply.input_tokens.map(|input| {
+                input
+                    .saturating_add(reply.cache_read_tokens)
+                    .saturating_add(reply.cache_write_5m_tokens)
+                    .saturating_add(reply.cache_write_1h_tokens)
+            }),
+            output: reply.output_tokens,
+        });
+        vertex::record(
+            Operation::Chat,
+            &request.model,
+            started.elapsed(),
+            usage.map_err(Failure::from),
+        );
+        result
+    }
+
+    async fn send_request(&self, request: &ClaudeChatRequest) -> Result<ClaudeReply, VertexError> {
         if request.project_id.trim().is_empty()
             || request.model.trim().is_empty()
             || request.location.trim().is_empty()
@@ -919,6 +968,156 @@ mod tests {
         assert_eq!(
             vertex_host("us-east5"),
             "https://us-east5-aiplatform.googleapis.com"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn vertex_calls_export_only_bounded_usage_and_duration() {
+        use opentelemetry_sdk::metrics::{InMemoryMetricExporter, SdkMeterProvider};
+        let exporter = InMemoryMetricExporter::default();
+        let provider = SdkMeterProvider::builder()
+            .with_periodic_exporter(exporter.clone())
+            .build();
+        opentelemetry::global::set_meter_provider(provider.clone());
+        let claude_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "content": [{"type": "text", "text": "Synthetic output"}],
+                "usage": {"input_tokens": 11, "output_tokens": 4,
+                          "cache_creation_input_tokens": 3, "cache_read_input_tokens": 2}
+            })))
+            .mount(&claude_server)
+            .await;
+        let mut chat_request = chat("global", vec![ClaudeMessage::user_text("Synthetic input")]);
+        DEFAULT_CLAUDE_CHAT_MODEL.clone_into(&mut chat_request.model);
+        claude(&claude_server).send(&chat_request).await.unwrap();
+
+        let gemini_server = MockServer::start().await;
+        let success = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "candidates": [{"content": {"parts": [{"text": "{}"}]}}]
+        }));
+        Mock::given(method("POST"))
+            .respond_with(success)
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&gemini_server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&gemini_server)
+            .await;
+        let gemini = GeminiVertexAdapter::new(Arc::new(StaticTokenSource::new("token")))
+            .unwrap()
+            .with_base_url(gemini_server.uri());
+        let request = request("global", DEFAULT_GEMINI_SUMMARY_MODEL);
+        gemini.generate_content(&request).await.unwrap();
+        assert!(gemini.generate_content(&request).await.is_err());
+
+        provider.force_flush().unwrap();
+        assert_vertex_metrics(&exporter.get_finished_metrics().unwrap());
+        opentelemetry::global::set_meter_provider(SdkMeterProvider::builder().build());
+        provider.shutdown().unwrap();
+    }
+
+    fn assert_vertex_metrics(exported: &[opentelemetry_sdk::metrics::data::ResourceMetrics]) {
+        use opentelemetry_sdk::metrics::data::{
+            AggregatedMetrics, MetricData, ResourceMetrics, ScopeMetrics,
+        };
+        let metric = |name| {
+            exported
+                .iter()
+                .flat_map(ResourceMetrics::scope_metrics)
+                .flat_map(ScopeMetrics::metrics)
+                .find(|metric| metric.name() == name)
+                .unwrap_or_else(|| panic!("missing metric {name}"))
+        };
+        let tokens = metric("gen_ai.client.token.usage");
+        assert_eq!(tokens.unit(), "{token}");
+        let AggregatedMetrics::U64(MetricData::Histogram(tokens)) = tokens.data() else {
+            panic!("expected an integer histogram");
+        };
+        let keys = |labels: &[&opentelemetry::KeyValue]| {
+            labels
+                .iter()
+                .map(|label| label.key.as_str().to_owned())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let label = |labels: &[&opentelemetry::KeyValue], name: &str| {
+            labels
+                .iter()
+                .find(|label| label.key.as_str() == name)
+                .map(|label| label.value.to_string())
+        };
+        let base = [
+            "gen_ai.operation.name",
+            "gen_ai.provider.name",
+            "gen_ai.request.model",
+        ];
+        let mut usage = std::collections::BTreeMap::new();
+        for point in tokens.data_points() {
+            let labels: Vec<_> = point.attributes().collect();
+            match label(&labels, "gen_ai.request.model").as_deref() {
+                Some(DEFAULT_CLAUDE_CHAT_MODEL) => {}
+                Some(DEFAULT_GEMINI_SUMMARY_MODEL) => {
+                    panic!("missing Gemini usage created a point")
+                }
+                _ => continue,
+            }
+            assert_eq!(
+                keys(&labels),
+                base.into_iter()
+                    .chain(["gen_ai.token.type"])
+                    .map(str::to_owned)
+                    .collect()
+            );
+            assert_eq!(
+                label(&labels, "gen_ai.provider.name").as_deref(),
+                Some("gcp.vertex_ai")
+            );
+            assert_eq!(
+                label(&labels, "gen_ai.operation.name").as_deref(),
+                Some("chat")
+            );
+            assert_eq!(point.count(), 1);
+            usage.insert(label(&labels, "gen_ai.token.type").unwrap(), point.sum());
+        }
+        assert_eq!(usage, [("input".into(), 16), ("output".into(), 4)].into());
+
+        let duration = metric("gen_ai.client.operation.duration");
+        assert_eq!(duration.unit(), "s");
+        let AggregatedMetrics::F64(MetricData::Histogram(duration)) = duration.data() else {
+            panic!("expected a duration histogram");
+        };
+        let mut calls = std::collections::BTreeSet::new();
+        for point in duration.data_points() {
+            let labels: Vec<_> = point.attributes().collect();
+            let operation = match label(&labels, "gen_ai.request.model").as_deref() {
+                Some(DEFAULT_CLAUDE_CHAT_MODEL) => "chat",
+                Some(DEFAULT_GEMINI_SUMMARY_MODEL) => "generate_content",
+                _ => continue,
+            };
+            assert_eq!(point.count(), 1);
+            let error = label(&labels, "error.type");
+            let expected = base.into_iter().chain(error.iter().map(|_| "error.type"));
+            assert_eq!(keys(&labels), expected.map(str::to_owned).collect());
+            assert_eq!(
+                label(&labels, "gen_ai.provider.name").as_deref(),
+                Some("gcp.vertex_ai")
+            );
+            assert_eq!(
+                label(&labels, "gen_ai.operation.name").as_deref(),
+                Some(operation)
+            );
+            calls.insert((operation, error));
+        }
+        assert_eq!(
+            calls,
+            [
+                ("chat", None),
+                ("generate_content", None),
+                ("generate_content", Some("retryable".into())),
+            ]
+            .into()
         );
     }
 

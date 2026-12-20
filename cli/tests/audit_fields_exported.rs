@@ -210,6 +210,7 @@ fn every_telemetry_recorder_field_survives_the_export_boundary() {
     let allowed = allowed_keys(&collector);
     let contracts = [
         ("record_web_visit", telemetry::WEB_VISIT_ATTRIBUTE_KEYS),
+        ("vertex::record", telemetry::vertex::GEN_AI_ATTRIBUTE_KEYS),
         (
             "record_email_stage",
             &["receipt_id", "stage", "outcome", "duration_seconds"][..],
@@ -254,6 +255,19 @@ fn every_telemetry_recorder_field_survives_the_export_boundary() {
         "the collector's fail-closed allow-list deletes telemetry recorder fields before export: \
          {missing:?}; add each key to `allowed_keys` in {COLLECTOR}"
     );
+    let config = collector_config(&collector);
+    let aggregated_labels = config
+        .pointer("/processors/metricstransform/transforms/0/operations/0/label_set")
+        .and_then(serde_json::Value::as_array)
+        .expect("metricstransform declares an aggregation label set");
+    for key in telemetry::vertex::GEN_AI_ATTRIBUTE_KEYS {
+        assert!(
+            aggregated_labels
+                .iter()
+                .any(|label| label.as_str() == Some(key)),
+            "the collector drops the Vertex label {key:?} during aggregation"
+        );
+    }
 }
 
 /// The module holding the inbox triage step log (LAW-748).

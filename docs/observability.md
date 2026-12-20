@@ -128,6 +128,16 @@ Person or links the presenting provider to an existing Person, and false on a re
 The key set emitted by every visit, funnel, sign-in, and nightly recorder is pinned to the collector's fail-closed
 allow-list by `cli/tests/audit_fields_exported.rs`.
 
+## Vertex client metrics
+
+The Gemini and Claude Vertex adapters record each completed operation in `gen_ai.client.operation.duration` (seconds).
+Successful responses contribute provider-reported input and output counts to `gen_ai.client.token.usage` when available.
+Input includes Claude's cache reads and writes. Output includes Gemini's reported thinking tokens. Failed calls carry a
+fixed error category on duration only.
+
+The labels identify the operation, provider, and public model name. Model overrides outside the public model allow-list
+are grouped under `other`. Token usage adds the token direction. No request or response content rides these metrics.
+
 ## Nightly Project Update
 
 The Nightly Project Update fails loud instead of reporting "complete" over failed children. When any (Project, tag)
