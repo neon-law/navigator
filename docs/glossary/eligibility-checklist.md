@@ -9,7 +9,8 @@ stand. It is one of the three sections that page requires — the plan's gates, 
 can read them and work.
 
 The vocabulary is closed: `rules::dashboard::Section` names it `eligibility_checklist`, and its component in
-`webapp::sections` renders an empty state until the matter's guide has gates to mark.
+`webapp::sections` lists each [Derived Condition](derived-condition.md) operand and the computed result from the
+matter's Notations. The section renders an empty state until a Notation declares those gates.
 
 - Vocabulary: [`rules::dashboard`](../../rules/src/dashboard.rs) · Component:
   [`webapp::sections`](../../webapp/src/sections/mod.rs)

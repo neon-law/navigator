@@ -79,6 +79,8 @@ pub struct LoadContext {
     /// The matter's projected profit by outcome; filled on the lawyer lens
     /// only — firm work product a client or clerk page never carries.
     pub outcome_projection: OutcomeProjectionView,
+    /// Each Derived Condition element and result for `eligibility_checklist`.
+    pub eligibility: Vec<SectionRow>,
 }
 
 impl LoadContext {
@@ -139,6 +141,7 @@ impl LoadContext {
             engagement_filed_any: false,
             engagement_letters: Vec::new(),
             outcome_projection: OutcomeProjectionView::default(),
+            eligibility: Vec::new(),
         }
     }
 }
@@ -317,7 +320,7 @@ pub fn load(section: Section, cx: &LoadContext) -> SectionView {
         Section::FeeSummary => SectionView::FeeSummary(cx.pitch.fees.clone()),
         Section::RuleClocks => SectionView::RuleClocks(Vec::new()),
         Section::PathChooser => SectionView::PathChooser(Vec::new()),
-        Section::EligibilityChecklist => SectionView::EligibilityChecklist(Vec::new()),
+        Section::EligibilityChecklist => SectionView::EligibilityChecklist(cx.eligibility.clone()),
         Section::OutcomeProjection => {
             SectionView::OutcomeProjection(lawyer_only(cx, |cx| cx.outcome_projection.clone()))
         }
@@ -329,10 +332,9 @@ mod tests {
     /// The sections [`load`](super::load) still maps to an empty view, so
     /// their pages always show the empty state. Loading data into one means
     /// removing it from this list in the same change.
-    const UNLOADED: [&str; 12] = [
+    const UNLOADED: [&str; 11] = [
         "AssertionPanel",
         "CommentRail",
-        "EligibilityChecklist",
         "ItemDetail",
         "MetricStrip",
         "PackageManifest",
@@ -399,6 +401,32 @@ mod tests {
             };
             assert_eq!(view.outline.len(), len);
         }
+    }
+
+    #[test]
+    fn eligibility_checklist_shows_loaded_elements_and_the_result() {
+        use super::{load, LoadContext, PageLens, Section, SectionRow, SectionView};
+
+        let rows = vec![
+            SectionRow {
+                label: "custom_yes_no__first".into(),
+                detail: "yes".into(),
+                status: "Yes".into(),
+            },
+            SectionRow {
+                label: "elements_met".into(),
+                detail: String::new(),
+                status: "Met".into(),
+            },
+        ];
+        let mut context = LoadContext::empty(PageLens::Lawyer);
+        context.eligibility = rows.clone();
+        let SectionView::EligibilityChecklist(loaded) =
+            load(Section::EligibilityChecklist, &context)
+        else {
+            panic!("expected eligibility checklist")
+        };
+        assert_eq!(loaded, rows);
     }
 
     #[test]

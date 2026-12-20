@@ -81,13 +81,13 @@ Frontmatter fields:
 - `origin_url` — forms only; the HTTPS government page where the blank form can be obtained.
 - `form` — forms only; the bundled form code, matching the filename stem.
 - `questionnaire:` — the intake state machine: `BEGIN → typed_state → … → END`. Each step follows the answer's named
-  choice route or its `_:` fallback. The graph must be reachable and acyclic, cover every declared choice, and reach
-  `END` on every route; `N118` checks this at authoring time. See [Questionnaire
-  Route](glossary/questionnaire-route.md). State names are `<type>__<role>`; the prefix before `__` must be a registered
-  Question Type. Authors may write that map, or a linear list. A list item is a state name or a map with `state:`, an
-  inline `prompt:`, and, for a schedule, `columns:`. A `heading:` with `questions:` is a Questionnaire Group: a heading
-  for the reader, not a state. Both forms compile to the same graph. An inline prompt is stored on the role and
-  overrides a `prompts:` entry for that role.
+  choice route, a true [Derived Condition](glossary/derived-condition.md) route, or its `_:` fallback. The graph must be
+  reachable and acyclic, cover every declared choice, and reach `END` on every route; `N118` checks this at authoring
+  time. See [Questionnaire Route](glossary/questionnaire-route.md). State names are `<type>__<role>`; the prefix before
+  `__` must be a registered Question Type. Authors may write that map, or a linear list. A list item is a state name or
+  a map with `state:`, an inline `prompt:`, and, for a schedule, `columns:`. A `heading:` with `questions:` is a
+  Questionnaire Group: a heading for the reader, not a state. Both forms compile to the same graph. An inline prompt is
+  stored on the role and overrides a `prompts:` entry for that role.
 - `workflow:` — the post-intake state machine: render, lawyer review, signature, filing. Transitions fire on named
   signals (`approved`, `pdf_persisted`, `signature_received`).
 
@@ -858,7 +858,9 @@ A notation can declare versioned `clauses:` and place `{{> alias}}` in its body.
 questionnaire states; composition expands its prose before rendering and persistence. See [Clauses](clauses.md) for the
 authoring syntax, source inventory, and jurisdiction boundaries.
 
-Declare a [Derived Condition](glossary/derived-condition.md) under `conditions:` to reuse a test across a document and
-its expanded Clauses. Use `all_of`, `any_of`, or `not` with declared yes-or-no states, names of other conditions, or
-nested expressions. For example, `eligible: {all_of: [custom_yes_no__known, {not: custom_yes_no__excluded}]}` can be
-read with `{{#if eligible}}`. The gate rejects missing operands, cycles, and unused conditions.
+Declare a [Derived Condition](glossary/derived-condition.md) under `conditions:` to reuse a test across a document, its
+expanded Clauses, a questionnaire route, and an eligibility checklist. Use `all_of`, `any_of`, or `not` with declared
+yes-or-no states, names of other conditions, or nested expressions. For example,
+`eligible: {all_of: [custom_yes_no__known, {not: custom_yes_no__excluded}]}` can be read with `{{#if eligible}}` or
+named as a questionnaire edge with a `_` fallback. The gate rejects missing operands, cycles, and unused conditions.
+Re-ask and Lawyer Review list the underlying answers, never the derived value.

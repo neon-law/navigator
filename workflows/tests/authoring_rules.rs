@@ -172,7 +172,7 @@ fn route_classification_matches_questionnaire_spec_validation() {
         let rule_flags = !rules::F118QuestionnaireRoutes
             .lint(&rules::SourceFile {
                 path: "templates/questionnaire.md".into(),
-                contents,
+                contents: contents.clone(),
             })
             .is_empty();
         // Only the route variants count — base-shape errors
@@ -185,7 +185,12 @@ fn route_classification_matches_questionnaire_spec_validation() {
                     | WorkflowSpecError::QuestionnaireUnreachable { .. }
                     | WorkflowSpecError::QuestionnaireChainBroken { .. }
             ),
-            Ok(spec) => spec.validate_routes(&parsed_choices).is_err(),
+            Ok(spec) => spec
+                .validate_routes_with_conditions(
+                    &parsed_choices,
+                    &rules::conditions::declared(&contents),
+                )
+                .is_err(),
         };
         assert_eq!(
             rule_flags, gate_flags,

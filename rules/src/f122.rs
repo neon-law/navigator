@@ -181,6 +181,13 @@ impl Rule for F122QuestionnaireStateIsRead {
         // Only the composed body carries render placeholders.
         let body = crate::frontmatter::split(&compiled).map_or(compiled.as_str(), |(_, body)| body);
         let mut read = states_read(body);
+        for transitions in questionnaire.values() {
+            for key in transitions.keys() {
+                if key != "_" {
+                    read.insert(key.clone());
+                }
+            }
+        }
         if let Err(message) = crate::conditions::validate_reads(fm, &questionnaire, &mut read) {
             return vec![Violation {
                 code: Self::CODE,
@@ -287,6 +294,16 @@ mod tests {
             F122QuestionnaireStateIsRead.lint(&file(&source)).is_empty(),
             "{:?}",
             F122QuestionnaireStateIsRead.lint(&file(&source))
+        );
+    }
+
+    #[test]
+    fn a_questionnaire_route_counts_as_a_condition_read() {
+        let source = "---\ntitle: T\nconditions:\n  elements_met:\n    all_of: [custom_yes_no__first, custom_yes_no__second]\nquestionnaire:\n  BEGIN:\n    _: custom_yes_no__first\n  custom_yes_no__first:\n    _: custom_yes_no__second\n  custom_yes_no__second:\n    elements_met: END\n    _: END\n  END: {}\n---\n\n{{custom_yes_no__first}} {{custom_yes_no__second}}\n";
+        let violations = F122QuestionnaireStateIsRead.lint(&file(source));
+        assert!(
+            violations.is_empty(),
+            "a condition used as a questionnaire route is read: {violations:?}"
         );
     }
 

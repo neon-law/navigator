@@ -74,10 +74,11 @@ impl Rule for F118QuestionnaireRoutes {
             return Vec::new();
         };
         let choices = parsed.choices.unwrap_or_default();
+        let conditions = crate::conditions::declared(fm);
 
         // One violation per file: the first break in the walk usually
         // cascades (everything after a broken link looks off-route too).
-        let Some((state, message)) = route_finding(&questionnaire, &choices) else {
+        let Some((state, message)) = route_finding(&questionnaire, &choices, &conditions) else {
             return Vec::new();
         };
         let line = questionnaire_state_line(&file.contents, &state);
@@ -103,6 +104,7 @@ impl Rule for F118QuestionnaireRoutes {
 pub(crate) fn route_finding(
     questionnaire: &BTreeMap<String, BTreeMap<String, String>>,
     choices: &BTreeMap<String, BTreeMap<String, String>>,
+    conditions: &BTreeSet<String>,
 ) -> Option<(String, String)> {
     if !questionnaire.contains_key("BEGIN") || !questionnaire.contains_key("END") {
         return None;
@@ -117,7 +119,8 @@ pub(crate) fn route_finding(
     }
 
     // 1. A named condition is a branch route: only a state whose
-    //    answer is one declared choice value may carry one.
+    //    answer is one declared choice value may carry one. A declared
+    //    Derived Condition is checked with the other named routes below.
     for (state, transitions) in questionnaire {
         for condition in transitions.keys() {
             if condition != "_" && !routes_by_answer(state) {
@@ -161,8 +164,13 @@ pub(crate) fn route_finding(
             continue;
         }
         let declared = declared_choice_values(choices, state);
+        let mut routed_on_condition = false;
         for condition in named {
-            if !declared.iter().any(|value| value == condition) {
+            if conditions.contains(condition) {
+                routed_on_condition = true;
+                continue;
+            }
+            if !routes_by_answer(state) || !declared.iter().any(|value| value == condition) {
                 return Some((
                     state.clone(),
                     format!(
@@ -172,6 +180,15 @@ pub(crate) fn route_finding(
                     ),
                 ));
             }
+        }
+        if routed_on_condition && !transitions.contains_key("_") {
+            return Some((
+                state.clone(),
+                format!(
+                    "questionnaire state `{state}` routes on a Derived Condition but has no `_` \
+                     fallback for a false or incomplete result"
+                ),
+            ));
         }
         if transitions.contains_key("_") {
             continue;
@@ -291,6 +308,16 @@ mod tests {
             path: PathBuf::from("test.md"),
             contents: body.to_string(),
         }
+    }
+
+    #[test]
+    fn a_declared_condition_may_name_a_route() {
+        let body = "---\nconditions:\n  elements_met:\n    all_of: [custom_yes_no__first, custom_yes_no__second]\nquestionnaire:\n  BEGIN:\n    _: custom_yes_no__first\n  custom_yes_no__first:\n    _: custom_yes_no__second\n  custom_yes_no__second:\n    elements_met: custom_text__ready\n    _: custom_text__review\n  custom_text__ready:\n    _: END\n  custom_text__review:\n    _: END\n  END: {}\n---\n{{#if elements_met}}Ready{{else}}Review{{/if}} {{custom_yes_no__first}} {{custom_yes_no__second}} {{custom_text__ready}} {{custom_text__review}}\n";
+        let violations = F118QuestionnaireRoutes.lint(&file(body));
+        assert!(
+            violations.is_empty(),
+            "a declared condition is a valid questionnaire route: {violations:?}"
+        );
     }
 
     #[test]
