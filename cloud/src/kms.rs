@@ -585,11 +585,11 @@ mod tests {
             Err(KmsError::Unavailable)
         ));
         assert!(matches!(
-            seal(b"x", b"short", &context),
+            seal(b"x", &rand::random::<[u8; 5]>(), &context),
             Err(KmsError::Envelope)
         ));
         assert!(matches!(
-            open(b"tiny", &[0; 32], &context),
+            open(b"tiny", &rand::random::<[u8; 32]>(), &context),
             Err(KmsError::Envelope)
         ));
 
