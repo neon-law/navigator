@@ -20,7 +20,9 @@ pub fn supporting_files(name: &str) -> Vec<(&'static str, &'static str)> {
             match entry {
                 DirEntry::Dir(dir) => walk(dir, out),
                 DirEntry::File(file) => {
-                    if let (Some(path), Some(contents)) = (file.path().to_str(), file.contents_utf8()) {
+                    if let (Some(path), Some(contents)) =
+                        (file.path().to_str(), file.contents_utf8())
+                    {
                         if path != "SKILL.md" {
                             out.push((path, contents));
                         }

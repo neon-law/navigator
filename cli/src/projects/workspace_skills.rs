@@ -727,9 +727,9 @@ impl Writer<'_> {
             }
         }
         if changed > 0 {
-            self.report
-                .changes
-                .push(format!("update {SKILLS}/{name}: {changed} supporting files"));
+            self.report.changes.push(format!(
+                "update {SKILLS}/{name}: {changed} supporting files"
+            ));
         }
         Ok(())
     }
