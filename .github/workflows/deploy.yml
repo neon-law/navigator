@@ -2457,10 +2457,10 @@ jobs:
     # notation, firm). It links the web client, the cloud SDKs, and the KIND
     # tooling, which is why it builds apart from the lean `navigator`. The
     # tap installs this archive on x86_64 Linux, and later releases' checker
-    # steps download it. `portal` compiling alone under the heavy-crate lock
-    # still OOM-killed rustc on the 32 GB runner (exit 137, release run
-    # 50466310617), so this job runs on the 64 GB Blacksmith runner.
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    # steps download it. It runs on the 32 GB baseline runner; `portal` builds
+    # at opt-level 1 (`Cargo.toml`) to fit it, and `rustc-heavy-lock.sh`
+    # reports and gates its peak memory.
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 120
     env:
       CARGO_INCREMENTAL: "0"

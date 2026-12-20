@@ -48,7 +48,51 @@ case $crate in
 esac
 
 lock=${RUSTC_HEAVY_LOCK:-${TMPDIR:-/tmp}/rustc-heavy.lock}
-if [ "$mode" = --exclusive ] && [ -n "${RUSTC_HEAVY_PEER_LOCK:-}" ]; then
-  exec flock --exclusive "$RUSTC_HEAVY_PEER_LOCK" flock --exclusive "$lock" "$rustc" "$@"
+if [ "$mode" = --shared ]; then
+  exec flock --shared "$lock" "$rustc" "$@"
 fi
-exec flock "$mode" "$lock" "$rustc" "$@"
+
+if [ -n "${RUSTC_HEAVY_PEER_LOCK:-}" ]; then
+  exec 8>"$RUSTC_HEAVY_PEER_LOCK"
+  flock --exclusive 8
+fi
+exec 9>"$lock"
+flock --exclusive 9
+
+# A heavy crate reports its peak resident memory (VmHWM) and fails the build
+# above RUSTC_HEAVY_MEMORY_BUDGET_MB (default 24576, set empty to disable), so
+# growth shows up as a number in the log before it OOM-kills the 32 GB
+# baseline runner (AGENTS.md, "Build within the baseline").
+# Every ten seconds it also logs its own and the machine's memory, so a run
+# the kernel kills still shows where memory went. RUSTC_HEAVY_TIME_PASSES=1
+# adds rustc's per-pass time and memory (`-Z time-passes`).
+if [ -n "${RUSTC_HEAVY_TIME_PASSES:-}" ]; then
+  RUSTC_BOOTSTRAP=1 "$rustc" "$@" -Ztime-passes -Ztime-passes-format=text &
+else
+  "$rustc" "$@" &
+fi
+pid=$!
+peak_kb=0
+ticks=0
+kb() { sed -n "s/^$1:[[:space:]]*\([0-9]*\) kB$/\1/p" "$2" 2>/dev/null || true; }
+while kill -0 "$pid" 2>/dev/null; do
+  hwm=$(kb VmHWM "/proc/$pid/status")
+  if [ -n "$hwm" ] && [ "$hwm" -gt "$peak_kb" ]; then peak_kb=$hwm; fi
+  ticks=$((ticks + 1))
+  if [ $((ticks % 10)) -eq 0 ] && [ -n "$hwm" ]; then
+    echo "rustc-heavy-lock: $crate at ${ticks}s uses $(($(kb VmRSS "/proc/$pid/status") / 1024)) MB; machine has $(($(kb MemAvailable /proc/meminfo) / 1024)) MB available" >&2
+  fi
+  sleep 1
+done
+status=0
+wait "$pid" || status=$?
+[ "$peak_kb" -gt 0 ] || exit "$status"
+
+peak_mb=$((peak_kb / 1024))
+budget_mb=${RUSTC_HEAVY_MEMORY_BUDGET_MB-24576}
+echo "rustc-heavy-lock: $crate peaked at ${peak_mb} MB${budget_mb:+ (budget ${budget_mb} MB)}" >&2
+if [ "$status" -eq 0 ] && [ -n "$budget_mb" ] && [ "$peak_mb" -gt "$budget_mb" ]; then
+  echo "rustc-heavy-lock: $crate exceeded the ${budget_mb} MB budget; reduce its peak rather than enlarge the runner" >&2
+  exit 1
+fi
+exit "$status"
