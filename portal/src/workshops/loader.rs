@@ -271,7 +271,7 @@ fn render_markdown(src: &str) -> String {
     // Video before highlighting: both are event-stream passes, and a clip
     // upgraded to `<video>` must not still look like an image to anything
     // downstream.
-    let events = views::markdown::upgrade_video_images(events);
+    let events = card_lists(&views::markdown::upgrade_video_images(events));
     html::push_html(
         &mut out,
         views::markdown::highlight_code_blocks(events).into_iter(),
@@ -279,6 +279,95 @@ fn render_markdown(src: &str) -> String {
     // Highlighted fences are already framed. This pass frames a raw `<pre>`
     // an author wrote as HTML, and leaves the highlighted ones alone.
     views::components::code::frame_code_blocks(&out)
+}
+
+/// Paragraph that marks the list right after it as a card grid.
+const CARDS_MARKER: &str = "{{cards}}";
+
+/// Where a card item's leading inline content stands.
+#[derive(Clone, Copy, PartialEq)]
+enum CardLead {
+    Tag,
+    InTag,
+    Title,
+    InTitle,
+    Body,
+}
+
+/// Render the list after a `{{cards}}` paragraph as `ul.workshop-cards`. In
+/// each item a leading `*emphasis*` becomes the card's tag and the leading
+/// `**strong**` text its title; the rest is the body.
+///
+/// The syntax is the slide-marker convention the deck already uses
+/// (`{{slide-brand:…}}`, `{{firm-product-cards}}`) over an ordinary list,
+/// because it stays plain Markdown: on GitHub or in an editor the marker
+/// shows as one line of text above a normal bulleted list, and the cards
+/// keep list semantics and `<em>`/`<strong>` for screen readers. Only the
+/// marked list and only its top-level items change; nested lists stay
+/// ordinary. A marker with no list after it renders as literal text so the
+/// author sees the mistake; so does one before an ordered list.
+fn card_lists<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
+    use pulldown_cmark::TagEnd;
+
+    let mut out = Vec::with_capacity(events.len());
+    // Lists open since the card list started; 1 is the card list itself.
+    let mut depth = 0usize;
+    let mut lead = CardLead::Body;
+    let mut i = 0;
+    while i < events.len() {
+        if depth == 0 {
+            if let [Event::Start(Tag::Paragraph), Event::Text(text), Event::End(TagEnd::Paragraph), Event::Start(Tag::List(None)), ..] =
+                &events[i..]
+            {
+                if text.as_ref() == CARDS_MARKER {
+                    out.push(Event::Html("<ul class=\"workshop-cards\">\n".into()));
+                    depth = 1;
+                    i += 4;
+                    continue;
+                }
+            }
+            out.push(events[i].clone());
+            i += 1;
+            continue;
+        }
+        let event = events[i].clone();
+        i += 1;
+        match (&event, lead) {
+            (Event::Start(Tag::List(_)), _) => depth += 1,
+            (Event::End(TagEnd::List(_)), _) => {
+                depth -= 1;
+                if depth == 0 {
+                    out.push(Event::Html("</ul>\n".into()));
+                    continue;
+                }
+            }
+            _ if depth > 1 => {}
+            (Event::Start(Tag::Item), _) => lead = CardLead::Tag,
+            (Event::End(TagEnd::Emphasis), CardLead::InTag) => lead = CardLead::Title,
+            (Event::End(TagEnd::Strong), CardLead::InTitle) => lead = CardLead::Body,
+            (Event::Start(Tag::Paragraph), CardLead::Tag)
+            | (_, CardLead::InTag | CardLead::InTitle) => {}
+            (Event::Start(Tag::Emphasis), CardLead::Tag) => {
+                out.push(Event::InlineHtml(
+                    "<em class=\"workshop-cards__tag\">".into(),
+                ));
+                lead = CardLead::InTag;
+                continue;
+            }
+            (Event::Start(Tag::Strong), CardLead::Tag | CardLead::Title) => {
+                out.push(Event::InlineHtml(
+                    "<strong class=\"workshop-cards__title\">".into(),
+                ));
+                lead = CardLead::InTitle;
+                continue;
+            }
+            (Event::Text(text), CardLead::Title) if text.trim().is_empty() => {}
+            (_, CardLead::Tag | CardLead::Title) => lead = CardLead::Body,
+            _ => {}
+        }
+        out.push(event);
+    }
+    out
 }
 
 /// Drop a single leading top-level (`# `) heading so the rendered body
@@ -771,6 +860,37 @@ mod tests {
         assert!(
             html.contains(r#"<video src="/public/img/demo/portal.mp4""#),
             "an mp4 becomes a video, got: {html}"
+        );
+    }
+
+    /// A `{{cards}}` paragraph turns the list after it into a card grid:
+    /// the item's leading emphasis is the tag, its leading strong text the
+    /// title, and the rest the body. Lists without the marker, including a
+    /// list nested inside a card, keep their ordinary markup.
+    #[test]
+    fn a_cards_marker_renders_the_next_list_as_cards_and_leaves_other_lists_alone() {
+        let m = material_from_markdown(
+            "presentations",
+            "talk",
+            "Talk",
+            "A talk.",
+            "For the hackers",
+            "You learn.",
+            "# Talk\n\n## Intro\n\n### Slide\n\n- Plain *item*.\n\n{{cards}}\n\n\
+             - *Divorce* **File the petition.** Then serve it.\n\
+             - **Answer the summons.** On time.\n  - nested *detail*\n\nBetween.\n\n\
+             - **Ordinary** item.\n\n---\n\nNotes.\n",
+        );
+        let html = &m.sections[0].body_html;
+        assert_eq!(
+            html,
+            "<h3>Slide</h3>\n<ul>\n<li>Plain <em>item</em>.</li>\n</ul>\n\
+             <ul class=\"workshop-cards\">\n\
+             <li><em class=\"workshop-cards__tag\">Divorce</em> \
+             <strong class=\"workshop-cards__title\">File the petition.</strong> Then serve it.</li>\n\
+             <li><strong class=\"workshop-cards__title\">Answer the summons.</strong> On time.\n\
+             <ul>\n<li>nested <em>detail</em></li>\n</ul>\n</li>\n</ul>\n\
+             <p>Between.</p>\n<ul>\n<li><strong>Ordinary</strong> item.</li>\n</ul>\n"
         );
     }
 

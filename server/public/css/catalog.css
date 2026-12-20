@@ -1266,6 +1266,80 @@
   font-size: 0.48rem;
 }
 
+/* A `{{cards}}` list (see `card_lists` in the workshop loader): one card per
+   item, three across, two across for exactly two or four, one on a phone. The
+   tag and title stay `<em>` and `<strong>`, so the card reads the same without
+   its colours. */
+.material-body .workshop-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(0.75rem, 2vw, 1.5rem);
+  margin: clamp(0.75rem, 2vw, 1.5rem) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.material-body .workshop-cards:has(> li:last-child:is(:nth-child(2), :nth-child(4))) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.material-body .workshop-cards > li {
+  margin: 0;
+  padding: clamp(0.75rem, 2.5vw, 2.5rem);
+  border: 1px solid color-mix(in srgb, var(--nav-color-primary) 20%, var(--nav-color-border));
+  border-radius: var(--nav-radius-xl);
+  background: var(--nav-color-surface-raised);
+  color: var(--nav-color-text-muted);
+}
+
+.material-body .workshop-cards > li > p {
+  margin: 0;
+}
+
+.material-body .workshop-cards__tag {
+  display: block;
+  margin-bottom: 0.5em;
+  color: var(--nav-color-primary);
+  font-size: 0.8em;
+  font-style: normal;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.material-body .workshop-cards__title {
+  display: block;
+  margin-bottom: 0.35em;
+  color: var(--nav-color-text);
+  font-family: var(--nav-font-family);
+  font-size: 1.25em;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+@media (max-width: 575.98px) {
+  .material-body .workshop-cards,
+  .material-body .workshop-cards:has(> li:last-child:is(:nth-child(2), :nth-child(4))) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Stacked cards outgrow a 16:9 phone canvas; let the step page's slide
+     grow to them rather than hide all but the first behind a scroll. */
+  .workshop-step .workshop-slide:has(.workshop-cards) {
+    aspect-ratio: auto;
+  }
+}
+
+.slide-thumb__preview .workshop-cards {
+  gap: 0.2rem;
+  margin-top: 0.2rem;
+}
+
+.slide-thumb__preview .workshop-cards > li {
+  padding: 0.25rem;
+  border-radius: var(--nav-radius-sm);
+}
+
 /* The Navigator interlude follows the four-practice slide with one deliberate
    identity: name, helm, source. The mark is the same first-party SVG component
    used by the page heroes, so the deck and site cannot drift into two logos. */

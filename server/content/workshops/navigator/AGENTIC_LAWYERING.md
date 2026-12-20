@@ -274,9 +274,11 @@ written, reviewed, and kept.
 
 ### MCP: bring your own model
 
-- Navigator speaks MCP, so any capable agent can drive it.
-- Claude Code, Codex, Cursor, or the next frontier model.
-- The rules live in Navigator, not in the prompt.
+{{cards}}
+
+- *Protocol* **Navigator speaks MCP.** Any capable agent can drive it.
+- *Models* **Bring your own.** Claude Code, Codex, Cursor, or the next frontier model.
+- *Guardrails* **The rules live in Navigator.** Not in the prompt.
 
 ---
 
