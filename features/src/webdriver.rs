@@ -382,7 +382,20 @@ pub async fn login_as(c: &Client, email: &str, password: &str, return_to: &str) 
 /// than one host cannot reuse a login taken at [`base_url`] — it has to sign in
 /// at the host it is about to read.
 pub async fn login_as_at(c: &Client, base_url: &str, email: &str, password: &str, return_to: &str) {
-    c.goto(&format!("{base_url}/auth/login?return_to={return_to}"))
+    login_from(c, base_url, base_url, email, password, return_to).await;
+}
+
+/// Sign in on `start`'s sign-in page and wait for `return_to` on `landing`:
+/// a lawyer who starts on a Brand's host lands in the workspace on the firm's.
+pub async fn login_from(
+    c: &Client,
+    start: &str,
+    landing: &str,
+    email: &str,
+    password: &str,
+    return_to: &str,
+) {
+    c.goto(&format!("{start}/auth/login?return_to={return_to}"))
         .await
         .unwrap();
     c.wait()
@@ -414,7 +427,7 @@ pub async fn login_as_at(c: &Client, base_url: &str, email: &str, password: &str
         .expect("password field after email submit");
     fill_text_field(c, "input[name='password']", password).await;
     submit_login_form(c).await;
-    wait_for_path_at(c, base_url, return_to, Duration::from_secs(20)).await;
+    wait_for_path_at(c, landing, return_to, Duration::from_secs(20)).await;
 }
 
 async fn submit_login_form(c: &Client) {

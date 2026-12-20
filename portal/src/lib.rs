@@ -2999,7 +2999,13 @@ fn trailing_slash_redirect_target(method: &Method, uri: &Uri) -> Option<String> 
 }
 
 pub(crate) fn is_workspace_path(path: &str) -> bool {
-    matches!(path, "/app" | "/portal") || path.starts_with("/app/") || path.starts_with("/portal/")
+    is_app_path(path) || path == "/portal" || path.starts_with("/portal/")
+}
+
+/// Whether `path` is the firm workspace, `/app` or beneath, which only the
+/// firm's host serves.
+pub(crate) fn is_app_path(path: &str) -> bool {
+    path == "/app" || path.starts_with("/app/")
 }
 
 /// Apply workspace typography to HTML errors served outside the Dioxus document middleware.

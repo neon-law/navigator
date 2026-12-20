@@ -126,8 +126,9 @@ hudson ops host setup --host iep.neonlaw.com --deployment <name> --apply
    `ManagedCertificate` and Ingress `ops ship` renders, so a failure here means the release has not shipped or issuance
    is still pending, about 15 minutes after DNS resolves.
 3. **Sign-in:** `/auth/login/oidc` on the host must detour to the deployment's callback origin and name the host as
-   `return_host`. `/auth/login` itself renders the brand's own sign-in page. Sign-in is handed back to the host for its
-   own session ([per-host sign-in](oidc.md)), so no identity provider needs a new redirect URI.
+   `return_host`. `/auth/login` itself renders the brand's own sign-in page. A client's sign-in is handed back to the
+   host for its own portal session ([per-host sign-in](oidc.md)), so no identity provider needs a new redirect URI. The
+   host serves no `/app`; lawyers work on the firm's host.
 
 It exits nonzero until all three are ready and is safe to rerun.
 

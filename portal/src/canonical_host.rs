@@ -29,14 +29,16 @@
 //! whether or not `CANONICAL_HOST` is configured, because the gate is about
 //! what this build may publish rather than about which host it prefers.
 //!
-//! When browser OAuth is configured, a brand host keeps its own `/app`,
-//! session, and branded `/auth/login` page; only its provider redirect
-//! (`/auth/login/{provider}`) detours through the callback origin and is
-//! handed back (see [`crate::host_handoff`]). Any other host's `/app` and
-//! sign-in entry points redirect to the callback origin before any
-//! authentication cookie is issued. That configured origin is also admitted so
-//! canonical-host enforcement cannot bounce it back to a different public host.
-//! Health probes remain exempt.
+//! When browser OAuth is configured, the callback origin is the firm's host:
+//! the only host that serves the workspace (`/app`) and the CLI's sign-in
+//! (`/auth/cli/…`). Every other host answers both `404`. A brand host keeps
+//! its client portal (`/portal`), session, and branded `/auth/login` page;
+//! only its provider redirect (`/auth/login/{provider}`) detours through the
+//! callback origin and is handed back (see [`crate::host_handoff`]). Any other
+//! host's `/portal` and sign-in entry points redirect to the callback origin
+//! before any authentication cookie is issued. That configured origin is also
+//! admitted so canonical-host enforcement cannot bounce it back to a different
+//! public host. Health probes remain exempt.
 //!
 //! Locally there is no DNS standing in for a second brand's real hostname, so
 //! [`CanonicalHost`] also carries a *local port map*: a `BrandKey` a
@@ -193,24 +195,37 @@ fn local_brand_ports_from_lookup<F: Fn(&str) -> Option<String>>(get: F) -> BTree
         .collect()
 }
 
-/// Where a sign-in entry, or `/app` on a host without its own session, goes
-/// instead of being served here. `None` serves the request.
+/// Whether `path` is the firm workspace (`/app` or beneath) or the CLI's
+/// sign-in (`/auth/cli/…`): surfaces served only on the firm's host.
+fn is_firm_host_only(path: &str) -> bool {
+    crate::is_app_path(path) || path.starts_with("/auth/cli/")
+}
+
+/// Where a sign-in entry, `/app`, or the CLI's sign-in goes instead of being
+/// served here. `None` serves the request.
 fn sign_in_detour(cfg: &CanonicalHost, host: &str, uri: &axum::http::Uri) -> Option<Response> {
     let origin = cfg.sign_in_origin.as_ref()?;
     if cfg.is_sign_in_host(host) {
         return None;
     }
     let path = uri.path();
+    // The workspace and `navigator site login` have one address: the firm's
+    // host. A brand host such as `www.daybridgedivorce.com` is a client's
+    // door, so its `/app` and `/auth/cli` say nothing rather than redirect.
+    if is_firm_host_only(path) {
+        return Some((StatusCode::NOT_FOUND, webapp::error_pages::not_found()).into_response());
+    }
     let provider_entry = path.starts_with("/auth/login/");
     let login_entry = path == "/auth/login" || provider_entry;
     let workspace_entry = crate::is_workspace_path(path);
     let path_and_query = uri
         .path_and_query()
         .map_or("/", axum::http::uri::PathAndQuery::as_str);
-    // A brand host keeps its own `/app`, its own session, and its own sign-in
-    // page: a client of Vesta signs in on Vesta's host under Vesta's name.
-    // Only the provider redirect detours through the callback origin, the one
-    // redirect URI every provider knows, and is handed back afterwards.
+    // A brand host keeps its client portal (`/portal`), its own session, and
+    // its own sign-in page: a client of Vesta signs in on Vesta's host under
+    // Vesta's name. Only the provider redirect detours through the callback
+    // origin, the one redirect URI every provider knows, and is handed back
+    // afterwards.
     if cfg.is_handoff_host(host) {
         return provider_entry
             .then(|| crate::host_handoff::brand_host_login_redirect(origin, host, path_and_query));
@@ -430,7 +445,7 @@ mod tests {
                 "other.example.test",
                 Method::POST,
                 callback,
-                StatusCode::SEE_OTHER,
+                StatusCode::NOT_FOUND,
             ),
         ] {
             let response = app
@@ -439,6 +454,55 @@ mod tests {
                     Request::builder()
                         .method(method)
                         .uri(path)
+                        .header(header::HOST, host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{host}{path}");
+        }
+    }
+
+    /// The workspace and the CLI's sign-in answer only on the firm's host.
+    /// A brand host keeps its client portal and sign-in page, and every
+    /// other host answers `/app` and `/auth/cli` with the same 404.
+    #[tokio::test]
+    async fn only_the_firm_host_serves_the_workspace_and_cli_sign_in() {
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use axum::{middleware, Router};
+        use tower::ServiceExt as _;
+
+        let firm = "www.example.test";
+        let config = CanonicalHost::new(Some(firm.into()))
+            .with_local_ports([(20_630, BrandKey::DeleteYourData)].into())
+            .with_sign_in_origin(Some("https://www.example.test/auth/callback"));
+        let app = Router::new()
+            .fallback(|| async { StatusCode::NO_CONTENT })
+            .layer(middleware::from_fn_with_state(
+                config,
+                super::resolve_brand_and_enforce_host,
+            ));
+        let brand = "localhost:20630";
+        for (host, path, expected) in [
+            (firm, "/app", StatusCode::NO_CONTENT),
+            (firm, "/app/projects", StatusCode::NO_CONTENT),
+            (firm, "/auth/cli/start", StatusCode::NO_CONTENT),
+            (brand, "/app", StatusCode::NOT_FOUND),
+            (brand, "/app/projects/example", StatusCode::NOT_FOUND),
+            (brand, "/auth/cli/start", StatusCode::NOT_FOUND),
+            (brand, "/auth/cli/whoami", StatusCode::NOT_FOUND),
+            (brand, "/portal/projects", StatusCode::NO_CONTENT),
+            (brand, "/auth/login", StatusCode::NO_CONTENT),
+            (brand, "/app/health", StatusCode::NO_CONTENT),
+            ("other.example.test", "/app/projects", StatusCode::NOT_FOUND),
+            ("other.example.test", "/auth/cli/start", StatusCode::NOT_FOUND),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
                         .header(header::HOST, host)
                         .body(Body::empty())
                         .unwrap(),
