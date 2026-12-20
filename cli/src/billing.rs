@@ -457,7 +457,7 @@ mod tests {
                 {"project": "sample-divorce", "next_action": "Allocate work"},
             ],
             "accruing_claims": [claim(None, &json!({
-                "status": "accruing", "destination": "email", "filer": "staff",
+                "status": "accruing", "destination": "email", "filer": "Handling lawyer",
                 "due_on": null, "fileable_on": null,
                 "covered_minutes_used": null, "covered_minutes_remaining": null
             }))],
@@ -528,7 +528,7 @@ mod tests {
             "Projected fee $125.50 · Filed unknown · Approved outstanding -$1.25 · Net cash received $0.00",
             "    90 covered min used · 30 covered min remaining",
             "    Fileable from 2026-11-03 · File by 2026-12-31 · File with carrier portal · Filer attorney",
-            "    File with email · Filer staff",
+            "    File with email · Filer Handling lawyer",
             "  sample-litigation · Review proposals",
             "  sample-divorce · Allocate work",
             "\nAccruing\n",
