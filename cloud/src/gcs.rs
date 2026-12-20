@@ -1712,6 +1712,8 @@ mod archive_identity_tests {
         let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
         child
             .env_clear()
+            // A coverage run measures the isolated child as well.
+            .envs(std::env::vars_os().filter(|(key, _)| key == "LLVM_PROFILE_FILE"))
             .args(["--exact", TEST, "--nocapture"])
             .current_dir(root.path())
             .kill_on_drop(true)

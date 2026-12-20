@@ -213,8 +213,9 @@ pub async fn call(
     }))
 }
 
-/// Look up the unique person matching `email` case-insensitively.
-fn map_notation_err(err: NotationSessionError) -> ToolError {
+/// Classify a notation-session failure for the MCP caller: what the agent can
+/// correct is invalid arguments or not found; everything else is internal.
+pub(super) fn map_notation_err(err: NotationSessionError) -> ToolError {
     match err {
         NotationSessionError::TemplateNotFound(c) => ToolError::NotFound(format!("template `{c}`")),
         NotationSessionError::EngagementMustBeFirst { code, kind } => {
@@ -271,6 +272,11 @@ fn map_notation_err(err: NotationSessionError) -> ToolError {
         NotationSessionError::QuestionNotFlagged(c) => ToolError::InvalidArguments(format!(
             "question `{c}` was not flagged for re-collection by the lawyer review"
         )),
+        // The agent proposed a value the question never declared. Invalid
+        // arguments, so the model is told the declared options and can retry
+        // with one of them rather than an arbitrary string reaching the
+        // document this answer renders into. The rejected value is a client
+        // answer and is not echoed back.
         NotationSessionError::UndeclaredChoice { state, declared } => {
             ToolError::InvalidArguments(format!(
                 "question `{state}` accepts only these options: {}",
@@ -783,6 +789,88 @@ mod tests {
             }
         })
         .await;
+    }
+
+    #[test]
+    fn session_failures_the_agent_can_correct_are_caller_errors_and_the_rest_internal() {
+        use workflows::NotationSessionError as E;
+        let id = Uuid::nil();
+        let not_found = [
+            E::TemplateNotFound("synthetic".into()),
+            E::NotationNotFound(id),
+        ];
+        let caller = [
+            E::EngagementMustBeFirst {
+                code: "synthetic".into(),
+                kind: "memo".into(),
+            },
+            E::TemplateHasNoQuestionnaire("synthetic".into()),
+            E::QuestionMismatch {
+                expected: "first".into(),
+                got: "second".into(),
+            },
+            E::AlreadyComplete,
+            E::FirmLibrary(Box::new(
+                store::firm_library::FirmLibraryError::FirmNotFound(id),
+            )),
+            E::QuestionNotClientFacing("synthetic".into()),
+            E::QuestionNotOnRoute,
+            E::QuestionnaireRouteChanged,
+            E::ClientDri("synthetic"),
+            E::QuestionnaireAuthorityMissing,
+            E::EntityRoleSigner {
+                role: "manager".into(),
+                entity_state: "NV".into(),
+                reason: "synthetic",
+            },
+            E::QuestionNotFlagged("synthetic".into()),
+            E::UndeclaredChoice {
+                state: "synthetic".into(),
+                declared: vec!["yes".into(), "no".into()],
+            },
+            E::TemplateSource(store::template_source::TemplateSourceError::RepoEmpty(id)),
+        ];
+        let internal = [
+            E::RouteDeadEnd {
+                state: "synthetic".into(),
+            },
+            E::Question(store::questions::QuestionError::CodeTaken),
+            E::Template(store::templates::TemplateError::CurrentVersionTaken),
+            E::Answer(store::answers::AnswerError::WriteReturnedNothing),
+            E::Notation(store::notations::NotationError::RetirementRefused),
+            E::Reask(store::reask::ReaskError::Encode("synthetic".into())),
+            E::Address(store::addresses::AddressError::NoSuchPerson(id)),
+            E::QuestionNotSeeded("synthetic".into()),
+            E::QuestionnaireStorageRequired,
+            E::TemplateBody(store::templates::TemplateBodyError::NotUtf8),
+            E::Runtime(workflows::WorkflowRuntimeError::AlreadyTerminal(
+                "END".into(),
+            )),
+            E::Spec(workflows::WorkflowSpecError::MissingBegin),
+            E::SnapshotEncode("synthetic".into()),
+            E::SnapshotDecode("synthetic".into()),
+        ];
+        for error in not_found {
+            assert!(matches!(
+                super::map_notation_err(error),
+                ToolError::NotFound(_)
+            ));
+        }
+        for error in caller {
+            let mapped = super::map_notation_err(error);
+            assert!(
+                matches!(mapped, ToolError::InvalidArguments(_)),
+                "{mapped:?}"
+            );
+        }
+        for error in internal {
+            let mapped = super::map_notation_err(error);
+            assert!(matches!(mapped, ToolError::Internal(_)), "{mapped:?}");
+        }
+        assert!(matches!(
+            super::map_notation_err(E::Db("synthetic".into())),
+            ToolError::Database(_)
+        ));
     }
 
     #[tokio::test]

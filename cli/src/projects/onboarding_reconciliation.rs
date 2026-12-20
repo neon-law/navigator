@@ -83,3 +83,111 @@ async fn reconcile(host: Option<&str>, root: &Path, apply: bool) -> Result<Value
     result["project"] = json!(code);
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::test_login::{answer, site};
+
+    const ENVELOPE: &str = "0199b9e4-14b7-7ad0-87a5-71ef24a46d41";
+    const ASSET: &str = "00000000-0000-0000-0000-000000000001";
+
+    fn checkout(host: &str, retainer: bool, kind: &str, envelope: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let declaration = if retainer {
+            format!("  esignature_retainer:\n    provider: docusign\n    envelope_id: {ENVELOPE}\n    signed_document: onboarding/engagement-letter_signed.pdf\n")
+        } else {
+            String::new()
+        };
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!("project:\n  host: {host}\n  name: matter\n{declaration}"),
+        )
+        .unwrap();
+        let pointer = dir
+            .path()
+            .join("blobs/onboarding/engagement-letter_signed.pdf.yaml");
+        std::fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+        std::fs::write(
+            pointer,
+            format!("kind: {kind}\nvisibility: internal\ndocusign_envelope_id: {envelope}\ncurrent_version:\n  version: 1\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n  asset_id: {ASSET}\n", "a".repeat(64)),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn route(id: &str) -> String {
+        format!("/app/api/projects/{id}/documents/{ASSET}/reconcile-retainer")
+    }
+
+    #[tokio::test]
+    async fn reconciliation_posts_the_declared_envelope_and_names_the_project() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (server, _login) = site(json!([{ "id": id, "code": "matter" }])).await;
+        answer(
+            &server,
+            "POST",
+            &route(&id),
+            200,
+            json!({"reconciled": true}),
+        )
+        .await;
+        let dir = checkout(&server.uri(), true, "onboarding", ENVELOPE);
+        let result = reconcile(None, dir.path(), true).await.unwrap();
+        assert_eq!(result["project"], "matter");
+        assert_eq!(result["reconciled"], true);
+        let requests = server.received_requests().await.unwrap();
+        let body: Value = requests.last().unwrap().body_json().unwrap();
+        assert_eq!(body["envelope_id"], ENVELOPE);
+        assert_eq!(body["apply"], true);
+        assert_eq!(
+            run(None, &[dir.path().to_path_buf()], false).await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_reconciliation_reports_the_site_message() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (server, _login) = site(json!([{ "id": id, "code": "matter" }])).await;
+        answer(
+            &server,
+            "POST",
+            &route(&id),
+            409,
+            json!({"error": "hash differs"}),
+        )
+        .await;
+        let dir = checkout(&server.uri(), true, "onboarding", ENVELOPE);
+        let error = reconcile(None, dir.path(), false).await.unwrap_err();
+        assert!(format!("{error:#}").contains("hash differs"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn reconciliation_refuses_an_undeclared_or_mismatched_retainer() {
+        let undeclared = checkout("https://example.test", false, "onboarding", ENVELOPE);
+        let error = reconcile(None, undeclared.path(), false).await.unwrap_err();
+        assert!(error.to_string().contains("esignature_retainer"));
+        let mismatched = checkout(
+            "https://example.test",
+            true,
+            "onboarding",
+            "0199b9e4-14b7-7ad0-87a5-71ef24a46d42",
+        );
+        let error = reconcile(None, mismatched.path(), false).await.unwrap_err();
+        assert!(error.to_string().contains("DocuSign envelope"));
+        let missing = tempfile::tempdir().unwrap();
+        assert_eq!(
+            run(
+                None,
+                &[
+                    missing.path().to_path_buf(),
+                    mismatched.path().to_path_buf()
+                ],
+                false
+            )
+            .await,
+            ExitCode::FAILURE
+        );
+    }
+}

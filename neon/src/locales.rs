@@ -1354,6 +1354,21 @@ mod tests {
     use webapp::marketing_page::Band as RenderedBand;
 
     #[test]
+    fn only_a_published_bill_denomination_earns_a_day_rate_badge() {
+        for (amount, photo) in [(50, "fifty"), (10, "ten"), (5, "five"), (1, "one")] {
+            let badge = resolve_day_rate(Some(amount)).expect("published denomination");
+            assert_eq!(badge.amount, amount);
+            assert!(
+                badge.image_src.contains(&format!("{photo}-dollar-bill")),
+                "{}",
+                badge.image_src
+            );
+        }
+        assert!(resolve_day_rate(Some(20)).is_none());
+        assert!(resolve_day_rate(None).is_none());
+    }
+
+    #[test]
     fn contact_first_homepages_skip_the_signup_prompt() {
         for key in views::brand::BrandKey::ALL {
             let content = home(key.resolve_branding(&views::brand::DEFAULT_BRANDING));

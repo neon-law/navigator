@@ -2209,6 +2209,112 @@ mod one_off_tests {
     }
 
     #[tokio::test]
+    async fn finalize_sends_a_balance_once_and_records_a_zero_invoice_without_sending() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/invoices/in_synthetic/finalize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(sent("open", 0)))
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/invoices/in_synthetic/send"))
+            .and(matchers::header(
+                "Idempotency-Key",
+                format!("{}/send", Uuid::nil()).as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(sent("open", 0)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let invoice = client(&server)
+            .finalize_and_send(Uuid::nil(), "in_synthetic", Some(10_000))
+            .await
+            .unwrap();
+        assert_eq!((invoice.status.as_str(), invoice.total), ("open", 10_000));
+
+        let zero = MockServer::start().await;
+        let mut paid = sent("paid", 0);
+        paid["id"] = json!("in_zero");
+        paid["total"] = json!(0);
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/invoices/in_zero/finalize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(paid))
+            .mount(&zero)
+            .await;
+        Mock::given(matchers::path("/v1/invoices/in_zero/send"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&zero)
+            .await;
+        let recorded = client(&zero)
+            .finalize_and_send(Uuid::nil(), "in_zero", None)
+            .await
+            .unwrap();
+        assert_eq!(recorded.status, "paid");
+
+        let error = client(&zero)
+            .finalize_and_send(Uuid::nil(), "not-an-invoice", None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("invalid invoice identity"),
+            "{error}"
+        );
+
+        let draft = MockServer::start().await;
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/invoices/in_synthetic/finalize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(sent("draft", 0)))
+            .mount(&draft)
+            .await;
+        let error = client(&draft)
+            .finalize_and_send(Uuid::nil(), "in_synthetic", None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("does not match the request"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_trust_account_must_be_separate_and_confirmed() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/account"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"acct_Platform"})))
+            .mount(&server)
+            .await;
+        for id in ["acct_Platform", "not_an_account"] {
+            let Err(error) = client(&server).on_connected_trust(id).await else {
+                panic!("{id} must be refused");
+            };
+            assert!(
+                error
+                    .to_string()
+                    .contains("separate connected trust account"),
+                "{error}"
+            );
+        }
+        let Err(error) = client(&server).on_connected_trust("acct_Trust").await else {
+            panic!("an unconfirmed trust account must be refused");
+        };
+        assert!(error.to_string().contains("identity mismatch"), "{error}");
+
+        let invalid = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/account"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"cus_wrong"})))
+            .mount(&invalid)
+            .await;
+        let error = client(&invalid).account_id().await.unwrap_err();
+        assert!(
+            error.to_string().contains("invalid account identity"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn only_a_full_usd_payment_of_the_requested_total_reads_as_paid() {
         let server = MockServer::start().await;
         Mock::given(matchers::method("GET"))

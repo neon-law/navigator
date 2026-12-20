@@ -780,6 +780,69 @@ mod tests {
         assert!(super::signer_set(&template.replace("role: manager", "role: firm")).is_err());
     }
 
+    #[test]
+    fn malformed_signer_declarations_name_the_offending_entry() {
+        let refused = |signers: &str, expected: &str| {
+            let template =
+                format!("---\nsigners:\n{signers}\nquestionnaire:\n  person__client: {{}}\n---\n");
+            let error = super::signer_set(&template).unwrap_err();
+            assert!(error.contains(expected), "{signers}: {error}");
+            let violations = F107SignaturePlaceholders.lint(&file(&template));
+            assert!(
+                violations.iter().any(|v| v.message.contains(expected)),
+                "{violations:?}"
+            );
+        };
+        refused("  client", "must be a list of role names");
+        refused(
+            "  - client\n  - client",
+            "signer role `client` is listed twice",
+        );
+        refused(
+            "  - [client]",
+            "signers[0] must be a role name or a declaration",
+        );
+        refused(
+            "  - delivery: emailed",
+            "signers[0] declaration needs a string `role:`",
+        );
+        refused(
+            "  - role: witness\n    delivery: 3",
+            "signers[0].delivery must be a string",
+        );
+        refused(
+            "  - role: witness\n    delivery: emailed\n    routing_order: 0",
+            "signers[0].routing_order must be a positive integer",
+        );
+        refused(
+            "  - role: witness\n    delivery: emailed\n    of: entity__company",
+            "signer `witness` needs `from: entity_role` to use `of:`",
+        );
+        refused(
+            "  - Client",
+            "`Client` is not a lowercase snake_case signer role",
+        );
+        refused(
+            "  - role: witness\n    delivery: emailed\n    name: [person__client]",
+            "signers[0].name must be a questionnaire answer key",
+        );
+        refused(
+            "  - role: witness\n    delivery: emailed\n    email: ''",
+            "signers[0].email must not be empty",
+        );
+        assert_eq!(
+            super::signer_set("---\nsigners:\n---\n")
+                .unwrap()
+                .signers
+                .len(),
+            2
+        );
+        assert_eq!(
+            super::signer_set("no frontmatter").unwrap().signers.len(),
+            2
+        );
+    }
+
     use super::{signature_placeholders, signer_set, F107SignaturePlaceholders, SignerDelivery};
     use crate::{Rule, SourceFile};
     use std::path::PathBuf;

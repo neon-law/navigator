@@ -1430,4 +1430,134 @@ mod tests {
         assert!(!has_extension(std::path::Path::new("out.docx"), "pdf"));
         assert!(!has_extension(std::path::Path::new("out"), "pdf"));
     }
+
+    const TAIL: &str = "respondent_type: person\nconfidential: true\nquestionnaire:\n  BEGIN:\n    _: END\n  END: {}\nworkflow:\n  BEGIN:\n    intake_submitted: lawyer_review\n  lawyer_review:\n    approved: END\n    rejected: END\n  END: {}\n---\n";
+
+    fn will(dir: &Path, name: &str, clause: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!("---\nkind: will\ntitle: Draft Will\n{TAIL}\n# Draft Will\n\n## I. Disposition\n\n{clause}\n"),
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn a_redline_records_each_change_against_the_previous_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = will(dir.path(), "first.md", "I give my property to my sister.");
+        let second = will(
+            dir.path(),
+            "second.md",
+            "I give all of my property to my brother.",
+        );
+        let previous = dir.path().join("previous.docx");
+        assert_eq!(
+            run(RenderCmd::Word {
+                file: first.clone(),
+                out: previous.clone(),
+                answers: Vec::new(),
+                preview: true,
+                redline_against: None,
+                redline_author: None,
+            }),
+            ExitCode::SUCCESS
+        );
+        let redlined = dir.path().join("redlined.docx");
+        assert_eq!(
+            run_word_redline(
+                &second,
+                &redlined,
+                &[],
+                true,
+                &previous,
+                Some("Sample Counsel")
+            ),
+            ExitCode::SUCCESS
+        );
+        assert!(std::fs::read(&redlined).unwrap().starts_with(b"PK"));
+
+        // No author flag and no manifest naming counsel refuses.
+        let unauthored = dir.path().join("unauthored.docx");
+        assert_eq!(
+            run_word_redline(&second, &unauthored, &[], true, &previous, None),
+            ExitCode::from(2)
+        );
+        assert!(!unauthored.exists());
+        // A previous version that cannot be read refuses.
+        assert_eq!(
+            run_word_redline(
+                &second,
+                &unauthored,
+                &[],
+                true,
+                &dir.path().join("missing.docx"),
+                Some("Sample Counsel")
+            ),
+            ExitCode::from(2)
+        );
+        // A previous version that is not a Word document refuses.
+        let bogus = dir.path().join("bogus.docx");
+        std::fs::write(&bogus, b"not a docx").unwrap();
+        assert_eq!(
+            run_word_redline(
+                &second,
+                &unauthored,
+                &[],
+                true,
+                &bogus,
+                Some("Sample Counsel")
+            ),
+            ExitCode::from(2)
+        );
+        // A template that fails to render stops before the redline.
+        assert_eq!(
+            run_word_redline(
+                &dir.path().join("missing.md"),
+                &unauthored,
+                &[],
+                true,
+                &previous,
+                Some("Sample Counsel")
+            ),
+            ExitCode::from(2)
+        );
+    }
+
+    #[test]
+    fn frame_refuses_an_unreadable_template_and_names_a_readable_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            run(RenderCmd::Frame {
+                file: dir.path().join("missing.md")
+            }),
+            ExitCode::from(2)
+        );
+        let plain = will(dir.path(), "will.md", "I give my property to my sister.");
+        assert_eq!(frame(&plain), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn open_markers_become_visible_flags_and_signer_boxes_read_from_frontmatter() {
+        let flagged = flag_open_markers("Pay [CONFIRM: amount and purpose] today.");
+        assert!(
+            flagged.contains(&format!(
+                "{}OPEN: amount and purpose{}",
+                pdf::markdown::OPEN_FLAG_START,
+                pdf::markdown::OPEN_FLAG_END
+            )),
+            "{flagged}"
+        );
+        assert_eq!(flag_open_markers("Nothing open."), "Nothing open.");
+        assert!(declared_signer_boxes("no frontmatter").is_empty());
+        assert_eq!(provenance_font("fonts/serif/Body.ttf"), "Body.ttf");
+        assert_eq!(provenance_font("Body.ttf"), "Body.ttf");
+    }
+
+    #[test]
+    fn a_final_body_refuses_unfinished_text() {
+        assert!(final_body_is_finished("Every fact is answered."));
+        assert!(!final_body_is_finished("Pay [CONFIRM: amount] today."));
+    }
 }

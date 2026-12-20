@@ -255,4 +255,35 @@ mod tests {
         );
         server.abort();
     }
+
+    async fn ping_reply(reply: &'static [u8]) -> Result<(), ScanError> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut command = [0_u8; 6];
+            socket.read_exact(&mut command).await.unwrap();
+            assert_eq!(&command, b"zPING\0");
+            socket.write_all(reply).await.unwrap();
+        });
+        let result = ClamdAttachmentScanner::new(addr.to_string()).ping().await;
+        server.await.unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn ping_is_ready_only_when_clamd_answers_pong() {
+        assert_eq!(ping_reply(b"PONG\0").await, Ok(()));
+        assert_eq!(
+            ping_reply(b"LOADING\0").await,
+            Err(ScanError::MalformedReply("LOADING\0".into()))
+        );
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = closed.local_addr().unwrap();
+        drop(closed);
+        assert!(matches!(
+            ClamdAttachmentScanner::new(addr.to_string()).ping().await,
+            Err(ScanError::Unavailable(_))
+        ));
+    }
 }

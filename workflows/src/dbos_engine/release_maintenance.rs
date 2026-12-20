@@ -57,6 +57,10 @@ struct Release {
 }
 
 pub(super) async fn releases_after(oldest: NaiveDate) -> anyhow::Result<Vec<String>> {
+    releases_from("https://api.github.com", oldest).await
+}
+
+async fn releases_from(api: &str, oldest: NaiveDate) -> anyhow::Result<Vec<String>> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .user_agent("navigator-project-maintenance")
@@ -64,7 +68,7 @@ pub(super) async fn releases_after(oldest: NaiveDate) -> anyhow::Result<Vec<Stri
     let mut releases = Vec::new();
     for page in 1.. {
         let page_rows = client
-            .get("https://api.github.com/repos/neon-law/navigator/releases")
+            .get(format!("{api}/repos/neon-law/navigator/releases"))
             .query(&[("per_page", 100), ("page", page)])
             .send()
             .await?
@@ -144,5 +148,56 @@ mod tests {
             job.key("release"),
             "release:00000000-0000-0000-0000-000000000000:26.11.24:abc"
         );
+    }
+
+    #[tokio::test]
+    async fn only_published_stable_releases_since_the_baseline_are_listed_across_pages() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let release = |tag: &str, draft: bool, prerelease: bool, published: bool| {
+            serde_json::json!({
+                "tag_name": tag,
+                "draft": draft,
+                "prerelease": prerelease,
+                "published_at": published.then_some("2026-11-24T00:00:00Z"),
+            })
+        };
+        let mut first = vec![
+            release("26.11.24", false, false, true),
+            release("26.11.20", true, false, true),
+            release("26.11.21-rc.1", false, true, true),
+            release("26.11.22", false, false, false),
+            release("26.10.1", false, false, true),
+        ];
+        first.resize(100, release("latest", false, false, true));
+        let server = MockServer::start().await;
+        let releases = "/repos/neon-law/navigator/releases";
+        Mock::given(method("GET"))
+            .and(path(releases))
+            .and(query_param("page", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(first))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(releases))
+            .and(query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(vec![
+                release("26.11.24", false, false, true),
+                release("26.11.3", false, false, true),
+            ]))
+            .mount(&server)
+            .await;
+        let oldest = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        assert_eq!(
+            releases_from(&server.uri(), oldest).await.unwrap(),
+            ["26.11.3", "26.11.24"]
+        );
+
+        let failing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&failing)
+            .await;
+        assert!(releases_from(&failing.uri(), oldest).await.is_err());
     }
 }

@@ -375,4 +375,24 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn an_empty_book_raises_nothing_and_alerts_need_the_ops_channel() {
+        store::test_support::with_native_application_fixture(|store, pg| async move {
+            let source = StoreSource {
+                store,
+                pg,
+                query: None,
+            };
+            assert!(source.alerts(month()).await.unwrap().is_empty());
+            let source: Arc<dyn Source> = Arc::new(source);
+            let slack = Arc::new(crate::CapturingSlackBot::new());
+            assert!(Context::from_lookup(source.clone(), slack.clone(), |_| None).is_err());
+            assert!(Context::from_lookup(source, slack, |key| {
+                (key == crate::notify::OPS_CHANNEL_ENV).then(|| "C0OPS".to_string())
+            })
+            .is_ok());
+        })
+        .await;
+    }
 }

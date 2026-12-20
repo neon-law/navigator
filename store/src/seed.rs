@@ -4707,6 +4707,27 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(projects, 4);
+
+            // A sample person renamed in a persisted database is restored by the next dev seed.
+            sqlx::query("UPDATE person SET name='Drifted Clerk' WHERE email='clerk@neonlaw.com'")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let repaired = Box::pin(super::seed_environment_with(
+                &source,
+                &storage,
+                crate::DeploymentEnvironment::Dev,
+                super::BrandSeed::Neon,
+            ))
+            .await
+            .unwrap();
+            assert!(repaired.persons_updated >= 1);
+            let name: String =
+                sqlx::query_scalar("SELECT name FROM person WHERE email='clerk@neonlaw.com'")
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(name, "Clara Clerk");
         })
         .await;
     }
@@ -7271,6 +7292,99 @@ records:
         .await;
     }
 
+    /// Below Admin, an address seed reaches only the actor, people on the actor's matters, and those matters'
+    /// entities; a dry run plans without writing.
+    #[tokio::test]
+    async fn address_seeds_below_admin_reach_only_the_actor_s_matters() {
+        crate::test_support::with_postgres(async {
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            let project = project_fixture(&application_store, "acme").await;
+            let lawyer = persons::create(
+                &application_store,
+                &NewPerson {
+                    role: Role::Lawyer,
+                    ..NewPerson::new("Lena Lawyer", "lena@example.com")
+                },
+            )
+            .await
+            .unwrap();
+            projects::add_participation(&application_store, project.id, lawyer.id, "lawyer")
+                .await
+                .unwrap();
+            persons::create(&application_store, &NewPerson::new("Sam Stranger", "sam@example.com"))
+                .await
+                .unwrap();
+            let stranger_entity = crate::test_support::seed_entity(&application_store).await;
+            let entity_name = |id: uuid::Uuid| {
+                let application_store = &application_store;
+                async move {
+                    entities::find_by_id(application_store, id).await.unwrap().unwrap().name
+                }
+            };
+            let entity_address = |name: &str| {
+                format!(
+                    "lookup_fields: [entity_id, street, zip]\nrecords:\n  - entity:\n      name: {name}\n    street: 1 Synthetic Way\n    city: Reno\n    state: NV\n    zip: '89501'\n    country: US\n"
+                )
+            };
+            let actor = ReconcileActor {
+                bootstrap_owner_email: None,
+                actor_role: Role::Lawyer,
+                may_change_roles: false,
+                project_scope: None,
+                dry_run: false,
+                actor_person_id: Some(lawyer.id),
+            };
+            let seed = async |yaml: &str, actor: &ReconcileActor<'_>| {
+                reconcile_yaml(&application_store, SeedModel::Address, yaml, "Firm", false, actor).await
+            };
+            let refused = seed(&address_yaml("sam@example.com", "2 Synthetic Way", "89501"), &actor)
+                .await
+                .expect_err("a stranger is out of reach");
+            assert!(downcasts_to::<ScopeViolation>(&refused, |_| true), "{refused:#}");
+            let refused = seed(&entity_address(&entity_name(stranger_entity).await), &actor)
+                .await
+                .expect_err("another matter's entity is out of reach");
+            assert!(downcasts_to::<ScopeViolation>(&refused, |_| true), "{refused:#}");
+
+            let own = seed(&address_yaml("lena@example.com", "3 Synthetic Way", "89501"), &actor)
+                .await
+                .unwrap();
+            assert_eq!(own.created, 1);
+            let dry = ReconcileActor { dry_run: true, ..actor };
+            let planned = seed(&entity_address(&entity_name(project.entity_id).await), &dry)
+                .await
+                .unwrap();
+            assert_eq!(planned.created, 1);
+            assert!(crate::addresses::for_entity(&application_store, project.entity_id)
+                .await
+                .unwrap()
+                .is_empty(), "a dry run writes nothing");
+            let matter = seed(&entity_address(&entity_name(project.entity_id).await), &actor)
+                .await
+                .unwrap();
+            assert_eq!(matter.created, 1);
+
+            let nobody = ReconcileActor { actor_person_id: None, ..actor };
+            let refused = seed(&address_yaml("lena@example.com", "4 Synthetic Way", "89501"), &nobody)
+                .await
+                .expect_err("no person and no scope");
+            assert!(downcasts_to::<ScopeViolation>(&refused, |_| true), "{refused:#}");
+            let refused = seed(&entity_address(&entity_name(project.entity_id).await), &nobody)
+                .await
+                .expect_err("no person and no scope");
+            assert!(downcasts_to::<ScopeViolation>(&refused, |_| true), "{refused:#}");
+
+            let typed = "lookup_fields: [entity_id, street, zip]\nrecords:\n  - entity:\n      name: Nobody Holdings\n      entity_type:\n        name: Imaginary Type\n    street: 5 Synthetic Way\n    city: Reno\n    state: NV\n    zip: '89501'\n    country: US\n";
+            let error = seed(typed, &unrestricted_actor()).await.expect_err("unknown type");
+            assert!(error.to_string().contains("unknown entity type"), "{error:#}");
+            let error = reconcile_yaml(&application_store, SeedModel::AttorneyRate, "lookup_fields: [person.email, effective_on]\nrecords: []\n", "Firm", false, &unrestricted_actor())
+                .await
+                .expect_err("attorney rates need a project-scoped write");
+            assert!(error.to_string().contains("Attorney Rate"), "{error:#}");
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn person_project_role_seed_resolves_email_and_code_lookups() {
         crate::test_support::with_postgres(async {
@@ -7317,6 +7431,37 @@ records:
             .expect("re-seed is a no-op");
             assert_eq!((again.created, again.unchanged), (0, 1));
             assert!(again.records[0].warnings.is_empty());
+
+            persons::create(
+                &application_store,
+                &NewPerson::with_role("Lee Counsel", "lee@example.com", Role::Lawyer),
+            )
+            .await
+            .unwrap();
+            let seed = async |email: &str, code: &str| {
+                reconcile_yaml(
+                    &application_store,
+                    SeedModel::PersonProjectRole,
+                    &person_project_role_yaml(email, code),
+                    "Firm",
+                    false,
+                    &unrestricted_actor(),
+                )
+                .await
+            };
+            let counsel = seed("lee@example.com", "acme").await.unwrap();
+            assert_eq!(counsel.created, 1);
+            assert!(
+                counsel.records[0].warnings.is_empty(),
+                "counsel is not defaulted to client"
+            );
+            for (email, code, missing) in [
+                ("nobody@example.com", "acme", "unknown person email"),
+                ("lee@example.com", "no-such-matter", "unknown project code"),
+            ] {
+                let error = seed(email, code).await.expect_err(missing);
+                assert!(error.to_string().contains(missing), "{error:#}");
+            }
         })
         .await;
     }
@@ -7473,6 +7618,56 @@ records:
                     .unwrap()
                     .is_some()
             );
+
+            let seed = async |yaml: String, actor: &ReconcileActor<'_>| {
+                reconcile_yaml(
+                    &application_store,
+                    SeedModel::PersonEntityRole,
+                    &yaml,
+                    "Firm",
+                    false,
+                    actor,
+                )
+                .await
+            };
+            let again = seed(
+                person_entity_role_yaml("jane@example.com", &entity.name, "manages"),
+                &unrestricted_actor(),
+            )
+            .await
+            .unwrap();
+            assert_eq!((again.created, again.unchanged), (0, 1));
+            let dry = ReconcileActor {
+                dry_run: true,
+                ..unrestricted_actor()
+            };
+            let planned = seed(
+                person_entity_role_yaml("jane@example.com", &entity.name, "advises"),
+                &dry,
+            )
+            .await
+            .unwrap();
+            assert_eq!(planned.created, 1);
+            assert!(
+                crate::entity_roles::find(&application_store, person.id, entity.id, "advises")
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "a dry run grants nothing"
+            );
+            for (yaml, missing) in [
+                (
+                    person_entity_role_yaml("nobody@example.com", &entity.name, "manages"),
+                    "unknown person",
+                ),
+                (
+                    person_entity_role_yaml("jane@example.com", "Nobody Holdings", "manages"),
+                    "unknown entity",
+                ),
+            ] {
+                let error = seed(yaml, &unrestricted_actor()).await.expect_err(missing);
+                assert!(error.to_string().contains(missing), "{error:#}");
+            }
         })
         .await;
     }

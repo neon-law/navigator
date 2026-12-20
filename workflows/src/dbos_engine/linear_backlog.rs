@@ -797,4 +797,58 @@ mod tests {
         assert!(text.contains("LAW 1"));
         assert!(text.contains("Ship it"));
     }
+
+    #[tokio::test]
+    async fn a_day_posts_one_digest_and_a_stopped_schedule_starts_nothing() {
+        use sqlx::ConnectOptions;
+        use wiremock::{matchers::body_string_contains, Mock, MockServer, ResponseTemplate};
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let server = MockServer::start().await;
+            for field in ["projects", "issues"] {
+                Mock::given(body_string_contains(format!("{field}(first")))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "data": {field: {"nodes": [],
+                            "pageInfo": {"hasNextPage": false, "endCursor": null}}}
+                    })))
+                    .mount(&server)
+                    .await;
+            }
+            let bot = crate::CapturingSlackBot::new();
+            let lookup = |key: &str| match key {
+                CHANNEL => Some("C012BACKLOG".to_owned()),
+                API_KEY => Some("synthetic".to_owned()),
+                _ => None,
+            };
+            let mut context = Context::from_lookup(Arc::new(bot.clone()), lookup)
+                .unwrap()
+                .unwrap();
+            context.endpoint = server.uri();
+            let runtime = DBOS::new(super::super::config(url.as_str(), "linear-backlog"));
+            let workflow = register(&runtime, context).unwrap();
+            runtime.launch().await.unwrap();
+            let day = NaiveDate::from_ymd_opt(2026, 3, 9).unwrap();
+            for _ in 0..2 {
+                workflow
+                    .run_with(
+                        day,
+                        dbos::RunOptions {
+                            workflow_id: Some("LinearBacklog-test"),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            let posted = bot.posted_messages();
+            assert_eq!(posted.len(), 1, "{posted:?}");
+            assert_eq!(posted[0].0, "C012BACKLOG");
+            let stop = CancellationToken::new();
+            stop.cancel();
+            schedule(workflow, stop).await;
+            runtime.shutdown().await;
+        })
+        .await;
+    }
 }

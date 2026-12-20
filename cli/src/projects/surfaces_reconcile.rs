@@ -563,4 +563,77 @@ mod tests {
         assert_eq!(skipped.outcome, "skipped");
         assert!(skipped.detail.is_some());
     }
+
+    #[tokio::test]
+    async fn slack_archive_reports_each_outcome_the_site_names() {
+        use crate::projects::test_login::{answer, signed_in};
+        for (outcome, code) in [
+            ("archived", ExitCode::SUCCESS),
+            ("unchanged", ExitCode::SUCCESS),
+            ("would_archive", ExitCode::SUCCESS),
+            ("active_project_protected", ExitCode::FAILURE),
+            ("coordinates_changed", ExitCode::FAILURE),
+            ("no_channel", ExitCode::FAILURE),
+            ("unverified", ExitCode::FAILURE),
+        ] {
+            let server = MockServer::start().await;
+            let _login = signed_in(&server.uri()).await;
+            answer(
+                &server,
+                "POST",
+                "/app/api/integrations/slack/lifecycle",
+                200,
+                serde_json::json!({"results": [{"outcome": outcome}]}),
+            )
+            .await;
+            assert_eq!(
+                super::archive_slack(Some(&server.uri()), "acme", true).await,
+                code,
+                "{outcome}"
+            );
+        }
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        answer(
+            &server,
+            "POST",
+            "/app/api/integrations/slack/lifecycle",
+            200,
+            serde_json::json!({"results": []}),
+        )
+        .await;
+        assert_eq!(
+            super::archive_slack(Some(&server.uri()), "acme", false).await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sweep_command_prints_a_row_per_project_and_fails_on_a_failed_door() {
+        use crate::projects::test_login::site;
+        let id = Uuid::now_v7();
+        let (server, login) =
+            site(serde_json::json!([{"id": id.to_string(), "code": "acme"}])).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/project-surfaces/{id}")))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        let host = server.uri();
+        assert_eq!(super::run(Some(&host), None, true).await, ExitCode::FAILURE);
+        assert_eq!(
+            super::run(Some(&host), Some("acme"), false).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            super::run(Some(&host), Some("gamma"), false).await,
+            ExitCode::from(2)
+        );
+        drop(login);
+        let (empty, _login) = site(serde_json::json!([])).await;
+        assert_eq!(
+            super::run(Some(&empty.uri()), None, false).await,
+            ExitCode::SUCCESS
+        );
+    }
 }

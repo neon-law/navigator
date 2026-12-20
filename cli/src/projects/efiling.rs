@@ -1858,4 +1858,74 @@ mod tests {
         mark_judge_signed(&mut body);
         assert_eq!(body["note"], JUDGE_SIGNED_NOTE);
     }
+
+    #[test]
+    fn filing_text_names_drafts_blank_pages_and_each_dated_line() {
+        let submission = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
+        let pages = vec![
+            "Motion\nDRAFT\nDated: 2026-10-05\nSigned on: 10/04/2026\nDate of service: soon"
+                .to_string(),
+            " ".to_string(),
+        ];
+        let findings = filing_text_findings(&pages, submission);
+        let joined = findings.join("\n");
+        assert!(joined.contains("page 1, line 2: draft marker"), "{joined}");
+        assert!(
+            joined.contains("line 4: date 2026-10-04 differs"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("line 5: review the unrecognized date"),
+            "{joined}"
+        );
+        assert!(joined.contains("page 2: no extractable text"), "{joined}");
+        assert!(!joined.contains("line 3"), "{joined}");
+        let undated = filing_text_findings(&["Motion".to_string()], submission);
+        assert!(undated
+            .iter()
+            .any(|finding| finding.contains("no labeled signature")));
+    }
+
+    #[tokio::test]
+    async fn the_filing_check_reads_the_pdf_and_lists_open_prerequisites() {
+        let (server, _login, dir, door) = matter().await;
+        let deadlines = door.replace("/efilings", "/deadlines");
+        let prerequisite = Uuid::new_v4();
+        Mock::given(method("GET"))
+            .and(path(deadlines.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": prerequisite, "description": "Before filing: client signs", "status": "open", "client_lead_days": null},
+                {"id": Uuid::new_v4(), "description": "Before filing: done", "status": "completed", "client_lead_days": null},
+                {"id": Uuid::new_v4(), "description": "Hearing prep", "status": "open", "client_lead_days": null},
+            ])))
+            .mount(&server)
+            .await;
+        let pdf = dir.path().join("2026.10.05_motion.pdf");
+        crate::projects::packet::fixtures::Pdf::new()
+            .page(&[(72.0, 200.0, "Dated: 2026-10-05")])
+            .write(&pdf);
+        let submission = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
+        let mut preflight = read_filing(&pdf, submission).unwrap();
+        assert_eq!(preflight.pages.len(), 1);
+        let at = coordinates(Some(&server.uri()), Some(CODE)).await.unwrap();
+        preflight.review(&at).await.unwrap();
+        assert_eq!(
+            preflight.findings,
+            vec![format!(
+                "open filing prerequisite {prerequisite}: client signs"
+            )]
+        );
+        let host = server.uri();
+        assert_eq!(
+            check(Some(&host), Some(CODE), &pdf, submission).await,
+            ExitCode::FAILURE
+        );
+        let misnamed = dir.path().join("motion.pdf");
+        std::fs::copy(&pdf, &misnamed).unwrap();
+        assert!(read_filing(&misnamed, submission)
+            .unwrap()
+            .findings
+            .iter()
+            .any(|finding| finding.starts_with("C004")));
+    }
 }

@@ -545,6 +545,102 @@ mod tests {
             .is_err());
     }
 
+    #[tokio::test]
+    async fn every_kms_arm_fails_closed_on_missing_unavailable_or_malformed_service() {
+        let context = KmsContext::new(Uuid::now_v7(), "notion", "notion_token");
+        let none = NoRuntimeKms;
+        assert!(!none.is_configured());
+        assert!(matches!(
+            none.wrap_data_key(b"data-key", &context).await,
+            Err(KmsError::MissingConfiguration)
+        ));
+        let wrapped = WrappedDataKey {
+            ciphertext: b"wrapped".to_vec(),
+            key_version: "runtime-v1".into(),
+        };
+        assert!(matches!(
+            none.unwrap_data_key(&wrapped, &context).await,
+            Err(KmsError::MissingConfiguration)
+        ));
+
+        let fake = FakeKms::new("runtime-v1");
+        assert!(fake.is_configured());
+        assert!(!format!("{fake:?}").contains("master_key"));
+        let sealed = fake.wrap_data_key(b"data-key", &context).await.unwrap();
+        let rotated = WrappedDataKey {
+            key_version: "runtime-v2".into(),
+            ..sealed.clone()
+        };
+        assert!(matches!(
+            fake.unwrap_data_key(&rotated, &context).await,
+            Err(KmsError::ContextMismatch)
+        ));
+        fake.set_available(false);
+        assert!(matches!(
+            fake.wrap_data_key(b"data-key", &context).await,
+            Err(KmsError::Unavailable)
+        ));
+        assert!(matches!(
+            fake.unwrap_data_key(&sealed, &context).await,
+            Err(KmsError::Unavailable)
+        ));
+        assert!(matches!(
+            seal(b"x", b"short", &context),
+            Err(KmsError::Envelope)
+        ));
+        assert!(matches!(
+            open(b"tiny", &[0; 32], &context),
+            Err(KmsError::Envelope)
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/{KEY}:encrypt")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ciphertext": BASE64.encode(b"wrapped"),
+                "name": format!("{KEY}/cryptoKeyVersions/4"),
+            })))
+            .mount(&server)
+            .await;
+        let config = |key: &str| GoogleKmsConfig {
+            key_name: key.to_string(),
+        };
+        let kms = GoogleKms::with_endpoint(config(KEY), Arc::new(FakeToken), server.uri());
+        assert!(format!("{kms:?}").contains(&server.uri()));
+        let wrapped = kms.wrap_data_key(b"data-key", &context).await.unwrap();
+        assert_eq!(wrapped.ciphertext, b"wrapped");
+        assert!(wrapped.key_version.ends_with("cryptoKeyVersions/4"));
+
+        let broken = format!("{KEY}-broken");
+        Mock::given(method("POST"))
+            .and(path(format!("/{broken}:encrypt")))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let garbled = format!("{KEY}-garbled");
+        Mock::given(method("POST"))
+            .and(path(format!("/{garbled}:encrypt")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let failing = GoogleKms::with_endpoint(config(&broken), Arc::new(FakeToken), server.uri());
+        assert!(matches!(
+            failing.wrap_data_key(b"data-key", &context).await,
+            Err(KmsError::Http(status)) if status.as_u16() == 503
+        ));
+        let invalid = GoogleKms::with_endpoint(config(&garbled), Arc::new(FakeToken), server.uri());
+        assert!(matches!(
+            invalid.wrap_data_key(b"data-key", &context).await,
+            Err(KmsError::InvalidResponse)
+        ));
+        let unreachable =
+            GoogleKms::with_endpoint(config(KEY), Arc::new(FakeToken), "http://127.0.0.1:1");
+        assert!(matches!(
+            unreachable.wrap_data_key(b"data-key", &context).await,
+            Err(KmsError::Transport)
+        ));
+    }
+
     #[test]
     fn runtime_configuration_requires_a_dedicated_key() {
         let old = std::env::var(RUNTIME_KMS_KEY_ENV).ok();

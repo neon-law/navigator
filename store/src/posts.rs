@@ -1625,6 +1625,17 @@ mod tests {
                 "a new time in Git schedules again"
             );
             assert_eq!(moved.change, ImportChange::Schedule);
+            publish_scheduled(&db, id).await.unwrap();
+            assert_eq!(
+                find_by_id(&db, id).await.unwrap().unwrap().status,
+                "published"
+            );
+            assert!(matches!(
+                cancel(&db, Role::Admin, admin_a, id).await,
+                Err(PostError::InvalidStatus)
+            ));
+            publish_scheduled(&db, id).await.unwrap();
+            assert!(find_by_id(&db, Uuid::new_v4()).await.unwrap().is_none());
         })
         .await;
     }
@@ -2272,6 +2283,10 @@ mod tests {
             assert!(provider_eligibility(provider, key, true, None).is_err());
             assert!(provider_eligibility(provider, key, true, Some("vertical")).is_ok());
         }
+        for provider in ["linkedin", "x"] {
+            assert!(provider_eligibility(provider, None, false, None).is_ok());
+            assert!(provider_eligibility(provider, key, false, Some("landscape")).is_err());
+        }
     }
 
     #[tokio::test]
@@ -2445,6 +2460,16 @@ mod tests {
                     },
                 ),
                 (
+                    "control character in a caption",
+                    SourcePost {
+                        captions: SourceCaptions {
+                            facebook: Some("bell\u{7}"),
+                            ..SourceCaptions::default()
+                        },
+                        ..source("neon", "ok", "T")
+                    },
+                ),
+                (
                     "empty body",
                     SourcePost {
                         body_html: " ",
@@ -2478,5 +2503,22 @@ mod tests {
             ..ok
         };
         assert!(validate_social_link(&wrong_host).is_err());
+        let bad_handle = SocialLink {
+            account: "not a handle!".into(),
+            permalink: None,
+            post_id: None,
+            ..wrong_host
+        };
+        assert_eq!(
+            validate_social_link(&bad_handle),
+            Err("the x link has an invalid handle".into())
+        );
+    }
+
+    #[test]
+    fn a_frame_s_orientation_follows_its_longer_side() {
+        assert_eq!(orientation_for(1080, 1920), "vertical");
+        assert_eq!(orientation_for(1920, 1080), "landscape");
+        assert_eq!(orientation_for(1080, 1080), "square");
     }
 }

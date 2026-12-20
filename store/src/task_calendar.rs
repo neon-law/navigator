@@ -675,6 +675,88 @@ mod tests {
         .await;
     }
 
+    /// A dry run writes nothing; reminders changed in Google become the task's own; a duplicated copy is named and left
+    /// alone; a matter that keeps its tasks off its calendar loses their events until it puts them back.
+    #[tokio::test]
+    async fn dry_runs_google_reminders_duplicates_and_the_opt_out() {
+        use cloud::calendar::{CalendarService, FakeCalendar, ProjectGuestPolicy};
+        crate::test_support::with_postgres(async {
+            let (project_id, _) = crate::test_support::seed_calendar_project().await;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let lawyer = Uuid::now_v7();
+            sqlx::query("INSERT INTO person (id,name,email,role) VALUES ($1,'Synthetic Lawyer',$2,'lawyer')")
+                .bind(lawyer)
+                .bind(format!("{lawyer}@example.com"))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let task = crate::tasks::create(
+                &pg,
+                project_id,
+                lawyer,
+                &crate::tasks::NewProjectTask {
+                    title: "Calendar the hearing".into(),
+                    body: None,
+                    assignee_id: None,
+                    due_on: chrono::NaiveDate::from_ymd_opt(2026, 12, 9),
+                    filing: None,
+                },
+            )
+            .await
+            .unwrap();
+            let calendar = FakeCalendar::default();
+            let calendar_id = calendar.create_calendar("calendar-test", "America/Los_Angeles").await.unwrap().id;
+            let policy = ProjectGuestPolicy { invite_participants: true, ..ProjectGuestPolicy::default() };
+            let roster = BTreeMap::from([(lawyer, format!("{lawyer}@example.com"))]);
+            let mut failures = Vec::new();
+            let pass = async |dry_run: bool, failures: &mut Vec<String>| {
+                reconcile(
+                    &pg,
+                    &calendar,
+                    TaskTarget { calendar_id: &calendar_id, guests: Some((&policy, &roster)), zone: chrono_tz::America::Los_Angeles },
+                    project_id,
+                    "calendar-test",
+                    dry_run,
+                    failures,
+                )
+                .await
+                .unwrap()
+            };
+            assert_eq!(pass(true, &mut failures).await.upserted, 1);
+            assert!(calendar.events(&calendar_id).is_empty(), "a dry run writes nothing");
+            assert_eq!(pass(false, &mut failures).await.upserted, 1);
+            assert_eq!(pass(false, &mut failures).await.in_sync, 1);
+
+            let event = calendar.events(&calendar_id).remove(0);
+            calendar.set_event_reminders(&calendar_id, &event.id, vec![30]);
+            pass(false, &mut failures).await;
+            assert!(failures.is_empty(), "{failures:?}");
+            let reminders = crate::reminders::for_project_tasks(&pg, project_id).await.unwrap();
+            assert_eq!(reminders.get(&task.id), Some(&vec![30]));
+
+            set_on_calendar(&pg, project_id, false, Some(lawyer)).await.unwrap();
+            set_on_calendar(&pg, project_id, false, Some(lawyer)).await.unwrap();
+            assert!(opted_out(&pg, project_id).await.unwrap());
+            assert_eq!(pass(false, &mut failures).await.deleted, 1);
+            assert!(calendar.events(&calendar_id).is_empty());
+            let saved = crate::tasks::find_by_id(&pg, task.id).await.unwrap();
+            assert_eq!(saved.state, TaskState::Todo, "Navigator's own removal checks nothing off");
+
+            set_on_calendar(&pg, project_id, true, None).await.unwrap();
+            assert!(!opted_out(&pg, project_id).await.unwrap());
+            assert_eq!(pass(false, &mut failures).await.upserted, 1);
+            assert!(failures.is_empty(), "{failures:?}");
+
+            let copy = task_event(&task, "calendar-test", &[]).unwrap();
+            calendar.put_event(&calendar_id, "duplicate-copy", copy);
+            let counts = pass(false, &mut failures).await;
+            assert_eq!((counts.upserted, counts.deleted), (0, 0));
+            assert!(failures.iter().any(|f| f.contains("ambiguous calendar copies")), "{failures:?}");
+
+        })
+        .await;
+    }
+
     /// Rule 1: a finished task's event that a lawyer edited in Google, or one written before Navigator recorded its
     /// writes, is removed on the next pass, never refused.
     #[tokio::test]

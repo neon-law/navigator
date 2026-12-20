@@ -268,4 +268,45 @@ mod tests {
         blank.vendor = String::new();
         assert!(check(&blank).is_err());
     }
+
+    /// Each refusal names the field to fix before any draft is made.
+    #[test]
+    fn an_incomplete_job_is_refused_by_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = check(&job(Vec::new())).unwrap_err().to_string();
+        assert!(error.contains("at least one PDF"), "{error}");
+        let mut unaddressed = job(vec![dir.path().join("reply.pdf")]);
+        unaddressed.recipient = vec!["  ".into()];
+        let error = check(&unaddressed).unwrap_err().to_string();
+        assert!(error.contains("--recipient"), "{error}");
+        let error = check(&job(vec![dir.path().join("reply.docx")]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("is not a PDF"), "{error}");
+        let mut first_class = job(Vec::new());
+        first_class.service = Service::FirstClass;
+        assert!(first_class
+            .sheet()
+            .contains("Service: USPS First-Class Mail"));
+    }
+
+    /// Signing lines pass once the Project pointer records the signing.
+    #[test]
+    fn a_checked_out_packet_whose_pointer_records_signing_is_queued() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("navigator.yaml"), "project: example\n").unwrap();
+        std::fs::create_dir_all(root.path().join("documents")).unwrap();
+        std::fs::create_dir_all(root.path().join("blobs")).unwrap();
+        let anchored = pdf_of(
+            &root.path().join("documents"),
+            "signed.pdf",
+            &word::paper::mark_signing_lines("Reply.\n\n{{client.signature}}\n"),
+            false,
+        );
+        let pointer = root.path().join("blobs/signed.pdf.yaml");
+        std::fs::write(&pointer, "signing: null\n").unwrap();
+        assert!(check(&job(vec![anchored.clone()])).is_err());
+        std::fs::write(&pointer, "signing:\n  method: docusign\n").unwrap();
+        check(&job(vec![anchored])).unwrap();
+    }
 }

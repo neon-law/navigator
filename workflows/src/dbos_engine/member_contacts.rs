@@ -93,3 +93,56 @@ async fn reconcile(context: &Context) -> Result<ContactSyncReport, SyncFailed> {
     }
     Ok(report)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{reconcile, register, Context, PERIOD_SECONDS, WORKFLOW};
+    use cloud::contacts::FakeContactBooks;
+    use sqlx::ConnectOptions;
+    use std::sync::Arc;
+    use store::contact_sync::ContactSyncReport;
+    use store::postgres::PostgresDb;
+
+    #[tokio::test]
+    async fn the_schedule_reconciles_the_current_slot_and_fails_when_candidates_are_unreadable() {
+        store::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let runtime = dbos::DBOS::new(super::super::config(url.as_str(), "member-contacts"));
+            let books = Arc::new(FakeContactBooks::default());
+            let starter = register(
+                &runtime,
+                Context {
+                    pg: pg.clone(),
+                    books: books.clone(),
+                },
+            )
+            .unwrap();
+            runtime.launch().await.unwrap();
+            let slot = chrono::Utc::now().timestamp().div_euclid(PERIOD_SECONDS);
+            let id = format!("{WORKFLOW}:{slot}");
+            let stop = dbos::CancellationToken::new();
+            let schedule = starter(stop.clone());
+            let handle = loop {
+                if let Ok(handle) =
+                    runtime.retrieve_workflow::<ContactSyncReport, super::SyncFailed>(&id)
+                {
+                    break handle;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            };
+            assert!(handle.result().await.is_ok());
+            stop.cancel();
+            schedule.await.unwrap();
+            runtime.shutdown().await;
+
+            sqlx::query("ALTER TABLE person_project_role RENAME TO unavailable_role")
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let context = Context { pg, books };
+            assert!(reconcile(&context).await.is_err());
+        })
+        .await;
+    }
+}

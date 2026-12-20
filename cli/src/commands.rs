@@ -9538,4 +9538,294 @@ mod signed_out_dispatch_tests {
             assert_ne!(dispatch(cli), ExitCode::SUCCESS, "{args:?}");
         }
     }
+
+    #[tokio::test]
+    #[allow(clippy::large_futures, clippy::too_many_lines)]
+    async fn scheduling_correspondence_and_filing_verbs_refuse_a_host_without_a_login() {
+        let _login = signed_out().await;
+        let p = ["--project", "sample-estate", "--host", HOST];
+        let commands: Vec<Vec<&str>> = vec![
+            with(
+                &[
+                    "project",
+                    "deadline",
+                    "create",
+                    "--title",
+                    "Answer due",
+                    "--due-on",
+                    "2026-12-31",
+                    "--authority-kind",
+                    "court_rule",
+                    "--calendar-role",
+                    "firm",
+                ],
+                &p,
+            ),
+            with(
+                &["project", "deadline", "update", ID, "--title", "Answer"],
+                &p,
+            ),
+            with(&["project", "deadline", "ics"], &p),
+            with(&["project", "deadline", "sync", "--dry-run"], &p),
+            with(
+                &[
+                    "project",
+                    "deadline",
+                    "objectives",
+                    ID,
+                    "--objective",
+                    "Argue",
+                ],
+                &p,
+            ),
+            with(
+                &["project", "deadline", "report", ID, "--file", "/dev/null"],
+                &p,
+            ),
+            with(&["project", "deadline", "cancel", ID, "--dry-run"], &p),
+            with(
+                &["project", "docket", "ingest", "/nonexistent/notice.eml"],
+                &["--dry-run", "--host", HOST],
+            ),
+            with(&["project", "docket", "service-list-status"], &p),
+            with(
+                &[
+                    "project",
+                    "communication",
+                    "slack-note",
+                    "--request-id",
+                    ID,
+                    "--body-file",
+                    "/dev/null",
+                ],
+                &p,
+            ),
+            with(
+                &[
+                    "project",
+                    "communication",
+                    "call",
+                    "--request-id",
+                    ID,
+                    "--to",
+                    "+17025550100",
+                ],
+                &p,
+            ),
+            with(
+                &[
+                    "project",
+                    "communication",
+                    "mailing-proof",
+                    ID,
+                    "--receipt-message",
+                    ID,
+                    "--document",
+                    ID,
+                    "--article-number",
+                    "9400100000000000000000",
+                ],
+                &[
+                    &["--mailed-on", "2026-12-01", "--kind", "mailing_receipt"][..],
+                    &p,
+                ]
+                .concat(),
+            ),
+            with(
+                &[
+                    "project",
+                    "communication",
+                    "create",
+                    "--direction",
+                    "outbound",
+                    "--counterparty",
+                    "counsel@example.test",
+                    "--at",
+                    "2026-12-01T10:00:00Z",
+                    "--body-file",
+                    "/dev/null",
+                ],
+                &p,
+            ),
+            with(
+                &[
+                    "project",
+                    "service",
+                    "add",
+                    "--recipient",
+                    "Opposing Counsel",
+                    "--method",
+                    "email",
+                    "--served-on",
+                    "2026-12-01",
+                ],
+                &[
+                    &[
+                        "--address",
+                        "counsel@example.test",
+                        "--declarant",
+                        "Sample Lawyer",
+                    ][..],
+                    &p,
+                ]
+                .concat(),
+            ),
+            with(
+                &[
+                    "project",
+                    "efiling",
+                    "check",
+                    "/nonexistent/motion.pdf",
+                    "--submission-date",
+                    "2026-12-01",
+                ],
+                &p,
+            ),
+            with(
+                &["project", "efiling", "record", "/nonexistent/accepted.eml"],
+                &p,
+            ),
+            vec!["project", "efiling", "files", "/nonexistent/motion.pdf"],
+            vec![
+                "project",
+                "rename",
+                "sample-estate",
+                "sample-estate-2",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "project", "list", "--query", "estate", "--json", "--host", HOST,
+            ],
+            vec![
+                "project",
+                "find",
+                "estate",
+                "--host",
+                HOST,
+                "--dir",
+                "/nonexistent",
+            ],
+            vec!["project", "search", "estate", "--record", "docket"],
+            vec!["project", "notations", "--json"],
+            vec!["project", "onboard", "--host", HOST],
+            vec![
+                "project",
+                "drift",
+                "--dir",
+                "/nonexistent/workspace",
+                "--host",
+                HOST,
+            ],
+            vec!["project", "deadline", "coverage", "--host", HOST],
+            with(
+                &["project", "legal-plan", "claim"],
+                &[&p[..], &["status"]].concat(),
+            ),
+            vec!["project", "migrate-letter"],
+            vec![
+                "project",
+                "import-source",
+                "sample-estate",
+                "--dir",
+                "/nonexistent/source",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "project",
+                "packet",
+                "check",
+                "/nonexistent/packet",
+                "--json",
+            ],
+            vec![
+                "project",
+                "packet",
+                "promote",
+                "/nonexistent/packet",
+                "--case-number",
+                "A-26-000001-C",
+            ],
+            vec![
+                "project",
+                "packet",
+                "serve",
+                "/nonexistent/packet",
+                "--dry-run",
+                "--host",
+                HOST,
+            ],
+            vec![
+                "project",
+                "onboarding",
+                "verify",
+                "sample-estate",
+                "--method",
+                "wet_ink",
+                "--client-signed-on",
+                "2026-12-01",
+                "--host",
+                HOST,
+            ],
+        ];
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            let Some(Command::Projects { action }) = cli.command else {
+                panic!("{args:?} is not a project verb");
+            };
+            assert_ne!(run_projects(action).await, ExitCode::SUCCESS, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn site_and_release_verbs_refuse_without_a_login_or_a_repository() {
+        let _login = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(signed_out());
+        let commands: Vec<Vec<&str>> = vec![
+            vec!["site", "whoami", "--host", HOST],
+            vec![
+                "sync",
+                "--host",
+                HOST,
+                "--dir",
+                "/nonexistent/workspace",
+                "--dry-run",
+            ],
+            vec![
+                "sync",
+                "--bump",
+                "26.12.19",
+                "--dir",
+                "/nonexistent/workspace",
+                "--dry-run",
+            ],
+            vec!["site", "blog", "--host", HOST, "status", "vesta", "example"],
+            vec![
+                "notation",
+                "retainer",
+                "repin",
+                "/nonexistent/drafts/engagement.md",
+            ],
+            vec![
+                "release",
+                "default-tag",
+                "--repo",
+                "/nonexistent/repo",
+                "--no-fetch",
+            ],
+            vec![
+                "release",
+                "check",
+                "--manifest-path",
+                "/nonexistent/Cargo.toml",
+                "--repo",
+                "/nonexistent/repo",
+                "--no-fetch",
+            ],
+        ];
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            assert_ne!(dispatch(cli), ExitCode::SUCCESS, "{args:?}");
+        }
+    }
 }

@@ -1,11 +1,9 @@
 //! Storage test doubles for the archives crate.
 //!
-//! [`CollisionStorage`] reproduces the two bucket shapes the snapshot
-//! machinery can meet: a retention-locked bucket (create-only — plain
-//! writes and deletes are panics, because no archive code path may reach
-//! them) and the unlocked overwrite lane. Its `retention_locked` reports
-//! which mode it is in, driving the destination choice the
-//! way a real GCS bucket policy does.
+//! [`CollisionStorage`] reproduces a retention-locked bucket: create-only,
+//! with plain writes and deletes as panics, because no archive code path may
+//! reach them. Its `retention_locked` reports the lock, driving the
+//! destination choice the way a real GCS bucket policy does.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -18,7 +16,6 @@ use cloud::{
 
 #[derive(Clone)]
 pub struct CollisionStorage {
-    locked: bool,
     objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
 }
 
@@ -27,18 +24,7 @@ impl CollisionStorage {
     /// reaching for a plain `put` or a `delete` panics.
     #[must_use]
     pub fn locked() -> Arc<Self> {
-        Self::new(true)
-    }
-
-    /// The unlocked overwrite lane: plain `put` replaces freely.
-    #[must_use]
-    pub fn unlocked() -> Arc<Self> {
-        Self::new(false)
-    }
-
-    fn new(locked: bool) -> Arc<Self> {
         Arc::new(Self {
-            locked,
             objects: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
@@ -49,26 +35,12 @@ impl CollisionStorage {
     pub fn contains(&self, key: &str) -> bool {
         self.objects.lock().unwrap().contains_key(key)
     }
-
-    /// Every stored key, sorted (the map is a `BTreeMap`).
-    #[must_use]
-    pub fn keys(&self) -> Vec<String> {
-        self.objects.lock().unwrap().keys().cloned().collect()
-    }
 }
 
 #[async_trait]
 impl StorageService for CollisionStorage {
-    async fn put(&self, key: &str, bytes: &[u8], _content_type: &str) -> Result<(), StorageError> {
-        assert!(
-            !self.locked,
-            "plain write to a retention-locked bucket: {key}"
-        );
-        self.objects
-            .lock()
-            .unwrap()
-            .insert(key.to_string(), bytes.to_vec());
-        Ok(())
+    async fn put(&self, key: &str, _bytes: &[u8], _content_type: &str) -> Result<(), StorageError> {
+        panic!("plain write to a retention-locked bucket: {key}");
     }
 
     async fn get(&self, key: &str) -> Result<StoredObject, StorageError> {
@@ -145,6 +117,6 @@ impl StorageService for CollisionStorage {
     }
 
     async fn retention_locked(&self) -> Result<bool, StorageError> {
-        Ok(self.locked)
+        Ok(true)
     }
 }

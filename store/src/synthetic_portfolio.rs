@@ -3310,22 +3310,25 @@ mod tests {
         assert!(fixed_date(PERIOD_ONE_ISSUED) < fixed_date(PERIOD_TWO_ISSUED));
     }
 
-    /// Compile-time pin on the "no live provider" guarantee's other half:
-    /// `finance_scenario_ids_are_deterministic_and_visibly_synthetic` above
-    /// guards the data half (every id this module writes is visibly
-    /// synthetic); this guards the code half. If `apply`/`dry_run` ever
-    /// grow a provider-client parameter, this wrapper — which names every
-    /// parameter each one takes today, in order, with no others — stops
-    /// compiling. It is never called; the compile step itself, at every
-    /// `cargo build`/`cargo check`/`cargo test`, is the guard.
-    #[allow(dead_code)]
-    fn _no_provider_client_seam_exists(
-        application_store: &ApplicationStore,
-        storage: &Arc<dyn cloud::StorageService>,
-        environment: crate::DeploymentEnvironment,
-        target: Option<&str>,
-    ) {
-        drop(apply(application_store, storage, environment, target));
-        drop(dry_run(application_store, storage, environment, target));
+    /// The "no live provider" guarantee's other half: `finance_scenario_ids_are_deterministic_and_visibly_synthetic`
+    /// above guards the data half; this guards the code half. If `apply`/`dry_run` ever grow a provider-client
+    /// parameter, these calls, which name every parameter each one takes today, stop compiling. Without a target,
+    /// both public entries refuse before reading the environment or the store.
+    #[tokio::test]
+    async fn the_public_entries_take_no_provider_client_and_refuse_a_missing_target() {
+        let application_store = ApplicationStore::uninitialized();
+        let storage = fs_storage().await;
+        for refused in [
+            apply(&application_store, &storage, Production, None).await,
+            dry_run(&application_store, &storage, Production, None).await,
+        ] {
+            assert_eq!(
+                refused
+                    .unwrap_err()
+                    .downcast::<PortfolioTargetError>()
+                    .unwrap(),
+                PortfolioTargetError::MissingTarget
+            );
+        }
     }
 }
