@@ -575,6 +575,75 @@ mod tests {
         assert_eq!(run(dir.path(), &Values::default()), ExitCode::from(2));
     }
 
+    /// The verb finds `soffice` on `PATH`, holds a paper whose rendering is
+    /// unreadable, and reports an empty `Pre-Filing/` as nothing to promote.
+    #[test]
+    fn the_verb_renders_with_soffice_on_path_and_holds_an_unreadable_rendering() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_verb_renders_with_soffice_on_path_and_holds_an_unreadable_rendering"
+        )) {
+            return;
+        }
+        let bin = tempfile::tempdir().unwrap();
+        crate::media_transcribe::tests::fake_tool(
+            bin.path(),
+            "soffice",
+            r#"[ "$1" = "--version" ] && { echo 'LibreOffice 25.8.3.2'; exit 0; }
+printf 'unreadable' > "$7/$(basename "$8" .docx).pdf""#,
+        );
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.path().display()));
+        let dir = packet();
+        let values = Values {
+            case_number: Some("00-0-00000-00".into()),
+            dates: Vec::new(),
+        };
+        assert_eq!(run(dir.path(), &values), ExitCode::FAILURE);
+        assert!(dir
+            .path()
+            .join("Pre-Filing/2026.12.09_motion-to-modify.pdf")
+            .exists());
+        assert_eq!(
+            Manifest::read(dir.path()).unwrap().case_number(),
+            Some("00-0-00000-00")
+        );
+        std::fs::remove_dir_all(dir.path().join("Pre-Filing")).unwrap();
+        assert_eq!(run(dir.path(), &Values::default()), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_word_file_beside_the_paper_is_its_source_before_any_draft() {
+        let dir = packet();
+        let papers = scan(dir.path()).unwrap();
+        let paper = papers
+            .iter()
+            .find(|paper| paper.stage == Stage::PreFiling && paper.title == "motion-to-modify")
+            .unwrap();
+        assert_eq!(
+            source_for(paper, &papers).unwrap(),
+            dir.path()
+                .join("Drafts/2026.12.09_motion-to-modify-draft-v.1.docx")
+        );
+        let beside = paper.path.with_extension("docx");
+        std::fs::write(&beside, b"docx").unwrap();
+        assert_eq!(source_for(paper, &papers).unwrap(), beside);
+        assert!(sanitize(b"not a pdf").is_err());
+
+        // Without any Word source, every paper is held and names where one goes.
+        std::fs::remove_file(beside).unwrap();
+        std::fs::remove_dir_all(dir.path().join("Drafts")).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let outcomes = promote(dir.path(), &Values::default(), &Lines, today).unwrap();
+        assert!(!outcomes.is_empty());
+        for (_, outcome) in outcomes {
+            assert!(
+                matches!(&outcome, Outcome::Held { reasons } if reasons[0].contains("no Word source")),
+                "{outcome:?}"
+            );
+        }
+        assert!(parse_date("hearing-day=2027-01-15").is_err());
+    }
+
     #[test]
     fn only_libreoffice_itself_renders() {
         assert!(is_libreoffice("LibreOffice 25.8.3.2 a1b2c3\n"));
