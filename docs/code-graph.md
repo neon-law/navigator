@@ -13,7 +13,7 @@ graph in Cloud Spanner.
 | Spanner instance | `spanner-code-knowledge` (Enterprise edition, `regional-us-central1`) |
 | Registry database | `codegraph-registry` |
 | Repository binding | `spannercg.json` (the repo ID and exclude patterns; no cloud coordinates) |
-| Freshness | `.github/workflows/code-graph.yml` syncs each Rust change on `main` while `CODE_GRAPH_ENABLED` is `true` |
+| Freshness | `.github/workflows/code-graph.yml` rebuilds from `main` nightly while `CODE_GRAPH_ENABLED` is `true` |
 
 The graph holds symbols, call paths, and source for this public repository only. Client Project repositories and client
 data never go into it.
