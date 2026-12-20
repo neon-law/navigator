@@ -3028,4 +3028,122 @@ mod tests {
         assert_eq!(receipt.channel_id, "synthetic-channel");
         assert_eq!(receipt.timestamp, "1.000000");
     }
+
+    /// The minimum a Slack implementor writes: create, post, and membership.
+    struct PostOnlyBot(std::sync::Mutex<Vec<(String, String)>>);
+
+    #[async_trait]
+    impl SlackBot for PostOnlyBot {
+        async fn create_private_channel(
+            &self,
+            name: &str,
+        ) -> Result<super::SlackChannel, SlackBotError> {
+            Ok(super::SlackChannel {
+                id: "C1".into(),
+                name: name.into(),
+            })
+        }
+        async fn post_message(&self, channel_id: &str, text: &str) -> Result<(), SlackBotError> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((channel_id.to_string(), text.to_string()));
+            Ok(())
+        }
+        async fn user_id_by_email(&self, _email: &str) -> Result<Option<String>, SlackBotError> {
+            Ok(None)
+        }
+        async fn channel_member_ids(
+            &self,
+            _channel_id: &str,
+        ) -> Result<Vec<String>, SlackBotError> {
+            Ok(Vec::new())
+        }
+        async fn invite_to_channel(
+            &self,
+            _channel_id: &str,
+            _user_ids: &[String],
+        ) -> Result<(), SlackBotError> {
+            Ok(())
+        }
+    }
+
+    /// Every optional capability either degrades to a flat post or refuses
+    /// with a named, unsupported error; none pretends to have succeeded.
+    #[tokio::test]
+    async fn a_post_only_implementor_degrades_or_refuses_every_optional_capability() {
+        fn api<T>(result: Result<T, SlackBotError>) -> String {
+            match result {
+                Err(SlackBotError::Api(code)) => code,
+                other => panic!(
+                    "expected an unsupported refusal, got {:?}",
+                    other.map(|_| ())
+                ),
+            }
+        }
+        let bot = PostOnlyBot(std::sync::Mutex::new(Vec::new()));
+        assert_eq!(bot.find_private_channel_by_name("x").await.unwrap(), None);
+        let receipt = bot
+            .post_blocks_with_receipt("C1", "fallback", &[], "corr-1")
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                receipt.timestamp.as_str(),
+                receipt.correlation_id.as_deref()
+            ),
+            ("", Some("corr-1"))
+        );
+        bot.post_thread_reply("C1", "1.0", "reply").await.unwrap();
+        assert_eq!(
+            *bot.0.lock().unwrap(),
+            [
+                ("C1".to_string(), "fallback".to_string()),
+                ("C1".to_string(), "reply".to_string())
+            ]
+        );
+        assert_eq!(
+            bot.message_receipt_by_correlation("C1", "corr-1")
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(matches!(
+            bot.message_receipt_by_correlation_since("C1", "corr-1", chrono::Utc::now())
+                .await,
+            Err(SlackBotError::IncompleteResponse)
+        ));
+        assert_eq!(
+            api(bot.remove_from_channel("C1", "U1").await),
+            super::REMOVE_UNSUPPORTED
+        );
+        assert_eq!(
+            api(bot.update_message("C1", "1.0", "x").await),
+            "message_update_unsupported"
+        );
+        assert_eq!(
+            api(bot.sync_channel_description("C1", "x").await),
+            "channel_description_unsupported"
+        );
+        assert_eq!(
+            api(bot.channel_canvas_id("C1").await),
+            super::CANVAS_UNSUPPORTED
+        );
+        assert_eq!(
+            api(bot.create_channel_canvas("C1", "x").await),
+            super::CANVAS_UNSUPPORTED
+        );
+        assert_eq!(
+            api(bot.replace_canvas("F1", "x").await),
+            super::CANVAS_UNSUPPORTED
+        );
+        assert_eq!(
+            api(bot.archive_channel("C1").await),
+            super::ARCHIVE_UNSUPPORTED
+        );
+        assert_eq!(
+            api(bot.unarchive_channel("C1").await),
+            super::ARCHIVE_UNSUPPORTED
+        );
+    }
 }

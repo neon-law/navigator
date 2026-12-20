@@ -232,3 +232,106 @@ pub(super) async fn seed_hearing_board_conflicts(
         .unwrap();
     assert_eq!(calendar["flags"], json!(["unrecorded"]));
 }
+
+async fn submit_work_form(
+    fixture: &Fixture,
+    session: &portal::SessionData,
+    hearing: &str,
+    body: &str,
+) -> (u16, String) {
+    let response = fixture
+        .app
+        .clone()
+        .oneshot(
+            Request::post(format!("/app/hearings/{hearing}/work"))
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .extension(session.clone())
+                .body(Body::from(format!("_csrf=synthetic&{body}")))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let location = response
+        .headers()
+        .get(header::LOCATION)
+        .map(|value| value.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    (status, location)
+}
+
+#[tokio::test]
+async fn the_hearing_page_forms_save_objectives_coverage_and_brief() {
+    with_postgres(async {
+        let fixture = fixture_for_calendar(None, true, None).await;
+        let pg = store::postgres::PostgresDb::application().await.unwrap();
+        let project = format!("/app/api/projects/{}", fixture.project_id);
+        let order = file_synthetic_order(&fixture, &project).await;
+        let draft = json!({
+            "request_id":Uuid::new_v4(),
+            "draft":{"kind":"signed_order","title":"Synthetic form hearing",
+              "calendar_role":"hearing","category":"hearing","due_at":HEARING_START,
+              "timezone":"America/Los_Angeles","evidence":[order]}
+        });
+        approve_setting(&fixture, &pg, &format!("{project}/court-date-proposals"), &draft).await;
+        let (_, rows) = send(&fixture.app, "GET", &format!("{project}/deadlines"), &fixture.participant, Vec::new()).await;
+        let hearing = rows[0]["id"].as_str().unwrap().to_owned();
+        let sequence = rows[0]["calendar_sequence"].as_i64().map_or(String::new(), |n| format!("&brief_sequence={n}"));
+        let hearing_id: Uuid = hearing.parse().unwrap();
+        let expected = model::hearing_coverage::hearing_href(hearing_id);
+        let lawyer = &fixture.participant;
+
+        let (status, _) = submit_work_form(&fixture, lawyer, &Uuid::new_v4().to_string(), "action=objectives").await;
+        assert_eq!(status, 404, "an unknown hearing is not found");
+        for refused in [
+            "action=report",
+            "action=offer_coverage",
+            &format!("action=offer_coverage&offer_id={}", Uuid::new_v4()),
+            "action=accept_coverage",
+            "action=brief",
+            &format!("action=brief&source_document_id={}&client_confirmed=sometimes", order["id"].as_str().unwrap()),
+            &format!("action=brief&source_document_id={}&paper_ids=not-an-id", order["id"].as_str().unwrap()),
+            &format!("action=brief&source_document_id={}", order["id"].as_str().unwrap()),
+            "action=report&appeared=true&next_at=tomorrow",
+        ] {
+            let (status, _) = submit_work_form(&fixture, lawyer, &hearing, refused).await;
+            assert_eq!(status, 400, "{refused}");
+        }
+
+        let (status, location) = submit_work_form(
+            &fixture, lawyer, &hearing,
+            "action=objectives&objective1=Synthetic+first+aim&objective2=+&objective3=Synthetic+third+aim",
+        ).await;
+        assert_eq!((status, location.as_str()), (303, expected.as_str()));
+
+        let (status, location) = submit_work_form(
+            &fixture, lawyer, &hearing,
+            &format!(
+                "action=brief&source_document_id={}&brief_starts_at={HEARING_START}&department=Department+B&client_confirmed=true&paper_ids={sequence}",
+                order["id"].as_str().unwrap()
+            ),
+        ).await;
+        assert_eq!((status, location.as_str()), (303, expected.as_str()));
+
+        let substitute = coverage_substitute(&fixture).await;
+        let offer = Uuid::new_v4();
+        let (status, _) = submit_work_form(
+            &fixture, lawyer, &hearing,
+            &format!("action=offer_coverage&offer_id={offer}&substitute={}", substitute.person_id.unwrap()),
+        ).await;
+        assert_eq!(status, 303);
+        let (status, _) = submit_work_form(&fixture, &substitute, &hearing, &format!("action=accept_coverage&offer_id={offer}")).await;
+        assert_eq!(status, 303);
+
+        let work = store::hearing_work::read(&pg, &[hearing_id]).await.unwrap().remove(&hearing_id).unwrap();
+        assert_eq!(work.objectives, ["Synthetic first aim", "Synthetic third aim"]);
+        assert_eq!(work.brief.unwrap().details.department.as_deref(), Some("Department B"));
+        assert!(work.coverage[0].accepted_at.is_some());
+
+        let (status, _) = submit_work_form(
+            &fixture, &substitute, &hearing,
+            "action=report&appeared=true&mode=remote&appearances=Synthetic+appearance&order=Synthetic+order&result1=met&result2=not_met&next_at=",
+        ).await;
+        assert_eq!(status, 400, "the outcome waits for the hearing to start");
+    }).await;
+}

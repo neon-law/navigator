@@ -4478,6 +4478,47 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_folders_name_the_failed_read_and_cloud_storage_explains_itself() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let locked = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let documents = dir.path().join("documents");
+        std::fs::create_dir_all(documents.join("Correspondence")).unwrap();
+        locked(&documents.join("Correspondence"), 0o000);
+        let walked = check_documents_root(&documents).map(|_| ()).unwrap_err();
+        locked(&documents.join("Correspondence"), 0o755);
+        assert!(format!("{walked:#}").contains("walk "), "{walked:#}");
+
+        let cloud = tempfile::tempdir().unwrap();
+        let shared = cloud
+            .path()
+            .join("GoogleDrive-lawyer@example.test/Shared drives");
+        std::fs::create_dir_all(&shared).unwrap();
+        locked(&shared, 0o000);
+        let unreadable = resolve_drive_local_in("sample-matter", cloud.path()).unwrap_err();
+        locked(&shared, 0o755);
+        assert!(
+            format!("{unreadable:#}").contains("read "),
+            "{unreadable:#}"
+        );
+
+        let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let home = std::env::var("HOME").unwrap();
+        let mounted = Path::new(&home)
+            .join(CLOUD_STORAGE)
+            .join("GoogleDrive-x/acme");
+        let explained = with_permission_note::<()>(Err(denied()), &mounted).unwrap_err();
+        assert!(
+            explained.to_string().contains("Full Disk Access"),
+            "{explained}"
+        );
+        let plain = with_permission_note::<()>(Err(denied()), dir.path()).unwrap_err();
+        assert!(plain.to_string().starts_with("read "), "{plain}");
+    }
+
+    #[test]
     fn drive_local_finds_one_project_folder_across_mounts() {
         let cloud = tempfile::tempdir().unwrap();
         let mount = cloud.path().join("GoogleDrive-nick@firm");

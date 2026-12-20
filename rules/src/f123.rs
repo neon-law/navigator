@@ -1659,4 +1659,75 @@ mod tests {
             "{violations:?}"
         );
     }
+
+    #[test]
+    fn agreement_sections_stay_in_one_scheme_and_in_sequence() {
+        let messages = |body: &str| {
+            lint("agreement", &titled(body))
+                .into_iter()
+                .map(|v| v.message)
+                .collect::<Vec<_>>()
+        };
+        let article =
+            messages("## 1. Parties\n\n## Recitals\n\n## 1.1 Terms\n\n## 3. Term\n\n## 5. End\n");
+        assert!(
+            article
+                .iter()
+                .any(|m| m.contains("`## Recitals` carries no outline marker")
+                    && m.contains("whole decimal numbers")),
+            "{article:?}"
+        );
+        assert!(
+            article
+                .iter()
+                .any(|m| m.contains("`## 1.1 Terms` uses decimal clause numbers")),
+            "{article:?}"
+        );
+        assert!(
+            article.iter().any(|m| m.contains("(expected `## 4. End`)")),
+            "{article:?}"
+        );
+
+        let mixed = messages("## 1. Grant\n\n## Section 1.01 Payment\n\n## 3. Term\n");
+        assert!(
+            mixed
+                .iter()
+                .any(|m| m.contains("uses Section numbers") && m.contains("whole decimal numbers")),
+            "{mixed:?}"
+        );
+        assert!(
+            mixed.iter().any(|m| m.contains("(expected `## 2. Term`)")),
+            "{mixed:?}"
+        );
+
+        let decimal = messages("## 1.1 Grant\n\n### (b) Scope\n\n### Amount\n\n## 2.1 Term\n");
+        assert!(
+            decimal.iter().any(
+                |m| m.contains("is subsection (b)") && m.contains("(expected `### (a) Scope`)")
+            ),
+            "{decimal:?}"
+        );
+
+        let tail = messages("## 1.1 Grant\n\n## Signatures\n\n### Witness\n");
+        assert!(
+            tail.iter()
+                .any(|m| m.contains("`### Witness` follows the outline but sits below it")),
+            "{tail:?}"
+        );
+    }
+
+    #[test]
+    fn a_nevada_stipulation_needs_only_a_document_title() {
+        let stipulation = |body: &str| {
+            F123HarvardOutlineRequired.lint(&file(&format!(
+                "---\ntitle: T\nkind: pleading\njurisdiction: NV\nsignatories: []\n---\n\n{body}\n"
+            )))
+        };
+        let untitled = stipulation("IT IS STIPULATED that the parties agree.");
+        assert_eq!(untitled.len(), 1, "{untitled:?}");
+        assert!(untitled[0]
+            .message
+            .contains("a stipulation needs a `# ` document title"));
+        assert!(stipulation("# STIPULATION\n\nIT IS STIPULATED.").is_empty());
+    }
 }

@@ -489,6 +489,15 @@ rect = [40.0, 550.0, 200.0, 560.0]
         )
         .unwrap_err()
         .contains("canonical blank"));
+        assert!(super::author_pinned_source(
+            "example__other",
+            &source,
+            &source_pin,
+            layout,
+            &canonical_pin
+        )
+        .unwrap_err()
+        .contains("does not name form"));
     }
 
     #[test]
@@ -541,5 +550,214 @@ rect = [40.0, 550.0, 200.0, 560.0]
         std::fs::remove_file(&blank_path).unwrap();
         std::fs::write(&blank_path, b"edited").unwrap();
         assert!(render(&source, &contents, &output, &answers, "pdf", true).is_err());
+    }
+
+    fn workspace_with_working_copy(bytes: &[u8], pin: Option<&str>) -> tempfile::TempDir {
+        let workspace = tempfile::tempdir().unwrap();
+        let form = forms::get("us__form_w9").unwrap().unwrap();
+        let copy = workspace
+            .path()
+            .join("templates/notations")
+            .join(form.object_path);
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, bytes).unwrap();
+        if let Some(pin) = pin {
+            std::fs::write(copy.with_extension("sha256"), format!("{pin}\n")).unwrap();
+        }
+        workspace
+    }
+
+    const W9: &str =
+        "---\nform: us__form_w9\norigin_url: https://www.irs.gov/pub/irs-pdf/fw9.pdf\n---\n";
+
+    #[test]
+    fn a_form_render_refuses_word_output_and_incomplete_declarations() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("form.md");
+        let out = dir.path().join("form.pdf");
+        let refuse = |contents: &str, extension: &str| {
+            render(&source, contents, &out, &[], extension, true).unwrap_err()
+        };
+        assert!(refuse(W9, "docx").contains("no Word frame"));
+        assert!(refuse("no frontmatter here", "pdf").contains("carries no frontmatter"));
+        assert!(refuse("---\ntitle: x\n---\n", "pdf").contains("without a `form:` code"));
+        assert!(refuse("---\nform: us__form_w9\n---\n", "pdf").contains("`origin_url:`"));
+        assert_eq!(
+            super::run(&source, W9, &out, &[], "docx", true),
+            std::process::ExitCode::from(2)
+        );
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn a_working_copy_that_contradicts_its_pin_refuses_to_render() {
+        let workspace = workspace_with_working_copy(b"%PDF-1.5 tampered", None);
+        let source = workspace.path().join("form.md");
+        let out = workspace.path().join("form.pdf");
+        let error = render(&source, W9, &out, &[], "pdf", true).unwrap_err();
+        assert!(
+            error.contains("does not match its `.sha256` pin"),
+            "{error}"
+        );
+        assert!(error.contains("us__form_w9"));
+    }
+
+    #[test]
+    fn a_sidecar_pin_admits_a_re_vendored_working_copy_until_the_notation_pins_another() {
+        let blank = pdf::blank_acroform(&[]);
+        let pin = forms::sha256_hex(&blank);
+        let workspace = workspace_with_working_copy(&blank, Some(&pin));
+        let source = workspace.path().join("form.md");
+        let out = workspace.path().join("form.pdf");
+        let superseded = format!(
+            "{}form_sha256: {}\n---\n",
+            W9.trim_end_matches("---\n"),
+            "0".repeat(64)
+        );
+        let error = render(&source, &superseded, &out, &[], "pdf", true).unwrap_err();
+        assert!(error.contains("superseded revision"), "{error}");
+        let pinned = format!("{}form_sha256: {pin}\n---\n", W9.trim_end_matches("---\n"));
+        assert_eq!(render(&source, &pinned, &out, &[], "pdf", true), Ok(0));
+        assert!(pdf::field_names(&std::fs::read(&out).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn ci_refuses_the_network_when_neither_working_copy_nor_cache_holds_the_blank() {
+        let cache = tempfile::tempdir().unwrap();
+        std::env::set_var(super::CACHE_ROOT_ENV, cache.path());
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join("templates/notations/forms")).unwrap();
+        let source = workspace.path().join("form.md");
+        let out = workspace.path().join("form.pdf");
+        let error = render(&source, W9, &out, &[], "pdf", true).unwrap_err();
+        assert!(error.contains("--ci refuses to fetch"), "{error}");
+
+        // A cached blank under the wrong pin is refused, not served.
+        let form = forms::get("us__form_w9").unwrap().unwrap();
+        super::cache_put(form.origin_url, form.pinned_sha256(), b"stale bytes").unwrap();
+        assert_eq!(
+            super::cache_get(form.origin_url, form.pinned_sha256()).as_deref(),
+            Some(&b"stale bytes"[..])
+        );
+        let error = render(&source, W9, &out, &[], "pdf", true).unwrap_err();
+        assert!(error.contains("re-vendor it"), "{error}");
+        std::env::remove_var(super::CACHE_ROOT_ENV);
+    }
+
+    #[test]
+    fn without_ci_an_unreachable_assets_lane_is_named_for_a_catalogued_form() {
+        let _login = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(crate::projects::test_login::signed_in("http://127.0.0.1:1"));
+        let cache = tempfile::tempdir().unwrap();
+        std::env::set_var(super::CACHE_ROOT_ENV, cache.path());
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join("templates/notations/forms")).unwrap();
+        let source = workspace.path().join("form.md");
+        let out = workspace.path().join("form.pdf");
+        assert!(render(&source, W9, &out, &[], "pdf", false).is_err());
+        assert!(!out.exists());
+        std::env::remove_var(super::CACHE_ROOT_ENV);
+    }
+
+    #[test]
+    fn a_filled_project_form_reports_success() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("navigator.yaml"), "code: example").unwrap();
+        std::fs::create_dir_all(root.join("documents/forms")).unwrap();
+        let blank = pdf::blank_acroform(&["entity__issuer.name"]);
+        std::fs::write(root.join("documents/forms/example__local.pdf"), &blank).unwrap();
+        let contents = format!(
+            "---\nform: example__local\norigin_url: https://example.gov/form.pdf\nform_sha256: {}\n\
+             questionnaire:\n  entity__issuer: {{}}\n---\n",
+            forms::sha256_hex(&blank)
+        );
+        let source = root.join("review.md");
+        std::fs::write(&source, &contents).unwrap();
+        let out = root.join("review.pdf");
+        assert_eq!(
+            super::run(&source, &contents, &out, &[], "pdf", true),
+            std::process::ExitCode::SUCCESS
+        );
+        assert!(out.exists());
+    }
+
+    #[test]
+    fn project_forms_need_a_lowercase_code_a_pin_and_an_https_origin() {
+        let root = std::path::Path::new("/project");
+        assert_eq!(
+            super::project_form_path(root, "ca__local_1"),
+            Some(root.join("documents/forms/ca__local_1.pdf"))
+        );
+        assert_eq!(super::project_form_path(root, ""), None);
+        assert_eq!(super::project_form_path(root, "../Escape"), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("form.md");
+        let pin = "a".repeat(64);
+        let blank = |frontmatter: &str, origin: &str| {
+            super::project_blank(&file, frontmatter, "example__local", origin).unwrap_err()
+        };
+        assert!(blank("form: x", "https://example.gov/f.pdf").contains("form_sha256 pin"));
+        assert!(blank(
+            &format!("form_sha256: {}", "A".repeat(64)),
+            "https://example.gov/f.pdf"
+        )
+        .contains("form_sha256 pin"));
+        let pinned = format!("form_sha256: {pin}");
+        assert!(blank(&pinned, "not a url").contains("invalid official form origin"));
+        assert!(blank(&pinned, "http://example.gov/f.pdf").contains("official HTTPS source"));
+        assert!(blank(&pinned, "https://clerk@example.com/f.pdf").contains("official HTTPS source"));
+        assert!(blank(&pinned, "https://example.gov/f.pdf").contains("own Project checkout"));
+
+        std::fs::write(dir.path().join("navigator.yaml"), "code: example").unwrap();
+        std::fs::write(&file, W9).unwrap();
+        assert!(
+            super::project_blank(&file, &pinned, "Bad-Code", "https://example.gov/f.pdf")
+                .unwrap_err()
+                .contains("lowercase local form code")
+        );
+        assert!(blank(&pinned, "https://example.gov/f.pdf")
+            .contains("documents/forms/example__local.pdf"));
+    }
+
+    #[test]
+    fn project_form_fields_must_map_to_a_declared_questionnaire() {
+        let names = vec!["entity__issuer.name".to_string()];
+        assert!(super::check_project_form_fields(": : :", &names)
+            .unwrap_err()
+            .contains("questionnaire"));
+        assert!(super::check_project_form_fields("title: x", &names)
+            .unwrap_err()
+            .contains("declare a questionnaire"));
+        let unmapped = vec![format!("{}stray", forms::UNMAPPED_PREFIX)];
+        assert_eq!(
+            super::check_project_form_fields("questionnaire:\n  other: {}", &unmapped),
+            Ok(())
+        );
+    }
+
+    #[tokio::test]
+    async fn the_site_blank_is_fetched_with_the_bearer_token_and_status_checked() {
+        use wiremock::matchers::{header, method, path};
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(method("GET"))
+            .and(path("/app/api/forms/us__form_w9/blank"))
+            .and(header("authorization", "Bearer example-token"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_bytes(b"%PDF-blank".to_vec()),
+            )
+            .mount(&server)
+            .await;
+        let bytes = super::fetch_from_site("us__form_w9", &server.uri(), "example-token")
+            .await
+            .unwrap();
+        assert_eq!(bytes, b"%PDF-blank");
+        assert!(
+            super::fetch_from_site("missing", &server.uri(), "example-token")
+                .await
+                .is_err()
+        );
     }
 }

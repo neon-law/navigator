@@ -1394,6 +1394,49 @@ mod database {
     }
 
     #[tokio::test]
+    async fn the_firm_report_is_refused_to_strangers_and_lawyers_and_read_for_an_owner() {
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let app = crate::application_store::ApplicationStore::from(pg.clone());
+            let fixture = seed_firm(&pg).await;
+            let plan = plan(&pg, fixture.firm_id, "Synthetic Plan").await;
+            matter(
+                &pg,
+                &fixture,
+                &Uuid::new_v4().to_string(),
+                Some(plan),
+                Some("document_review"),
+                Some("nv"),
+                Some(day(11, 1)),
+                Some(day(11, 2)),
+                None,
+            )
+            .await;
+            let report = async |actor: Uuid| {
+                firm_report(&pg, &app, actor, fixture.firm_id, day(11, 1), day(11, 30)).await
+            };
+            assert!(matches!(
+                report(Uuid::new_v4()).await,
+                Err(PlanMetricsError::Denied)
+            ));
+            assert!(matches!(
+                report(fixture.attorney).await,
+                Err(PlanMetricsError::Denied)
+            ));
+            let owner = person(&pg, "Owner").await;
+            sqlx::query("UPDATE person SET role='owner' WHERE id=$1")
+                .bind(owner)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let read = report(owner).await.unwrap();
+            assert_eq!(read.counts.len(), 1);
+            assert_eq!((read.counts[0].assigned, read.counts[0].accepted), (1, 1));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn practice_economics_counts_current_receipts_without_leaking_another_firm() {
         crate::test_support::with_postgres(async {
             let pg = PostgresDb::application().await.unwrap();

@@ -374,6 +374,10 @@ async fn tags_and_suggestions_grant_nothing(f: &Fixture, world: &MailboxWorld) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one mailbox scenario walks visibility, grants, and revocation in order"
+)]
 async fn personal_mail_reaches_only_its_owner_and_explicit_grants() {
     use crate::inbox::{mailboxes, work};
     let Some(f) = fixture().await else { return };
@@ -395,6 +399,19 @@ async fn personal_mail_reaches_only_its_owner_and_explicit_grants() {
             .await
             .unwrap()
             .is_empty());
+
+        let visible = |actor: Uuid| async move {
+            mailboxes::visible_mailboxes(actor)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|mailbox| mailbox.id)
+                .collect::<Vec<_>>()
+        };
+        assert!(visible(f.lawyer).await.contains(&world.mailbox));
+        for denied in [world.teammate, world.outsider] {
+            assert!(!visible(denied).await.contains(&world.mailbox));
+        }
 
         tags_and_suggestions_grant_nothing(&f, &world).await;
 
@@ -1890,6 +1907,39 @@ async fn threading_partitions_by_the_surreal_key() {
         assert_eq!(fourth.conversation_id, third.conversation_id);
         assert_eq!(conversation_count(&fixture.pg).await, 3);
         assert_eq!(message_count(&fixture.pg).await, 4);
+
+        // A reply names its parent message, and the first delivery to carry an email conversation links it.
+        let email_conversation = Uuid::new_v4();
+        sqlx::query("INSERT INTO email_conversation (id,token,external_email,subject,status,firm_id,inserted_at,updated_at) VALUES ($1,$2,'sender@example.com','Question','open',$3,now(),now())")
+            .bind(email_conversation)
+            .bind(format!("token-{email_conversation}"))
+            .bind(fixture.firm)
+            .execute(&fixture.pg.0)
+            .await
+            .unwrap();
+        let threaded_reply = IngestInbound {
+            parent_provider_message_id: Some("msg-3"),
+            email_conversation_id: Some(email_conversation),
+            ..inbound_with(&base, Some("thread-9"), "sender@example.com", "msg-5")
+        };
+        let fifth = pg_inbox::ingest_inbound_on(&fixture.pg, &fixture.db, &threaded_reply)
+            .await
+            .unwrap();
+        assert_eq!(fifth.conversation_id, third.conversation_id);
+        let parent: Option<Uuid> =
+            sqlx::query_scalar("SELECT parent_message_id FROM message WHERE id=$1")
+                .bind(fifth.message_id)
+                .fetch_one(&fixture.pg.0)
+                .await
+                .unwrap();
+        assert_eq!(parent, Some(third.message_id));
+        let linked: Option<Uuid> =
+            sqlx::query_scalar("SELECT email_conversation_id FROM inbox_conversation WHERE id=$1")
+                .bind(third.conversation_id)
+                .fetch_one(&fixture.pg.0)
+                .await
+                .unwrap();
+        assert_eq!(linked, Some(email_conversation));
     })
     .await;
 }
@@ -2386,6 +2436,10 @@ async fn promotional_opt_out_suppresses_queued_sends() {
     with_native_fi_fixture(assert_promotional_opt_out_suppresses_only_promotional).await;
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one dispatch scenario covers opt-out before queueing and between queueing and sending"
+)]
 async fn assert_promotional_opt_out_suppresses_only_promotional(fixture: Fixture) {
     let ingested = pg_inbox::ingest_inbound_on(
         &fixture.pg,
@@ -2472,6 +2526,55 @@ async fn assert_promotional_opt_out_suppresses_only_promotional(fixture: Fixture
             .unwrap()
             .delivery_state,
         delivery::SUBMITTED
+    );
+
+    // An opt-out that lands between queueing and sending still stops the send at dispatch.
+    let late = pg_inbox::ingest_inbound_on(
+        &fixture.pg,
+        &fixture.db,
+        &inbound(
+            fixture.firm,
+            channel::EMAIL,
+            "nick@neonlaw.com",
+            "msg-late",
+            "late@example.com",
+        ),
+    )
+    .await
+    .unwrap();
+    pg_inbox::assign_on(
+        &fixture.pg,
+        &fixture.db,
+        fixture.owner,
+        late.conversation_id,
+        fixture.project,
+    )
+    .await
+    .unwrap();
+    let late_message = pg_inbox::queue_reply_on(
+        &fixture.pg,
+        &fixture.db,
+        fixture.lawyer,
+        late.conversation_id,
+        "Join our webinar",
+        purpose::PROMOTIONAL,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE inbox_conversation SET promotional_opt_out = true WHERE id = $1")
+        .bind(late.conversation_id)
+        .execute(fixture.pg.pool())
+        .await
+        .unwrap();
+    let report =
+        pg_inbox::dispatch_queued_on(&fixture.pg, &fixture.db, &transport, Some(late_message))
+            .await
+            .unwrap();
+    assert_eq!((report.suppressed, report.submitted), (1, 0));
+    assert_eq!(
+        transport.0.lock().unwrap().len(),
+        1,
+        "nothing more was sent"
     );
 }
 
@@ -5101,4 +5204,127 @@ async fn native_call_and_fi_triage_preserve_roles_billing_and_attribution() {
         assert_public_native_call_and_fi_triage_coordination(&f).await;
     })
     .await;
+}
+
+/// The application-authority Inbox entries reach the bound PostgreSQL authority: an import ingests, a Project
+/// participant previews the thread, a repeated acknowledgment is reserved once, an opt-out with nothing queued
+/// suppresses nothing, and a lawyer with no such email thread may not relay it.
+#[tokio::test]
+async fn application_inbox_entries_reach_the_bound_authority() {
+    with_native_fi_fixture(assert_application_inbox_entries).await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn assert_application_inbox_entries(fixture: Fixture) {
+    let imported = crate::inbox::ingest_imported(
+        direction::INBOUND,
+        None,
+        &inbound(
+            fixture.firm,
+            channel::EMAIL,
+            "nick@neonlaw.com",
+            "imported-1",
+            "sender@example.com",
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(!imported.deduped);
+    ensure_receipt_firm_entity(&fixture).await;
+    let directory = tempfile::tempdir().unwrap();
+    let storage: Arc<dyn cloud::StorageService> =
+        Arc::new(cloud::FsStorage::new(directory.path()).await.unwrap());
+    let attachment = crate::inbox::ingest_attachment(
+        &fixture.db,
+        &storage,
+        fixture.firm,
+        None,
+        "note.txt",
+        "text/plain",
+        b"synthetic attachment bytes",
+    )
+    .await
+    .unwrap();
+    crate::inbox::link_message_assets(
+        &fixture.db,
+        fixture.firm,
+        imported.message_id,
+        std::slice::from_ref(&attachment),
+    )
+    .await
+    .unwrap();
+    crate::inbox::set_attachment_asset(imported.message_id, attachment.asset_id)
+        .await
+        .unwrap();
+    let message = pg_inbox::message_by_id_on(&fixture.pg, imported.message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(message.attachment_asset_id, Some(attachment.asset_id));
+    crate::inbox::backfill_person_links(&fixture.db)
+        .await
+        .unwrap();
+
+    let assigned = assigned_email(&fixture, "application-entries").await;
+    let thread = crate::inbox::preview_project_thread(
+        &fixture.db,
+        fixture.lawyer,
+        fixture.project,
+        assigned.conversation_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(thread.conversation.id, assigned.conversation_id);
+    assert!(thread
+        .messages
+        .iter()
+        .any(|message| message.id == assigned.message_id));
+    assert!(
+        crate::inbox::for_person_on_projects(Uuid::now_v7(), &[fixture.project])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let acknowledgment = crate::inbox::reserve_acknowledgment(&fixture.db, &assigned, "Received.")
+        .await
+        .unwrap()
+        .expect("first reservation");
+    assert!(
+        crate::inbox::reserve_acknowledgment(&fixture.db, &assigned, "Received.")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    crate::inbox::acknowledgment_submitted(
+        &fixture.db,
+        acknowledgment,
+        Some("synthetic-ack".into()),
+    )
+    .await
+    .unwrap();
+    let receipt = crate::inbox::acknowledgment_for(&fixture.db, assigned.message_id)
+        .await
+        .unwrap()
+        .expect("reserved receipt");
+    assert_eq!(receipt.delivery_state, delivery::SUBMITTED);
+
+    assert_eq!(
+        crate::inbox::record_promotional_opt_out(
+            &fixture.db,
+            fixture.firm,
+            channel::EMAIL,
+            "sender@example.com",
+        )
+        .await
+        .unwrap(),
+        0
+    );
+    assert!(!crate::inbox::clerk_may_relay_email_thread(
+        &fixture.db,
+        fixture.lawyer,
+        Uuid::now_v7()
+    )
+    .await
+    .unwrap());
 }

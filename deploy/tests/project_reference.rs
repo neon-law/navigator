@@ -1,5 +1,6 @@
-//! `navigator project reference add`, `navigator project adverse add`, and
-//! `navigator site import --dry-run --as-ci` against a mocked deployment.
+//! `navigator project reference add`, `navigator project adverse add`,
+//! `navigator site import --dry-run --as-ci`, and `hudson preview` against a
+//! mocked deployment.
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
@@ -231,4 +232,98 @@ fn as_ci_requires_a_dry_run_and_a_project_checkout() {
         .failure()
         .code(2)
         .stderr(predicates::str::contains("navigator.yaml"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_serves_the_checkout_with_read_only_host_data_until_interrupted() {
+    use std::io::BufRead as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/app/api/projects"))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&server)
+        .await;
+    let root = TempDir::new().unwrap();
+    let host = server.uri();
+    std::fs::write(
+        root.path().join("navigator.yaml"),
+        format!("version: 26.10.6\nproject:\n  host: {host}\n  name: acme\n"),
+    )
+    .unwrap();
+    // No browser opens under test: the opener only records the URL.
+    let bin = root.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    for opener in ["open", "xdg-open"] {
+        let script = bin.join(opener);
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\n",
+                root.path().join("opened").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let search =
+        std::env::join_paths([bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
+    let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("hudson"))
+        .current_dir(root.path())
+        .env(
+            "NAVIGATOR_CREDENTIALS_FILE",
+            credentials(root.path(), &host),
+        )
+        .env("PATH", search)
+        .arg("preview")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut printed = String::new();
+    let url = loop {
+        let mut line = String::new();
+        assert_ne!(stderr.read_line(&mut line).unwrap(), 0, "{printed}");
+        printed.push_str(&line);
+        if let Some(url) = line.trim().strip_prefix("==> http://") {
+            break format!("http://{url}");
+        }
+    };
+    assert!(
+        printed.contains("draft preview of branch `HEAD`"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains(&format!("reading section data from {host}")),
+        "{printed}"
+    );
+    let page = reqwest::get(format!("{url}app/projects/acme"))
+        .await
+        .unwrap();
+    assert!(page.status().is_success());
+    assert!(page.text().await.unwrap().contains("no live matter"));
+    for request in server.received_requests().await.unwrap() {
+        assert_eq!(request.method.as_str(), "GET", "{}", request.url);
+    }
+    let mut opened = String::new();
+    for _ in 0..50 {
+        opened = std::fs::read_to_string(root.path().join("opened")).unwrap_or_default();
+        if !opened.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(opened, format!("{url}\n"));
+
+    let interrupted = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    assert!(
+        child.wait().unwrap().success(),
+        "Ctrl-C stops the preview cleanly"
+    );
 }

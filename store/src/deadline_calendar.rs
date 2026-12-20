@@ -1724,7 +1724,8 @@ fn body_sha_with_policy(
 mod tests {
     use super::{
         body_sha, category_color, deadline_event, event_sequence, event_summary, reconcile,
-        report_line, ItemKind, BODY_SHA_KEY, DEADLINE_ID_KEY, MARKER_KEY, MARKER_VALUE,
+        report_line, ItemKind, MirrorOutcome, BODY_SHA_KEY, DEADLINE_ID_KEY, MARKER_KEY,
+        MARKER_VALUE,
     };
     use crate::application_store::ApplicationStore;
     use crate::project_deadlines::{self, NewDeadline};
@@ -2326,6 +2327,35 @@ mod tests {
             .unwrap();
             let event = deadline_event(&cleared, "mirror-code", None).unwrap();
             assert_eq!(event.color_id.as_deref(), Some("6"));
+        })
+        .await;
+    }
+
+    /// A recorded calendar the provider no longer holds is named, never silently recreated, by a dry run or a pass.
+    #[tokio::test]
+    async fn a_missing_recorded_calendar_is_reported_not_mirrored() {
+        with_project(async |db, project_id| {
+            previously_published(db, &sample(project_id)).await;
+            let calendar = FakeCalendar::default();
+            reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            let project = crate::projects::find_by_id(db, project_id)
+                .await
+                .unwrap()
+                .unwrap();
+            calendar.delete(&project.calendar_id.unwrap());
+            let planned = reconcile(db, &calendar, project_id, None, true)
+                .await
+                .unwrap();
+            assert_eq!(planned.outcome, MirrorOutcome::RecordedResourceMissing);
+            assert!(planned.calendar_problem.is_some());
+            assert!(report_line(&planned).starts_with("recorded_resource_missing upserted=0"));
+            let applied = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert_eq!(applied.outcome, MirrorOutcome::RecordedResourceMissing);
+            assert!(applied.upserted.is_empty());
         })
         .await;
     }
@@ -3841,7 +3871,7 @@ mod tests {
     }
 
     use super::MirrorReport;
-    use super::{event_description, recorded_calendar_id, MirrorOutcome};
+    use super::{event_description, recorded_calendar_id};
 
     /// Every event reads in one fixed order: what, why it binds, when, notes,
     /// source document and matter page.
@@ -4119,6 +4149,19 @@ mod tests {
         assert_ne!(
             body_sha(&row, "OTHER", Some("https://www.example.com"), None),
             base
+        );
+        // A timed court hearing links its hearing page, which only a real base URL can name.
+        let mut hearing = stored(sample(Uuid::now_v7()));
+        hearing.id = row.id;
+        hearing.calendar_role = "hearing".into();
+        hearing.category = None;
+        hearing.due_on = None;
+        assert!(hearing.is_court_hearing());
+        let mut deadline = hearing.clone();
+        deadline.calendar_role = "deadline".into();
+        assert_ne!(
+            body_sha(&hearing, "ACME", Some("https://www.example.com"), None),
+            body_sha(&deadline, "ACME", Some("https://www.example.com"), None)
         );
         // The digest is a 64-character lowercase hex string.
         assert_eq!(base.len(), 64);

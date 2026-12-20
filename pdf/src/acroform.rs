@@ -3141,6 +3141,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn flatten_names_a_new_stamp_beside_the_pages_existing_shared_xobjects() {
+        let blank = blank_acroform_with(&[
+            FieldSpec::Checkbox {
+                name: "box".into(),
+                on_state: "Yes".into(),
+            },
+            FieldSpec::text("note"),
+        ]);
+        let mut doc = Document::load_mem(&blank).unwrap();
+        let ap_id = doc.add_object(Object::Stream(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 14.into(), 14.into()],
+                "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 2.into(), 2.into()],
+            },
+            b"q 0 0 0 rg 2 2 10 10 re f Q".to_vec(),
+        )));
+        let logo = doc.add_object(Object::Stream(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()] },
+            Vec::new(),
+        )));
+        let xobjects = doc.add_object(dictionary! { "NavFlatX0" => logo });
+        let resources = doc.add_object(dictionary! { "XObject" => xobjects });
+        let box_id = field_id(&doc, "box");
+        let box_dict = doc.get_dictionary_mut(box_id).unwrap();
+        if let Ok(Object::Dictionary(ap)) = box_dict.get_mut(b"AP") {
+            if let Ok(Object::Dictionary(n)) = ap.get_mut(b"N") {
+                n.set("Yes", Object::Reference(ap_id));
+            }
+        }
+        let page = *doc.get_pages().values().next().unwrap();
+        doc.get_dictionary_mut(page)
+            .unwrap()
+            .set("Resources", Object::Reference(resources));
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let filled = fill_acroform(&bytes, &fields(&[("box", "Yes"), ("note", "")])).unwrap();
+        let flat = flatten(&filled).unwrap();
+        assert!(field_names(&flat).unwrap().is_empty());
+        let out = Document::load_mem(&flat).unwrap();
+        let page = *out.get_pages().values().next().unwrap();
+        let content = String::from_utf8_lossy(&out.get_page_content(page)).into_owned();
+        assert!(content.contains("NavFlatX1"), "{content}");
+        assert!(!content.contains("NavFlatX0"), "{content}");
+        let Ok(Object::Reference(resources)) = out.get_dictionary(page).unwrap().get(b"Resources")
+        else {
+            panic!("the page keeps its shared resources object");
+        };
+        let Ok(Object::Reference(xobjects)) =
+            out.get_dictionary(*resources).unwrap().get(b"XObject")
+        else {
+            panic!("the shared XObject dictionary stays referenced");
+        };
+        let names = out.get_dictionary(*xobjects).unwrap();
+        assert!(names.has(b"NavFlatX0") && names.has(b"NavFlatX1"));
+    }
+
     fn spec_renaming(pairs: &[(&str, &str)]) -> ReauthorSpec {
         ReauthorSpec {
             renames: fields(pairs),

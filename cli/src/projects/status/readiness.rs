@@ -958,4 +958,144 @@ mod tests {
         assert_eq!(envelopes, vec![&status["envelopes"][1]["envelope"]]);
         assert!(engagement_envelopes(&status, "another-matter", &agreements).is_empty());
     }
+
+    fn billing() -> Value {
+        let annotation = Uuid::from_u128(1);
+        let claim = |id: u128, cents: Option<i64>, action: Option<&str>| {
+            json!({"project": "sample-matter", "id": Uuid::from_u128(id), "benefit": "Synthetic benefit",
+                   "performed_on": "2028-07-01", "status": "completed", "next_action": action,
+                   "projected_fee_cents": null, "filed_cents": null,
+                   "approved_outstanding_cents": cents, "net_cash_received_cents": 0})
+        };
+        json!({
+            "needs_my_action": [
+                {"project": "sample-matter", "annotation_id": annotation, "change_id": "c1",
+                 "performed_on": "2028-07-02", "next_action": "Approve the time"},
+                {"project": "sample-matter", "pending_proposals": 2, "next_action": "Review proposals"},
+                {"project": "sample-matter", "next_action": "Allocate the work"},
+                claim(2, Some(12_500), Some("File the claim")),
+            ],
+            "my_time": [
+                {"project": "sample-matter", "id": annotation, "performed_on": "2028-07-02",
+                 "minutes": 30, "description": "Synthetic", "status": "pending_review"},
+                {"project": "sample-matter", "id": Uuid::from_u128(3), "performed_on": "2028-07-03",
+                 "minutes": 45, "description": "Synthetic", "status": "pending_review"},
+                {"project": "sample-matter", "id": Uuid::from_u128(4), "performed_on": "2028-07-03",
+                 "minutes": 15, "description": "Synthetic", "status": "approved"},
+            ],
+            "verified_projected_fees": [], "unverified_fees": [], "contingency": [],
+            "other_claims": [claim(5, Some(0), None), claim(6, Some(900), None)],
+        })
+    }
+
+    #[test]
+    fn billing_exceptions_prefer_the_action_and_skip_settled_claims() {
+        let mut lines = Vec::new();
+        billing_exceptions("sample-matter", &billing(), &mut lines);
+        assert_eq!(lines.len(), 6, "{lines:#?}");
+        assert!(lines[0].ends_with("Pending time · 2028-07-02 · Approve the time"));
+        assert!(lines
+            .iter()
+            .any(|line| line.ends_with("Pending time · 2028-07-03 · 45 min")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("2 pending Time Entry Proposals")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("Completed unallocated work")));
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("Claim · Synthetic benefit")
+                && line.ends_with("File the claim")));
+        let mut unavailable = Vec::new();
+        billing_exceptions("sample-matter", &json!({"error": "x"}), &mut unavailable);
+        assert_eq!(unavailable, ["sample-matter · Billing unavailable"]);
+        assert_eq!(billing_summary(&Value::Null), "Unavailable");
+        assert_eq!(
+            billing_summary(&billing()),
+            "4 actions, 0 fee projections, 2 other claims"
+        );
+    }
+
+    #[test]
+    fn labels_cover_missing_deadlines_and_updates() {
+        assert_eq!(next_deadline(&json!({"deadlines": []})), "None recorded");
+        assert_eq!(
+            next_deadline(&json!({"deadlines": {"error": "x"}})),
+            "Unavailable"
+        );
+        assert_eq!(
+            next_deadline(
+                &json!({"deadlines": [{"due_at": "2028-07-01T00:00:00Z", "overdue": true}]})
+            ),
+            "Overdue 2028-07-01T00:00:00Z • Deadline"
+        );
+        assert_eq!(
+            client_update_summary(&json!({"days_since": 3})),
+            "3 days ago"
+        );
+        assert_eq!(
+            client_update_summary(&json!({"stale": true})),
+            "Overdue · no update on file"
+        );
+        assert_eq!(client_update_summary(&json!({})), "No update on file");
+    }
+
+    #[test]
+    fn the_table_report_renders_every_section() {
+        let project = json!({
+            "code": "sample-matter", "practice_area": "estates", "lawyer_dris": ["Synthetic Lawyer"],
+            "deadlines": [], "billing": billing(), "client_update": {"days_since": 1},
+            "status": {"onboarding": {"status": "open"}, "engagement_envelopes": [{"status": "sent"}]},
+            "calendar": {"project_calendar": {"readable": true}},
+            "draft_index": [{"template": "letter", "current_state": "lawyer_review", "href": "https://example.test"}],
+        });
+        let failing = json!({"code": "sample-other", "status": {"error": "x", "reason": "not_found"},
+                             "calendar": {"project_calendar": {"missing": "scope"}}});
+        let report = json!({
+            "as_of": "2028-07-01T00:00:00Z",
+            "projects": [project.clone(), failing.clone()],
+            "week_deadlines": [{"project_code": "sample-matter", "due_local": "Monday", "title": "Respond"}],
+            "calendar_gaps": [{"project_code": "sample-other", "reason": "scope"}],
+            "agreement_error": "unavailable",
+            "blockers": {"status not found": 1},
+        });
+        print(&report, true);
+        print(&report, false);
+        print(&json!({"projects": []}), true);
+        let mut exceptions = Vec::new();
+        let table = project_table([&project, &failing], &mut exceptions).to_string();
+        assert!(
+            table.contains("Readable") && table.contains("scope"),
+            "{table}"
+        );
+        assert!(table.contains("Dispatch unverified"), "{table}");
+        assert!(table.contains("sent"), "{table}");
+        assert!(exceptions
+            .iter()
+            .any(|line| line.starts_with("sample-other · Billing unavailable")));
+    }
+
+    #[tokio::test]
+    async fn the_status_command_prints_the_report_and_fails_when_incomplete() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        Mock::given(method("GET"))
+            .and(path(deadlines::INVENTORY_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"projects": []})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/onboarding-agreements"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        let host = server.uri();
+        assert_eq!(run(Some(&host), true, true).await, ExitCode::SUCCESS);
+        assert_eq!(run(Some(&host), false, false).await, ExitCode::SUCCESS);
+        server.reset().await;
+        assert_eq!(run(Some(&host), true, false).await, ExitCode::FAILURE);
+    }
 }

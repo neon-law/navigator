@@ -83,23 +83,61 @@ impl Binding {
         let account = self.storage_key();
         let refresh = saved_credential(&account)?
             .context("Outlook authorization is missing; run navigator mail login")?;
-        let id = self.client_id.to_string();
-        let grant = token(
-            client,
-            &self.identity_endpoint("token"),
-            &[
-                ("grant_type", "refresh_token"),
-                ("client_id", &id),
-                ("refresh_token", &refresh),
-                ("scope", SCOPES),
-            ],
-        )
-        .await?;
-        verify_mailbox(client, GRAPH_API, &grant.access_token, &self.mailbox).await?;
+        let grant = self
+            .refresh(
+                client,
+                &self.identity_endpoint("token"),
+                GRAPH_API,
+                &refresh,
+            )
+            .await?;
         if let Some(rotated) = grant.refresh_token {
             keychain_write(TOKEN_SERVICE, &account, &rotated)?;
         }
         Ok(grant.access_token)
+    }
+
+    /// Redeem an authorization code for a refresh credential on the bound mailbox.
+    async fn redeem(
+        &self,
+        client: &reqwest::Client,
+        endpoint: &str,
+        graph: &str,
+        exchange: &[(&str, &str)],
+    ) -> Result<String> {
+        let id = self.client_id.to_string();
+        let mut parameters = vec![("grant_type", "authorization_code"), ("client_id", &id)];
+        parameters.extend_from_slice(exchange);
+        parameters.push(("scope", SCOPES));
+        let grant = token(client, endpoint, &parameters).await?;
+        verify_mailbox(client, graph, &grant.access_token, &self.mailbox).await?;
+        grant
+            .refresh_token
+            .context("Microsoft did not issue a refresh credential")
+    }
+
+    /// Redeem a stored refresh credential and verify the mailbox it opens.
+    async fn refresh(
+        &self,
+        client: &reqwest::Client,
+        endpoint: &str,
+        graph: &str,
+        refresh: &str,
+    ) -> Result<OAuthGrant> {
+        let id = self.client_id.to_string();
+        let grant = token(
+            client,
+            endpoint,
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", &id),
+                ("refresh_token", refresh),
+                ("scope", SCOPES),
+            ],
+        )
+        .await?;
+        verify_mailbox(client, graph, &grant.access_token, &self.mailbox).await?;
+        Ok(grant)
     }
 
     pub async fn login(&self) -> Result<()> {
@@ -133,24 +171,18 @@ impl Binding {
             "could not open the Outlook authorization page"
         );
         let code = login::wait_for_provider_code(&listener, &state, "Outlook").await?;
-        let client = http_client()?;
-        let grant = token(
-            &client,
-            &self.identity_endpoint("token"),
-            &[
-                ("grant_type", "authorization_code"),
-                ("client_id", &id),
-                ("code", &code),
-                ("redirect_uri", &redirect),
-                ("code_verifier", &verifier),
-                ("scope", SCOPES),
-            ],
-        )
-        .await?;
-        verify_mailbox(&client, GRAPH_API, &grant.access_token, &self.mailbox).await?;
-        let refresh_token = grant
-            .refresh_token
-            .context("Microsoft did not issue a refresh credential")?;
+        let refresh_token = self
+            .redeem(
+                &http_client()?,
+                &self.identity_endpoint("token"),
+                GRAPH_API,
+                &[
+                    ("code", &code),
+                    ("redirect_uri", &redirect),
+                    ("code_verifier", &verifier),
+                ],
+            )
+            .await?;
         keychain_write(TOKEN_SERVICE, &self.storage_key(), &refresh_token)?;
         println!("Outlook draft-only authorization stored for the verified Navigator mailbox.");
         Ok(())
@@ -505,6 +537,121 @@ mod tests {
         let binding = Binding::from_site(Some(&site)).unwrap().unwrap();
         assert!(binding.setup().is_err());
         assert!(binding.access(&http_client().unwrap()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_redeems_the_stored_credential_for_the_bound_mailbox_only() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains("refresh_token=stored-refresh"))
+            .and(body_string_contains(format!(
+                "client_id={}",
+                Uuid::from_u128(3)
+            )))
+            .respond_with(grant("Bearer", Some("rotated-refresh")))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me"))
+            .and(header("authorization", "Bearer fake-access"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"mail":"owner@example.test"})),
+            )
+            .mount(&server)
+            .await;
+        let site = |mailbox: &str| SiteMail {
+            firm_id: Uuid::from_u128(1),
+            mail: MailProvider::Outlook {
+                tenant_id: Uuid::from_u128(2),
+                client_id: Uuid::from_u128(3),
+            },
+            mailbox: Some(mailbox.into()),
+        };
+        let endpoint = format!("{}/token", server.uri());
+        let graph = format!("{}/v1.0", server.uri());
+        let client = http_client().unwrap();
+        let owner = Binding::from_site(Some(&site("owner@example.test")))
+            .unwrap()
+            .unwrap();
+        let granted = owner
+            .refresh(&client, &endpoint, &graph, "stored-refresh")
+            .await
+            .unwrap();
+        assert_eq!(granted.access_token, "fake-access");
+        assert_eq!(granted.refresh_token.as_deref(), Some("rotated-refresh"));
+        let other = Binding::from_site(Some(&site("other@example.test")))
+            .unwrap()
+            .unwrap();
+        let error = other
+            .refresh(&client, &endpoint, &graph, "stored-refresh")
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("differs"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_login_code_redeems_to_a_refresh_credential_for_the_bound_mailbox() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=authorization_code"))
+            .and(body_string_contains("code=issued-code"))
+            .and(body_string_contains("code_verifier=synthetic-verifier"))
+            .respond_with(grant("Bearer", Some("issued-refresh")))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(grant("Bearer", None))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"mail":"owner@example.test"})),
+            )
+            .mount(&server)
+            .await;
+        let binding = Binding::from_site(Some(&SiteMail {
+            firm_id: Uuid::from_u128(1),
+            mail: MailProvider::Outlook {
+                tenant_id: Uuid::from_u128(2),
+                client_id: Uuid::from_u128(3),
+            },
+            mailbox: Some("owner@example.test".into()),
+        }))
+        .unwrap()
+        .unwrap();
+        let endpoint = format!("{}/token", server.uri());
+        let graph = format!("{}/v1.0", server.uri());
+        let client = http_client().unwrap();
+        let exchange = |code: &'static str| {
+            [
+                ("code", code),
+                ("redirect_uri", "http://localhost:1"),
+                ("code_verifier", "synthetic-verifier"),
+            ]
+        };
+        let refresh = binding
+            .redeem(&client, &endpoint, &graph, &exchange("issued-code"))
+            .await
+            .unwrap();
+        assert_eq!(refresh, "issued-refresh");
+        let error = binding
+            .redeem(&client, &endpoint, &graph, &exchange("other-code"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("refresh credential"), "{error}");
+        let error = binding.login().await.unwrap_err();
+        assert!(
+            error.to_string().contains("interactive terminal"),
+            "{error}"
+        );
     }
 
     #[test]

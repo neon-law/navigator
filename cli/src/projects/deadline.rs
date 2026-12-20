@@ -1345,8 +1345,14 @@ pub(crate) async fn apply_deadline_plan(
 
 /// Ask for complete, cancel, or keep on each open Deadline.
 pub(crate) fn prompt_deadline_plan(open: &[OpenDeadline]) -> Result<Vec<(Uuid, DeadlineChoice)>> {
-    use std::io::{BufRead, Write};
-    let mut input = std::io::stdin().lock();
+    read_deadline_plan(open, &mut std::io::stdin().lock())
+}
+
+fn read_deadline_plan(
+    open: &[OpenDeadline],
+    input: &mut impl std::io::BufRead,
+) -> Result<Vec<(Uuid, DeadlineChoice)>> {
+    use std::io::Write;
     let mut plan = Vec::new();
     for row in open {
         eprint!(
@@ -1439,6 +1445,34 @@ mod tests {
         let plan = super::scripted_deadline_plan(&open, Some(super::DeadlineChoice::Keep)).unwrap();
         assert_eq!(plan, vec![(id, super::DeadlineChoice::Keep)]);
         assert!(super::scripted_deadline_plan(&[], None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_interactive_close_reads_one_choice_per_open_deadline() {
+        use super::DeadlineChoice::{Cancel, Complete, Keep};
+        let open: Vec<_> = (0..3)
+            .map(|_| super::OpenDeadline {
+                id: Uuid::now_v7(),
+                title: "Synthetic deadline".into(),
+            })
+            .collect();
+        let read = |answers: &str| super::read_deadline_plan(&open, &mut answers.as_bytes());
+        assert_eq!(
+            read("complete\n cancel \nkeep\n").unwrap(),
+            vec![
+                (open[0].id, Complete),
+                (open[1].id, Cancel),
+                (open[2].id, Keep)
+            ]
+        );
+        assert!(read("complete\n")
+            .unwrap_err()
+            .to_string()
+            .contains("ended before"));
+        assert!(read("archive\n")
+            .unwrap_err()
+            .to_string()
+            .contains("`archive` is not complete, cancel, or keep"));
     }
 
     /// A front end that refuses a POST without `Content-Length`, the way the
@@ -1609,6 +1643,10 @@ mod tests {
         let error = apply_visibility(client.as_object_mut().unwrap(), Some("public"), None, true)
             .unwrap_err();
         assert_eq!(error.to_string(), "visibility must be internal or client");
+        let mut rows = serde_json::json!([{"category": null, "client_lead_days": 3}]);
+        annotate_row(&mut rows);
+        assert_eq!(rows[0]["category_review_required"], true);
+        assert_eq!(rows[0]["visibility"], "client");
     }
 
     use crate::projects::test_login::{answer, site};
@@ -1872,6 +1910,11 @@ mod tests {
             create(Some("Response"), "internal", "public").await,
             ExitCode::FAILURE
         );
+        // A refusal the site gives on the first attempt is final.
+        assert_eq!(
+            create(Some("Response"), "court", "client").await,
+            ExitCode::FAILURE
+        );
         assert!(!calendar.exists());
         assert_eq!(
             create(Some("Response"), "internal", "client").await,
@@ -2100,6 +2143,7 @@ mod tests {
                                "deadline_id": "dl-1", "managed_guest_copies": 2}]},
             {"project_code": CODE, "outcome": "skipped_closed", "calendar_recorded": false,
              "provider_reason": "rate_limited", "provider_action": "listing events"},
+            {"project_code": CODE, "outcome": "planned", "calendar_recorded": true},
         ]});
         mirror(&server, ResponseTemplate::new(500), preview).await;
         assert_eq!(
@@ -2286,6 +2330,19 @@ mod tests {
             statuses: vec!["open".into()],
             due_to,
         }
+    }
+
+    #[test]
+    fn an_undated_row_never_matches_and_a_skipped_midnight_bounds_nothing() {
+        assert!(!super::selected(
+            &list_deadline("undated", "open"),
+            &open_filter(None)
+        ));
+        // Havana springs forward at midnight, so March 8, 2026 has no 00:00.
+        assert_eq!(
+            super::end_of_local_date("2026-03-07".parse().unwrap(), chrono_tz::America::Havana),
+            None
+        );
     }
 
     #[test]

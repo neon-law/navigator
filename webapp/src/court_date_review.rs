@@ -368,6 +368,198 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "server")]
+    fn proposal(
+        kind: &str,
+        status: &str,
+        when: serde_json::Value,
+    ) -> store::deadline_proposals::Proposal {
+        let source = |role: &str| {
+            serde_json::json!({
+                "role": role, "id": uuid::Uuid::nil(), "sha256_hex": "ab", "page": 1,
+            })
+        };
+        let mut value = serde_json::json!({
+            "id": uuid::Uuid::nil(), "project_id": uuid::Uuid::nil(), "revision": 2,
+            "status": status, "deadline_id": null, "reviewer_id": null, "reviewed_at": null,
+            "reason": null, "kind": kind, "title": "Synthetic hearing",
+            "timezone": "America/Los_Angeles", "due_on": null, "due_at": null, "cutoff": null,
+            "category": null, "calendar_role": null, "hearing": null, "calculation": null,
+            "evidence": [
+                source("hearing_notice"), source("authority"),
+                {"role": "clerk_confirmation", "id": uuid::Uuid::nil(), "sha256_hex": "cd",
+                 "page": 1, "excerpt": "Synthetic clerk note"},
+            ],
+        });
+        if let serde_json::Value::Object(fields) = when {
+            for (key, field) in fields {
+                value[key] = field;
+            }
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_queue_row_hides_lawyer_only_sources_from_a_clerk_and_names_the_local_date() {
+        let project = uuid::Uuid::nil();
+        let labels = [(
+            (false, uuid::Uuid::nil(), "ab".to_string()),
+            "notice.pdf".to_string(),
+        )]
+        .into();
+        let available = [
+            ((uuid::Uuid::nil(), 2, 0), true),
+            ((uuid::Uuid::nil(), 2, 2), true),
+        ]
+        .into();
+        let timed = proposal(
+            "court_setting",
+            "pending",
+            serde_json::json!({
+                "due_at": "2030-03-04T17:00:00Z",
+                "hearing": {"duration_minutes": 30, "location": "Dept. 9"},
+            }),
+        );
+
+        let lawyer = row(&timed, project, true, &labels, &available);
+        assert_eq!(lawyer.status, "pending");
+        assert_eq!(lawyer.kind, "Court setting");
+        assert!(lawyer.court_setting);
+        assert_eq!(
+            lawyer.when,
+            "March 4, 2030 · 9:00 AM · America/Los_Angeles · Dept. 9"
+        );
+        assert!(lawyer.problem.is_some());
+        let roles: Vec<_> = lawyer.sources.iter().map(|s| s.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            [
+                "Filed hearing notice",
+                "Governing authority",
+                "Clerk confirmation"
+            ]
+        );
+        assert_eq!(lawyer.sources[0].label, "notice.pdf");
+        assert_eq!(
+            lawyer.sources[0].href.as_deref(),
+            Some("/app/api/projects/00000000-0000-0000-0000-000000000000/court-date-proposals/00000000-0000-0000-0000-000000000000/evidence/0?revision=2")
+        );
+        assert!(lawyer.sources[1].href.is_none());
+        assert!(
+            lawyer.sources[2].href.is_none(),
+            "a clerk email is quoted, not linked"
+        );
+        assert_eq!(
+            lawyer.sources[2].excerpt.as_deref(),
+            Some("Synthetic clerk note")
+        );
+
+        let clerk = row(&timed, project, false, &labels, &available);
+        assert_eq!(
+            clerk.sources[1],
+            CourtDateSource {
+                role: "Governing authority".into(),
+                ..CourtDateSource::default()
+            }
+        );
+        assert_eq!(clerk.sources[2].excerpt, None);
+        assert_eq!(clerk.sources[0].label, "notice.pdf");
+
+        for (kind, status, when, expected_kind, expected_status, expected_when) in [
+            (
+                "signed_order",
+                "returned",
+                serde_json::json!({"due_on": "2030-03-04", "cutoff": "17:00:00"}),
+                "Express date",
+                "returned",
+                "March 4, 2030 · All day · Cutoff 5:00 PM · America/Los_Angeles",
+            ),
+            (
+                "calculated",
+                "approved",
+                serde_json::json!({"due_on": "2030-03-04"}),
+                "Calculated date",
+                "approved",
+                "March 4, 2030 · All day · America/Los_Angeles",
+            ),
+            (
+                "reported",
+                "published",
+                serde_json::json!({}),
+                "Unverified hearing date",
+                "published",
+                "Date unavailable · America/Los_Angeles",
+            ),
+        ] {
+            let other = row(
+                &proposal(kind, status, when),
+                project,
+                true,
+                &labels,
+                &available,
+            );
+            assert_eq!(other.kind, expected_kind);
+            assert_eq!(other.status, expected_status);
+            assert_eq!(other.when, expected_when);
+            assert!(!other.court_setting);
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_queue_loads_only_when_shown_to_a_participating_lawyer() {
+        use store::persons::Role;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "court-review-rows").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Court review matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let draft: store::deadline_proposals::Draft =
+                serde_json::from_value(serde_json::json!({
+                    "kind": "signed_order", "title": "Synthetic response deadline",
+                    "timezone": "America/Los_Angeles", "due_on": "2030-03-10", "evidence": [],
+                }))
+                .unwrap();
+            store::deadline_proposals::stage(&pg, matter.id, uuid::Uuid::now_v7(), None, &draft)
+                .await
+                .unwrap();
+
+            let rows = load_rows(&db, Role::Lawyer, Some(lawyer), matter.id, true)
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].title, "Synthetic response deadline");
+            assert_eq!(
+                rows[0].when,
+                "March 10, 2030 · All day · America/Los_Angeles"
+            );
+            for (role, person, shown) in [
+                (Role::Lawyer, Some(lawyer), false),
+                (Role::Lawyer, None, true),
+                (Role::Lawyer, Some(uuid::Uuid::now_v7()), true),
+                (Role::Client, Some(lawyer), true),
+            ] {
+                assert!(load_rows(&db, role, person, matter.id, shown)
+                    .await
+                    .unwrap()
+                    .is_empty());
+            }
+        })
+        .await;
+    }
+
     #[test]
     fn a_supervised_queue_shows_the_proposal_without_decisions() {
         let html = render(true, vec![setting()]);

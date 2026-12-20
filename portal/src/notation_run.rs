@@ -445,3 +445,125 @@ async fn rerender(
     };
     Ok(next)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signature_status::EnvelopeStatusReport;
+
+    fn notation(state: &str) -> store::notations::Notation {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::nil(),
+            "template_id": Uuid::nil(),
+            "package_id": null,
+            "person_id": Uuid::nil(),
+            "entity_id": null,
+            "project_id": Uuid::nil(),
+            "state": state,
+            "delivery": "embedded",
+            "git_commit_sha": null,
+            "template_source_commit_sha": null,
+            "template_body_sha256": null,
+            "inserted_at": "2030-01-01T00:00:00Z",
+            "updated_at": "2030-01-01T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    fn envelope(id: Option<&str>, state: Option<&str>) -> EnvelopeStatusReport {
+        EnvelopeStatusReport {
+            signature_request_id: id.map(str::to_owned),
+            state: state.map(str::to_owned),
+            sender_view_href: id.map(|id| format!("/sender/{id}")),
+            ..EnvelopeStatusReport::default()
+        }
+    }
+
+    fn labels(actions: &[(String, RunAction)]) -> Vec<(&str, &str)> {
+        actions
+            .iter()
+            .map(|(state, action)| {
+                let label = match action {
+                    RunAction::Post { label, .. } | RunAction::Link { label, .. } => label,
+                };
+                (state.as_str(), label.as_str())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_state_names_the_one_action_that_advances_it() {
+        let none = envelope(None, None);
+        let stale = next_actions(&notation("lawyer_review"), true, false, &none);
+        assert_eq!(
+            labels(&stale),
+            [("lawyer_review", "Re-render from the published Draft")]
+        );
+        let RunAction::Post { action, .. } = &stale[0].1 else {
+            panic!("re-render is a form post");
+        };
+        assert_eq!(
+            action,
+            &format!("/app/lawyer/notations/{}/rerender", Uuid::nil())
+        );
+        assert_eq!(
+            labels(&next_actions(
+                &notation("lawyer_review"),
+                false,
+                false,
+                &none
+            )),
+            [("lawyer_review", "Approve and render PDF")]
+        );
+        assert_eq!(
+            labels(&next_actions(
+                &notation("generate_pdf__done"),
+                false,
+                true,
+                &none
+            )),
+            [(
+                "generate_pdf__done",
+                "Review the PDF, signers, and signing fields"
+            )]
+        );
+        assert!(next_actions(&notation("generate_pdf__done"), false, false, &none).is_empty());
+        assert!(next_actions(&notation("END"), true, true, &none).is_empty());
+
+        let sent = envelope(Some("env-1"), Some("sent"));
+        assert_eq!(
+            labels(&next_actions(
+                &notation("sent_for_signature__pending"),
+                true,
+                true,
+                &sent
+            )),
+            [(
+                "sent_for_signature__pending",
+                "Open the DocuSign sender view"
+            )]
+        );
+        let completed = envelope(Some("env-1"), Some("completed"));
+        assert!(next_actions(&notation("END"), false, true, &completed).is_empty());
+    }
+
+    #[test]
+    fn each_step_names_what_it_produced() {
+        let sent = envelope(Some("env-1"), Some("sent"));
+        assert_eq!(
+            artifact_for("generate_pdf__done", Some("PDF sha256 abc"), &sent).as_deref(),
+            Some("PDF sha256 abc")
+        );
+        assert_eq!(
+            artifact_for("sent_for_signature__pending", None, &sent).as_deref(),
+            Some("envelope env-1")
+        );
+        assert_eq!(artifact_for("END", None, &sent), None);
+        let completed = envelope(Some("env-1"), Some("completed"));
+        assert_eq!(
+            artifact_for("END", None, &completed).as_deref(),
+            Some("signed PDF and Certificate of Completion filed")
+        );
+        assert_eq!(artifact_for("lawyer_review", None, &completed), None);
+    }
+}

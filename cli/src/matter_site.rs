@@ -1311,4 +1311,308 @@ mod tests {
             "{fill}"
         );
     }
+
+    #[test]
+    fn the_bundled_catalog_lists_every_draft_and_inspect_describes_one() {
+        let catalog = describe_bundled_drafts(None).unwrap();
+        let first = catalog.lines().next().unwrap();
+        let code = first.split_whitespace().next().unwrap();
+        assert!(catalog.lines().count() > 1, "{catalog}");
+        let inspected = describe_bundled_drafts(Some(code)).unwrap();
+        assert!(inspected.starts_with(first), "{inspected}");
+        assert!(inspected.contains("Signer roles:"), "{inspected}");
+        assert!(describe_bundled_drafts(Some("no_such_draft"))
+            .unwrap_err()
+            .to_string()
+            .contains("unknown bundled Draft"));
+        assert_eq!(bundled_drafts(Some("no_such_draft")), ExitCode::FAILURE);
+        assert_eq!(bundled_drafts(Some(code)), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn inspected_questions_name_their_shape_and_prompt() {
+        let mut output = String::new();
+        describe_bundled_questions(
+            &mut output,
+            "questionnaire:\n  person__client: {}\n  not_a_state: {}\nprompts:\n  client: Who is the client?\n",
+        )
+        .unwrap();
+        assert!(output.starts_with("Questions:\n"), "{output}");
+        assert!(output.contains("person__client"), "{output}");
+        assert!(
+            output.contains("(Person id, email, or map with name and email)"),
+            "{output}"
+        );
+        assert!(output.contains("Who is the client?"), "{output}");
+        assert!(!output.contains("not_a_state"), "{output}");
+        let mut none = String::new();
+        describe_bundled_questions(&mut none, "title: x\n").unwrap();
+        assert!(none.is_empty());
+    }
+
+    /// Every site verb reaches the deployment it names and reports the
+    /// refusal as a failure exit rather than a success.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one table of verbs; splitting it scatters the cases
+    async fn site_verbs_report_a_refusing_deployment_as_failure() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(
+                ResponseTemplate::new(404).set_body_json(serde_json::json!({"error":"not found"})),
+            )
+            .mount(&server)
+            .await;
+        let base = server.uri();
+        let _login = crate::projects::test_login::signed_in(&base).await;
+        let dir = tempfile::tempdir().unwrap();
+        let host = || HostOpt {
+            host: Some(base.clone()),
+        };
+        let id = uuid::Uuid::nil();
+        let project = || "sample-matter".to_string();
+        let missing = dir.path().join("missing.yaml");
+
+        for action in [
+            NotationAction::List {
+                host: host(),
+                project: project(),
+                json: true,
+            },
+            NotationAction::Create {
+                template_code: "nv__llc_formation".into(),
+                host: host(),
+                client_email: "client@example.com".into(),
+                project: project(),
+                answers_from: None,
+            },
+            NotationAction::Create {
+                template_code: "onboarding".into(),
+                host: host(),
+                client_email: "client@example.com".into(),
+                project: project(),
+                answers_from: None,
+            },
+            NotationAction::Create {
+                template_code: "offboarding".into(),
+                host: host(),
+                client_email: "client@example.com".into(),
+                project: project(),
+                answers_from: None,
+            },
+            NotationAction::Inspect {
+                template_code: "no_such_draft".into(),
+            },
+            NotationAction::AdoptEnvelope {
+                host: host(),
+                project: project(),
+                draft: "x".into(),
+                envelope: id,
+            },
+            NotationAction::Retire {
+                notation_id: id,
+                host: host(),
+            },
+            NotationAction::Supersede {
+                notation_id: id,
+                host: host(),
+            },
+            NotationAction::Fill {
+                notation_id: id,
+                host: host(),
+                answers_from: missing.clone(),
+            },
+            NotationAction::Status {
+                notation_id: id,
+                host: host(),
+                json: false,
+            },
+            NotationAction::Answers {
+                notation_id: id,
+                host: host(),
+                json: true,
+                save_answers: None,
+            },
+            NotationAction::Approve {
+                notation_id: id,
+                host: host(),
+            },
+            NotationAction::RequestChanges {
+                notation_id: id,
+                host: host(),
+                questions: vec!["person__client".into()],
+                note: Some("Please confirm.".into()),
+            },
+            NotationAction::Update {
+                notation_id: id,
+                host: host(),
+                answers: vec!["a=b".into()],
+            },
+            NotationAction::Document {
+                notation_id: id,
+                out: dir.path().join("out.pdf"),
+                host: host(),
+            },
+        ] {
+            assert_ne!(run_notation(action).await, ExitCode::SUCCESS);
+        }
+        assert_eq!(
+            run_notation(NotationAction::Catalog).await,
+            ExitCode::SUCCESS
+        );
+
+        for action in [
+            DocumentAction::Upload {
+                land: false,
+                host: host(),
+                project: project(),
+                file: None,
+                dir: Some(dir.path().join("missing-dir")),
+                kind: "memo".into(),
+                visibility: "internal".into(),
+                description: None,
+                content_type: None,
+                slug: None,
+                folder: None,
+                quality: None,
+                execution: execution(None, false),
+            },
+            DocumentAction::Upload {
+                land: false,
+                host: host(),
+                project: project(),
+                file: Some(dir.path().join("missing.pdf")),
+                dir: None,
+                kind: "memo".into(),
+                visibility: "internal".into(),
+                description: None,
+                content_type: None,
+                slug: None,
+                folder: None,
+                quality: None,
+                execution: execution(None, false),
+            },
+            DocumentAction::FilingPacketCheck {
+                host: host(),
+                project: project(),
+                manifest: missing.clone(),
+            },
+            DocumentAction::ExportPreview {
+                host: host(),
+                project: project(),
+                recipient: id,
+            },
+            DocumentAction::Transcribe {
+                pointer: missing.clone(),
+                text_file: None,
+            },
+            DocumentAction::Slug {
+                host: host(),
+                project: project(),
+                asset_id: id,
+                slug: "letter".into(),
+                kind: None,
+                dry_run: true,
+            },
+            DocumentAction::Kind {
+                host: host(),
+                project: project(),
+                asset_id: id,
+                kind: "memo".into(),
+                dry_run: true,
+            },
+            DocumentAction::Reclassify {
+                host: host(),
+                project: project(),
+                asset_id: id,
+                kind: "memo".into(),
+                dry_run: true,
+            },
+            DocumentAction::VerifyDropboxSign {
+                host: host(),
+                project: project(),
+                asset_id: id,
+                file: missing.clone(),
+                review: DropboxSignReview {
+                    request_id: "req".into(),
+                    account_email: "firm@example.com".into(),
+                    client_email: "client@example.com".into(),
+                    signed_on: chrono::NaiveDate::from_ymd_opt(2026, 3, 4).unwrap(),
+                    apply: false,
+                },
+            },
+            DocumentAction::Visibility {
+                host: host(),
+                project: project(),
+                asset_id: id,
+                visibility: "internal".into(),
+            },
+            DocumentAction::Reslug {
+                host: host(),
+                project: project(),
+                asset_id: id,
+                slug: "letter".into(),
+                dir: dir.path().to_path_buf(),
+                dry_run: true,
+            },
+            DocumentAction::Retire {
+                host: host(),
+                project: project(),
+                asset_id: id,
+                dry_run: true,
+                yes_retire: false,
+            },
+            DocumentAction::Slugless {
+                host: host(),
+                project: project(),
+                dry_run: true,
+                yes: false,
+            },
+            DocumentAction::Restore {
+                host: host(),
+                project: project(),
+                asset_id: id,
+            },
+            DocumentAction::Hold {
+                host: host(),
+                project: project(),
+                asset_id: id,
+                release: false,
+            },
+            DocumentAction::Repair {
+                host: host(),
+                project: project(),
+                asset_id: id,
+                dry_run: true,
+            },
+            DocumentAction::Log {
+                pointer: missing.clone(),
+            },
+            DocumentAction::Get {
+                pointer: missing.clone(),
+                version: None,
+                out: dir.path().join("got.pdf"),
+            },
+            DocumentAction::Diff {
+                pointer: missing.clone(),
+                a: 1,
+                b: 2,
+            },
+        ] {
+            assert_ne!(run_document(action).await, ExitCode::SUCCESS);
+        }
+
+        assert_ne!(
+            run_mail(SiteMailAction::File {
+                host: host(),
+                project: project(),
+                message: id,
+                kind: "memo".into(),
+                visibility: "internal".into(),
+                dry_run: true,
+            })
+            .await,
+            ExitCode::SUCCESS
+        );
+    }
 }

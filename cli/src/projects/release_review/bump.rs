@@ -2484,6 +2484,18 @@ mod tests {
         let (site, _login) = crate::projects::test_login::site(json!([])).await;
         fleet.hosts = BTreeMap::from([(site.uri(), BTreeSet::from(["alpha".to_owned()]))]);
         assert!(synchronize(&fleet).await?.is_empty());
+        // A listed Project whose checkout cannot sync is held by name.
+        site.reset().await;
+        crate::projects::test_login::answer(
+            &site,
+            "GET",
+            "/app/api/projects",
+            200,
+            json!([{"id": uuid::Uuid::new_v4(), "code": "alpha", "status": "open"}]),
+        )
+        .await;
+        let held = synchronize(&fleet).await?;
+        assert_eq!(held["alpha"]["reason"], "checkout sync", "{held:?}");
         fleet.hosts = BTreeMap::from([(
             "https://signed-out.example.test".to_owned(),
             BTreeSet::from(["alpha".to_owned()]),

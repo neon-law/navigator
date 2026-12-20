@@ -1110,6 +1110,97 @@ mod tests {
         assert_eq!(prepare(None, false).await, ExitCode::FAILURE);
     }
 
+    #[test]
+    fn a_reviewed_pdf_refuses_each_malformed_placement_or_anchor_binding() {
+        let page = pdf::render("A single reviewed page").unwrap();
+        let refused = |sign: &[&str], anchors: &[&str], bytes: &[u8]| {
+            let sign: Vec<String> = sign.iter().map(|s| (*s).to_owned()).collect();
+            let anchors: Vec<String> = anchors.iter().map(|s| (*s).to_owned()).collect();
+            reviewed_pdf("notice.pdf", bytes.to_vec(), &sign, &anchors)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refused(&["client@example.test"], &[], &page).contains("EMAIL=PAGE,X,Y"));
+        assert!(refused(&["client@example.test=1"], &[], &page).contains("Missing x"));
+        assert!(refused(&["client@example.test=1,40"], &[], &page).contains("Missing y"));
+        assert!(refused(&["client@example.test=1,40,150,9"], &[], &page).contains("page from 1"));
+        assert!(refused(&["not-an-email=1,40,150"], &[], &page).contains("Person email"));
+        assert!(refused(&[], &[], &page).contains("Person email"));
+        assert!(refused(&[], &["client"], &page).contains("ROLE=EMAIL"));
+        assert!(refused(
+            &[],
+            &["client=a@example.test", "client=b@example.test"],
+            &page
+        )
+        .contains("exactly once"));
+        let unbound = pdf::render("nlsig-witness-signature-1").unwrap();
+        assert!(refused(&[], &["client=client@example.test"], &unbound).contains("unbound"));
+        let malformed = pdf::render("nlsig-client").unwrap();
+        assert!(refused(&[], &["client=client@example.test"], &malformed).contains("Malformed"));
+        assert!(!refused(&["client@example.test=1,40,150"], &[], b"not a pdf").is_empty());
+
+        // One email signing twice keeps a single role.
+        let (spec, packet) = reviewed_pdf(
+            "notice.pdf",
+            page,
+            &[
+                "client@example.test=1,40,150".into(),
+                "CLIENT@example.test=1,40,300".into(),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(spec.signers.len(), 1);
+        assert_eq!(packet.placements.len(), 2);
+        assert!(packet.placements.iter().all(|p| p.role == "signer-1"));
+    }
+
+    #[tokio::test]
+    async fn a_packet_draft_posts_the_placements_and_reports_the_field_readback() {
+        use wiremock::matchers::{method, path};
+        let server = wiremock::MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "minutes.md", MINUTES.as_bytes());
+        let path_with_fields = spec(dir.path(), "  - file: minutes.md\n");
+        let source = std::fs::read_to_string(&path_with_fields).unwrap();
+        std::fs::write(
+            &path_with_fields,
+            source
+                + "fields:\n  - role: manager\n    kind: text\n    label: city\n    position: {page: 1, x: 72, y: 600}\n",
+        )
+        .unwrap();
+        for verified in [Some(true), Some(false), None] {
+            server.reset().await;
+            let mut body = serde_json::json!({"envelopeId": "env-1", "status": "created"});
+            if let Some(verified) = verified {
+                body["fieldsVerified"] = verified.into();
+            }
+            wiremock::Mock::given(method("POST"))
+                .and(path("/app/api/envelopes"))
+                .respond_with(wiremock::ResponseTemplate::new(201).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+            assert_eq!(
+                run(Some(&server.uri()), &path_with_fields, None, true).await,
+                ExitCode::SUCCESS
+            );
+            let sent: serde_json::Value =
+                serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
+            assert_eq!(sent["document_name"], "packet.pdf");
+            assert_eq!(sent["tabs"][0]["role"], "manager");
+            assert_eq!(sent["fields"][0]["label"], "city");
+        }
+        assert!(dir.path().join("packet.pdf").is_file());
+        assert!(dir.path().join("packet.placements.md").is_file());
+        // A missing spec fails the command.
+        assert_eq!(
+            run(None, &dir.path().join("absent.yaml"), None, false).await,
+            ExitCode::FAILURE
+        );
+    }
+
     fn write(dir: &Path, name: &str, bytes: &[u8]) {
         std::fs::write(dir.join(name), bytes).expect("write fixture");
     }
@@ -1174,6 +1265,38 @@ mod tests {
         let request = draft_request(&spec_of(&path), &packet, "packet.pdf");
         assert_eq!(request["tabs"][0]["page"], 2);
         assert_eq!(request["signers"][0]["routing_order"], 1);
+    }
+
+    #[test]
+    fn a_tab_sheet_precedes_its_part_and_number_and_checkbox_inputs_are_placed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let minutes = format!(
+            "{MINUTES}\nShares: {{{{manager.number:shares}}}}\n\nAgree: {{{{manager.checkbox:agree}}}}\n"
+        );
+        write(dir.path(), "minutes.md", minutes.as_bytes());
+        write(
+            dir.path(),
+            "exhibit.pdf",
+            &pdf::render("An exhibit page.").expect("exhibit"),
+        );
+        let path = spec(
+            dir.path(),
+            "  - file: exhibit.pdf\n    tab: Exhibit A\n  - file: minutes.md\n",
+        );
+        let (assembled, packet) = assemble(&path).expect("assemble");
+        assert_eq!(packet.pages, 3, "the tab sheet adds a page");
+        assert!(packet.placements.iter().all(|p| p.page == 3));
+        let kinds: Vec<(&str, Option<u32>)> = assembled
+            .fields
+            .iter()
+            .map(|field| (field.label.as_str(), field.width))
+            .collect();
+        assert_eq!(kinds, [("shares", Some(216)), ("agree", None)]);
+
+        write(dir.path(), "notes.txt", b"not a packet part");
+        let path = spec(dir.path(), "  - file: notes.txt\n");
+        let error = assemble(&path).unwrap_err().to_string();
+        assert!(error.contains("a .md document or a .pdf"), "{error}");
     }
 
     fn spec_of(path: &Path) -> Spec {

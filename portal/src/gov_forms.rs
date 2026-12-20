@@ -161,4 +161,67 @@ mod tests {
         let resp = download_get(State(state), Path("nv__llc_formation.pdf".into())).await;
         assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
     }
+
+    #[tokio::test]
+    async fn the_forms_page_lists_a_lawyers_notations_and_the_blanks_they_fill() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{header, Request};
+        use store::persons::{NewPerson, Role};
+        use tower::ServiceExt as _;
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let project =
+                store::test_support::seed_project_on_firm(&db, None, "Synthetic forms matter")
+                    .await;
+            let lawyer = store::persons::create(
+                &db,
+                &NewPerson::with_role(
+                    "Synthetic forms lawyer",
+                    format!("forms-{}@example.test", uuid::Uuid::new_v4()),
+                    Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
+                .await
+                .unwrap();
+            store::test_support::seed_project_notation(&db, project.id, lawyer.id, Some("memo"))
+                .await;
+            let app = crate::router(crate::test_support::app_state(db.clone()).await);
+            // The renderer reads the application database through the request's own pool.
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let page = |uri: &str, authorization: String| {
+                let request = Request::get(uri)
+                    .header(header::AUTHORIZATION, authorization)
+                    .extension(pg.clone())
+                    .body(Body::empty())
+                    .unwrap();
+                let app = app.clone();
+                async move {
+                    let response = app.oneshot(request).await.unwrap();
+                    let status = response.status();
+                    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                    (status, String::from_utf8(body.to_vec()).unwrap())
+                }
+            };
+            let as_lawyer =
+                || crate::test_support::bearer_header_with_person(Role::Lawyer, lawyer.id);
+
+            let (status, html) = page("/app/forms", as_lawyer()).await;
+            assert_eq!(status, StatusCode::OK, "{html}");
+            assert!(html.contains("Estate Plan"), "{html}");
+            assert!(html.contains("Shared catalog"), "{html}");
+            assert!(
+                html.contains(&format!("/app/projects/{}/documents", project.code)),
+                "{html}"
+            );
+
+            let (status, html) = page("/app/forms?v=blank&j=NV&q=llc", as_lawyer()).await;
+            assert_eq!(status, StatusCode::OK, "{html}");
+            assert!(html.contains("/app/forms/nv__llc_formation.pdf"), "{html}");
+            assert!(!html.contains("Estate Plan"), "{html}");
+        })
+        .await;
+    }
 }

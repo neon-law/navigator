@@ -1290,6 +1290,90 @@ mod tests {
     }
 
     #[test]
+    fn the_scheduling_console_names_risk_capacity_hearings_and_appearances() {
+        let report = json!({
+            "deadlines": [
+                {"id": "a", "title": "Reply brief", "at_risk": true,
+                 "competing_deadlines": ["b", "gone"]},
+                {"id": "b", "title": "Expert disclosure", "at_risk": true},
+                {"id": "c", "title": "Quiet filing"},
+            ],
+            "work_schedule": {"capacity": {
+                "2030-01-03": {"booked_minutes": 90, "available_minutes": 150},
+            }},
+            "hearing_days": [
+                {"date": "2030-01-04", "count": 2, "cap": 3, "hearings": [
+                    {"due_local": "9:00 a.m.", "title": "Status check", "mode": "in_person"},
+                    {"due_local": "10:00 a.m."},
+                ]},
+                {"date": "2030-01-05", "count": 1, "hearings": []},
+            ],
+            "appearances": [{
+                "days": [{"due_local": "January 6", "title": "Trial day 1"}, {}],
+                "preparation": [
+                    {"due_on": "2030-01-02", "title": "Witness outline"},
+                    {"due_local": "January 3"},
+                ],
+            }],
+        });
+        assert_eq!(
+            scheduling_console(&report).lines().collect::<Vec<_>>(),
+            [
+                "At risk · Reply brief · Competing: Expert disclosure, another Deadline",
+                "At risk · Expert disclosure · Competing: calendar commitments",
+                "2030-01-03 · 1.50 hours booked / 2.50 hours available",
+                "2030-01-04 · 2 / 3 hearings",
+                "  9:00 a.m. · Status check · in person",
+                "  10:00 a.m. · Hearing · unknown",
+                "2030-01-05 · 1 hearings",
+                "January 6 · Trial day 1",
+                " · Appearance",
+                "  Prepare by 2030-01-02 · Witness outline",
+                "  Prepare by January 3 · Preparation",
+            ]
+        );
+        assert_eq!(
+            scheduling_console(&json!({"work_schedule": {"availability": "unverified"}})),
+            "Calendar availability could not be verified."
+        );
+        assert_eq!(scheduling_console(&json!({})), "");
+        assert_eq!(horizon_days("120d"), Ok(120));
+        for refused in ["0d", "367d", "120", "d"] {
+            assert!(horizon_days(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_appearance_shows_its_busy_window_and_an_unconfirmed_scope_is_named() {
+        assert_eq!(
+            scheduling_times(&deadline("2030-01-03T17:00:00Z", "completed")),
+            (None, None)
+        );
+        assert_eq!(scheduling_times(&deadline("undated", "open")), (None, None));
+        let mut hearing = deadline("2030-01-03T17:00:00Z", "open");
+        hearing.category = Some("hearing".into());
+        let base = "https://example.test";
+        let zone = chrono_tz::UTC;
+        let table = render_table(base, &[(project("sample"), hearing.clone())], zone);
+        assert!(table.contains("Busy"), "{table}");
+        let projects = [(project("sample"), vec![hearing])];
+        let filters = Filters {
+            status: "open".into(),
+            ..Default::default()
+        };
+        let now = "2030-01-01T00:00:00Z".parse().unwrap();
+        let rows = collect_rows(&projects, &[], &filters, now, zone);
+        let mut report = make_report(base, &rows, &[], &filters, now, zone, 1);
+        apply_scope_coverage(&mut report, false);
+        assert_eq!(report["complete"], false);
+        let text = render_console(base, &rows, &[], &filters, now, zone, &report);
+        assert!(
+            text.contains("Incomplete coverage: The server did not confirm coverage"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_failed_host_keeps_successful_host_coverage_in_the_report() {
         let reports = vec![
             (

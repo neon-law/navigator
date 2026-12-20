@@ -6098,3 +6098,196 @@ mod folder_pointer_rule_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod authority_capture_tests {
+    use super::*;
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    fn authority(archived: Option<Uuid>) -> serde_json::Value {
+        serde_json::json!({
+            "id": Uuid::from_u128(7), "class": "case_law", "citation": "1 Example 2",
+            "short_cite": null, "title": "Example v. Sample", "publisher": null,
+            "issued_on": null, "canonical_url": "https://courts.example.test/roe",
+            "checked_on": "2026-12-01", "archived_asset_id": archived,
+            "inserted_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"
+        })
+    }
+
+    fn capture(root: &Path, class: &str) -> PathBuf {
+        let capture = root.join("documents/cases/roe.html");
+        std::fs::create_dir_all(capture.parent().unwrap()).unwrap();
+        std::fs::write(&capture, b"<html>synthetic opinion</html>").unwrap();
+        std::fs::write(
+            authority_sidecar_path(&capture),
+            format!(
+                "class: {class}\ncitation: 1 Example 2\ntitle: Example v. Sample\n\
+                 canonical_url: https://courts.example.test/roe\nchecked_on: '2026-12-01'\n"
+            ),
+        )
+        .unwrap();
+        capture
+    }
+
+    #[tokio::test]
+    async fn a_case_capture_files_as_an_authority_and_versions_its_pointer() {
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([])).await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/authorities"))
+            .and(body_partial_json(serde_json::json!({
+                "class": "case_law", "citation": "1 Example 2", "content_type": "text/html"
+            })))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(authority(Some(Uuid::from_u128(9)))),
+            )
+            .mount(&server)
+            .await;
+        let fixture = tempfile::tempdir().unwrap();
+        let capture = capture(fixture.path(), "case_law");
+        let bytes = std::fs::read(&capture).unwrap();
+        let first = sync_authority_capture(Some(&server.uri()), &capture, &bytes, None, "cases")
+            .await
+            .unwrap();
+        assert_eq!(first.authority_id, Some(Uuid::from_u128(7)));
+        assert_eq!(first.current_version.asset_id, Uuid::from_u128(9));
+        assert_eq!(first.current_version.version, 1);
+        assert!(first.kind.is_empty());
+        assert_eq!(
+            first.current_version.sha256,
+            model::documents::sha256_hex(&bytes)
+        );
+        let second =
+            sync_authority_capture(Some(&server.uri()), &capture, &bytes, Some(&first), "cases")
+                .await
+                .unwrap();
+        assert_eq!(second.current_version.version, 2);
+        assert_eq!(second.previous_version, Some(Uuid::from_u128(9)));
+
+        let error = sync_authority_capture(Some(&server.uri()), &capture, &bytes, None, "rules")
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("belongs under documents/cases/"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_authority_without_an_archived_asset_is_refused() {
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([])).await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/authorities"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(authority(None)))
+            .mount(&server)
+            .await;
+        let fixture = tempfile::tempdir().unwrap();
+        let capture = capture(fixture.path(), "case_law");
+        let error = sync_authority_capture(Some(&server.uri()), &capture, b"x", None, "cases")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("archived no asset"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod path_safety_tests {
+    use super::*;
+
+    fn git_checkout() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        root
+    }
+
+    #[test]
+    fn documents_are_created_only_where_git_ignores_them() {
+        let canonical = git_checkout();
+        ensure_documents_ignored(canonical.path()).unwrap();
+        assert!(canonical.path().join(DOCUMENT_DIRECTORY).is_dir());
+        assert!(canonical.path().join(".gitignore").is_file());
+        let target = canonical.path().join("documents/notice.pdf");
+        ensure_managed_copy_target(canonical.path(), &target).unwrap();
+
+        let custom = git_checkout();
+        std::fs::write(custom.path().join(".gitignore"), "/target/\n").unwrap();
+        let error = ensure_documents_ignored(custom.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("does not ignore documents/"),
+            "{error}"
+        );
+        assert!(!custom.path().join(DOCUMENT_DIRECTORY).exists());
+        std::fs::create_dir(custom.path().join(DOCUMENT_DIRECTORY)).unwrap();
+        let error =
+            ensure_managed_copy_target(custom.path(), &custom.path().join("documents/notice.pdf"))
+                .unwrap_err();
+        assert!(error.to_string().contains("Git does not ignore"), "{error}");
+        let error = raw_document_is_git_ignored(custom.path(), Path::new("/elsewhere/notice.pdf"))
+            .unwrap_err();
+        assert!(error.to_string().contains("is outside"), "{error}");
+    }
+
+    #[test]
+    fn document_paths_refuse_symlinks_files_as_folders_and_missing_leaves() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        std::fs::create_dir_all(root.join("documents/folder")).unwrap();
+        std::fs::write(root.join("documents/notice.pdf"), b"synthetic").unwrap();
+        std::os::unix::fs::symlink(root.join("documents/folder"), root.join("documents/linked"))
+            .unwrap();
+        let refused = |path: &str, may_be_missing: bool, must_be_file: bool| {
+            ensure_document_path_is_safe(root, &root.join(path), may_be_missing, must_be_file)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refused("documents/linked/x.pdf", true, false).contains("symlink path"));
+        assert!(refused("documents/notice.pdf/x.pdf", true, false).contains("not a directory"));
+        assert!(refused("documents/folder", false, true).contains("not a regular file"));
+        assert!(refused("documents/missing.pdf", false, true).contains("inspect"));
+        assert!(refused("documents/gone/missing.pdf", true, false).contains("inspect"));
+        ensure_document_path_is_safe(root, &root.join("documents/missing.pdf"), true, true)
+            .unwrap();
+        let error =
+            ensure_document_path_is_safe(root, Path::new("/elsewhere"), true, false).unwrap_err();
+        assert!(error.to_string().contains("is outside"), "{error}");
+
+        let error = ensure_documents_tree_is_safe(&root.join("documents")).unwrap_err();
+        assert!(
+            error.to_string().contains("symlink in documents tree"),
+            "{error}"
+        );
+        let error = ensure_documents_tree_is_safe(&root.join("documents/notice.pdf")).unwrap_err();
+        assert!(error.to_string().contains("is not a directory"), "{error}");
+        let error = ensure_documents_tree_is_safe(&root.join("documents/linked")).unwrap_err();
+        assert!(
+            error.to_string().contains("symlinked documents root"),
+            "{error}"
+        );
+        ensure_documents_tree_is_safe(&root.join("absent")).unwrap();
+    }
+
+    #[test]
+    fn a_source_blob_must_be_a_regular_file_when_present() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        std::fs::create_dir_all(root.join("documents")).unwrap();
+        let source = root.join("documents/notice.pdf");
+        std::fs::write(&source, b"synthetic").unwrap();
+        let (blob, exists) = pointer_path_for_source(root, &source).unwrap();
+        assert_eq!(blob, pointer_path_for_slug(root, Path::new("notice.pdf")));
+        assert!(!exists);
+        let error = pointer_path_for_source(root, &root.join("elsewhere/notice.pdf")).unwrap_err();
+        assert!(error.to_string().contains("outside documents/"), "{error}");
+        std::fs::create_dir_all(&blob).unwrap();
+        let error = pointer_path_for_source(root, &source).unwrap_err();
+        assert!(error.to_string().contains("not a regular file"), "{error}");
+        std::fs::remove_dir(&blob).unwrap();
+        std::os::unix::fs::symlink(&source, &blob).unwrap();
+        assert!(pointer_path_for_source(root, &source).is_err());
+    }
+}

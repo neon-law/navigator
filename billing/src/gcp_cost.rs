@@ -815,4 +815,88 @@ mod tests {
         assert_eq!(rows[0].promo_credit, -31.42);
         assert_eq!(rows[0].net, 0.0);
     }
+
+    #[tokio::test]
+    async fn service_readers_total_the_window_and_refuse_failed_or_incomplete_queries() {
+        use super::{BillingClient, CostReport, StaticToken};
+        use std::sync::Arc;
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let queries = "/bigquery/v2/projects/test-proj/queries";
+        Mock::given(method("POST"))
+            .and(path(queries))
+            .and(body_string_contains("PROMOTION"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "jobComplete": true,
+                "rows": [ { "f": [ {"v": "-12.5"} ] } ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(queries))
+            .and(body_string_contains("ok.ds.t"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "jobComplete": true,
+                "rows": [
+                    { "f": [ {"v": "Compute Engine"}, {"v": "3.25"} ] },
+                    { "f": [ {"v": "Cloud SQL"}, {"v": "1.75"} ] }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(queries))
+            .and(body_string_contains("pending.ds.t"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "jobComplete": false })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(queries))
+            .and(body_string_contains("denied.ds.t"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("no access"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(queries))
+            .and(body_string_contains("garbled.ds.t"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+
+        let client = BillingClient::new("test-proj", Arc::new(StaticToken("fake-token".into())))
+            .with_base_url(server.uri());
+        let rows = client.cost_by_service("ok.ds.t", 30).await.unwrap();
+        assert_eq!(CostReport { rows, key: None }.total(), 5.0);
+        let prior = client
+            .cost_by_service_window("ok.ds.t", 60, 30)
+            .await
+            .unwrap();
+        assert_eq!(prior[0].service, "Compute Engine");
+        assert_eq!(
+            client.promo_applied_to_date("promo.ds.t").await.unwrap(),
+            -12.5
+        );
+
+        let pending = client
+            .cost_by_service("pending.ds.t", 30)
+            .await
+            .unwrap_err();
+        assert!(
+            pending.to_string().contains("jobComplete=false"),
+            "{pending}"
+        );
+        let denied = client.cost_by_service("denied.ds.t", 30).await.unwrap_err();
+        assert!(denied.to_string().contains("403"), "{denied}");
+        assert!(denied.to_string().contains("no access"), "{denied}");
+        let garbled = client
+            .cost_by_service("garbled.ds.t", 30)
+            .await
+            .unwrap_err();
+        assert!(
+            garbled.to_string().contains("parse BigQuery response"),
+            "{garbled}"
+        );
+    }
 }

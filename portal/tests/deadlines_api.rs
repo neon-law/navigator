@@ -18,6 +18,8 @@ mod attorney_control;
 mod forgejo;
 #[path = "deadlines_api/hearing_brief.rs"]
 mod hearing_brief;
+#[path = "deadlines_api/item_drawer.rs"]
+mod item_drawer;
 #[path = "deadlines_api/task_resolution.rs"]
 mod task_resolution;
 

@@ -678,6 +678,163 @@ mod tests {
         assert!(month.step(-1).contains("day=2026-11-02"));
     }
 
+    fn timed(title: &str, kind: &str, day: NaiveDate, time: &str, owner: &str) -> Entry {
+        let mut entry = super::super::tests::sample_agenda().entries[0].clone();
+        entry.kind = kind.into();
+        entry.category = None;
+        entry.title = title.into();
+        entry.date = Some(day);
+        entry.time = Some(time.into());
+        entry.owner = Some(owner.into());
+        entry.project = "sample-litigation".into();
+        entry.href = "/app/projects/sample-litigation/calendar".into();
+        entry
+    }
+
+    #[test]
+    fn a_day_view_places_overlapping_items_side_by_side_under_the_all_day_row() {
+        let mut view = super::super::tests::sample_agenda();
+        let day = view.today;
+        let mut hearing = timed("Synthetic hearing", "Court date", day, "09:00", "Leo Aries");
+        hearing.slot.needs_time = true;
+        let mut meeting = timed("Synthetic meeting", "Meeting", day, "09:30", "Sam Other");
+        meeting.slot.item = Some("task:synthetic".into());
+        meeting.slot.minutes = Some(60);
+        let later = timed("Later synthetic call", "Meeting", day, "13:00", "Sam Other");
+        let evening = timed(
+            "Evening synthetic call",
+            "Meeting",
+            day,
+            "21:00",
+            "Sam Other",
+        );
+        let mut cancelled = timed(
+            "Cancelled synthetic call",
+            "Meeting",
+            day,
+            "10:00",
+            "Sam Other",
+        );
+        cancelled.state = "cancelled".into();
+        view.entries = vec![hearing, meeting, later, evening, cancelled];
+        view.shell_person = Some(crate::redesign::ShellPerson {
+            name: "Sam Other".into(),
+            role: "Lawyer".into(),
+            photo: false,
+        });
+        view.firm = Some(uuid::Uuid::nil());
+        view.calendar_unavailable = true;
+        view.matters = vec![("sample-litigation".into(), "Sample litigation".into())];
+        view.filters.mode = Some("day".into());
+        view.filters.calendar = Some("sample-litigation".into());
+        view.filters.hide = Some("task".into());
+        view.filters.skip = Some("Nobody Here".into());
+
+        let html = dioxus_ssr::render_element(calendar(&view));
+        assert!(html.contains("Sunday, November 29, 2026"), "{html}");
+        assert!(html.contains("week one-day"), "{html}");
+        assert!(html.contains("could not be read just now"), "{html}");
+        assert!(html.contains("(you)"), "{html}");
+        assert!(
+            html.contains("firm=00000000-0000-0000-0000-000000000000"),
+            "{html}"
+        );
+        assert!(html.contains("name=\"hide\" value=\"task\""), "{html}");
+        assert!(
+            html.contains("name=\"skip\" value=\"Nobody Here\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("value=\"sample-litigation\" selected"),
+            "{html}"
+        );
+        assert!(!html.contains("Choose a matter"), "{html}");
+        assert!(!html.contains("Cancelled synthetic call"), "{html}");
+        // The hearing and the meeting overlap, so each takes half the column; the later call has it to itself.
+        assert_eq!(html.matches("width:calc(50% - 4px)").count(), 2, "{html}");
+        assert!(html.contains("width:calc(100% - 4px)"), "{html}");
+        assert!(html.contains("data-resize=\"true\""), "{html}");
+        assert!(html.contains("data-minutes=\"60\""), "{html}");
+        // Outside the working hours, an item sits in the all-day row.
+        let all_day = html.split("class=\"allday\"").nth(1).unwrap();
+        assert!(all_day.contains("Evening synthetic call"), "{html}");
+        assert!(
+            html.contains("Previous") && html.contains("day=2026-11-28"),
+            "{html}"
+        );
+        assert!(html.contains("day=2026-11-30"), "{html}");
+    }
+
+    #[test]
+    fn week_and_agenda_views_name_their_span_and_how_far_off_each_day_is() {
+        let mut view = super::super::tests::sample_agenda();
+        let today = view.today;
+        view.entries = [-3i64, -1, 0, 1, 4]
+            .into_iter()
+            .map(|offset| {
+                let day = today + chrono::Duration::days(offset);
+                timed(
+                    &format!("Synthetic item {offset}"),
+                    "Task",
+                    day,
+                    "08:00",
+                    "Leo Aries",
+                )
+            })
+            .collect();
+        view.filters.mode = Some("week".into());
+        let week = dioxus_ssr::render_element(calendar(&view));
+        assert!(week.contains("Nov 29 – Dec 5, 2026"), "{week}");
+        assert!(
+            week.contains("day=2026-11-22") && week.contains("day=2026-12-06"),
+            "{week}"
+        );
+        view.filters.day = NaiveDate::from_ymd_opt(2026, 11, 18);
+        let same_month = dioxus_ssr::render_element(calendar(&view));
+        assert!(same_month.contains("Nov 15 – 21, 2026"), "{same_month}");
+
+        view.filters.mode = Some("agenda".into());
+        view.filters.day = today.checked_sub_days(Days::new(3));
+        let agenda = dioxus_ssr::render_element(calendar(&view));
+        for label in ["3 days ago", "Yesterday", "Today", "Tomorrow", "In 4 days"] {
+            assert!(agenda.contains(label), "{label}: {agenda}");
+        }
+        view.filters.day = NaiveDate::from_ymd_opt(2027, 6, 1);
+        let empty = dioxus_ssr::render_element(calendar(&view));
+        assert!(
+            empty.contains("Nothing in the 45 days from June 1."),
+            "{empty}"
+        );
+        assert!(empty.contains("June 2027"), "{empty}");
+    }
+
+    #[test]
+    fn a_crowded_day_shows_three_chips_and_links_to_the_rest() {
+        let mut view = super::super::tests::sample_agenda();
+        let today = view.today;
+        view.entries = (0..5)
+            .map(|n| {
+                timed(
+                    &format!("Crowded item {n}"),
+                    "Meeting",
+                    today,
+                    &format!("0{n}:15"),
+                    "Leo Aries",
+                )
+            })
+            .collect();
+        view.filters.mode = None;
+        let month = dioxus_ssr::render_element(calendar(&view));
+        assert!(month.contains("+2 more"), "{month}");
+        assert!(
+            month.contains("12:15am") || month.contains("1:15am"),
+            "{month}"
+        );
+        view.filters.mode = Some("week".into());
+        let week = dioxus_ssr::render_element(calendar(&view));
+        assert!(week.contains("+1 more"), "{week}");
+    }
+
     #[test]
     fn toggling_twice_restores_the_set() {
         let set: BTreeSet<String> = BTreeSet::new();

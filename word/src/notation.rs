@@ -1327,4 +1327,46 @@ mod tests {
             crate::outline::HARVARD_OUTLINE_PATTERN
         );
     }
+
+    #[test]
+    fn every_story_break_and_field_kind_survives_the_projection() {
+        let mut before = document(OutlineScheme::Arabic, Vec::new());
+        before.stories.clear();
+        let kinds = [
+            StoryKind::MainDocument,
+            StoryKind::Header,
+            StoryKind::Footer,
+            StoryKind::Footnotes,
+            StoryKind::Endnotes,
+            StoryKind::Comments,
+            StoryKind::TextBox,
+        ];
+        let breaks = [BreakKind::Line, BreakKind::Page, BreakKind::Column];
+        for (index, kind) in kinds.into_iter().enumerate() {
+            let mut block = plain(
+                &format!("story-{index}"),
+                CanonicalBlockKind::Paragraph,
+                "Text",
+            );
+            block.inlines.push(CanonicalInline::Break {
+                break_kind: breaks[index % breaks.len()].clone(),
+            });
+            block.inlines.push(CanonicalInline::Field {
+                field_kind: if index % 2 == 0 {
+                    FieldKind::Simple
+                } else {
+                    FieldKind::Complex
+                },
+                instruction: Some("PAGE".into()),
+                children: Vec::new(),
+            });
+            before.stories.push(CanonicalStory {
+                kind,
+                part_uri: format!("/word/part{index}.xml"),
+                blocks: vec![block],
+            });
+        }
+        let after = from_markdown(&to_markdown(&before));
+        assert_eq!(fingerprint(&after), fingerprint(&before));
+    }
 }

@@ -637,6 +637,25 @@ mod tests {
     }
 
     #[test]
+    fn eligibility_debug_names_views_without_credentials() {
+        assert_eq!(
+            format!("{:?}", ChartSectionView::Unavailable),
+            "Unavailable"
+        );
+        assert_eq!(format!("{:?}", ChartSectionView::ReadOnly), "ReadOnly");
+    }
+
+    #[test]
+    fn editing_places_and_houses_updates_only_that_field() {
+        let mut draft = super::draft::Draft::personal();
+        Input::City.set(&mut draft, "Sample City".into());
+        Input::Country.set(&mut draft, "NZ".into());
+        assert_eq!(draft.city, "Sample City");
+        assert_eq!(draft.country, "NZ");
+        assert_eq!(draft.houses, "placidus");
+    }
+
+    #[test]
     fn editing_precision_clears_the_clock_fields_that_no_longer_apply() {
         let mut draft = super::draft::Draft {
             time: "12:00".into(),

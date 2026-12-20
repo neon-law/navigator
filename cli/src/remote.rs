@@ -11346,6 +11346,64 @@ mod tests {
         );
     }
 
+    #[test]
+    fn integrity_paging_refuses_a_server_that_does_not_advance() {
+        let page = |next_offset| super::IntegrityResponse {
+            next_offset,
+            ..super::empty_integrity_response()
+        };
+        let mut merged = super::empty_integrity_response();
+        assert_eq!(
+            super::integrity_advance(&mut merged, page(Some(50)), 0).unwrap(),
+            Some(50)
+        );
+        assert_eq!(
+            super::integrity_advance(&mut merged, page(None), 50).unwrap(),
+            None
+        );
+        let error = super::integrity_advance(&mut merged, page(Some(50)), 50).unwrap_err();
+        assert!(error.to_string().contains("did not advance"), "{error}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pdf_answers_fall_back_to_explicit_answers_only_without_answers_from() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let _env = CredentialsEnv::new("http://127.0.0.1:1");
+        let dir = tempfile::tempdir().unwrap();
+        let draft = dir.path().join("retainer.md");
+        std::fs::write(&draft, "{{governing_law}}").unwrap();
+        let explicit = || vec![("governing_law".to_string(), "Oregon".to_string())];
+        let answers = |from: Option<&'static str>| {
+            let draft = draft.clone();
+            async move { super::pdf_project_answers(&draft, from, explicit()).await }
+        };
+
+        // No checkout: explicit Answers only, and `--answers-from` refused.
+        assert_eq!(answers(None).await.unwrap().values, explicit());
+        assert!(
+            format!("{:#}", answers(Some("latest")).await.err().unwrap())
+                .contains("requires a Project checkout")
+        );
+
+        // A checkout that names no Project code.
+        std::fs::write(dir.path().join("navigator.yaml"), "version: v26.12.19\n").unwrap();
+        assert_eq!(answers(None).await.unwrap().values, explicit());
+        assert!(
+            format!("{:#}", answers(Some("latest")).await.err().unwrap())
+                .contains("requires a Project code")
+        );
+
+        // A Project whose site holds no login: defaults are skipped unless
+        // `--answers-from` asked for them.
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  host: https://unlisted.example.com\n  name: synthetic\n",
+        )
+        .unwrap();
+        assert_eq!(answers(None).await.unwrap().values, explicit());
+        assert!(answers(Some("latest")).await.is_err());
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn pdf_answers_select_latest_run_for_the_project_draft() {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
@@ -11640,7 +11698,9 @@ mod tests {
     }
 
     async fn exercise_notation_commands(host: Option<&str>, server_uri: &str, ids: LawyerRouteIds) {
-        assert_eq!(notation_list(host, "acme", true).await, ExitCode::SUCCESS);
+        for json in [true, false] {
+            assert_eq!(notation_list(host, "acme", json).await, ExitCode::SUCCESS);
+        }
         assert_eq!(
             notation_create(
                 host,
@@ -11675,10 +11735,12 @@ mod tests {
             ExitCode::SUCCESS
         );
         assert_eq!(std::fs::read(out.path()).unwrap(), b"pdf bytes");
-        assert_eq!(
-            notation_status(host, ids.notation, true).await,
-            ExitCode::SUCCESS
-        );
+        for json in [true, false] {
+            assert_eq!(
+                notation_status(host, ids.notation, json).await,
+                ExitCode::SUCCESS
+            );
+        }
         assert_eq!(
             notation_request_changes(
                 host,
@@ -13132,6 +13194,103 @@ mod tests {
         );
         assert_eq!(std::fs::read(blocker).unwrap(), b"blocks target directory");
         assert!(!dir.path().join("blobs/filed/forms/a.pdf.yaml").exists());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn retention_commands_print_the_site_answer_for_the_named_project() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _env = CredentialsEnv::new(&base);
+        let project_id = Uuid::now_v7();
+        let asset_id = Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": project_id, "code": "acme"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{project_id}/documents")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": asset_id, "byte_size": 5, "sha256_hex": "a", "filename": "note.txt",
+                 "kind": "memo", "visibility": "internal", "slug": "notes/note.txt",
+                 "inserted_at": "2026-10-01T00:00:00Z"}
+            ])))
+            .mount(&server)
+            .await;
+        let door =
+            |verb: &str| format!("/app/api/projects/{project_id}/documents/{asset_id}/{verb}");
+        for (verb, answer) in [
+            (
+                "delete",
+                serde_json::json!({"slug": "notes/note.txt", "changed": true}),
+            ),
+            (
+                "restore",
+                serde_json::json!({"restored": 1, "changed": true}),
+            ),
+            ("hold", serde_json::json!({"held": true})),
+            (
+                "storage",
+                serde_json::json!({"repaired": false, "dry_run": true}),
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(door(verb)))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&server)
+                .await;
+        }
+        // A legacy kind on the answer is warned about, not refused.
+        Mock::given(method("PATCH"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/documents/{asset_id}"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "slug": "notes/note.txt", "kind": "legacy_kind", "visibility": "internal"
+            })))
+            .mount(&server)
+            .await;
+        let host = Some(base.as_str());
+        assert_eq!(
+            super::document_slug(host, "acme", asset_id, "notes/note.txt", None, true).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::document_kind(host, "acme", asset_id, "memo", true).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::document_visibility(host, "acme", asset_id, "internal").await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::document_retire(host, "acme", asset_id, true, false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::document_retire(host, "acme", asset_id, false, true).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::document_restore(host, "acme", asset_id).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::document_hold(host, "acme", asset_id, true).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::document_repair(host, "acme", asset_id, true).await,
+            ExitCode::SUCCESS
+        );
+        // An asset the matter does not hold is refused before any write.
+        assert_eq!(
+            super::document_retire(host, "acme", Uuid::now_v7(), false, true).await,
+            ExitCode::from(2)
+        );
     }
 
     #[tokio::test]

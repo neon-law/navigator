@@ -169,11 +169,12 @@ pub(in crate::devx) fn validate(
     expected: &ExpectedImages<'_>,
     gke: bool,
 ) -> Result<()> {
-    vet(&projection(docs, expected, gke)?)
+    vet("cue", &projection(docs, expected, gke)?)
 }
 
-fn vet(input: &Value) -> Result<()> {
-    let version = Command::new("cue")
+/// Run `cue` (the pinned CLI, or a test's stand-in) over the policy input.
+fn vet(cue: &str, input: &Value) -> Result<()> {
+    let version = Command::new(cue)
         .arg("version")
         .output()
         .context("run pinned CUE CLI")?;
@@ -185,7 +186,7 @@ fn vet(input: &Value) -> Result<()> {
     let tmp = tempfile::tempdir().context("create CUE policy directory")?;
     let policy = tmp.path().join("release.cue");
     std::fs::write(&policy, POLICY)?;
-    let mut cue = Command::new("cue")
+    let mut cue = Command::new(cue)
         .args(["vet", "-c", "-d", "#Release"])
         .arg(&policy)
         .args(["json:", "-"])
@@ -457,11 +458,74 @@ spec:
         Ok(())
     }
 
+    /// A stand-in `cue` that prints `version_line`, keeps the vetted input and
+    /// policy beside itself, and accepts only a GKE release.
+    fn fake_cue(dir: &std::path::Path, version_line: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let path = dir.join("cue");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh
+dir=$(dirname \"$0\")
+case \"$1\" in
+  version) printf '%s\\n' '{version_line}' 'go version fixture' ;;
+  vet) cp \"$5\" \"$dir/policy.cue\"; cat > \"$dir/input.json\"; grep -q '\"gke\":true' \"$dir/input.json\" ;;
+esac
+"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn cue_vets_the_projection_on_stdin_with_the_bundled_policy() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cue = fake_cue(dir.path(), CUE_VERSION);
+        let mut input = projection(&documents(&render())?, &expected(), true)?;
+        vet(&cue, &input)?;
+        let piped: Value = serde_json::from_slice(&std::fs::read(dir.path().join("input.json"))?)?;
+        assert_eq!(piped, input);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("policy.cue"))?,
+            POLICY
+        );
+
+        input["gke"] = json!(false);
+        assert_eq!(
+            vet(&cue, &input).unwrap_err().to_string(),
+            "CUE rejected release storage, database, credentials, or image identities"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn another_cue_version_or_no_cue_refuses_before_vetting() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = json!({"gke": true});
+        let cue = fake_cue(dir.path(), "cue version v0.13.0");
+        assert_eq!(
+            vet(&cue, &input).unwrap_err().to_string(),
+            format!("release manifest validation requires {CUE_VERSION}")
+        );
+        assert!(!dir.path().join("input.json").exists());
+        let absent = dir.path().join("absent-cue");
+        assert_eq!(
+            vet(absent.to_str().unwrap(), &input)
+                .unwrap_err()
+                .to_string(),
+            "run pinned CUE CLI"
+        );
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires pinned CUE; run the KIND release proof"]
     fn cue_policy_fixtures() -> Result<()> {
         let mut valid: Value = serde_json::from_str(include_str!("release-valid.json"))?;
-        vet(&valid)?;
+        vet("cue", &valid)?;
         for (path, failure) in [
             ("/storage/postgres/deleted", json!("Delete")),
             ("/storage/forgejo/scaled", json!("Delete")),
@@ -487,13 +551,13 @@ spec:
         ] {
             let mut invalid = valid.clone();
             *invalid.pointer_mut(path).expect("fixture field") = failure;
-            assert!(vet(&invalid).is_err(), "CUE accepted {path}");
+            assert!(vet("cue", &invalid).is_err(), "CUE accepted {path}");
         }
         valid["gke"] = json!(false);
         for field in ["web", "migration", "admission"] {
             valid["database"][field] = json!("navigator_native_0123456789abcdef0123456789abcdef");
         }
-        vet(&valid)?;
+        vet("cue", &valid)?;
         Ok(())
     }
 }
