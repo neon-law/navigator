@@ -3121,6 +3121,50 @@ mod tests {
     use crate::test_support::seed_entity;
 
     #[test]
+    fn channel_classifiers_separate_social_phone_and_email_conversations() {
+        use crate::external_identities::ExternalSystem;
+        let social = [
+            (channel::FACEBOOK, Some(ExternalSystem::Facebook)),
+            (channel::INSTAGRAM, Some(ExternalSystem::Instagram)),
+            (channel::THREADS, Some(ExternalSystem::Threads)),
+            (channel::YOUTUBE, Some(ExternalSystem::Youtube)),
+            (channel::TIKTOK, Some(ExternalSystem::Tiktok)),
+            (channel::X, None),
+            (channel::LINKEDIN, None),
+        ];
+        for (name, system) in social {
+            assert!(is_social_channel(name), "{name}");
+            assert!(!has_phone_counterparty(name), "{name}");
+            assert_eq!(social_system(name), system, "{name}");
+        }
+        for name in [channel::SMS, channel::VOICE] {
+            assert!(has_phone_counterparty(name));
+            assert!(!is_social_channel(name));
+        }
+        for name in [channel::EMAIL, channel::SCRAPER] {
+            assert!(!is_social_channel(name));
+            assert!(!has_phone_counterparty(name));
+            assert_eq!(social_system(name), None);
+        }
+    }
+
+    #[test]
+    fn an_auto_created_sender_takes_the_display_name_or_the_address() {
+        assert_eq!(
+            sender_display_name(Some("  Sample Client "), "client@example.com"),
+            "Sample Client"
+        );
+        assert_eq!(
+            sender_display_name(Some("   "), " client@example.com "),
+            "client@example.com"
+        );
+        assert_eq!(
+            sender_display_name(None, "client@example.com"),
+            "client@example.com"
+        );
+    }
+
+    #[test]
     fn collaborator_errors_surface_as_store_errors_with_their_messages() {
         let errors = [
             InboxError::from(persons::PersonError::Postgres("synthetic people".into())),

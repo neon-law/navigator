@@ -484,7 +484,7 @@ async fn sync_object_directories(
 #[cfg(test)]
 mod behavior {
     use super::*;
-    use cloud::{ImmutableObject, ObjectListing, StorageError, StoredObject};
+    use cloud::{ImmutableObject, StorageError, StoredObject};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn probe() -> Capture {
@@ -516,22 +516,6 @@ mod behavior {
         async fn get(&self, _: &str) -> Result<StoredObject, StorageError> {
             Err(StorageError::Unsupported("synthetic writer must not read"))
         }
-        async fn head(&self, _: &str) -> Result<Option<cloud::ObjectHead>, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not head"))
-        }
-        async fn exists(&self, _: &str) -> Result<bool, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not probe"))
-        }
-        async fn get_generation(
-            &self,
-            _: &str,
-            _: u64,
-        ) -> Result<cloud::VersionedObject, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not read"))
-        }
-        async fn list(&self, _: &str) -> Result<Vec<ObjectListing>, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not list"))
-        }
         async fn delete(&self, _: &str) -> Result<(), StorageError> {
             Err(StorageError::Unsupported(
                 "synthetic writer must not delete",
@@ -543,16 +527,6 @@ mod behavior {
             _: std::time::Duration,
         ) -> Result<String, StorageError> {
             Err(StorageError::Unsupported("synthetic writer must not sign"))
-        }
-        async fn retention_locked(&self) -> Result<bool, StorageError> {
-            Err(StorageError::Unsupported(
-                "synthetic writer must not read policy",
-            ))
-        }
-        async fn bucket_project_number(&self) -> Result<i64, StorageError> {
-            Err(StorageError::Unsupported(
-                "synthetic writer must not read project",
-            ))
         }
         async fn put_immutable(
             &self,
@@ -582,22 +556,6 @@ mod behavior {
         async fn get(&self, _: &str) -> Result<StoredObject, StorageError> {
             Err(StorageError::Unsupported("synthetic writer must not read"))
         }
-        async fn head(&self, _: &str) -> Result<Option<cloud::ObjectHead>, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not head"))
-        }
-        async fn exists(&self, _: &str) -> Result<bool, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not probe"))
-        }
-        async fn get_generation(
-            &self,
-            _: &str,
-            _: u64,
-        ) -> Result<cloud::VersionedObject, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not read"))
-        }
-        async fn list(&self, _: &str) -> Result<Vec<ObjectListing>, StorageError> {
-            Err(StorageError::Unsupported("synthetic writer must not list"))
-        }
         async fn delete(&self, _: &str) -> Result<(), StorageError> {
             Err(StorageError::Unsupported(
                 "synthetic writer must not delete",
@@ -609,16 +567,6 @@ mod behavior {
             _: std::time::Duration,
         ) -> Result<String, StorageError> {
             Err(StorageError::Unsupported("synthetic writer must not sign"))
-        }
-        async fn retention_locked(&self) -> Result<bool, StorageError> {
-            Err(StorageError::Unsupported(
-                "synthetic writer must not read policy",
-            ))
-        }
-        async fn bucket_project_number(&self) -> Result<i64, StorageError> {
-            Err(StorageError::Unsupported(
-                "synthetic writer must not read project",
-            ))
         }
         async fn put_immutable(
             &self,

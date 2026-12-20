@@ -597,6 +597,63 @@ mod tests {
     }
 
     #[test]
+    fn a_run_url_names_its_repository_only_when_it_is_a_plain_https_forge_run() {
+        use super::run_repository;
+        assert_eq!(
+            run_repository("https://github.com/example-org/sample/actions/runs/42"),
+            Some(("https://github.com/example-org/sample", "pull"))
+        );
+        assert_eq!(
+            run_repository(
+                "https://forge.example.com/example-org/sample/actions/runs/7/attempts/2"
+            ),
+            Some(("https://forge.example.com/example-org/sample", "pulls"))
+        );
+        for refused in [
+            "https://github.com/example-org/sample/pulls/42",
+            "https://github.com/example-org/sample/actions/runs/7/attempts/0",
+            "https://github.com/example-org/sample/actions/runs/7/attempts/latest",
+            "http://github.com/example-org/sample/actions/runs/42",
+            "https://user:secret@github.com/example-org/sample/actions/runs/42",
+            "https://github.com/example-org/sample?tab=1/actions/runs/42",
+            "https://github.com/example-org/sample#top/actions/runs/42",
+            "https://github.com/sample/actions/runs/42",
+            "https://github.com/example-org/sam|ple/actions/runs/42",
+            "https://github.com/example-org/sample/actions/runs/0",
+            "https://github.com/example-org/sample/actions/runs/next",
+            "not a url/actions/runs/42",
+        ] {
+            assert_eq!(run_repository(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_squash_subject_names_its_review_and_a_subject_line_is_escaped_plain_text() {
+        use super::{squash_review_number, subject_line, MAIN_PUSH_SUBJECT_SHOWN};
+        assert_eq!(squash_review_number("Fix the footer (#123)"), Some(123));
+        assert_eq!(squash_review_number("  Fix the footer (#9)  "), Some(9));
+        for subject in [
+            "Fix the footer",
+            "Fix the footer (#0)",
+            "Fix the footer (#abc)",
+            "Fix the footer #12",
+        ] {
+            assert_eq!(squash_review_number(subject), None, "{subject}");
+        }
+        assert_eq!(
+            subject_line("*Bold* <!channel> & `code`").as_deref(),
+            Some("Bold &lt;!channel&gt; &amp; code")
+        );
+        assert_eq!(subject_line(" \u{7} ** "), None);
+        let long = "x".repeat(MAIN_PUSH_SUBJECT_SHOWN + 5);
+        let shown = subject_line(&long).unwrap();
+        assert_eq!(shown.chars().count(), MAIN_PUSH_SUBJECT_SHOWN + 1);
+        assert!(shown.ends_with('…'));
+        let exact = "y".repeat(MAIN_PUSH_SUBJECT_SHOWN);
+        assert_eq!(subject_line(&exact), Some(exact));
+    }
+
+    #[test]
     fn the_client_project_view_root_span_is_kept_by_the_collector() {
         let fields = crate::span_capture::fields_of(|| client_project_view_span("p-1"));
         assert_eq!(

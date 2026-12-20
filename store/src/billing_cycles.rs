@@ -275,4 +275,57 @@ mod tests {
         );
         assert_eq!(cycle.period(d(2026, 12, 1)).start, d(2026, 11, 19));
     }
+
+    #[test]
+    fn cadences_round_trip_their_words_and_refuse_others() {
+        for cadence in [Cadence::Monthly, Cadence::Biweekly] {
+            assert_eq!(Cadence::parse(cadence.as_str()).unwrap(), cadence);
+        }
+        assert_eq!(Cadence::Monthly.label(), "Monthly");
+        assert_eq!(Cadence::Biweekly.label(), "Every two weeks");
+        assert!(matches!(
+            Cadence::parse("weekly"),
+            Err(BillingCycleError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn cycles_describe_themselves_with_ordinals_and_dates() {
+        let monthly = |day| Cycle {
+            cadence: Cadence::Monthly,
+            starts_on: d(2026, 12, day),
+        };
+        for (day, text) in [
+            (1, "1st"),
+            (2, "2nd"),
+            (11, "11th"),
+            (12, "12th"),
+            (13, "13th"),
+            (21, "21st"),
+            (22, "22nd"),
+            (23, "23rd"),
+            (30, "30th"),
+        ] {
+            assert_eq!(monthly(day).describe(), format!("Monthly from the {text}"));
+        }
+        let biweekly = Cycle {
+            cadence: Cadence::Biweekly,
+            starts_on: d(2026, 12, 3),
+        };
+        assert_eq!(biweekly.describe(), "Every two weeks from Dec 3, 2026");
+        assert_eq!(biweekly.previous(d(2026, 12, 20)).start, d(2026, 12, 3));
+    }
+
+    #[test]
+    fn a_monthly_period_before_the_start_counts_backward() {
+        let cycle = Cycle {
+            cadence: Cadence::Monthly,
+            starts_on: d(2026, 12, 15),
+        };
+        let p = cycle.period(d(2026, 11, 2));
+        assert_eq!(
+            (p.start, p.end, p.invoice_on),
+            (d(2026, 10, 15), d(2026, 11, 14), d(2026, 11, 15))
+        );
+    }
 }

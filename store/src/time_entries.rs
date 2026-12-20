@@ -1177,6 +1177,32 @@ mod tests {
     use chrono::NaiveDate;
     use uuid::Uuid;
 
+    #[test]
+    fn an_activity_is_trimmed_blank_as_none_and_cut_at_forty_characters() {
+        use super::clean_activity;
+        assert_eq!(clean_activity(None), None);
+        assert_eq!(clean_activity(Some("   ")), None);
+        assert_eq!(
+            clean_activity(Some("  Drafting  ")).as_deref(),
+            Some("Drafting")
+        );
+        let long = format!("{} tail", "é".repeat(39));
+        let cut = clean_activity(Some(&long)).unwrap();
+        assert_eq!(cut, "é".repeat(39), "the cut drops the trailing space");
+        assert_eq!(clean_activity(Some(&"a".repeat(45))).unwrap().len(), 40);
+    }
+
+    #[test]
+    fn a_day_of_time_is_allowed_and_zero_only_without_charge() {
+        use super::{minutes_allowed, MAX_MINUTES_PER_DAY};
+        assert!(minutes_allowed(1, true));
+        assert!(minutes_allowed(MAX_MINUTES_PER_DAY, true));
+        assert!(!minutes_allowed(MAX_MINUTES_PER_DAY + 1, false));
+        assert!(minutes_allowed(0, false));
+        assert!(!minutes_allowed(0, true));
+        assert!(!minutes_allowed(-1, false));
+    }
+
     fn input() -> NewTimeEntry {
         NewTimeEntry {
             attorney_id: Uuid::new_v4(),

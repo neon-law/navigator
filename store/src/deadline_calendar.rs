@@ -3879,6 +3879,107 @@ mod tests {
     use super::MirrorReport;
     use super::{event_description, recorded_calendar_id};
 
+    #[test]
+    fn a_lawyers_notes_are_every_line_navigator_did_not_write() {
+        use super::{deadline_notes, navigator_line, retired_line};
+        for own in [
+            "What: Answering brief",
+            "Binds: Order setting briefing",
+            "Due: Monday",
+            "Submit by: 5:00 PM",
+            "Submit by 4:00 PM Friday",
+            "Starts 9:00 AM. Busy from 8:30 AM",
+            "Catch up (paste into Claude): summarize",
+        ] {
+            assert!(navigator_line(own), "{own}");
+        }
+        for lawyer in [
+            "Submit by courier",
+            "Starts after lunch",
+            "Bring the exhibit binder",
+        ] {
+            assert!(!navigator_line(lawyer), "{lawyer}");
+        }
+        assert!(retired_line("   Catch up (paste into Claude): old prompt"));
+        assert_eq!(
+            deadline_notes(
+                "What: Answering brief\nNotes: Bring the binder\n  Due: Monday\nCall chambers first"
+            )
+            .as_deref(),
+            Some("Bring the binder\nCall chambers first")
+        );
+        assert_eq!(
+            deadline_notes("<p>What: Answering brief</p><p>Notes: Bring the binder</p>").as_deref(),
+            Some("Bring the binder")
+        );
+        assert_eq!(deadline_notes("What: Answering brief\n\n"), None);
+    }
+
+    #[test]
+    fn descriptions_match_whatever_the_order_and_blank_lines() {
+        use super::{meaningful_lines, same_lines};
+        assert_eq!(
+            meaningful_lines("  first  \r\n\n second\n"),
+            vec!["first".to_owned(), "second".to_owned()]
+        );
+        assert!(same_lines("one\ntwo", "two\n\n one "));
+        assert!(!same_lines("one\ntwo", "one"));
+    }
+
+    #[test]
+    fn a_fresh_google_description_that_differs_is_kept_without_retired_lines() {
+        use super::{keep_lawyer_description, notes_fingerprint};
+        use cloud::calendar::KEPT_DESCRIPTION;
+        let row = stored(sample(Uuid::now_v7()));
+        let rendered = deadline_event(&row, "sample-matter", None).unwrap();
+        let ours = rendered.description.clone().unwrap();
+
+        let mut unchanged = rendered.clone();
+        let reordered = ours.lines().rev().collect::<Vec<_>>().join("\n");
+        keep_lawyer_description(&mut unchanged, &row, None, Some(&reordered));
+        assert_eq!(unchanged.description.as_deref(), Some(ours.as_str()));
+        assert!(!unchanged.private_properties.contains_key(KEPT_DESCRIPTION));
+
+        let mut edited = rendered.clone();
+        keep_lawyer_description(
+            &mut edited,
+            &row,
+            None,
+            Some("Lawyer wording\nCatch up (paste into Claude): retired prompt"),
+        );
+        assert_eq!(edited.description.as_deref(), Some("Lawyer wording"));
+        assert_eq!(
+            edited.private_properties.get(KEPT_DESCRIPTION),
+            Some(&notes_fingerprint(&row))
+        );
+
+        let mut kept_as_written = rendered.clone();
+        keep_lawyer_description(&mut kept_as_written, &row, None, Some("Only my words"));
+        assert_eq!(
+            kept_as_written.description.as_deref(),
+            Some("Only my words")
+        );
+
+        let mut nothing_stored = rendered;
+        keep_lawyer_description(&mut nothing_stored, &row, None, None);
+        assert_eq!(nothing_stored.description.as_deref(), Some(ours.as_str()));
+    }
+
+    #[test]
+    fn the_notes_fingerprint_ignores_surrounding_space_and_tracks_the_text() {
+        use super::notes_fingerprint;
+        let mut row = stored(sample(Uuid::now_v7()));
+        let empty = notes_fingerprint(&row);
+        assert_eq!(empty.len(), 64);
+        row.description = Some("  ".into());
+        assert_eq!(notes_fingerprint(&row), empty);
+        row.description = Some(" Bring the binder ".into());
+        let padded = notes_fingerprint(&row);
+        row.description = Some("Bring the binder".into());
+        assert_eq!(notes_fingerprint(&row), padded);
+        assert_ne!(padded, empty);
+    }
+
     /// Every event reads in one fixed order: what, why it binds, when, notes,
     /// source document and matter page.
     #[test]

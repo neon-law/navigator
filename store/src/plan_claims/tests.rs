@@ -1,10 +1,10 @@
 use super::*;
 
-fn date(value: &str) -> NaiveDate {
+pub(super) fn date(value: &str) -> NaiveDate {
     value.parse().unwrap()
 }
 
-fn claim(service: Service, authorization: Option<Authorization>) -> Work {
+pub(super) fn claim(service: Service, authorization: Option<Authorization>) -> Work {
     Work {
         service,
         benefit: "SYNTHETIC".into(),
