@@ -1008,4 +1008,148 @@ Body text stays out of the request.
             .to_string()
             .contains("decode JSON from GET /app/api/blog/x/y"));
     }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one table of verbs; splitting it scatters the cases
+    async fn every_blog_command_sends_its_route_with_the_stored_site_session() {
+        let server = MockServer::start().await;
+        let host = server.uri();
+        let _login = crate::projects::test_login::signed_in(&host).await;
+        let dir = tempfile::tempdir().unwrap();
+        let receipts = json!({"kind":"post","brand":"vesta","slug":"example","social_links":[]});
+        for (verb, route) in [
+            ("GET", "/app/api/blog/vesta/example"),
+            ("POST", "/app/api/blog"),
+            ("POST", "/app/api/blog/record"),
+            ("PUT", "/app/api/blog/vesta/handles/threads"),
+            ("PUT", "/app/api/blog/vesta/example/links/threads"),
+        ] {
+            Mock::given(method(verb))
+                .and(path(route))
+                .and(bearer_token("test-token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "accounts":[],"publisher_configured":true,"connection_setup":{},
+                    "kind":"post","brand":"vesta","slug":"example","social_links":[]
+                })))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/app/api/blog/vesta/example"))
+            .and(wiremock::matchers::query_param("receipt_metadata", "true"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&receipts))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        let host = Some(host.as_str());
+        let post = dir.path().join("post.yaml");
+        std::fs::write(&post, "brand: vesta\nslug: example\n").unwrap();
+        let markdown = dir.path().join("post.md");
+        std::fs::write(
+            &markdown,
+            format!(
+                "---\n{}---\nBody\n",
+                serde_yaml::to_string(&receipts).unwrap()
+            ),
+        )
+        .unwrap();
+        for (action, expected) in [
+            (
+                BlogCmd::Status {
+                    brand: "vesta".into(),
+                    slug: "example".into(),
+                },
+                ExitCode::SUCCESS,
+            ),
+            (BlogCmd::Publish { file: post.clone() }, ExitCode::SUCCESS),
+            (BlogCmd::Record { file: post }, ExitCode::SUCCESS),
+            (
+                BlogCmd::ExportReceipts {
+                    brand: "vesta".into(),
+                    slug: "example".into(),
+                },
+                ExitCode::SUCCESS,
+            ),
+            (
+                BlogCmd::ExportReceipts {
+                    brand: "vesta".into(),
+                    slug: "other".into(),
+                },
+                ExitCode::FAILURE,
+            ),
+            (
+                BlogCmd::ImportReceipts { file: markdown },
+                ExitCode::SUCCESS,
+            ),
+            (
+                BlogCmd::Handle {
+                    brand: "vesta".into(),
+                    provider: "threads".into(),
+                    handle: "sample".into(),
+                },
+                ExitCode::SUCCESS,
+            ),
+            (
+                BlogCmd::Link {
+                    brand: "vesta".into(),
+                    slug: "example".into(),
+                    provider: "threads".into(),
+                    url: "https://www.threads.com/@sample/post/C1example".into(),
+                },
+                ExitCode::SUCCESS,
+            ),
+            // The status has no connected threads account, so preflight
+            // reports blockers and fails without sending anything.
+            (
+                BlogCmd::Preflight {
+                    brand: "vesta".into(),
+                    slug: "example".into(),
+                    providers: vec!["threads".into()],
+                },
+                ExitCode::FAILURE,
+            ),
+            (
+                BlogCmd::Preflight {
+                    brand: "vesta".into(),
+                    slug: "example".into(),
+                    providers: vec!["myspace".into()],
+                },
+                ExitCode::FAILURE,
+            ),
+        ] {
+            assert_eq!(run_as("navigator", host, action).await, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gateway_error_on_a_read_asks_for_a_retry() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("unavailable"))
+            .mount(&server)
+            .await;
+        let error = send(
+            &server.uri(),
+            "test-session",
+            Method::GET,
+            "/app/api/blog/x/y",
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("retry the read in a few seconds"), "{error}");
+    }
+
+    #[test]
+    fn receipt_import_requires_frontmatter_and_every_reviewed_field() {
+        assert!(read_receipt_metadata("no frontmatter")
+            .unwrap_err()
+            .to_string()
+            .contains("YAML frontmatter"));
+        assert!(read_receipt_metadata("---\nkind: post\nbrand: neon\n---\n")
+            .unwrap_err()
+            .to_string()
+            .contains("missing slug"));
+    }
 }

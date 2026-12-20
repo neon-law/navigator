@@ -357,4 +357,55 @@ mod tests {
         );
         assert_eq!(codes(&rank("estate", merged)), ["sample-estate"]);
     }
+
+    #[tokio::test]
+    async fn find_searches_the_site_and_checkouts_and_list_filters_site_rows() {
+        let (server, login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": uuid::Uuid::nil(), "code": "sample-litigation", "name": "Cruller v. Prine", "status": "open",
+             "inserted_at": "2026-01-02T00:00:00Z", "description": "Contract\n dispute"},
+            {"code": "sample-estate", "status": "closed"},
+        ]))
+        .await;
+        let host = server.uri();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("sample-divorce")).unwrap();
+        std::fs::write(
+            root.path().join("sample-divorce/navigator.yaml"),
+            "code: x\n",
+        )
+        .unwrap();
+        let dir = Some(root.path());
+        assert_eq!(
+            run("crullar", Some(&host), dir, false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run("divorce", Some(&host), dir, true).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run("probate", Some(&host), dir, false).await,
+            ExitCode::from(1)
+        );
+        assert_eq!(
+            list(Some(&host), Some("dispute"), Some("OPEN"), true).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            list(Some(&host), None, None, false).await,
+            ExitCode::SUCCESS
+        );
+        drop(login);
+        let unreachable = "http://127.0.0.1:9";
+        let _offline = crate::projects::test_login::signed_in(unreachable).await;
+        assert_eq!(
+            run("divorce", Some(unreachable), dir, false).await,
+            ExitCode::SUCCESS,
+            "local checkouts still match when the site is unavailable"
+        );
+        assert_eq!(
+            list(Some(unreachable), None, None, true).await,
+            ExitCode::FAILURE
+        );
+    }
 }

@@ -100,12 +100,6 @@ pub mod nef_outcome {
         NOT_A_NOTICE,
         NO_CASE_NUMBER,
     ];
-
-    /// Whether a recorded outcome keeps the message in the backlog.
-    #[must_use]
-    pub fn is_triage(outcome: &str) -> bool {
-        TRIAGE.contains(&outcome)
-    }
 }
 
 /// The inbox-process route vocabulary: the strings a process run records on
@@ -502,6 +496,40 @@ pub mod assign_match {
 
         fn project(n: u128) -> Uuid {
             Uuid::from_u128(n)
+        }
+
+        /// A step log's telemetry attributes spell each step and outcome as its serialized form, so a trace and a
+        /// stored log read the same; only the classifier steps share a triage method.
+        #[test]
+        fn step_log_attributes_match_their_serialized_spelling() {
+            use super::{StepOutcome, TriageStep};
+            let steps = [
+                TriageStep::SenderRule,
+                TriageStep::CaseLookup,
+                TriageStep::JevScoped,
+                TriageStep::AddressMatch,
+                TriageStep::JevFull,
+            ];
+            for step in steps {
+                assert_eq!(serde_json::json!(step), step.as_str());
+            }
+            let methods: Vec<_> = steps.iter().map(|step| step.method()).collect();
+            assert_eq!(methods[2], methods[4]);
+            assert_eq!(
+                methods
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                4
+            );
+            for outcome in [
+                StepOutcome::Assigned,
+                StepOutcome::Proposed,
+                StepOutcome::LeftInInbox,
+                StepOutcome::Continue,
+            ] {
+                assert_eq!(serde_json::json!(outcome), outcome.as_str());
+            }
         }
 
         fn resolved(address: &str, person: Option<u128>, projects: &[u128]) -> ResolvedAddress {

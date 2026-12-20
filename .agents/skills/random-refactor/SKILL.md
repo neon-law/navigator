@@ -27,6 +27,9 @@ Record the path, the crate, and `rtk git log -1 --oneline -- <path>`. Refuse `ta
 
 ## 2. Read the references that apply
 
+`spannercg explore <file-stem>` and `spannercg callers <symbol>` show who depends on the file before you change it
+([`docs/code-graph.md`](../../../docs/code-graph.md)).
+
 rustc, clippy, and rustfmt review first (`M-STATIC-VERIFICATION`); lint overrides use `#[expect]`
 (`M-LINT-OVERRIDE-EXPECT`). `cargo fmt --check` and `rtk cargo clippy -p <crate> --all-targets -- -D warnings`. Grep std
 at `$(rustc --print sysroot)/lib/rustlib/src/rust/library/std` (`rustup component add rust-src`) before a local helper;

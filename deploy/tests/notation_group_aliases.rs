@@ -183,3 +183,142 @@ fn an_alias_still_refuses_a_verb_the_group_does_not_have() {
         );
     }
 }
+
+/// A PATH whose `open` and `xdg-open` record the URL they were handed and
+/// exit with `status`, so no test opens a real browser.
+fn recording_opener(dir: &TempDir, status: u8) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    for opener in ["open", "xdg-open"] {
+        let path = bin.join(opener);
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{}'\nexit {status}\n",
+                dir.path().join("opened").display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::env::join_paths([bin.as_path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap()
+}
+
+#[tokio::test]
+async fn preview_pushes_the_draft_to_the_manifest_project_and_opens_its_page() {
+    use wiremock::matchers::{body_partial_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let host = server.uri();
+    let draft = "00000000-0000-0000-0000-0000000000e5";
+    for (run, opener_status, said) in [
+        (
+            serde_json::json!("00000000-0000-0000-0000-0000000000f6"),
+            0,
+            "opened in your browser",
+        ),
+        (
+            serde_json::Value::Null,
+            1,
+            "open that URL in a browser to see the draft",
+        ),
+    ] {
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/app/projects/acme/notations/draft"))
+            .and(header("authorization", "Bearer test-token"))
+            .and(body_partial_json(
+                serde_json::json!({"slug": "demand", "code": "demand"}),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "id": draft,
+                "path": "/app/projects/acme/notations/drafts/demand",
+                "notation_id": run,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let work = TempDir::new().unwrap();
+        write(
+            &work,
+            "navigator.yaml",
+            "version: 26.9.17\nproject:\n  host: www.example.com\n  name: acme\n",
+        );
+        let credentials = write(
+            &work,
+            "credentials.json",
+            &serde_json::json!({"hosts": {&host: {
+                "token": "test-token", "person_email": "lawyer@example.com",
+                "role": "lawyer", "expires_at": i64::MAX
+            }}})
+            .to_string(),
+        );
+        let src = write(&work, "demand.md", VALID);
+        let output = Command::new(cargo_bin("hudson"))
+            .current_dir(work.path())
+            .env("NAVIGATOR_CREDENTIALS_FILE", credentials)
+            .env("PATH", recording_opener(&work, opener_status))
+            .args([
+                "notation",
+                "preview",
+                src.to_str().unwrap(),
+                "--host",
+                &host,
+            ])
+            .output()
+            .expect("run hudson");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let page = format!("{host}/app/projects/acme/notations/drafts/demand");
+        assert!(stderr.contains(&format!("==> {page}")), "{stderr}");
+        assert!(stderr.contains(said), "{stderr}");
+        assert_eq!(
+            fs::read_to_string(work.path().join("opened")).unwrap(),
+            format!("{page}\n")
+        );
+        server.verify().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clean_offline_lint_serves_the_template_page_until_interrupted() {
+    use std::io::BufRead as _;
+
+    let work = TempDir::new().unwrap();
+    let src = write(&work, "demand.md", VALID);
+    let mut child = Command::new(cargo_bin("hudson"))
+        .current_dir(work.path())
+        .env("DIOXUS_PUBLIC_PATH", work.path())
+        .args(["drafts", "preview", "--offline", src.to_str().unwrap()])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run hudson");
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut printed = String::new();
+    let url = loop {
+        let mut line = String::new();
+        assert_ne!(stderr.read_line(&mut line).unwrap(), 0, "{printed}");
+        printed.push_str(&line);
+        if let Some(url) = line.trim().strip_prefix("==> http://") {
+            break format!("http://{url}");
+        }
+    };
+    assert!(printed.contains("no blocking rule violations"), "{printed}");
+    assert!(printed.contains("client bundle: none"), "{printed}");
+    assert!(url.ends_with("/notations/demand"), "{url}");
+    let page = reqwest::get(&url).await.unwrap();
+    assert!(page.status().is_success());
+    assert!(page.text().await.unwrap().contains("Test Demand"));
+
+    let interrupted = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    assert!(
+        child.wait().unwrap().success(),
+        "Ctrl-C stops the lint cleanly"
+    );
+}

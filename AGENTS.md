@@ -70,6 +70,14 @@ and plain-language descriptions. Then run `navigator glossary show "<Term>"` for
 glossary's term when one fits; when none fits, add a glossary entry in `docs/glossary/` in the same change rather than
 inventing a synonym.
 
+## Navigate code with the graph
+
+Ask the shared [code graph](docs/code-graph.md) before grepping or reading whole files. `spannercg_explore` (MCP) or
+`spannercg explore <words>` returns the relevant symbols, source, callers, and dependents in one call; `callers`,
+`impact`, and `affected` answer who calls a symbol and what a change breaks. Pass it the symbol names from a glossary
+entry's `Code:` line. Grep for text the graph does not index: copy, Markdown, YAML, and SQL. The graph lags `main` by up
+to a day, so confirm a line number in the file before editing it.
+
 ## The omnichannel inbox and the Person CRM
 
 The inbox is a three-layer slice of the workspace: `store/src/inbox.rs` owns the PostgreSQL conversation, message,
@@ -100,7 +108,7 @@ the id that prints.
 ## Least code, coverage never lower
 
 Write the least amount of code the behavior needs: delete dead code instead of annotating it, consolidate duplicated
-helpers into the sanctioned seams, and name a test before the change that satisfies it. CI requires 95.00% line coverage
+helpers into the sanctioned seams, and name a test before the change that satisfies it. CI requires 95.50% line coverage
 on the required source scope and reports expanded workspace coverage. Re-verify coverage when subtracting tests. See
 [`docs/agent-workflows.md`](docs/agent-workflows.md).
 

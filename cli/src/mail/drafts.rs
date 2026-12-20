@@ -568,3 +568,120 @@ mod project_copy_tests {
         assert!(parse_eml_for_filing(&saved).is_none());
     }
 }
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+    use serde_json::json;
+    use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn answer(server: &MockServer, route: &str, status: u16, body: serde_json::Value) {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(server)
+            .await;
+    }
+
+    fn draft(id: &str, millis: &str) -> serde_json::Value {
+        let mime = format!(
+            "To: client@example.test\r\nSubject: Draft {id}\r\n\r\nUnsent body for {id}.\r\n"
+        );
+        json!({"id": id, "message": {
+            "id": format!("message-{id}"), "threadId": "thread-1", "labelIds": ["DRAFT"],
+            "internalDate": millis,
+            "raw": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mime)
+        }})
+    }
+
+    fn listed(ids: &[&str]) -> Vec<serde_json::Value> {
+        ids.iter()
+            .map(|id| json!({"id": id, "message": {"threadId": "thread-1"}}))
+            .collect()
+    }
+
+    async fn mailbox(second_page: serde_json::Value) -> MockServer {
+        let server = MockServer::start().await;
+        answer(
+            &server,
+            "/users/me/profile",
+            200,
+            json!({"emailAddress": "lawyer@example.test"}),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/users/me/drafts"))
+            .and(query_param_is_missing("pageToken"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "drafts": listed(&["draft-a", "draft-gone"]), "nextPageToken": "page-2"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/users/me/drafts"))
+            .and(query_param("pageToken", "page-2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(second_page))
+            .mount(&server)
+            .await;
+        answer(
+            &server,
+            "/users/me/drafts/draft-a",
+            200,
+            draft("draft-a", "1000"),
+        )
+        .await;
+        answer(
+            &server,
+            "/users/me/drafts/draft-b",
+            200,
+            draft("draft-b", "2000"),
+        )
+        .await;
+        answer(&server, "/users/me/drafts/draft-gone", 404, json!({})).await;
+        server
+    }
+
+    fn gmail(server: &MockServer) -> GmailClient {
+        GmailClient::with_base_url("test-token".into(), url::Url::parse(&server.uri()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_listing_follows_pages_once_and_skips_repeats_and_deleted_drafts() {
+        let fixture = tempfile::tempdir().unwrap();
+        let _credentials = crate::test_paths::Override::new(
+            &crate::test_paths::CREDENTIALS,
+            fixture.path().join("credentials.json"),
+        );
+        let server = mailbox(json!({"drafts": listed(&["draft-a", "draft-b"])})).await;
+        let rows = list(&gmail(&server), None).await.unwrap();
+        let ids: Vec<_> = rows.iter().map(|row| row.draft_id.as_str()).collect();
+        assert_eq!(ids, ["draft-b", "draft-a"]);
+        assert_eq!(rows[0].subject.as_deref(), Some("Draft draft-b"));
+        assert_eq!(rows[0].to, ["client@example.test"]);
+        assert!(list(&gmail(&server), Some("example"))
+            .await
+            .unwrap()
+            .is_empty());
+
+        let looping = mailbox(json!({"drafts": [], "nextPageToken": "page-2"})).await;
+        let error = list(&gmail(&looping), None).await.err().unwrap();
+        assert!(
+            error.to_string().contains("repeated a draft listing page"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_deletion_reports_the_gmail_status() {
+        let server = mailbox(json!({})).await;
+        Mock::given(method("DELETE"))
+            .and(path("/users/me/drafts/draft-a"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let error = delete(&gmail(&server), "draft-a", false).await.unwrap_err();
+        assert!(error.to_string().contains("403"), "{error}");
+        delete(&gmail(&server), "draft-a", true).await.unwrap();
+    }
+}

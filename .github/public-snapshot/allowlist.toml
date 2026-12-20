@@ -55,6 +55,12 @@ reason = "GitHub's noreply commit identity for the release bot, not a mailbox."
 
 [[allow]]
 class = "email"
+match = '''newcase@clark\.wa\.gov'''
+paths = ["cli/src/projects/packet/clark.rs"]
+reason = "A synthetic new-case mailbox on the court domain the Clark intake draft requires, in its test."
+
+[[allow]]
+class = "email"
 match = '''SM123@sms\.twilio\.com'''
 paths = ["portal/src/twilio_sms.rs"]
 reason = "A synthetic Twilio message id in the SMS intake parser's test."

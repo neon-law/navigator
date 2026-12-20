@@ -996,4 +996,118 @@ mod tests {
         assert!(!is_docket_exempt("pleading", &[]));
         assert!(!is_docket_exempt("order", &[]));
     }
+
+    async fn docket_site(
+        documents: Value,
+        entries: Value,
+    ) -> (
+        wiremock::MockServer,
+        crate::projects::test_login::Login,
+        entries::Coordinates,
+    ) {
+        use crate::projects::test_login::{answer, site};
+        let project = uuid::Uuid::now_v7();
+        let (server, login) = site(json!([{"id": project, "code": "sample"}])).await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/documents"),
+            200,
+            documents,
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/docket"),
+            200,
+            json!({"entries": entries}),
+        )
+        .await;
+        let c = entries::Coordinates {
+            base: server.uri(),
+            token: "test-token".into(),
+            project_id: project,
+            project_code: "sample".into(),
+        };
+        (server, login, c)
+    }
+
+    #[tokio::test]
+    async fn a_named_filing_in_this_checkout_moves_into_docket_filings_with_its_pointer() {
+        let asset = uuid::Uuid::now_v7();
+        let target = "DKT 0001 - Order.pdf";
+        let (server, _login, c) = docket_site(
+            json!([{
+                "id": asset, "byte_size": 4, "sha256_hex": "a".repeat(64), "filename": target,
+                "kind": "letter", "visibility": "internal", "slug": target, "folder": "Docket Filings",
+                "inserted_at": "2026-01-01T00:00:00Z"
+            }]),
+            json!([]),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("navigator.yaml"),
+            format!("project:\n  host: {}\n  name: sample\n", server.uri()),
+        )
+        .unwrap();
+        let source = root.join("documents/Correspondence (Served)").join(target);
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"%PDF").unwrap();
+        let pointer = root.join(format!("blobs/{target}.yaml"));
+        std::fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+        std::fs::write(
+            &pointer,
+            format!("kind: letter\nvisibility: internal\ncurrent_version:\n  version: 1\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 4\n  asset_id: {asset}\n", "a".repeat(64)),
+        )
+        .unwrap();
+        name_linked_document(
+            &c,
+            &json!({"entry_number": "1", "title": "Order", "document_asset_id": asset}),
+            root,
+        )
+        .await
+        .unwrap();
+        assert!(!source.exists());
+        assert_eq!(
+            std::fs::read(root.join("documents/Docket Filings").join(target)).unwrap(),
+            b"%PDF"
+        );
+        let moved = crate::document_sync::read_pointer(&pointer)
+            .unwrap()
+            .unwrap();
+        assert!(moved.matter_folder().is(MatterFolder::DocketFilings));
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|request| request.method.as_str() == "GET"),
+            "a name the site already records needs no remote write"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_renumber_command_lists_then_reconciles_from_the_checkout() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_renumber_command_lists_then_reconciles_from_the_checkout"
+        )) {
+            return;
+        }
+        let (server, _login, _c) = docket_site(json!([]), json!([])).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!("project:\n  host: {}\n  name: sample\n", server.uri()),
+        )
+        .unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        assert_eq!(run(None, None, false).await, ExitCode::SUCCESS);
+        assert_eq!(run(None, Some("sample"), true).await, ExitCode::SUCCESS);
+        assert_eq!(run(None, Some("absent"), false).await, ExitCode::FAILURE);
+    }
 }

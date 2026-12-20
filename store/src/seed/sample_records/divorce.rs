@@ -489,3 +489,44 @@ async fn serve(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ahead, court, ours, theirs, DEFENDANT, PLAINTIFF};
+    use crate::cases::EntryKind;
+
+    /// Each docket helper names the filing party: the client's papers the plaintiff, the other side's the
+    /// defendant, the court's none. Every deadline ahead rests on a court order.
+    #[test]
+    fn the_docket_helpers_attribute_each_paper_to_its_filer() {
+        let filed = |entry: super::Entry| (entry.on, entry.title, entry.party);
+        assert_eq!(
+            filed(ours("2026-01-02", EntryKind::Motion, "Motion")),
+            ("2026-01-02", "Motion", Some(PLAINTIFF))
+        );
+        assert_eq!(
+            filed(theirs("2026-01-03", EntryKind::Opposition, "Opposition")),
+            ("2026-01-03", "Opposition", Some(DEFENDANT))
+        );
+        assert_eq!(
+            filed(court("2026-01-04", EntryKind::Order, "Order")).2,
+            None
+        );
+        let deadline = ahead(
+            "2026-12-04T17:00:00-08:00",
+            "firm",
+            "court",
+            3,
+            "key",
+            "Order",
+        );
+        assert_eq!(
+            (
+                deadline.authority_kind,
+                deadline.client_lead_days,
+                deadline.key
+            ),
+            ("court_order", 3, "key")
+        );
+    }
+}

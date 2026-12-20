@@ -351,4 +351,61 @@ mod tests {
             check_reference(setting.mail, "https://mail.google.com/mail/u/0/#inbox/abc").is_ok()
         );
     }
+
+    /// A checkout refreshes its route only for a host it is signed in to.
+    #[tokio::test]
+    async fn the_manifest_route_refresh_needs_a_declared_project_and_a_login() {
+        let checkout = tempfile::tempdir().unwrap();
+        sync_project_route_from_manifest(checkout.path())
+            .await
+            .unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(checkout.path())
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(checkout.path().join(".gitignore"), "/mail/\n").unwrap();
+        let project = Uuid::from_u128(4);
+        let (server, _login) = crate::projects::test_login::site(
+            serde_json::json!([{"id": project, "code": "example"}]),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .and(wiremock::matchers::query_param(
+                "project",
+                project.to_string(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "firm_id": Uuid::from_u128(1), "project": project,
+                "mail": {"provider": "gmail"}, "mailbox": "lawyer@example.test",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let manifest = |host: &str| format!("project:\n  host: {host}\n  name: example\n");
+        std::fs::write(
+            checkout.path().join("navigator.yaml"),
+            manifest("https://unsigned.example.test"),
+        )
+        .unwrap();
+        sync_project_route_from_manifest(checkout.path())
+            .await
+            .unwrap();
+        let route = checkout.path().join("mail/.navigator-route.json");
+        assert!(!route.exists());
+        std::fs::write(
+            checkout.path().join("navigator.yaml"),
+            manifest(&server.uri()),
+        )
+        .unwrap();
+        sync_project_route_from_manifest(checkout.path())
+            .await
+            .unwrap();
+        let snapshot: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&route).unwrap()).unwrap();
+        assert_eq!(snapshot["provider"], "gmail");
+        assert_eq!(snapshot["reply_from_domain"], "example.test");
+    }
 }

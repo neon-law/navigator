@@ -2182,6 +2182,82 @@ backend, not a client-facing sharing product. A disclosed client sees reviewed m
 them through the portal. A disclosed Lawyer/admin user sees more of the matter because their role allows legal editing
 and history — through the same portal, not a separate privileged tier.
 
+## Set up lawyer workstations
+
+### Set up Gmail for lawyers
+
+Use a dedicated Google Cloud project in the Firm's Workspace organization for Gmail consent. Enable the Gmail API,
+choose **Internal** under **Audience**, and register a **Desktop app** client with `gmail.readonly` and `gmail.compose`.
+Grant the Firm's provisioning group access to that secret alone.
+
+```bash
+hudson ops gmail-client --project "$GMAIL_PROJECT" --client-id "$GMAIL_CLIENT_ID"
+navigator mail setup --host "$NAVIGATOR_HOST" --account "$GMAIL_ACCOUNT" --client-id "$GMAIL_CLIENT_ID"
+navigator mail login --host "$NAVIGATOR_HOST"
+navigator mail setup --host "$NAVIGATOR_HOST"
+```
+
+---
+
+Keep the Internal consent screen separate from the external browser sign-in project. Put the shared Desktop client
+secret in Secret Manager and let Hudson provision it into Keychain. Each lawyer authorizes their own mailbox and keeps
+their refresh token in their own Keychain. Check that setup reports `ok` for the account, client ID, and refresh token.
+Agents use the Gmail connector for mailbox operations. Composed mail stays in an unsent draft until the lawyer sends it.
+See the [Gmail setup guide](../../../../docs/mail-cli.md#provision-gmail-for-navigator-mail) and [Google's Desktop app
+instructions](https://developers.google.com/identity/protocols/oauth2/native-app).
+
+### Verify Mercury receipt access
+
+Install the official Mercury CLI, then authorize the owning Firm's account in Mercury and sign in to the corresponding
+Navigator deployment on the same Mac.
+
+```bash
+brew install mercury-cli
+mercury login
+mercury status
+navigator site login --host "$NAVIGATOR_HOST"
+navigator journal receipts missing --since 2026-01-01
+```
+
+---
+
+Mercury authenticates the card-charge lookup. Navigator authenticates access to the Project where the private receipt
+belongs. Review the exact transaction against the original receipt's amount, currency, charge date, and merchant. Use
+`navigator journal receipt attach` to preview the match, then add `--confirm` after review. A confirmed attachment files
+the private Document in Navigator and reads back the attachment from Mercury. In class, use a synthetic receipt and stop
+at preview. See the [receipt workflow](../../../../docs/firm-journal.md#mercury-receipt-evidence) and the [Mercury CLI
+documentation](https://github.com/MercuryTechnologies/mercury-cli).
+
+### Verify Forgejo access
+
+Have the lawyer sign in to the Firm's Forgejo site using its configured Google sign-in from an enrolled device when the
+site requires tailnet access. Confirm the lawyer's Firm membership, Project participation, and repository grant before
+testing a private synthetic Project. Configure the Git OAuth helper for the exact Forgejo HTTPS origin.
+
+```bash
+brew install git-credential-oauth
+git ls-remote "$FORGEJO_REPOSITORY" HEAD
+git clone "$FORGEJO_REPOSITORY" example-project
+cd example-project
+navigator jj setup
+```
+
+After signing a synthetic change in that checkout, open its review and verify that the gate runs.
+
+```bash
+navigator jj push
+```
+
+---
+
+Browser sign-in identifies the person to Forgejo. The Git credential helper opens the authorization flow for HTTPS
+transport and caches the person's short-lived credential. If access fails, verify the account and its approved
+repository grant through Navigator's reconciliation flow. Use the Project's **Actions** tab to watch the gate and the
+run on the merge commit. See the [Forgejo deployment guide](../../../../docs/forgejo-deployment.md#repository-policy)
+and the [Forgejo Git authentication guide][forgejo-git-oauth].
+
+[forgejo-git-oauth]: <https://forgejo.org/docs/v17.0/user/authentication/oauth2-provider/#git-authentication>
+
 ## Operate billing
 
 ### Choose the payor and submission channel

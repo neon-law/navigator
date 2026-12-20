@@ -23,7 +23,9 @@ description: >-
   aliases; git holds the past. Keep only the *why* behind a live invariant or migration.
 - **A removal removes the whole seam.** In the same change, delete the types, catalog and manifest entries, fixtures,
   CSS, tests, and docs that existed only for the removed caller, plus any enum variant or constant left with no member.
-  Then `git grep -n '<removed-name>'` must return no obsolete references. Test the surviving behavior.
+  Find the callers first with `spannercg callers <symbol>` and `spannercg impact <symbol>` (see
+  [`docs/code-graph.md`](../../../docs/code-graph.md)); then `git grep -n '<removed-name>'` must return no obsolete
+  references in code, copy, or docs. Test the surviving behavior.
 - **Opportunistic file pass:** [`random-refactor`](../random-refactor/SKILL.md).
 
 Everything else, including where we differ from Google's Rust Style Guide, is in

@@ -79,7 +79,10 @@ Use `navigator project calendar reconcile-invitation <files> --project <code>` a
 invitation's source. Supply a local `.ics` file or a local `.eml` export obtained through the Gmail MCP connector.
 Navigator checks the signed-in lawyer's participation and compares the invitation UID, recurrence instance, revision,
 time and reminders with the lawyer's primary Calendar. Review missing, ambiguous, or unverified entries before the
-start.
+start. If the Project is unknown, use `--match-project --host <host>` instead of `--project`. Navigator checks the
+lawyer's open Projects for a client-side participant on the invitation. An exact Project code before the title's colon
+narrows the match to an accessible Project and still requires a matching participant. The output identifies unmatched
+and ambiguous invitations for review. An agenda check requires a matched Project.
 
 `navigator project calendar check --start <RFC3339> --end <RFC3339>` checks the Project Calendar, its open
 [Deadlines](deadline.md), and the [Attorney Calendars](attorney-calendar.md) of its firm-side participants. The caller

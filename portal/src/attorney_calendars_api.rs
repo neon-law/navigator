@@ -215,7 +215,8 @@ pub(crate) async fn check_door(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InvitationCheck {
-    project_code: String,
+    project_code: Option<String>,
+    project_hint: Option<String>,
     uid: String,
     start: DateTime<FixedOffset>,
     end: DateTime<FixedOffset>,
@@ -228,7 +229,13 @@ pub(crate) async fn invitation_check(
     Json(request): Json<InvitationCheck>,
 ) -> Result<Response, ApiError> {
     window(request.start, request.end)?;
-    if request.uid.trim().is_empty() || request.uid.len() > 1024 || request.participants.len() > 250
+    if request.uid.trim().is_empty()
+        || request.uid.len() > 1024
+        || request.participants.len() > 250
+        || request
+            .project_hint
+            .as_ref()
+            .is_some_and(|hint| hint.len() > model::workspace::SLUG_MAX_LEN)
     {
         return Err(ApiError::MalformedBody(
             "provide a bounded invitation identity".into(),
@@ -237,13 +244,32 @@ pub(crate) async fn invitation_check(
     if session.scope.is_some() {
         return Err(ApiError::Forbidden);
     }
-    let project = authorized_project(&state, &session, &request.project_code).await?;
     let participant_confirmed = session.email.as_deref().is_some_and(|email| {
         request
             .participants
             .iter()
             .any(|participant| participant.eq_ignore_ascii_case(email))
     });
+    let project = match request.project_code.as_deref() {
+        Some(code) => authorized_project(&state, &session, code).await?.code,
+        None if !participant_confirmed => {
+            return Ok(invitation_report(
+                None,
+                &serde_json::json!({
+                    "coverage": "participant_unverified"
+                }),
+            ));
+        }
+        None => match match_invitation_project(&state, &session, &request).await? {
+            Ok(project) => project,
+            Err(coverage) => {
+                return Ok(invitation_report(
+                    None,
+                    &serde_json::json!({ "coverage": coverage }),
+                ));
+            }
+        },
+    };
     let report = if participant_confirmed {
         match own_events(&state, &session, request.start, request.end).await {
             Some(events) => serde_json::json!({
@@ -256,11 +282,74 @@ pub(crate) async fn invitation_check(
     } else {
         serde_json::json!({"coverage": "participant_unverified"})
     };
-    Ok((
+    Ok(invitation_report(Some(&project), &report))
+}
+
+fn invitation_report(code: Option<&str>, comparison: &serde_json::Value) -> Response {
+    (
         [(axum::http::header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({"project_code": project.code, "comparison": report})),
+        Json(serde_json::json!({ "project_code": code, "comparison": comparison })),
     )
-        .into_response())
+        .into_response()
+}
+
+async fn match_invitation_project(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    request: &InvitationCheck,
+) -> Result<Result<String, &'static str>, ApiError> {
+    let db = &state.application_store;
+    let firms = member_firms(state, session).await?;
+    let mut candidates =
+        store::access::visible_projects_as_lawyer(db, session.person_id, session.role)
+            .await
+            .map_err(ApiError::Db)?;
+    candidates.retain(|project| {
+        project.status == "open" && project.firm_id.is_some_and(|id| firms.contains(&id))
+    });
+    if let Some(hint) = request.project_hint.as_deref() {
+        if candidates.iter().any(|project| project.code == hint) {
+            candidates.retain(|project| project.code == hint);
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(Err("project_unmatched"));
+    }
+
+    let mut contacts = BTreeSet::new();
+    for participant in &request.participants {
+        if let Some(person) = store::persons::find_by_any_email(db, participant)
+            .await
+            .map_err(ApiError::Person)?
+        {
+            if Some(person.id) != session.person_id {
+                contacts.insert(person.id);
+            }
+        }
+    }
+    let mut matches = BTreeSet::new();
+    for contact in contacts {
+        for row in store::projects::participations_for_person(db, contact)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?
+        {
+            if row.is_client_dri
+                || store::projects::PARTICIPATION_CLIENT_SIDE.contains(&row.participation.as_str())
+            {
+                matches.insert(row.project_id);
+            }
+        }
+    }
+
+    candidates.retain(|project| matches.contains(&project.id));
+    Ok(match candidates.len() {
+        0 => Err("project_unmatched"),
+        1 => candidates
+            .pop()
+            .map(|project| project.code)
+            .ok_or("project_unmatched"),
+        _ => Err("project_ambiguous"),
+    })
 }
 
 /// Save intent under the same Project lock used by the membership and Deadline workers.

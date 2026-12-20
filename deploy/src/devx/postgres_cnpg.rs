@@ -1370,6 +1370,54 @@ mod tests {
     }
 
     #[test]
+    fn a_switchover_without_legacy_backups_moves_the_service_and_a_rerun_dry_run_changes_nothing() {
+        let mut cluster = FakeCluster::ready_replica();
+        cluster
+            .objects
+            .retain(|(_, _, name), _| name != LEGACY_WAL_ARCHIVE && name != LEGACY_BASE_BACKUP);
+        switchover(&mut cluster, Duration::from_secs(60), false).unwrap();
+        assert!(!cluster.calls.iter().any(|c| c.contains(LEGACY_WAL_ARCHIVE)));
+        assert!(!cluster.calls.iter().any(|c| c.starts_with("patch cronjob")));
+        assert!(selects_cluster(
+            &cluster.get("service", SERVICE).unwrap().unwrap()
+        ));
+
+        cluster.calls.clear();
+        switchover(&mut cluster, Duration::from_secs(60), true).unwrap();
+        assert!(!cluster.calls.iter().any(|c| c.starts_with("scale")));
+    }
+
+    #[test]
+    fn steps_refuse_without_their_prerequisites_and_an_abort_dry_run_keeps_the_fence() {
+        let mut missing = FakeCluster::ready_replica();
+        missing.objects.retain(|(_, kind, _), _| kind != "cluster");
+        let error = switchover(&mut missing, Duration::from_secs(60), false).unwrap_err();
+        assert!(error.to_string().contains("replica` first"), "{error}");
+
+        let template = render("cluster").unwrap();
+        let mut fenced = replica_prerequisites().with(
+            NAMESPACE,
+            "configmap",
+            SOURCE_CONFIG,
+            json!({"metadata": {"annotations": {(HBA_ORIGINAL): ORIGINAL_HBA}}}),
+        );
+        let error = replica(&mut fenced, &template, false).unwrap_err();
+        assert!(error.to_string().contains("source PostgreSQL is fenced"));
+        assert!(fenced.calls.is_empty());
+
+        let mut cluster = FakeCluster::ready_replica();
+        let config = source_config(&mut cluster).unwrap();
+        fence_source(&mut cluster, &config, CLUSTER_UID).unwrap();
+        cluster.calls.clear();
+        abort(&mut cluster, true).unwrap();
+        assert!(!cluster.calls.iter().any(|c| c.starts_with("patch")));
+        assert_eq!(
+            source_config(&mut cluster).unwrap()["data"]["pg_hba.conf"],
+            SOURCE_HBA_FENCE
+        );
+    }
+
+    #[test]
     fn a_moved_service_ends_every_step_that_would_change_the_statefulset() {
         let moved = || {
             FakeCluster::ready_replica().with(
@@ -1476,21 +1524,58 @@ mod tests {
         assert_eq!(error.to_string(), "run kubectl patch");
     }
 
-    #[test]
-    fn kubectl_enforces_operation_ownership_and_classifies_source_admission() {
+    const KUBECTL_FIXTURE: &str = "NAVIGATOR_CNPG_KUBECTL_FIXTURE";
+
+    /// Re-run `test` (this module's test of that name) in a child whose PATH
+    /// starts with a fake `kubectl` running `script`, and whose
+    /// `NAVIGATOR_CNPG_KUBECTL_FIXTURE` names the script's directory.
+    fn rerun_with_kubectl(test: &str, script: &str) {
         use std::os::unix::fs::PermissionsExt as _;
         use std::process::Command;
 
-        const FIXTURE: &str = "NAVIGATOR_CNPG_KUBECTL_FIXTURE";
-        if let Some(directory) = std::env::var_os(FIXTURE) {
+        let directory = tempfile::tempdir().unwrap();
+        let kubectl = directory.path().join("kubectl");
+        std::fs::write(&kubectl, script).unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path =
+            std::env::join_paths([directory.path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("devx::postgres_cnpg::tests::{test}")])
+            .env(KUBECTL_FIXTURE, directory.path())
+            .env("PATH", path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn fixture_config() -> ShipConfig {
+        ShipConfig {
+            name: "cnpg-fixture".into(),
+            environment: store::DeploymentEnvironment::Production,
+            capabilities: store::deployment::DeploymentCapabilities::default(),
+            project_id: String::new(),
+            location: String::new(),
+            cluster: String::new(),
+            registry: String::new(),
+            namespace: "cnpg-fixture".into(),
+            web_image_name: String::new(),
+            public_host: String::new(),
+            asset_base_url: String::new(),
+            google_service_account_id: String::new(),
+            primary_domain: String::new(),
+            secret_name: String::new(),
+            context: "cnpg-fixture".into(),
+        }
+    }
+
+    #[test]
+    fn kubectl_enforces_operation_ownership_and_classifies_source_admission() {
+        if let Some(directory) = std::env::var_os(KUBECTL_FIXTURE) {
             check_kubectl_fixture(std::path::Path::new(&directory));
             return;
         }
-
-        let directory = tempfile::tempdir().unwrap();
-        let kubectl = directory.path().join("kubectl");
-        std::fs::write(
-            &kubectl,
+        rerun_with_kubectl(
+            "kubectl_enforces_operation_ownership_and_classifies_source_admission",
             r#"#!/bin/sh
 set -eu
 fixture=$NAVIGATOR_CNPG_KUBECTL_FIXTURE
@@ -1518,40 +1603,11 @@ case "$*" in
   *) printf '%s\n' 'unexpected fixture command' >&2; exit 1 ;;
 esac
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path =
-            std::env::join_paths([directory.path(), "/usr/bin".as_ref(), "/bin".as_ref()]).unwrap();
-        let test_name =
-            "devx::postgres_cnpg::tests::kubectl_enforces_operation_ownership_and_classifies_source_admission";
-        let status = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test_name])
-            .env(FIXTURE, directory.path())
-            .env("PATH", path)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        );
     }
 
     fn check_kubectl_fixture(directory: &std::path::Path) {
-        let cfg = ShipConfig {
-            name: "cnpg-fixture".into(),
-            environment: store::DeploymentEnvironment::Production,
-            capabilities: store::deployment::DeploymentCapabilities::default(),
-            project_id: String::new(),
-            location: String::new(),
-            cluster: String::new(),
-            registry: String::new(),
-            namespace: "cnpg-fixture".into(),
-            web_image_name: String::new(),
-            public_host: String::new(),
-            asset_base_url: String::new(),
-            google_service_account_id: String::new(),
-            primary_domain: String::new(),
-            secret_name: String::new(),
-            context: "cnpg-fixture".into(),
-        };
+        let cfg = fixture_config();
         let lock = directory.join("lock");
         with_postgres_operation(&cfg, true, "fixture", || {
             assert!(!lock.exists());
@@ -1595,6 +1651,120 @@ esac
             .unwrap_err()
             .to_string()
             .contains("could not verify source PostgreSQL SSL client admission"));
+    }
+
+    #[test]
+    fn kubectl_cluster_sends_each_effect_as_one_pinned_kubectl_call() {
+        if let Some(directory) = std::env::var_os(KUBECTL_FIXTURE) {
+            check_kubectl_effects(std::path::Path::new(&directory));
+            return;
+        }
+        rerun_with_kubectl(
+            "kubectl_cluster_sends_each_effect_as_one_pinned_kubectl_call",
+            r#"#!/bin/sh
+set -eu
+fixture=$NAVIGATOR_CNPG_KUBECTL_FIXTURE
+printf '%s\n' "$*" >> "$fixture/calls"
+case "$*" in
+  *" get service navigator-postgres "*)
+    printf '%s\n' '{"spec":{"selector":{"cnpg.io/cluster":"navigator-pg"}}}' ;;
+  *" get configmap navigator-postgres-config "*)
+    printf '%s\n' '{"metadata":{"annotations":{"navigator.neonlaw.org/cnpg-original-hba":"local all all peer"}}}' ;;
+  *" get crd clusters.postgresql.cnpg.io "*)
+    printf '%s\n' '{"kind":"CustomResourceDefinition"}' ;;
+  *" get deployment garbled "*) printf '%s\n' 'not json' ;;
+  *" get "*) ;;
+  *" exec -i "*) cat >> "$fixture/stdin"; printf '%s\n' ' t ' ;;
+  *" apply "*|*" patch "*) cat >> "$fixture/stdin" ;;
+  *" scale "*|*" exec navigator-postgres-0 "*) ;;
+  *) exit 1 ;;
+esac
+"#,
+        );
+    }
+
+    fn check_kubectl_effects(directory: &std::path::Path) {
+        let cfg = fixture_config();
+        assert!(service_moved(&cfg).unwrap());
+        assert!(ensure_no_pending_fence(&cfg)
+            .unwrap_err()
+            .to_string()
+            .contains("switchover is incomplete"));
+
+        let mut cluster = KubectlCluster { cfg: &cfg };
+        assert_eq!(
+            cluster
+                .get_json("", "crd", "clusters.postgresql.cnpg.io")
+                .unwrap(),
+            Some(json!({"kind": "CustomResourceDefinition"}))
+        );
+        assert_eq!(
+            cluster
+                .get_json("cnpg-system", "deployment", "barman-cloud")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            cluster
+                .get_json("cnpg-system", "deployment", "garbled")
+                .unwrap_err()
+                .to_string(),
+            "parse kubectl get deployment garbled"
+        );
+        assert_eq!(cluster.get("cluster", CLUSTER).unwrap(), None);
+        cluster.apply("kind: Cluster\n").unwrap();
+        cluster
+            .patch("service", SERVICE, "json", r#"[{"op":"test"}]"#)
+            .unwrap();
+        cluster.scale_statefulset(STATEFULSET, 0).unwrap();
+        assert_eq!(
+            cluster.psql("navigator-pg-1", "SELECT 1;\n").unwrap(),
+            "t",
+            "output is trimmed"
+        );
+        cluster.restart_source().unwrap();
+
+        let calls = std::fs::read_to_string(directory.join("calls")).unwrap();
+        let calls: Vec<&str> = calls.lines().collect();
+        assert_eq!(
+            calls,
+            [
+                "--context cnpg-fixture -n cnpg-fixture get service navigator-postgres --ignore-not-found -o json",
+                "--context cnpg-fixture -n cnpg-fixture get configmap navigator-postgres-config --ignore-not-found -o json",
+                "--context cnpg-fixture get crd clusters.postgresql.cnpg.io --ignore-not-found -o json",
+                "--context cnpg-fixture -n cnpg-system get deployment barman-cloud --ignore-not-found -o json",
+                "--context cnpg-fixture -n cnpg-system get deployment garbled --ignore-not-found -o json",
+                "--context cnpg-fixture -n cnpg-fixture get cluster navigator-pg --ignore-not-found -o json",
+                "--context cnpg-fixture apply --server-side --field-manager=hudson-postgres-cnpg -f -",
+                "--context cnpg-fixture -n cnpg-fixture patch service navigator-postgres --type json --patch-file /dev/stdin",
+                "--context cnpg-fixture -n cnpg-fixture scale statefulset/navigator-postgres --replicas=0",
+                "--context cnpg-fixture -n cnpg-fixture exec -i navigator-pg-1 -c postgres -- psql --no-psqlrc -v ON_ERROR_STOP=1 -U postgres -d postgres -At -f -",
+                "--context cnpg-fixture -n cnpg-fixture exec navigator-postgres-0 -c postgres -- sh -ec pg_ctl --pgdata=\"$PGDATA\" stop --mode=fast --no-wait",
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.join("stdin")).unwrap(),
+            "kind: Cluster\n[{\"op\":\"test\"}]SELECT 1;\n"
+        );
+    }
+
+    #[test]
+    fn an_unknown_deployment_reaches_no_cluster() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("deployments")).unwrap();
+        let error = run_for_deployment(
+            Step::Switchover,
+            "example-absent",
+            Some(root.path()),
+            None,
+            1,
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("no deployment `example-absent`"),
+            "{error:#}"
+        );
     }
 
     fn replica_prerequisites() -> FakeCluster {

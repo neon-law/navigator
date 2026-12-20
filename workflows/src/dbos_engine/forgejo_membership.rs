@@ -209,4 +209,50 @@ mod tests {
         })
         .await;
     }
+
+    struct UnreachableForge;
+
+    #[async_trait::async_trait]
+    impl Source for UnreachableForge {
+        async fn firms(&self) -> anyhow::Result<Vec<Uuid>> {
+            Ok(vec![Uuid::new_v4(), Uuid::new_v4()])
+        }
+
+        async fn sync(&self, _firm: Uuid) -> anyhow::Result<FirmSync> {
+            anyhow::bail!("synthetic Forgejo outage")
+        }
+    }
+
+    #[tokio::test]
+    async fn a_firm_that_cannot_sync_fails_the_night_after_trying_every_firm() {
+        use sqlx::ConnectOptions;
+
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(super::super::config(
+                url.as_str(),
+                "forgejo-membership-down",
+            ));
+            let workflow = register_workflow(&dbos, Arc::new(UnreachableForge)).unwrap();
+            dbos.launch().await.unwrap();
+            assert!(workflow
+                .run_with((), dbos::RunOptions::default())
+                .await
+                .is_err());
+            dbos.shutdown().await;
+
+            let dbos = dbos::DBOS::new(super::super::config(
+                url.as_str(),
+                "forgejo-membership-stop",
+            ));
+            let starter = super::register(&dbos, Arc::new(UnreachableForge)).unwrap();
+            dbos.launch().await.unwrap();
+            let stop = dbos::CancellationToken::new();
+            stop.cancel();
+            starter(stop).await.unwrap();
+            dbos.shutdown().await;
+        })
+        .await;
+    }
 }

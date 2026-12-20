@@ -31,6 +31,8 @@ fn matches(time: &IcsTime, observed: &Value) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct Invitation {
     uid: String,
+    #[serde(skip)]
+    project_hint: Option<String>,
     recurrence_id: Option<IcsTime>,
     start: Option<IcsTime>,
     end: Option<IcsTime>,
@@ -68,6 +70,13 @@ fn apply_property(event: &mut Invitation, name: &str, parameters: &str, value: &
     let time = || IcsTime::new(parameters, value);
     match name.to_ascii_uppercase().as_str() {
         "UID" => value.clone_into(&mut event.uid),
+        "SUMMARY" => {
+            event.project_hint = value
+                .split_once(':')
+                .map(|(prefix, _)| prefix.trim())
+                .filter(|prefix| model::projects::is_valid_code(prefix))
+                .map(str::to_owned);
+        }
         "DTSTART" => event.start = Some(time()),
         "DTEND" => event.end = Some(time()),
         "RECURRENCE-ID" => event.recurrence_id = Some(time()),
@@ -208,6 +217,8 @@ fn classify(invitation: &Invitation, report: &Value) -> &'static str {
     if comparison["coverage"] != "verified" {
         return match comparison["coverage"].as_str() {
             Some("participant_unverified") => "participant_unverified",
+            Some("project_unmatched") => "project_unmatched",
+            Some("project_ambiguous") => "project_ambiguous",
             _ => "agenda_unverified",
         };
     }
@@ -282,7 +293,7 @@ fn classify(invitation: &Invitation, report: &Value) -> &'static str {
     }
 }
 
-pub(super) async fn run(host: Option<&str>, code: &str, files: Vec<PathBuf>) -> ExitCode {
+pub(super) async fn run(host: Option<&str>, code: Option<&str>, files: Vec<PathBuf>) -> ExitCode {
     let report = async {
         let mut events = Vec::new();
         for file in files {
@@ -293,6 +304,11 @@ pub(super) async fn run(host: Option<&str>, code: &str, files: Vec<PathBuf>) -> 
             "no calendar invitations were found in the supplied files"
         );
         let (base, token) = crate::remote::resolve(host)?;
+        if code.is_some() {
+            for event in &mut events {
+                event.project_hint = None;
+            }
+        }
         let mut rows = Vec::new();
         for (invitation, ambiguous) in latest(events) {
             let anchor = invitation
@@ -302,27 +318,39 @@ pub(super) async fn run(host: Option<&str>, code: &str, files: Vec<PathBuf>) -> 
                 .and_then(IcsTime::instant);
             let start = anchor.and_then(|time| time.checked_sub_signed(TimeDelta::days(1)));
             let end = anchor.and_then(|time| time.checked_add_signed(TimeDelta::days(2)));
+            let mut matched_project = Value::Null;
             let outcome = match (ambiguous, start, end) {
                 (true, _, _) => "ambiguous_invitation_revision",
                 (false, Some(start), Some(end)) => {
+                    let mut request = json!({
+                        "uid": invitation.uid, "start": start, "end": end,
+                        "participants": invitation.participants,
+                    });
+                    if let Some(code) = code {
+                        request["project_code"] = json!(code);
+                    } else if let Some(hint) = &invitation.project_hint {
+                        request["project_hint"] = json!(hint);
+                    }
                     let result = super::post(
                         &base,
                         &token,
                         "/app/api/calendars/invitation-check",
-                        json!({
-                            "project_code": code, "uid": invitation.uid, "start": start, "end": end,
-                            "participants": invitation.participants,
-                        }),
+                        request,
                     )
                     .await?;
+                    matched_project = result["project_code"].clone();
                     classify(&invitation, &result)
                 }
                 _ => "calendar_time_unverified",
             };
-            rows.push(json!({
+            let mut row = json!({
                 "invitation": invitation, "outcome": outcome,
                 "starts_in_future": anchor.is_some_and(|value| value > Utc::now()),
-            }));
+            });
+            if code.is_none() {
+                row["project_code"] = matched_project;
+            }
+            rows.push(row);
         }
         let complete = rows.iter().all(|row| {
             matches!(
@@ -658,13 +686,13 @@ END:VCALENDAR
         std::fs::write(&ics, event("UID:known\nDTSTART;VALUE=DATE:20261212")).unwrap();
         let host = Some(server.uri());
         assert_eq!(
-            run(host.as_deref(), "matter", vec![ics.clone()]).await,
+            run(host.as_deref(), Some("matter"), vec![ics.clone()]).await,
             ExitCode::SUCCESS
         );
         let untimed = dir.path().join("untimed.ics");
         std::fs::write(&untimed, event("UID:untimed")).unwrap();
         assert_eq!(
-            run(host.as_deref(), "matter", vec![ics, untimed]).await,
+            run(host.as_deref(), Some("matter"), vec![ics, untimed]).await,
             ExitCode::FAILURE
         );
         let empty = dir.path().join("empty.eml");
@@ -674,7 +702,7 @@ END:VCALENDAR
         )
         .unwrap();
         assert_eq!(
-            run(host.as_deref(), "matter", vec![empty]).await,
+            run(host.as_deref(), Some("matter"), vec![empty]).await,
             ExitCode::FAILURE
         );
     }

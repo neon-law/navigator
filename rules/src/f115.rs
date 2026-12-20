@@ -14,10 +14,11 @@
 //!   state; the loop variable's fields resolve against the aggregate's row
 //!   shape; and every `#for` must close.
 //! - **Conditional** — `{{#if custom_yes_no__approved}} … {{/if}}` and its
-//!   `state=value` form name a declared state and must balance. Ordered
-//!   `else if` alternatives name declared states; an optional `else` is a
-//!   branch marker within the same conditional. Custom choice branches must
-//!   cover every declared option or provide a fallback; unknown options refuse.
+//!   `state=value` form name a declared questionnaire state or a declared
+//!   Derived Condition and must balance. Ordered `else if` alternatives
+//!   name declared states or conditions; an optional `else` is a branch
+//!   marker within the same conditional. Custom choice branches must cover
+//!   every declared option or provide a fallback; unknown options refuse.
 //!
 //! Shares `f107`'s `{{ … }}` dotted-grammar scanning; the per-type shape is
 //! the registry's (mirrored from `store::question_registry`).
@@ -267,6 +268,7 @@ impl Rule for F115PathResolution {
             return violations;
         };
         let state_type = state_types(&questionnaire);
+        let conditions = crate::conditions::declared(fm);
 
         // Only the body carries render placeholders; scan past frontmatter.
         let compiled =
@@ -291,7 +293,7 @@ impl Rule for F115PathResolution {
                 let state = rest.split_once('=').map_or(rest, |(state, _)| state).trim();
                 if let Some((head, tail)) = state.split_once('.') {
                     handle_path(head, tail, &state_type, &loops, file, &mut violations);
-                } else if !state_type.contains_key(state) {
+                } else if !state_type.contains_key(state) && !conditions.contains(state) {
                     violations.push(violation(
                         file,
                         format!("Conditional `#if {rest}` names undeclared questionnaire state `{state}`"),
@@ -317,7 +319,7 @@ impl Rule for F115PathResolution {
                 let state = rest.split_once('=').map_or(rest, |(state, _)| state).trim();
                 if let Some((head, tail)) = state.split_once('.') {
                     handle_path(head, tail, &state_type, &loops, file, &mut violations);
-                } else if !state_type.contains_key(state) {
+                } else if !state_type.contains_key(state) && !conditions.contains(state) {
                     violations.push(violation(
                         file,
                         format!("Conditional `else if {rest}` names undeclared questionnaire state `{state}`"),
@@ -662,6 +664,55 @@ mod tests {
             "{{firm.office.fax}}",
         );
         assert!(!F115PathResolution.lint(&file(&unknown)).is_empty());
+    }
+
+    fn condition_template(body: &str) -> String {
+        format!(
+            "---\nconditions:\n  elements_met:\n    all_of: [custom_yes_no__first, custom_yes_no__second]\nquestionnaire:\n  BEGIN:\n    _: custom_yes_no__first\n  custom_yes_no__first:\n    _: custom_yes_no__second\n  custom_yes_no__second:\n    _: END\n  END: {{}}\n---\n{body}\n"
+        )
+    }
+
+    #[test]
+    fn declared_condition_names_are_valid_conditionals() {
+        for body in [
+            "{{#if elements_met}}Met.{{/if}} {{custom_yes_no__first}} {{custom_yes_no__second}}",
+            "{{#if custom_yes_no__first}}First{{else if elements_met}}Met{{else}}Other{{/if}} {{custom_yes_no__first}} {{custom_yes_no__second}}",
+        ] {
+            let findings = F115PathResolution.lint(&file(&condition_template(body)));
+            assert!(
+                findings.is_empty(),
+                "declared condition `{body}`: {findings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn undeclared_conditional_names_still_fail() {
+        let source = condition_template(
+            "{{#if missing_condition}}Missing.{{/if}} {{custom_yes_no__first}} {{custom_yes_no__second}}",
+        );
+        assert!(F115PathResolution
+            .lint(&file(&source))
+            .iter()
+            .any(|violation| {
+                violation.message.contains("undeclared")
+                    && violation.message.contains("missing_condition")
+            }));
+    }
+
+    #[test]
+    fn compiled_clause_body_accepts_a_declared_condition_conditional() {
+        let source = "---\nkind: agreement\nconditions:\n  elements_met:\n    all_of: [custom_yes_no__first, custom_yes_no__second]\nquestionnaire:\n  BEGIN:\n    _: custom_yes_no__first\n  custom_yes_no__first:\n    _: custom_yes_no__second\n  custom_yes_no__second:\n    _: custom_text__disclosures\n  custom_text__disclosures:\n    _: END\n  END: {}\nclauses:\n  privacy:\n    source: privacy_us_states@1\n    inputs:\n      applies: custom_yes_no__first\n      disclosures: custom_text__disclosures\n---\n{{> privacy}}\n{{#if elements_met}}Met.{{/if}}\n{{custom_yes_no__first}} {{custom_yes_no__second}} {{custom_text__disclosures}}\n";
+        let compiled = crate::clauses::compile(source).expect("clause compiles");
+        assert!(
+            compiled.contains("{{#if custom_yes_no__first}}"),
+            "clause expands to a yes/no conditional: {compiled}"
+        );
+        let findings = F115PathResolution.lint(&file(source));
+        assert!(
+            findings.is_empty(),
+            "compiled clause plus declared condition: {findings:?}"
+        );
     }
 
     #[test]

@@ -14,7 +14,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
-use workflows::{notation_session, NextStep, NotationSessionError, StateMachineRuntime};
+use workflows::{notation_session, NextStep, StateMachineRuntime};
 
 use super::{Identity, ToolError};
 
@@ -115,7 +115,7 @@ pub(super) async fn call(
         notation_session::AnswerAuthor::lawyer(Some(identity.person_id)),
     )
     .await
-    .map_err(map_notation_err)?;
+    .map_err(super::create_notation::map_notation_err)?;
 
     let (payload, summary) = match next {
         NextStep::NeedsAnswer { question } => {
@@ -179,85 +179,6 @@ pub(super) async fn call(
         "content": [{ "type": "text", "text": summary }],
         "structuredContent": payload,
     }))
-}
-
-fn map_notation_err(err: NotationSessionError) -> ToolError {
-    match err {
-        NotationSessionError::TemplateNotFound(c) => ToolError::NotFound(format!("template `{c}`")),
-        NotationSessionError::EngagementMustBeFirst { code, kind } => {
-            ToolError::InvalidArguments(format!(
-                "the first notation on a matter must be the engagement that opens it — a retainer \
-                 or an onboarding — not `{code}` (kind: {kind})"
-            ))
-        }
-        NotationSessionError::TemplateHasNoQuestionnaire(c) => {
-            ToolError::InvalidArguments(format!("template `{c}` has no questionnaire"))
-        }
-        NotationSessionError::NotationNotFound(id) => {
-            ToolError::NotFound(format!("notation `{id}`"))
-        }
-        NotationSessionError::QuestionMismatch { expected, got } => ToolError::InvalidArguments(
-            format!("questionnaire is currently asking `{expected}`, not `{got}`"),
-        ),
-        NotationSessionError::AlreadyComplete => {
-            ToolError::InvalidArguments("questionnaire is already complete".into())
-        }
-        // Defensive: the parse gate refuses route dead ends at assembly
-        // time, so a session can only land here on store drift.
-        NotationSessionError::RouteDeadEnd { state } => ToolError::Internal(format!(
-            "questionnaire route dead end at `{state}` — the walk stops before END"
-        )),
-        NotationSessionError::Db(e) => ToolError::Database(e),
-        // The questionnaire's questions, answers, and the notation itself
-        // live in SurrealDB (ENG-121), so a session can now fail in either
-        // engine.
-        NotationSessionError::Question(e) => ToolError::Internal(e.to_string()),
-        NotationSessionError::Template(e) => ToolError::Internal(e.to_string()),
-        NotationSessionError::FirmLibrary(e) => {
-            ToolError::InvalidArguments(format!("reading template from the Firm Library: {e}"))
-        }
-        NotationSessionError::Answer(e) => ToolError::Internal(e.to_string()),
-        NotationSessionError::Notation(e) => ToolError::Internal(e.to_string()),
-        NotationSessionError::Reask(e) => ToolError::Internal(e.to_string()),
-        NotationSessionError::Address(e) => ToolError::Internal(e.to_string()),
-        NotationSessionError::QuestionNotSeeded(c) => {
-            ToolError::Internal(format!("question `{c}` not seeded in store"))
-        }
-        NotationSessionError::QuestionNotClientFacing(c) => {
-            ToolError::InvalidArguments(format!("question `{c}` is not a client-facing question"))
-        }
-        error @ (NotationSessionError::QuestionNotOnRoute
-        | NotationSessionError::QuestionnaireRouteChanged
-        | NotationSessionError::EntityRoleSigner { .. }
-        | NotationSessionError::ClientDri(_)
-        | NotationSessionError::QuestionnaireAuthorityMissing) => {
-            ToolError::InvalidArguments(error.to_string())
-        }
-        error @ (NotationSessionError::QuestionnaireStorageRequired
-        | NotationSessionError::TemplateBody(_)) => ToolError::Internal(error.to_string()),
-        NotationSessionError::QuestionNotFlagged(c) => ToolError::InvalidArguments(format!(
-            "question `{c}` was not flagged for re-collection by the lawyer review"
-        )),
-        // The agent proposed a value the question never declared. Invalid
-        // arguments, so the model is told the declared options and can retry
-        // with one of them rather than an arbitrary string reaching the
-        // document this answer renders into. The rejected value is a client
-        // answer and is not echoed back.
-        NotationSessionError::UndeclaredChoice { state, declared } => {
-            ToolError::InvalidArguments(format!(
-                "question `{state}` accepts only these options: {}",
-                declared.join(", ")
-            ))
-        }
-        NotationSessionError::Runtime(e) => ToolError::Internal(format!("workflow runtime: {e}")),
-        NotationSessionError::Spec(e) => ToolError::Internal(format!("spec parse: {e}")),
-        NotationSessionError::SnapshotEncode(e) | NotationSessionError::SnapshotDecode(e) => {
-            ToolError::Internal(format!("questionnaire snapshot: {e}"))
-        }
-        NotationSessionError::TemplateSource(e) => {
-            ToolError::InvalidArguments(format!("reading template from the project repo: {e}"))
-        }
-    }
 }
 
 #[cfg(test)]

@@ -814,6 +814,8 @@ mod tests {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use serde_json::json;
 
+    const CLERK_MAILBOX: &str = "newcase@clark.wa.gov"; // pii-scan: allow synthetic court mailbox
+
     fn manifest() -> Manifest {
         serde_yaml::from_str(
             "court: wa-clark-superior
@@ -1149,5 +1151,251 @@ new_case:
         assert_eq!(case.hearings[0].confirmation.as_ref().unwrap().at, first);
         assert_eq!(pacific(first), "2027-02-10 09:00 PST");
         assert_eq!(pacific(next), "2027-04-10 09:00 PDT");
+    }
+
+    #[test]
+    fn a_new_case_names_each_piece_it_is_missing() {
+        let refused = |change: &dyn Fn(&mut Manifest)| {
+            let mut manifest = manifest();
+            change(&mut manifest);
+            let case = manifest.new_case.clone().unwrap();
+            case.validate(&manifest).unwrap_err().to_string()
+        };
+        assert!(refused(&|m| m.court = None).contains("court: wa-clark-superior"));
+        assert!(
+            refused(&|m| m.new_case.as_mut().unwrap().service_papers.clear())
+                .contains("required subset")
+        );
+        assert!(refused(&|m| {
+            let case = m.new_case.as_mut().unwrap();
+            case.initial_papers.insert("Bad Title".into());
+        })
+        .contains("kebab-case"));
+        assert!(refused(&|m| {
+            m.new_case.as_mut().unwrap().hearing_notice = Some("notice".into());
+        })
+        .contains("hearing notice"));
+        let setting = |request: &str, continuance: Option<&str>, evidence: Option<&str>| Setting {
+            requested: "2027-02-10T17:00:00Z".parse().unwrap(),
+            request: request.into(),
+            confirmation: evidence.map(|evidence| Confirmation {
+                at: "2027-02-10T17:00:00Z".parse().unwrap(),
+                evidence: evidence.into(),
+            }),
+            continuance: continuance.map(Into::into),
+            deadlines: vec![],
+        };
+        assert!(refused(&|m| {
+            m.new_case.as_mut().unwrap().hearings = vec![setting(" ", None, None)];
+        })
+        .contains("needs evidence"));
+        assert!(refused(&|m| {
+            m.new_case.as_mut().unwrap().hearings = vec![
+                setting("request", None, None),
+                setting("again", Some("order"), None),
+            ];
+        })
+        .contains("replacement setting"));
+        assert!(refused(&|m| {
+            m.new_case.as_mut().unwrap().hearings = vec![setting("request", None, Some(" "))];
+        })
+        .contains("court confirmation"));
+        assert!(refused(&|m| {
+            let mut only = setting("request", None, Some("confirmation"));
+            only.deadlines.push(DependentDeadline {
+                task: "Serve".into(),
+                owner: " ".into(),
+                trigger: "Setting".into(),
+                authority: "Rule".into(),
+                due_pacific: "2027-02-01".parse().unwrap(),
+            });
+            m.new_case.as_mut().unwrap().hearings = vec![only];
+        })
+        .contains("dependent deadline"));
+    }
+
+    fn packet(manifest: &Manifest) -> (tempfile::TempDir, PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().canonicalize().unwrap();
+        std::fs::write(
+            folder.join(super::super::MANIFEST),
+            serde_yaml::to_string(manifest).unwrap(),
+        )
+        .unwrap();
+        (directory, folder)
+    }
+
+    #[test]
+    fn the_intake_draft_attaches_the_packet_papers_for_the_clerk_mailbox() {
+        let mut manifest = manifest();
+        let (_directory, folder) = packet(&manifest);
+        paper("Cover").write(&folder.join("cover.pdf"));
+        paper("Petition").write(&folder.join("petition.pdf"));
+        let case = manifest.new_case.clone().unwrap();
+        let draft = case.draft(&folder, CLERK_MAILBOX).unwrap();
+        assert!(draft.contains(&format!("To: {CLERK_MAILBOX}")), "{draft}");
+        assert!(draft.contains(&folder.join("petition.pdf").display().to_string()));
+        assert!(case.draft(&folder, "someone@example.test").is_err());
+        assert_eq!(intake(&folder, CLERK_MAILBOX), ExitCode::SUCCESS);
+        assert_ne!(intake(&folder, "other@example.test"), ExitCode::SUCCESS);
+
+        let required = manifest.new_case.as_mut().unwrap();
+        required.confidential_information_required = true;
+        let required = required.clone();
+        assert!(required
+            .draft(&folder, CLERK_MAILBOX)
+            .unwrap_err()
+            .to_string()
+            .contains("Confidential Information Form"));
+        let mut attached = required;
+        attached.confidential_information = Some("cover.pdf".into());
+        assert!(attached.draft(&folder, CLERK_MAILBOX).is_ok());
+    }
+
+    #[tokio::test]
+    async fn status_reports_receipts_settings_and_pending_service() {
+        let mut manifest = manifest();
+        let at: DateTime<Utc> = "2027-02-10T17:00:00Z".parse().unwrap();
+        let case = manifest.new_case.as_mut().unwrap();
+        case.emergency_presentation = Some("presentation-evidence".into());
+        case.hearings = vec![
+            Setting {
+                requested: at,
+                request: "request".into(),
+                confirmation: Some(Confirmation {
+                    at,
+                    evidence: "confirmation".into(),
+                }),
+                continuance: None,
+                deadlines: vec![],
+            },
+            Setting {
+                requested: at,
+                request: "replacement".into(),
+                confirmation: None,
+                continuance: Some("continuance".into()),
+                deadlines: vec![DependentDeadline {
+                    task: "Serve".into(),
+                    owner: "Lawyer".into(),
+                    trigger: "Setting".into(),
+                    authority: "Rule".into(),
+                    due_pacific: "2027-02-01".parse().unwrap(),
+                }],
+            },
+        ];
+        let (_directory, folder) = packet(&manifest);
+        paper("Petition").write(&folder.join("petition.pdf"));
+        receipt(&folder, &manifest, "rejected", "petition.pdf", None);
+        assert_eq!(status(&folder, None).await, ExitCode::SUCCESS);
+
+        let mut bare = manifest.clone();
+        bare.new_case.as_mut().unwrap().hearings.clear();
+        let (_other, folder) = packet(&bare);
+        assert_eq!(status(&folder, None).await, ExitCode::SUCCESS);
+        let proposals = folder.join("proposals.json");
+        std::fs::write(&proposals, "[]").unwrap();
+        assert_ne!(
+            queue_dates(&folder, &proposals, None).await,
+            ExitCode::SUCCESS
+        );
+        let missing = tempfile::tempdir().unwrap();
+        assert_ne!(status(missing.path(), None).await, ExitCode::SUCCESS);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_receipt_is_recorded_once_against_the_submitted_asset() {
+        use crate::projects::test_login::{answer, site};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_rejected_receipt_is_recorded_once_against_the_submitted_asset"
+        )) {
+            return;
+        }
+        let project = Uuid::now_v7();
+        let (server, _login) = site(json!([{"id": project, "code": "sample-matter"}])).await;
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path().canonicalize().unwrap();
+        std::fs::write(
+            root.join("navigator.yaml"),
+            format!(
+                "project:\n  host: {}\n  name: sample-matter\n",
+                server.uri()
+            ),
+        )
+        .unwrap();
+        let folder = root.join("packet");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join(super::super::MANIFEST),
+            serde_yaml::to_string(&manifest()).unwrap(),
+        )
+        .unwrap();
+        paper("Petition").write(&folder.join("petition.pdf"));
+        let email = folder.join("rejected.eml");
+        std::fs::write(
+            &email,
+            "From: clerk@example.test\r\nMessage-ID: <rejected@example.test>\r\n\r\nSubmission rejected\r\n",
+        )
+        .unwrap();
+        let submitted = Uuid::now_v7();
+        let (server_uri, bytes) = (
+            server.uri(),
+            std::fs::read(folder.join("petition.pdf")).unwrap(),
+        );
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(format!(
+                "/app/projects/sample-matter/documents/{submitted}/download"
+            )))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(bytes))
+            .mount(&server)
+            .await;
+        let efilings = format!("/app/api/projects/{project}/efilings");
+        let row = json!({"transaction_id": "pending", "status": "rejected", "case_number": "00-0-00000-00",
+                         "submitted_document_id": submitted, "filed_on": null, "conformed_document_id": null});
+        let first = wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(efilings.as_str()))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount_as_scoped(&server)
+            .await;
+        answer(&server, "POST", &efilings, 200, row.clone()).await;
+        std::env::set_current_dir(&root).unwrap();
+        let args = RecordArgs {
+            email,
+            submitted: "petition.pdf".into(),
+            submitted_asset: submitted,
+            returned: None,
+            filed_on: None,
+            rejected: true,
+        };
+        assert_eq!(
+            record(&folder, &args, Some(&server_uri)).await,
+            ExitCode::SUCCESS
+        );
+        let [id] = receipts(&folder)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        assert!(transaction(&folder, &id)
+            .unwrap()
+            .conformed_document_id
+            .is_none());
+        drop(first);
+        let mut recorded = row;
+        recorded["transaction_id"] = json!(format!("clark-{id}"));
+        answer(&server, "GET", &efilings, 200, json!([recorded])).await;
+        assert_eq!(
+            record(&folder, &args, Some(&server_uri)).await,
+            ExitCode::SUCCESS
+        );
+        let posts = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .count();
+        assert_eq!(posts, 1, "a repeated read-back reuses the recorded row");
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: chug
-description: Triage Linear, implement up to five ready issues, and follow their pull requests through merge and cleanup.
+description: Triage Linear, implement five ready issues in one pull request, and follow it through merge and cleanup.
 ---
 
 # Chug
@@ -13,18 +13,18 @@ description: Triage Linear, implement up to five ready issues, and follow their 
    run. Verify the [confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing) and its
    local review model before dispatch. Use `--host` to select the Firm session. Continue read-only triage while
    restoring access.
-3. Select independent, ready issues in triage order. Honor the requested count and PR grouping. By default, select as
-   many ready issues as possible up to five. Reserve exact paths. Defer dependencies and overlap with active worktrees
-   or open PRs. Keep a private ledger of issues, verdicts, paths, worktrees, PRs, checks, and blockers.
+3. Select exactly five independent, ready issues in triage order. Reserve exact paths. Defer dependencies and overlap
+   with active worktrees or open PRs. Log issue verdicts, paths, worktrees, PRs, checks, and blockers privately.
 4. Give each issue its own subagent and isolated worktree from current `origin/main`. This skill authorizes delegation.
    Run up to three issue agents at once. Attach each worktree to the chat. Assign one issue and checkout per agent.
-   Agents follow [implement-issue](../implement-issue/SKILL.md) and [create-pr](../create-pr/SKILL.md) in their own
-   checkouts. Use one signed commit per issue. For a batch PR, the parent integrates those commits, runs publication
-   gates, and opens one PR with one `Closes` trailer per issue. For separate PRs, each agent opens its own PR with its
-   issue trailer.
+   Agents follow the implementation and verification steps in [implement-issue](../implement-issue/SKILL.md) and hand
+   the parent one signed commit per issue with its test evidence. The parent integrates all five commits, follows
+   [create-pr](../create-pr/SKILL.md), and opens one pull request linking all five issues.
 5. Refresh main and the open PR inventory before each dispatch and publication. Compare actual outgoing scope and paths.
    Select ready replacements for already-shipped, duplicate, blocked, skipped, or newly overlapping work. Continue until
-   the target is met, the ready queue is exhausted, or an external blocker prevents progress.
+   all five changes pass their gates, the ready queue is exhausted, or an external blocker prevents progress. Open the
+   pull request only when all five changes can ship together. Preserve verified work locally and report the shortfall
+   when fewer than five issues can ship.
 6. Follow the [PR merge loop](../../../docs/agent-workflows.md#follow-a-pr-to-merge). Verify required checks on the PR
    head, fix failures with the issue agent, and confirm the merge on main. Read back every linked issue in Linear. If it
    remains open and meets its acceptance criteria, mark it complete and verify the state. Count an issue once the merge,

@@ -141,3 +141,114 @@ fn size(batch: &RecordBatch, column: &str, row: usize) -> Option<u64> {
         u64::try_from(array.value(row)).ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray};
+
+    use super::Dependencies;
+
+    fn parquet(columns: Vec<(&str, ArrayRef)>) -> Vec<u8> {
+        crate::parquet_io::encode_parquet(&RecordBatch::try_from_iter(columns).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn frozen_rows_name_the_bytes_they_reference_and_their_expected_digests() {
+        let receipt = serde_json::json!({
+            "format": 1,
+            "object": "backups/synthetic.bundle",
+            "generation": 7,
+            "size_bytes": 42,
+            "sha256": "b".repeat(64),
+            "head": "c".repeat(40),
+            "refs": "refs/heads/main",
+        })
+        .to_string();
+        let generation = parquet(vec![
+            (
+                "manifest_key",
+                Arc::new(StringArray::from(vec![
+                    Some("manifests/one.json"),
+                    None,
+                    None,
+                ])) as ArrayRef,
+            ),
+            (
+                "source_backup",
+                Arc::new(StringArray::from(vec![
+                    None,
+                    Some(receipt.as_str()),
+                    Some("{not json"),
+                ])) as ArrayRef,
+            ),
+            (
+                "manifest_sha256",
+                Arc::new(StringArray::from(vec![Some("a".repeat(64)), None, None])) as ArrayRef,
+            ),
+            (
+                "manifest_size_bytes",
+                Arc::new(Int64Array::from(vec![Some(9), None, Some(-1)])) as ArrayRef,
+            ),
+        ]);
+        let mut dependencies = Dependencies::default();
+        dependencies
+            .observe(
+                "project_archive_generation",
+                "data/generation.parquet",
+                &generation,
+            )
+            .unwrap();
+        let referenced: Vec<_> = dependencies
+            .referenced
+            .iter()
+            .map(|r| {
+                (
+                    r.row,
+                    r.column.as_str(),
+                    r.object_or_repository.as_str(),
+                    r.expected_size,
+                    r.source_backup.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            referenced,
+            [
+                (0, "manifest_key", "manifests/one.json", Some(9), false),
+                (
+                    1,
+                    "source_backup",
+                    "backups/synthetic.bundle",
+                    Some(42),
+                    true
+                ),
+            ]
+        );
+        assert_eq!(
+            dependencies.referenced[1].expected_sha256,
+            Some("b".repeat(64))
+        );
+        assert_eq!(
+            dependencies.missing.len(),
+            1,
+            "the malformed receipt is named, not followed"
+        );
+
+        let mut ignored = Dependencies::default();
+        ignored
+            .observe("person", "data/person.parquet", &generation)
+            .unwrap();
+        assert!(ignored.referenced.is_empty());
+
+        let retyped = parquet(vec![(
+            "storage_key",
+            Arc::new(Int64Array::from(vec![1])) as ArrayRef,
+        )]);
+        assert!(Dependencies::default()
+            .observe("asset", "data/asset.parquet", &retyped)
+            .is_err());
+        assert_eq!(Dependencies::required().missing.len(), 4);
+    }
+}

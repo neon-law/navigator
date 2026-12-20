@@ -10491,3 +10491,313 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
         }
     }
 }
+
+#[cfg(test)]
+mod setup_and_quoting_tests {
+    use super::*;
+
+    #[test]
+    fn setup_saves_the_gmail_settings_and_reports_the_missing_refresh_token() {
+        let fixture = tempfile::tempdir().unwrap();
+        let _credentials = crate::test_paths::Override::new(
+            &crate::test_paths::CREDENTIALS,
+            fixture.path().join("credentials.json"),
+        );
+        let error = setup_command(None, None, Some("-bad"), None).unwrap_err();
+        assert!(
+            error.to_string().contains("resource identifiers"),
+            "{error}"
+        );
+        assert!(!setup_path().exists());
+
+        let error = setup_command(
+            Some("owner@example.test".into()),
+            Some("synthetic-client.apps.example.test".into()),
+            Some("example-mail"),
+            Some("shared-client"),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("incomplete"), "{error}");
+        let saved = load_setup(&setup_path()).unwrap();
+        assert_eq!(saved.account.as_deref(), Some("owner@example.test"));
+        assert_eq!(
+            saved.client_id.as_deref(),
+            Some("synthetic-client.apps.example.test")
+        );
+        assert_eq!(saved.gcp_project.as_deref(), Some("example-mail"));
+        assert_eq!(saved.gcp_secret.as_deref(), Some("shared-client"));
+    }
+
+    #[test]
+    fn landing_needs_this_projects_checkout_on_the_selected_host() {
+        let filing = |local: Option<crate::projects::manifest::Manifest>| FilingProject {
+            local,
+            code: "example".into(),
+            base: "https://navigator.example.test".into(),
+            token: "synthetic-session".into(),
+            id: Uuid::nil(),
+        };
+        let manifest = |project: &str, host: &str| crate::projects::manifest::Manifest {
+            project: Some(project.into()),
+            host: Some(host.into()),
+            client_dri: Some("Example Client <Client@Example.test>".into()),
+            ..Default::default()
+        };
+        for local in [
+            None,
+            Some(manifest("other", "https://navigator.example.test")),
+        ] {
+            let error = filing(local).require_landing_checkout().unwrap_err();
+            assert!(error.to_string().contains("--land requires"), "{error}");
+        }
+        let elsewhere = filing(Some(manifest("example", "https://elsewhere.example.test")));
+        let error = elsewhere.require_landing_checkout().unwrap_err();
+        assert!(
+            error.to_string().contains("selected host differs"),
+            "{error}"
+        );
+        assert_eq!(elsewhere.contact().as_deref(), Some("client@example.test"));
+        assert!(
+            filing(Some(manifest("other", "https://navigator.example.test")))
+                .contact()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_non_ascii_subject_is_an_encoded_word() {
+        let raw = draft_raw(
+            &["client@example.test".into()],
+            &[],
+            &[],
+            "Résumé review",
+            "Body",
+            None,
+            None,
+            &[],
+        )
+        .unwrap();
+        assert!(raw.contains(&format!("Subject: {}\r\n", encoded_word("Résumé review"))));
+    }
+
+    fn message(headers: &[(&str, &str)], text: &str) -> MailMessage {
+        MailMessage {
+            id: "message-1".into(),
+            label_ids: Vec::new(),
+            internal_date: None,
+            payload: Some(MessagePart {
+                mime_type: Some("text/plain".into()),
+                headers: Some(
+                    headers
+                        .iter()
+                        .map(|(name, value)| MessageHeader {
+                            name: (*name).into(),
+                            value: (*value).into(),
+                        })
+                        .collect(),
+                ),
+                body: Some(MessageBody {
+                    data: Some(
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text.as_bytes()),
+                    ),
+                }),
+                parts: None,
+                filename: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn undated_history_quotes_the_sender_inside_the_html_body() {
+        let quoted = quoted_history(&message(
+            &[("From", "Client <client@example.test>")],
+            "First line\r\nSecond line\r\n",
+        ))
+        .unwrap();
+        assert_eq!(quoted.attribution, "Client <client@example.test> wrote:");
+        let signed = SignedDraftBody {
+            text: "Thanks.\n\n-- \nExample Attorney".into(),
+            html_footer: None,
+        };
+        let (text, html) = with_history(
+            &signed,
+            Some("<html><body><p>Thanks.</p></BODY></html>"),
+            Some(&quoted),
+            true,
+        );
+        assert!(text.ends_with("Client <client@example.test> wrote:\n> First line\n> Second line"));
+        let html = html.unwrap();
+        assert!(html.starts_with("<html><body><p>Thanks.</p><br><br>-- <br>Example Attorney"));
+        assert!(html.ends_with("</blockquote></div></BODY></html>"));
+        assert!(html.contains("Client &lt;client@example.test&gt; wrote:"));
+    }
+}
+
+#[cfg(test)]
+mod site_selected_verb_tests {
+    use super::*;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, ResponseTemplate};
+
+    fn never() -> BoxFuture<'static, Result<GmailClient>> {
+        panic!("this verb refuses before it connects to Gmail")
+    }
+
+    async fn outlook_site() -> (wiremock::MockServer, crate::projects::test_login::Login) {
+        let project = Uuid::from_u128(4);
+        let (server, login) =
+            crate::projects::test_login::site(json!([{"id": project, "code": "example"}])).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "firm_id": Uuid::from_u128(1), "project": project,
+                "mail": {"provider": "outlook", "tenant_id": Uuid::from_u128(2), "client_id": Uuid::from_u128(3)},
+                "mailbox": "lawyer@example.test",
+            })))
+            .mount(&server)
+            .await;
+        (server, login)
+    }
+
+    #[tokio::test]
+    async fn an_outlook_firm_refuses_gmail_setup_and_login_inputs() {
+        let (server, _login) = outlook_site().await;
+        let host = Some(server.uri());
+        let error = run_inner(
+            MailAction::Setup {
+                host: host.clone(),
+                account: Some("lawyer@example.test".into()),
+                client_id: None,
+                project: None,
+                secret: None,
+            },
+            &never,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("this Firm uses Outlook"),
+            "{error}"
+        );
+        let error = run_inner(
+            MailAction::Login {
+                host: host.clone(),
+                client_secret_file: Some(PathBuf::from("client.json")),
+                client_secret_from_gcp: false,
+                project: None,
+                secret: None,
+            },
+            &never,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("public client configuration"),
+            "{error}"
+        );
+        let error = run_inner(
+            MailAction::Login {
+                host,
+                client_secret_file: None,
+                client_secret_from_gcp: true,
+                project: None,
+                secret: None,
+            },
+            &never,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("hudson ops gmail-client"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_route_verb_reads_the_projects_mail_provider() {
+        let (server, _login) = outlook_site().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .and(query_param("project", Uuid::from_u128(4).to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "firm_id": Uuid::from_u128(1), "project": Uuid::from_u128(4),
+                "mail": {"provider": "gmail"}, "mailbox": "lawyer@example.test",
+            })))
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        run_inner(
+            MailAction::Route {
+                project: Some("example".into()),
+                host: Some(server.uri()),
+            },
+            &never,
+        )
+        .await
+        .unwrap();
+        server.verify().await;
+        let error = run_inner(
+            MailAction::Drafts {
+                project: Some("Not A Code".into()),
+            },
+            &never,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("invalid Project code"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod provider_selection_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+
+    async fn firm_on(
+        mail: serde_json::Value,
+    ) -> (wiremock::MockServer, crate::projects::test_login::Login) {
+        let (server, login) = crate::projects::test_login::site(json!([])).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "firm_id": Uuid::from_u128(1), "mail": mail, "mailbox": "lawyer@example.test",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        (server, login)
+    }
+
+    fn search() -> MailAction {
+        MailAction::Search {
+            query: "subject:example".into(),
+            unscoped: true,
+            all: false,
+        }
+    }
+
+    /// An Outlook Firm never reaches the Gmail client: the command stops at
+    /// the Outlook mailbox authorization this machine has not stored.
+    #[tokio::test]
+    async fn an_outlook_firm_routes_mail_commands_to_its_outlook_mailbox() {
+        let (server, _login) = firm_on(json!({
+            "provider": "outlook", "tenant_id": Uuid::from_u128(2), "client_id": Uuid::from_u128(3)
+        }))
+        .await;
+        assert_eq!(run(search()).await, ExitCode::FAILURE);
+        server.verify().await;
+    }
+
+    /// A Gmail Firm opens the Gmail client, which needs this machine's setup.
+    #[tokio::test]
+    async fn a_gmail_firm_opens_the_configured_gmail_client() {
+        let (server, _login) = firm_on(json!({"provider": "gmail"})).await;
+        assert!(run_selected(search()).await.is_err());
+        server.verify().await;
+    }
+}

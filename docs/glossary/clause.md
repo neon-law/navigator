@@ -6,10 +6,11 @@ description: >-
 
 A Clause supplies operative wording. The glossary defines the vocabulary used in that wording; it does not supply the
 wording itself. A reusable Clause has a stable source, an explicit version, a permitted [Notation
-Kind](notation-kind.md), and named inputs bound to questionnaire states. The bundled YAML library is its versioned
-source of truth; the shared PostgreSQL `clause` table is a seeded read model. A [Template](template.md) includes it in
-its body. Composition expands the prose before persistence, so an existing [Notation](../notation.md) keeps its saved
-wording when the library changes.
+Kind](notation-kind.md), and named inputs bound to questionnaire states. A yes-or-no input may also bind a declared
+[Derived Condition](derived-condition.md). The bundled YAML library is its versioned source of truth; the shared
+PostgreSQL `clause` table is a seeded read model. A [Template](template.md) includes it in its body. Composition expands
+the prose before persistence, so an existing [Notation](../notation.md) keeps its saved wording when the library
+changes.
 
 A retired library version stays readable for provenance and cannot be newly referenced. Its `retired_at` date appears in
 the read model and catalog; `N132` refuses new references. Retirement leaves existing expanded snapshots unchanged.

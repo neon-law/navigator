@@ -1389,3 +1389,184 @@ async fn brand_wrappers_authorize_and_guard_the_brand_seams() {
     .await;
     pg.0.close().await;
 }
+
+/// The application-authority wrappers refuse what their seams refuse: an underivable slug, a domain only the Owner
+/// may set or that is malformed, another Firm's entity, an unknown Firm, a Brand rename onto another Brand's name, and
+/// a system Brand edit below Owner. An empty Brand edit returns the Brand unchanged, and each tier sees its own Brands.
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario drives each wrapper refusal in turn"
+)]
+async fn tenancy_wrappers_refuse_bad_firm_and_brand_edits() {
+    crate::test_support::with_postgres(async {
+        let db = crate::application_store::ApplicationStore::uninitialized();
+        crate::test_support::seed_compiled_brands_postgres(&db).await;
+        let (firm_a, admin_a) =
+            crate::test_support::seed_firm_with_new_brand(&db, "synthwrap-a").await;
+        let (firm_b, _) = crate::test_support::seed_firm_with_new_brand(&db, "synthwrap-b").await;
+        let owner = crate::persons::create(
+            &db,
+            &crate::persons::NewPerson::with_role(
+                "Synthetic Owner",
+                format!("synthetic-owner-{}@example.com", Uuid::new_v4()),
+                Role::Owner,
+            ),
+        )
+        .await
+        .unwrap();
+
+        let unslugged = tenancy::create_firm(&NewFirm {
+            name: "!!!".into(),
+            status: "active".into(),
+            entity_id: crate::test_support::seed_entity(&db).await,
+            admin_dri_person_id: admin_a,
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(unslugged, FirmError::InvalidSlug(_)), "{unslugged:?}");
+
+        let domain = |value: &str| crate::firms::FirmEdit {
+            approved_email_domain: Some(value.into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            tenancy::update_firm(Role::Admin, Some(admin_a), firm_a, &domain("example.com")).await,
+            Err(FirmError::NotAuthorized)
+        ));
+        assert!(matches!(
+            tenancy::update_firm(Role::Owner, Some(owner.id), firm_a, &domain("not a domain!")).await,
+            Err(FirmError::InvalidApprovedEmailDomain)
+        ));
+        let entity_b = tenancy::find_firm(firm_b).await.unwrap().unwrap().entity_id;
+        let taken = crate::firms::FirmEdit {
+            entity_id: entity_b,
+            ..Default::default()
+        };
+        assert!(matches!(
+            tenancy::update_firm(Role::Owner, Some(owner.id), firm_a, &taken).await,
+            Err(FirmError::DuplicateEntity)
+        ));
+        let ghost = Uuid::new_v4();
+        assert!(matches!(
+            tenancy::delete_firm(Role::Owner, Some(owner.id), ghost).await,
+            Err(FirmError::NoSuchFirm(id)) if id == ghost
+        ));
+
+        // Memberships: an Owner's grant is an Admin membership, which an Admin may not lower, and only the Admin
+        // DRI may remove an Admin; unknown Firms and people are named.
+        let second_owner = crate::persons::create(
+            &db,
+            &crate::persons::NewPerson::with_role(
+                "Synthetic Second Owner",
+                format!("synthetic-owner-{}@example.com", Uuid::new_v4()),
+                Role::Owner,
+            ),
+        )
+        .await
+        .unwrap();
+        let granted = tenancy::grant_membership(Role::Owner, Some(owner.id), second_owner.id, firm_a)
+            .await
+            .unwrap();
+        assert_eq!(granted.membership, FirmMembership::Admin);
+        assert!(matches!(
+            tenancy::update_membership(Role::Admin, Some(admin_a), second_owner.id, firm_a, FirmMembership::Lawyer).await,
+            Err(FirmError::NotAuthorized)
+        ));
+        let plain_admin = crate::persons::create(
+            &db,
+            &crate::persons::NewPerson::with_role(
+                "Synthetic Plain Admin",
+                format!("synthetic-admin-{}@example.com", Uuid::new_v4()),
+                Role::Admin,
+            ),
+        )
+        .await
+        .unwrap();
+        tenancy::grant_membership(Role::Owner, Some(owner.id), plain_admin.id, firm_a)
+            .await
+            .unwrap();
+        assert!(matches!(
+            tenancy::remove_membership(Role::Admin, Some(plain_admin.id), second_owner.id, firm_a).await,
+            Err(FirmError::NotAuthorized)
+        ));
+        assert!(matches!(
+            tenancy::remove_membership(Role::Owner, Some(owner.id), plain_admin.id, ghost).await,
+            Err(FirmError::NoSuchFirm(_))
+        ));
+        assert!(matches!(
+            tenancy::appoint_admin_dri(Role::Owner, ghost, plain_admin.id).await,
+            Err(FirmError::NoSuchFirm(_))
+        ));
+        assert!(matches!(
+            tenancy::appoint_admin_dri(Role::Owner, firm_a, Uuid::new_v4()).await,
+            Err(FirmError::NoSuchPerson(_))
+        ));
+
+        let brand_a = tenancy::brand_by_key("synthwrap-a").await.unwrap().unwrap();
+        let same = tenancy::update_brand(Role::Admin, Some(admin_a), brand_a.id, &BrandEdit::default())
+            .await
+            .unwrap();
+        assert_eq!(same, brand_a);
+        let rename = BrandEdit {
+            name: Some("synthwrap-b".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            tenancy::update_brand(Role::Admin, Some(admin_a), brand_a.id, &rename).await,
+            Err(BrandError::DuplicateName)
+        ));
+        assert!(tenancy::brand_key_exists("synthwrap-a").await.unwrap());
+        assert!(!tenancy::brand_key_exists("synthwrap-none").await.unwrap());
+
+        let keys = |brands: Vec<crate::brands::Brand>| {
+            brands.into_iter().map(|brand| brand.key).collect::<Vec<_>>()
+        };
+        let everything = keys(tenancy::visible_brands_for_actor(Role::Owner, Some(owner.id)).await.unwrap());
+        assert!(everything.contains(&"synthwrap-a".to_string()) && everything.contains(&"synthwrap-b".to_string()));
+        let admin = keys(tenancy::visible_brands_for_actor(Role::Admin, Some(admin_a)).await.unwrap());
+        assert!(admin.contains(&"synthwrap-a".to_string()) && !admin.contains(&"synthwrap-b".to_string()));
+        assert!(tenancy::visible_brands_for_actor(Role::Lawyer, None).await.unwrap().is_empty());
+
+        sqlx::query("INSERT INTO brand (name,brand_key,firm_id) VALUES ('Synthetic System Brand','synthwrap-system',NULL)")
+            .execute(crate::postgres::PostgresDb::application().await.unwrap().pool())
+            .await
+            .unwrap();
+        let system = tenancy::brand_by_key("synthwrap-system").await.unwrap().unwrap();
+        let retitle = BrandEdit {
+            name: Some("Synthetic System Brand retitled".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            tenancy::update_brand(Role::Admin, Some(admin_a), system.id, &retitle).await,
+            Err(BrandError::NotAuthorized)
+        ));
+        let kept = tenancy::update_brand(Role::Owner, Some(owner.id), system.id, &BrandEdit::default())
+            .await
+            .unwrap();
+        assert_eq!(kept, system);
+
+        let reused_key = NewBrand {
+            name: "Synthetic Reused Key".into(),
+            key: "synthwrap-a".into(),
+            firm_id: Some(firm_a),
+            ..Default::default()
+        };
+        assert!(matches!(
+            tenancy::create_brand(Role::Admin, Some(admin_a), &reused_key).await,
+            Err(BrandError::DuplicateKey)
+        ));
+        let reused_name = NewBrand {
+            name: "synthwrap-a".into(),
+            key: "synthwrap-new".into(),
+            firm_id: Some(firm_b),
+            ..Default::default()
+        };
+        assert!(matches!(
+            tenancy::seed_brand(&reused_name, None).await,
+            Err(BrandError::DuplicateName)
+        ));
+        assert!(tenancy::visible_person_ids(&[firm_a]).await.unwrap().contains(&admin_a));
+    })
+    .await;
+}

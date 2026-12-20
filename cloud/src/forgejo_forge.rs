@@ -1921,4 +1921,157 @@ mod tests {
             .is_err());
         server.verify().await;
     }
+
+    #[tokio::test]
+    async fn commit_reads_follow_history_detail_and_diff() {
+        use wiremock::matchers::query_param;
+        let server = MockServer::start().await;
+        let base = "/api/v1/repos/sample-firm/sample-project";
+        let sha = "a".repeat(40);
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/commits")))
+            .and(query_param("sha", "main"))
+            .and(query_param("page", "2"))
+            .and(query_param("limit", "5"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "sha": sha,
+                "commit": {
+                    "message": "Record the filing\n\nLonger body.",
+                    "author": { "date": "2026-01-02T03:04:05Z", "name": "Sample Lawyer" }
+                }
+            }])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/git/commits/{sha}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "commit": { "author": { "name": "Sample Lawyer", "email": "lawyer@example.test" },
+                            "message": "Record the filing" },
+                "stats": { "additions": 3, "deletions": 1 }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/git/commits/{sha}.diff")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("diff --git a/x b/x\n"))
+            .mount(&server)
+            .await;
+        let source = forge(&server, "sample-firm");
+
+        let history = source
+            .commit_history_page("sample-project", 2, 5)
+            .await
+            .unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].subject(), "Record the filing");
+        assert_eq!(history[0].author(), "Sample Lawyer");
+        assert_eq!(history[0].date().to_rfc3339(), "2026-01-02T03:04:05+00:00");
+
+        let detail = source.commit_detail("sample-project", &sha).await.unwrap();
+        assert_eq!(detail.author_email.as_deref(), Some("lawyer@example.test"));
+        assert_eq!(
+            detail
+                .stats
+                .map(|stats| (stats.insertions, stats.deletions)),
+            Some((3, 1))
+        );
+        assert!(source
+            .commit_diff("sample-project", &sha)
+            .await
+            .unwrap()
+            .starts_with("diff --git"));
+        assert!(matches!(
+            source.commit_diff("sample-project", "not-a-sha").await,
+            Err(ForgeError::InvalidConfig("commit SHA"))
+        ));
+    }
+
+    #[tokio::test]
+    async fn file_and_directory_reads_pin_a_revision_and_treat_absence_as_empty() {
+        use wiremock::matchers::query_param;
+        let server = MockServer::start().await;
+        let base = "/api/v1/repos/sample-firm/sample-project";
+        let sha = "a".repeat(40);
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/raw/docs/notes.md")))
+            .and(query_param("ref", sha.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string("# Notes\n"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/contents/pointers")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "name": "lease.md", "sha": "b".repeat(40), "type": "file" },
+                { "name": "exhibits", "sha": "c".repeat(40), "type": "dir" }
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path(base))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let source = forge(&server, "sample-firm");
+
+        assert_eq!(
+            source
+                .read_file_at("sample-project", "/docs/notes.md", Some(&sha))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("# Notes\n")
+        );
+        assert_eq!(
+            source
+                .read_file_at("sample-project", "missing.md", None)
+                .await
+                .unwrap(),
+            None
+        );
+
+        assert_eq!(
+            source
+                .directory_entries_at("sample-project", "pointers", &sha)
+                .await
+                .unwrap(),
+            [
+                ("lease.md".to_string(), true),
+                ("exhibits".to_string(), false)
+            ]
+        );
+        assert!(source
+            .directory_entries_at("sample-project", "absent", &sha)
+            .await
+            .unwrap()
+            .is_empty());
+        for (directory, revision) in [
+            ("", sha.as_str()),
+            ("Pointers", sha.as_str()),
+            ("pointers", "main"),
+        ] {
+            assert!(matches!(
+                source
+                    .directory_entries_at("sample-project", directory, revision)
+                    .await,
+                Err(ForgeError::InvalidConfig(_))
+            ));
+        }
+        let pointers = source
+            .pointer_directory_at("sample-project", "pointers", &sha)
+            .await
+            .unwrap();
+        assert_eq!(pointers.len(), 2);
+        assert_eq!(pointers[1].kind, "dir");
+        assert!(source
+            .pointer_directory_at("sample-project", "absent", &sha)
+            .await
+            .unwrap()
+            .is_empty());
+
+        source.delete_repository("sample-project").await.unwrap();
+        assert!(matches!(
+            source.delete_repository("other-project").await,
+            Err(ForgeError::Api { status: 404, .. })
+        ));
+    }
 }

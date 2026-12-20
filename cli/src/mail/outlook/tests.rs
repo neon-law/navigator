@@ -1254,3 +1254,397 @@ async fn project_archive_requires_the_projects_firm_to_use_outlook() {
         assert!(error.to_string().contains(expected), "{error:#}");
     }
 }
+
+#[test]
+fn draft_changes_refuse_unsafe_fields_and_ambiguous_attachments() {
+    let none: &[String] = &[];
+    assert!(
+        drafts::DraftChanges::prepare(None, None, none, none, none, &[])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        drafts::DraftChanges::prepare(None, Some("Two\r\nlines"), none, none, none, &[]).is_err()
+    );
+    let error = drafts::DraftChanges::prepare(None, None, none, &["colleague".into()], none, &[])
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("mailbox addresses"), "{error:#}");
+    let fixture = tempfile::tempdir().unwrap();
+    for folder in ["one", "two"] {
+        std::fs::create_dir(fixture.path().join(folder)).unwrap();
+        std::fs::write(
+            fixture.path().join(folder).join("example.txt"),
+            b"synthetic",
+        )
+        .unwrap();
+    }
+    let twins = [
+        fixture.path().join("one/example.txt"),
+        fixture.path().join("two/example.txt"),
+    ];
+    let error = drafts::DraftChanges::prepare(None, None, none, none, none, &twins)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("distinct"), "{error:#}");
+    let error = drafts::DraftChanges::prepare(
+        None,
+        None,
+        none,
+        none,
+        none,
+        &[fixture.path().join("missing.txt")],
+    )
+    .err()
+    .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("inspect Outlook draft attachment"),
+        "{error:#}"
+    );
+}
+
+fn unsent(id: &str) -> serde_json::Value {
+    let mut draft = record(id);
+    draft["isDraft"] = json!(true);
+    draft["body"] = json!({"contentType":"text","content":"Draft text"});
+    draft["toRecipients"] = json!([{"emailAddress":{"address":"sender@example.test"}}]);
+    draft
+}
+
+#[tokio::test]
+async fn a_draft_edit_refuses_sent_messages_and_drafts_without_their_own_text() {
+    let graph = MockServer::start().await;
+    let client = client(&graph);
+    let empty =
+        || drafts::DraftChanges::prepare(Some("Revised".into()), None, &[], &[], &[], &[]).unwrap();
+    let error = client.update_draft("", empty()).await.err().unwrap();
+    assert!(
+        error.to_string().contains("valid Outlook draft ID"),
+        "{error:#}"
+    );
+    serve(
+        &graph,
+        "/v1.0/me/messages/sent-message",
+        record("sent-message"),
+    )
+    .await;
+    let error = client
+        .update_draft("sent-message", empty())
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("not an unsent draft"),
+        "{error:#}"
+    );
+    serve(
+        &graph,
+        "/v1.0/me/messages/plain-draft",
+        unsent("plain-draft"),
+    )
+    .await;
+    let error = client
+        .update_draft("plain-draft", empty())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("draft's own text"), "{error:#}");
+    let mut mismatched = unsent("mismatched-draft");
+    mismatched["uniqueBody"] = json!({"contentType":"text","content":"Other text"});
+    serve(&graph, "/v1.0/me/messages/mismatched-draft", mismatched).await;
+    let error = client
+        .update_draft("mismatched-draft", empty())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("quoted history"), "{error:#}");
+}
+
+#[tokio::test]
+async fn a_subject_or_recipient_edit_patches_only_that_field_and_checks_the_readback() {
+    let graph = MockServer::start().await;
+    let client = client(&graph);
+    let route = "/v1.0/me/messages/existing-draft";
+    let mut readback = unsent("existing-draft");
+    readback["toRecipients"] = json!([{"emailAddress":{"address":"Colleague@Example.test"}}]);
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(unsent("existing-draft")))
+        .up_to_n_times(1)
+        .mount(&graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(readback))
+        .mount(&graph)
+        .await;
+    Mock::given(method("PATCH"))
+        .and(path(route))
+        .and(wiremock::matchers::body_json(json!({
+            "toRecipients":[{"emailAddress":{"address":"colleague@example.test"}}]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let changes = drafts::DraftChanges::prepare(
+        None,
+        None,
+        &["colleague@example.test".into()],
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    let draft = client
+        .update_draft("existing-draft", changes)
+        .await
+        .unwrap();
+    assert_eq!(draft.subject.as_deref(), Some("Example"));
+    Mock::given(method("PATCH"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&graph)
+        .await;
+
+    let changes = drafts::DraftChanges::prepare(None, Some("Renamed"), &[], &[], &[], &[]).unwrap();
+    let error = client
+        .update_draft("existing-draft", changes)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        format!("{error:#}").contains("subject differs"),
+        "{error:#}"
+    );
+    let changes =
+        drafts::DraftChanges::prepare(None, None, &[], &["other@example.test".into()], &[], &[])
+            .unwrap();
+    let error = client
+        .update_draft("existing-draft", changes)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        format!("{error:#}").contains("recipients differ"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn an_attachment_edit_keeps_matching_files_and_removes_the_rest() {
+    let graph = MockServer::start().await;
+    let outlook = client(&graph);
+    let fixture = tempfile::tempdir().unwrap();
+    let kept = fixture.path().join("kept.txt");
+    let added = fixture.path().join("added.txt");
+    std::fs::write(&kept, b"synthetic").unwrap();
+    std::fs::write(&added, b"synthetic").unwrap();
+    serve(
+        &graph,
+        "/v1.0/me/messages/existing-draft",
+        unsent("existing-draft"),
+    )
+    .await;
+    let route = "/v1.0/me/messages/existing-draft/attachments";
+    let file = |id: &str, name: &str| json!({"id":id, "name":name, "contentType":"text/plain", "contentBytes":"c3ludGhldGlj"});
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"value":[file("kept-id", "kept.txt"), file("stale-id", "stale.txt")]}),
+        ))
+        .up_to_n_times(1)
+        .mount(&graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"value":[file("kept-id", "kept.txt"), file("added-id", "added.txt")]}),
+        ))
+        .mount(&graph)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(route))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"name":"added.txt"}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(file("added-id", "added.txt")))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("{route}/stale-id")))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let changes =
+        drafts::DraftChanges::prepare(None, None, &[], &[], &[], &[kept.clone(), added]).unwrap();
+    assert!(
+        outlook
+            .update_draft("existing-draft", changes)
+            .await
+            .unwrap()
+            .is_draft
+    );
+    graph.verify().await;
+
+    let paged = MockServer::start().await;
+    serve(
+        &paged,
+        "/v1.0/me/messages/existing-draft",
+        unsent("existing-draft"),
+    )
+    .await;
+    serve(
+        &paged,
+        route,
+        json!({"value":[], "@odata.nextLink":"https://graph.example.test/next"}),
+    )
+    .await;
+    let changes = drafts::DraftChanges::prepare(None, None, &[], &[], &[], &[kept]).unwrap();
+    let error = client(&paged)
+        .update_draft("existing-draft", changes)
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        format!("{error:#}").contains("more attachments"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn a_new_draft_needs_a_body() {
+    let graph = MockServer::start().await;
+    let changes = drafts::DraftChanges::prepare(None, Some("Example"), &[], &[], &[], &[]).unwrap();
+    let error = client(&graph).create_draft(changes).await.err().unwrap();
+    assert!(error.to_string().contains("--body-file"), "{error:#}");
+}
+
+#[tokio::test]
+async fn the_draft_command_creates_a_new_draft_and_edits_it_by_id() {
+    let graph = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages"))
+        .and(wiremock::matchers::body_json(json!({
+            "subject":"Example", "body":{"contentType":"Text","content":"Draft text"}
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":"new-draft"})))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    serve(&graph, "/v1.0/me/messages/new-draft", unsent("new-draft")).await;
+    Mock::given(method("PATCH"))
+        .and(path("/v1.0/me/messages/new-draft"))
+        .and(wiremock::matchers::body_json(json!({"subject":"Example"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&graph)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let body = dir.path().join("draft.txt");
+    std::fs::write(&body, "Draft text").unwrap();
+    let body = body.to_str().unwrap();
+    dispatched(
+        &graph,
+        &[
+            "draft",
+            "--body-file",
+            body,
+            "--subject",
+            "Example",
+            "--no-signature",
+        ],
+    )
+    .await
+    .unwrap();
+    dispatched(
+        &graph,
+        &[
+            "draft",
+            "--draft-id",
+            "new-draft",
+            "--subject",
+            "Example",
+            "--no-signature",
+        ],
+    )
+    .await
+    .unwrap();
+    graph.verify().await;
+}
+
+#[tokio::test]
+async fn a_conversation_reads_oldest_first_across_pages() {
+    let graph = MockServer::start().await;
+    serve(
+        &graph,
+        "/v1.0/me/messages/later",
+        received("later", "synthetic-conversation", "2026-12-05T10:00:00Z"),
+    )
+    .await;
+    let next = format!("{}/v1.0/me/messages?page=2", graph.uri());
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages"))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value":[
+            received("earlier", "synthetic-conversation", "2026-12-05T09:00:00Z"),
+            received("later", "synthetic-conversation", "2026-12-05T10:00:00Z")
+        ]})))
+        .mount(&graph)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "value":[received("later", "synthetic-conversation", "2026-12-05T10:00:00Z")],
+            "@odata.nextLink": next
+        })))
+        .mount(&graph)
+        .await;
+    let ids: Vec<_> = client(&graph)
+        .conversation("later")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|message| message.id)
+        .collect();
+    assert_eq!(ids, ["earlier", "later"]);
+}
+
+#[tokio::test]
+async fn save_uses_a_chosen_name() {
+    let server = MockServer::start().await;
+    serve(
+        &server,
+        "/v1.0/me/messages/message-one",
+        record("message-one"),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages/message-one/$value"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(MIME))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_str().unwrap();
+    dispatched(
+        &server,
+        &[
+            "save",
+            "message-one",
+            "--dir",
+            folder,
+            "--name",
+            "2025.10.09_chosen.eml",
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(dir.path().join("2025.10.09_chosen.eml")).unwrap(),
+        MIME
+    );
+}

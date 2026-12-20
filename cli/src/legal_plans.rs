@@ -1644,6 +1644,27 @@ mod collections_tests {
         .unwrap();
         assert_eq!(result, report);
     }
+
+    #[test]
+    fn an_interim_authorization_prepares_a_claim_before_its_milestone() {
+        let claim = Uuid::nil().to_string();
+        let body = parse(&[
+            "prepare",
+            "--claim",
+            &claim,
+            "--on",
+            "2026-11-02",
+            "--interim-authorization",
+            "sample-interim",
+        ])
+        .into_body(Uuid::nil())
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            body["event"],
+            json!({"type": "prepared_with_interim_authorization", "authorization_reference": "sample-interim"})
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1829,6 +1850,57 @@ mod dispatch_tests {
             .await
             .unwrap_err();
         assert!(missing.to_string().contains("no plan named Other Plan"));
+    }
+
+    #[tokio::test]
+    async fn portal_status_and_claim_forms_resolve_the_named_plan_through_the_firm() {
+        let server = MockServer::start().await;
+        let firm = Uuid::now_v7();
+        let plan = Uuid::now_v7();
+        let route = format!("/app/api/firms/{firm}/legal-plans");
+        Mock::given(method("GET"))
+            .and(path(&route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": plan, "name": "Example Plan", "portal": "https://plan.example.test"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{route}/{plan}/claim-forms")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"versions": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (base, firm) = (server.uri(), firm.to_string());
+        let portal = |plan: &str| LegalPlansCmd::Portal {
+            plan: plan.into(),
+            action: portal::Action::Status,
+        };
+        assert_eq!(
+            firm_command(&base, "token", &firm, portal("example plan"))
+                .await
+                .unwrap(),
+            json!({"plan": "Example Plan", "enrolled": false})
+        );
+        assert!(firm_command(&base, "token", &firm, portal("Other Plan"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no plan named Other Plan"));
+        assert_eq!(
+            firm_command(
+                &base,
+                "token",
+                &firm,
+                LegalPlansCmd::ClaimForms {
+                    plan,
+                    action: claim_forms::Action::List,
+                },
+            )
+            .await
+            .unwrap(),
+            json!({"versions": []})
+        );
     }
 
     #[tokio::test]
