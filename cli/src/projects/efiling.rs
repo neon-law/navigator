@@ -1686,6 +1686,76 @@ mod tests {
     }
 
     #[test]
+    fn a_subject_or_phrase_decides_the_status_and_the_date_header_dates_acceptance() {
+        let accepted = b"From: <notices@efsp.example.com>\r\n\
+Date: Tue, 6 Oct 2026 09:30:00 -0700\r\n\
+Subject: Filing Accepted - Transaction ID: EX-1001\r\n\r\n\
+Your filing was reviewed.\r\n";
+        let email = parse_email(accepted).unwrap();
+        assert_eq!(email.status, "accepted");
+        assert_eq!(email.accepted_on.as_deref(), Some("2026-10-06"));
+        assert_eq!(email.efsp.as_deref(), Some("efsp.example.com"));
+        assert!(!email.served);
+
+        let served = b"From: Sample EFSP <notices@efsp.example.com>\r\n\
+Subject: Notification of Service: Transaction #: EX-1002\r\n\r\n\
+Served.\r\n";
+        let email = parse_email(served).unwrap();
+        assert_eq!(email.status, "submitted");
+        assert!(email.served);
+        assert_eq!(email.efsp.as_deref(), Some("Sample EFSP"));
+
+        let rejected = b"From: <notices@efsp.example.com>\r\n\
+Subject: Update\r\n\r\n\
+Envelope No: 778899\r\nYour envelope has been rejected.\r\nReason: Missing cover sheet\r\n";
+        let email = parse_email(rejected).unwrap();
+        assert_eq!(email.envelope.as_deref(), Some("778899"));
+        assert_eq!(email.status, "rejected");
+        assert_eq!(email.note.as_deref(), Some("Missing cover sheet"));
+        assert!(parse_email(b"").is_err());
+    }
+
+    #[test]
+    fn status_words_subjects_and_phrases_map_to_transaction_states() {
+        for (value, status) in [
+            ("Accepted by clerk", Some("accepted")),
+            ("  filed", Some("accepted")),
+            ("Returned for correction", Some("rejected")),
+            ("processing", Some("submitted")),
+            ("Received", Some("submitted")),
+            ("-- ", None),
+            ("queued", None),
+        ] {
+            assert_eq!(status_word(value), status, "{value}");
+        }
+        assert_eq!(status_subject("Filing Returned"), Some(("rejected", false)));
+        assert_eq!(
+            status_subject("filing submitted: EX-1"),
+            Some(("submitted", false))
+        );
+        assert_eq!(status_subject("Filing acceptedness"), None);
+        assert_eq!(status_subject("Re: filing accepted"), None);
+        assert_eq!(status_phrase("It has been accepted."), Some("accepted"));
+        assert_eq!(status_phrase("Nothing decided"), None);
+        assert_eq!(envelope_number("subenvelope no: 12"), None);
+        assert_eq!(envelope_number("Envelope #: AB-12-"), Some("AB-12".into()));
+        assert_eq!(envelope_number("Envelope number pending"), None);
+        assert_eq!(
+            transaction_id("transaction is pending; transaction no.: TX-9"),
+            Some("TX-9".into())
+        );
+        assert_eq!(transaction_id("Transaction ID: none"), None);
+        let attachment = Attachment {
+            filename: "stamped.pdf".into(),
+            bytes: vec![0; 3],
+        };
+        assert_eq!(
+            format!("{attachment:?}"),
+            "Attachment { filename: \"stamped.pdf\", bytes: 3 }"
+        );
+    }
+
+    #[test]
     fn the_conformed_slug_is_stable_and_slug_safe() {
         assert_eq!(
             conformed_slug("EX-20261005-0042"),

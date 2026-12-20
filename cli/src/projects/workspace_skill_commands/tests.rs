@@ -322,3 +322,56 @@ async fn the_move_command_refuses_a_skill_the_release_layer_owns() {
     assert_eq!(run(move_to("demo")).await, ExitCode::FAILURE);
     assert_eq!(run(move_to("Not A Slug")).await, ExitCode::FAILURE);
 }
+
+#[test]
+fn a_skill_snapshot_refuses_links_git_metadata_and_a_missing_skill_file() {
+    let root = tempfile::tempdir().unwrap();
+    let skill = root.path().join("demo");
+    write(&skill, "SKILL.md", SKILL);
+    write(&skill, "scripts/run.sh", "#!/bin/sh\n");
+    fs::set_permissions(
+        skill.join("scripts/run.sh"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let snapshot = Snapshot::read(&skill).unwrap();
+    assert!(snapshot.0[Path::new("scripts/run.sh")].executable);
+    assert!(!snapshot.0[Path::new("SKILL.md")].executable);
+    assert_eq!(snapshot.markdown().unwrap(), SKILL);
+    assert_eq!(snapshot.digest(), Snapshot::read(&skill).unwrap().digest());
+    assert_ne!(snapshot.digest(), Snapshot::single(SKILL).digest());
+
+    let linked = root.path().join("linked");
+    std::os::unix::fs::symlink(&skill, &linked).unwrap();
+    let error = Snapshot::read(&linked).err().unwrap();
+    assert!(error.to_string().contains("must be a real directory"));
+
+    std::os::unix::fs::symlink(skill.join("SKILL.md"), skill.join("alias.md")).unwrap();
+    let error = Snapshot::read(&skill).err().unwrap();
+    assert!(error
+        .to_string()
+        .contains("link or special file at alias.md"));
+    fs::remove_file(skill.join("alias.md")).unwrap();
+
+    write(&skill, ".git/HEAD", "ref: refs/heads/main\n");
+    let error = Snapshot::read(&skill).err().unwrap();
+    assert!(error.to_string().contains("Git metadata"));
+    fs::remove_dir_all(skill.join(".git")).unwrap();
+
+    fs::remove_file(skill.join("SKILL.md")).unwrap();
+    let error = Snapshot::read(&skill).err().unwrap();
+    assert!(error.to_string().contains("no SKILL.md"));
+    fs::write(skill.join("SKILL.md"), [0xff, 0xfe]).unwrap();
+    let error = Snapshot::read(&skill).err().unwrap();
+    assert!(format!("{error:#}").contains("must be UTF-8"));
+}
+
+#[test]
+fn a_missing_move_ledger_is_empty_and_an_unreadable_one_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(Ledger::load(root.path()).unwrap().0.is_empty());
+    let ledger = root.path().join(SKILLS).join(LEDGER);
+    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    fs::write(&ledger, "not json").unwrap();
+    assert!(Ledger::load(root.path()).is_err());
+}

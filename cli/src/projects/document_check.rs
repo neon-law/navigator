@@ -4504,6 +4504,34 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_mount_root_or_drive_names_the_folder_it_could_not_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let locked = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let cloud = tempfile::tempdir().unwrap();
+        let root = cloud.path().join("CloudStorage");
+        let my_drive = root.join("GoogleDrive-lawyer@example.test/My Drive");
+        std::fs::create_dir_all(&my_drive).unwrap();
+        std::fs::write(root.join("README.txt"), "not a mount").unwrap();
+
+        locked(&my_drive, 0o000);
+        let candidate = resolve_drive_local_in("sample-matter", &root).unwrap_err();
+        locked(&my_drive, 0o755);
+        assert!(
+            format!("{candidate:#}").contains("sample-matter"),
+            "{candidate:#}"
+        );
+
+        locked(&root, 0o000);
+        let mount = resolve_drive_local_in("sample-matter", &root).unwrap_err();
+        locked(&root, 0o755);
+        assert!(format!("{mount:#}").starts_with("read "), "{mount:#}");
+        let other = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(cloud_storage_permission_note(&other, &root), None);
+    }
+
+    #[test]
     fn unreadable_folders_name_the_failed_read_and_cloud_storage_explains_itself() {
         use std::os::unix::fs::PermissionsExt as _;
         let locked = |path: &Path, mode| {

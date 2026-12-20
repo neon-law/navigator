@@ -214,3 +214,32 @@ pub(crate) fn run(repo: &Path, revision: &str) -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::check_snapshot_links;
+
+    #[test]
+    fn only_symlinks_that_stay_inside_the_snapshot_pass() {
+        let outside = tempfile::tempdir().unwrap();
+        let snapshot = tempfile::tempdir().unwrap();
+        let root = snapshot.path();
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join("navigator.yaml"), "project: sample\n").unwrap();
+        std::os::unix::fs::symlink(root.join("navigator.yaml"), root.join("inside")).unwrap();
+        check_snapshot_links(root).unwrap();
+
+        std::os::unix::fs::symlink(root.join(".git"), root.join("into-git")).unwrap();
+        let error = check_snapshot_links(root).unwrap_err();
+        assert!(error.to_string().contains("leaves the snapshot"));
+        std::fs::remove_file(root.join("into-git")).unwrap();
+
+        std::os::unix::fs::symlink(outside.path(), root.join("outside")).unwrap();
+        assert!(check_snapshot_links(root).is_err());
+        std::fs::remove_file(root.join("outside")).unwrap();
+
+        std::os::unix::fs::symlink(root.join("missing"), root.join("dangling")).unwrap();
+        let error = check_snapshot_links(root).unwrap_err();
+        assert!(format!("{error:#}").contains("resolve a tracked symlink"));
+    }
+}

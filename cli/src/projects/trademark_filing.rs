@@ -691,5 +691,182 @@ mod tests {
         assert!(super::fetch_tsdr(&server.uri(), "synthetic-key", "99-1")
             .await
             .is_err());
+        let error = super::fetch_tsdr(&server.uri(), "synthetic-key", "99000002")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("TSDR refused serial 99000002"));
+    }
+
+    #[tokio::test]
+    async fn a_live_desk_hands_entry_to_the_lawyer_and_needs_the_tsdr_key() {
+        let desk = super::Desk::new(None, Some("https://navigator.example.test".into()));
+        assert!(matches!(desk, super::Desk::Live { .. }));
+        desk.enter_trademark_center(
+            std::path::Path::new("trademarks/sample.yaml"),
+            &[],
+            &["documents/specimen.png".into()],
+        )
+        .unwrap();
+        if std::env::var_os(super::TSDR_KEY_ENV).is_none() {
+            let error = desk.tsdr("99000001").await.unwrap_err();
+            assert!(error.to_string().contains(super::TSDR_KEY_ENV));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_desk_reads_its_tsdr_copy_and_appends_each_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let desk = super::Desk::new(Some(dir.path().to_path_buf()), None);
+        let error = desk.tsdr("99000001").await.unwrap_err();
+        assert!(error.to_string().contains("read sandbox TSDR record"));
+        let due = chrono::NaiveDate::from_ymd_opt(2031, 1, 2).unwrap();
+        desk.open_task("Check status", due, "Read TSDR")
+            .await
+            .unwrap();
+        desk.queue_deadlines(vec![
+            serde_json::json!({"title": "one"}),
+            serde_json::json!({"title": "two"}),
+        ])
+        .await
+        .unwrap();
+        let tasks = std::fs::read_to_string(dir.path().join("tasks.jsonl")).unwrap();
+        assert!(tasks.contains("\"due_on\":\"2031-01-02\""));
+        let queued = std::fs::read_to_string(dir.path().join("deadline-review.jsonl")).unwrap();
+        assert_eq!(queued.lines().count(), 2);
+    }
+
+    const APPLICATION: &str = "
+mark:
+  text: SAMPLEMARK
+  type: standard_characters
+owner:
+  name: Sample Holdings LLC
+  entity_type: limited liability company
+  jurisdiction: Nevada
+classes:
+  - number: 9
+    basis: use_in_commerce
+    identification: Downloadable mobile applications for booking appointments
+    first_use: 2025-01-15
+    first_use_in_commerce: 2025-02-01
+    specimens:
+      - path: blobs/specimens/app-listing.png.yaml
+        kind: app_store
+        url: https://apps.example.com/samplemark
+        accessed_on: 2026-11-30
+";
+
+    fn application() -> model::trademark::TrademarkApplication {
+        model::trademark::parse_yaml(APPLICATION).unwrap()
+    }
+
+    #[test]
+    fn a_submission_needs_a_digit_serial_and_stages_its_receipt_as_a_pdf_by_default() {
+        let root = tempfile::tempdir().unwrap();
+        let receipt = root.path().join("receipt");
+        std::fs::write(&receipt, b"%PDF-1.4 receipt").unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2030, 3, 4).unwrap();
+        let mut application = application();
+        let bad = super::Submission {
+            serial: "SN-1".into(),
+            receipt: receipt.clone(),
+        };
+        let error = super::record_submission(root.path(), "sample", &mut application, &bad, day)
+            .unwrap_err();
+        assert!(error.to_string().contains("digits only"));
+        let missing = super::Submission {
+            serial: "99000001".into(),
+            receipt: root.path().join("absent.pdf"),
+        };
+        assert!(
+            super::record_submission(root.path(), "sample", &mut application, &missing, day)
+                .is_err()
+        );
+        let given = super::Submission {
+            serial: " 99000001 ".into(),
+            receipt,
+        };
+        super::record_submission(root.path(), "sample", &mut application, &given, day).unwrap();
+        let filed = application.filed.unwrap();
+        assert_eq!(filed.serial_number.as_deref(), Some("99000001"));
+        assert!(filed
+            .receipt
+            .unwrap()
+            .ends_with("2030.03.04_sample-filing-receipt.pdf.yaml"));
+    }
+
+    #[test]
+    fn specimens_must_be_pointers_whose_bytes_are_already_synced() {
+        let root = tempfile::tempdir().unwrap();
+        let mut application = application();
+        let error = super::specimen_files(root.path(), &application).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("run `navigator project sync` first"));
+        let bytes = root.path().join("documents/specimens/app-listing.png");
+        std::fs::create_dir_all(bytes.parent().unwrap()).unwrap();
+        std::fs::write(&bytes, b"png").unwrap();
+        assert_eq!(
+            super::specimen_files(root.path(), &application).unwrap(),
+            ["documents/specimens/app-listing.png"]
+        );
+        application.classes[0].specimens[0].path = "documents/app-listing.png".into();
+        let error = super::specimen_files(root.path(), &application).unwrap_err();
+        assert!(error.to_string().contains("is not a Pointer under blobs/"));
+    }
+
+    #[test]
+    fn accepted_wording_reads_only_registered_applications_once_per_identification() {
+        let dir = tempfile::tempdir().unwrap();
+        let registered = format!(
+            "{APPLICATION}filed:\n  serial_number: '99000001'\n  registration_number: '7000001'\n"
+        );
+        let write = |relative: &str, contents: &str| {
+            let path = dir.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        };
+        write("trademarks/registered.yaml", &registered);
+        write("matter/trademarks/again.yml", &registered);
+        write("trademarks/pending.yaml", APPLICATION);
+        write(
+            "trademarks/filed.yaml",
+            &format!("{APPLICATION}filed:\n  serial_number: '99000002'\n"),
+        );
+        write("trademarks/broken.yaml", "mark: [");
+        write("trademarks/notes.txt", &registered);
+        write("documents/trademarks/hidden.yaml", &registered);
+        write(".cache/trademarks/hidden.yaml", &registered);
+        let found = super::accepted_wording(dir.path());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].class, 9);
+        assert_eq!(found[0].serial_number, "99000001");
+    }
+
+    #[test]
+    fn a_staged_document_is_reused_only_for_identical_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2030, 3, 4).unwrap();
+        let later = chrono::NaiveDate::from_ymd_opt(2030, 3, 5).unwrap();
+        let (first, written) =
+            super::stage_document(root.path(), "receipt", "pdf", b"one", day).unwrap();
+        assert!(written);
+        assert!(first.ends_with("2030.03.04_receipt.pdf"));
+        let (again, written) =
+            super::stage_document(root.path(), "receipt", "pdf", b"one", later).unwrap();
+        assert!(!written);
+        assert_eq!(again, first);
+        let (changed, written) =
+            super::stage_document(root.path(), "receipt", "pdf", b"two", later).unwrap();
+        assert!(written);
+        assert!(changed.ends_with("2030.03.05_receipt.pdf"));
+        assert_eq!(
+            super::pointer_for(root.path(), &first),
+            format!(
+                "blobs/{}/2030.03.04_receipt.pdf.{}",
+                super::RECORD_FOLDER,
+                crate::document_sync::POINTER_EXTENSION
+            )
+        );
     }
 }

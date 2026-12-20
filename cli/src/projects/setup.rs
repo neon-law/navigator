@@ -542,4 +542,80 @@ mod tests {
     fn unknown_provider_outcomes_fail_closed() {
         assert!(!succeeded(&resource("provider_unknown")));
     }
+
+    fn outcome(code: Option<&str>, detail: Option<&str>) -> crate::remote::IntegrationOutcome {
+        crate::remote::IntegrationOutcome {
+            project_code: code.map(str::to_owned),
+            outcome: "created".into(),
+            detail: detail.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn an_integration_result_counts_only_for_its_own_project() {
+        use super::{integration_result, one_integration_result};
+        let plain = integration_result("acme", Ok(outcome(Some("acme"), None)));
+        assert_eq!((plain.outcome.as_str(), plain.detail), ("created", None));
+        let detailed = integration_result("acme", Ok(outcome(Some("acme"), Some("channel #acme"))));
+        assert_eq!(detailed.detail.as_deref(), Some("channel #acme"));
+        assert_eq!(
+            integration_result("acme", Ok(outcome(Some("other"), None))).outcome,
+            "malformed_result"
+        );
+        let failed = integration_result("acme", Err(anyhow::anyhow!("door closed")));
+        assert_eq!(failed.outcome, "request_failed");
+        assert_eq!(failed.detail.as_deref(), Some("door closed"));
+
+        let one = [outcome(Some("acme"), None)];
+        assert_eq!(one_integration_result(&one).unwrap().outcome, "created");
+        assert!(one_integration_result(&[]).is_err());
+        assert!(one_integration_result(&[one[0].clone(), one[0].clone()]).is_err());
+    }
+
+    #[test]
+    fn surfaces_report_each_status_and_a_failed_read_fails_both() {
+        let outcomes = surface_results(Ok(ProjectSurfaces {
+            code: "acme".to_string(),
+            documents_prefix: "projects/acme/documents".to_string(),
+            drive_folder_id: None,
+            drive_status: SurfaceStatus::Adopted,
+            drive_detail: None,
+            repository_url: Some("not a url".to_string()),
+            repository_status: SurfaceStatus::Reopened,
+            repository_detail: None,
+        }));
+        assert_eq!(outcomes[0].1.outcome, "adopted");
+        assert_eq!(outcomes[1].0, "repository");
+        assert_eq!(outcomes[1].1.outcome, "reopened");
+        let created = super::surface_outcome(SurfaceStatus::Created, None);
+        assert_eq!(created.outcome, "created");
+        let present = super::surface_outcome(SurfaceStatus::Present, None);
+        assert_eq!(present, resource("present"));
+        let skipped = super::surface_outcome(SurfaceStatus::Skipped, None);
+        assert_eq!(
+            skipped.detail.as_deref(),
+            Some("provider is not configured")
+        );
+        let failed = surface_results(Err(anyhow::anyhow!("surfaces unavailable")));
+        assert!(failed.iter().all(|(_, row)| row.outcome == "request_failed"
+            && row.detail.as_deref() == Some("surfaces unavailable")));
+    }
+
+    #[tokio::test]
+    async fn setup_refuses_a_missing_invalid_or_unknown_project_before_any_provider_work() {
+        use std::process::ExitCode;
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([])).await;
+        let host = server.uri();
+        for code in [None, Some("Not A Code"), Some("unknown-matter")] {
+            assert_eq!(
+                super::run(Some(&host), code, false, false).await,
+                ExitCode::from(2),
+                "{code:?}"
+            );
+        }
+        assert_eq!(
+            super::run(Some("http://127.0.0.1:9"), Some("acme"), false, true).await,
+            ExitCode::from(2)
+        );
+    }
 }
