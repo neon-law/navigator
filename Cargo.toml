@@ -302,11 +302,11 @@ missing_panics_doc = "allow"
 lto = "thin"
 codegen-units = 1
 
-# `portal` keeps one codegen unit when CI sets `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16`
-# for the rest: sixteen units optimized in parallel OOM-killed it on the 32 GB baseline
-# runner (release run 50565804154), where one unit fits (`navigator-ops`, run 50466310617).
+# `portal` is Axum glue around crates that keep opt-level 3 (`pdf`, `word`, `forms`).
+# At opt-level 3 with LTO off, optimizing its 181k lines peaked past 30 GB and
+# OOM-killed the 32 GB baseline runner (kind-release run 50589526725).
 [profile.release.package.portal]
-codegen-units = 1
+opt-level = 1
 
 # The forms guard tests parse + fill the real multi-megabyte government
 # packets on every `cargo test`; debug-built lopdf turns that into
