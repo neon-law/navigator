@@ -3,10 +3,11 @@ title: "Relationship Edge"
 description: "A Relationship Edge is a typed graph connection between a Person or Entity on each end."
 ---
 
-A typed, directed graph edge with a [Person](person.md) or [Entity](entity.md) on **each** end — the two-sided
-relationship the [Conflict-Check Graph](conflict-check-graph.md) traverses, read "A `<kind>` B". The [Relationship
-Log](relationship-log.md), by contrast, is a one-sided audit trail. Its `kind` is a [Relationship Edge
-Kind](relationship-edge-kind.md); governance and ownership stay [Person–Entity Roles](personentity-role.md).
+A note of a relationship in the relationship graph: a typed, directed edge with a [Person](person.md) or
+[Entity](entity.md) on **each** end, read "A `<kind>` B", which the [Conflict-Check Graph](conflict-check-graph.md)
+traverses. The [Relationship Log](relationship-log.md), by contrast, is a one-sided audit trail. Its `kind` is a
+[Relationship Edge Kind](relationship-edge-kind.md); governance and ownership stay [Person–Entity
+Roles](personentity-role.md).
 
 Code: `store::relationships::Relationship`, `store::relationships::record`.
 
@@ -19,7 +20,7 @@ Code: `store::relationships::Relationship`, `store::relationships::record`.
   `adverse_to` edge at `confidence_pct` 100 from the client — the Project's Entity or its client DRI — to a party the
   Project first recorded as a [Project Reference](project-reference.md). Its `source_id` is the Relationship Log row the
   write appends, so its provenance names the matter.
-- **Scope, the target design.** Every edge, and every Relationship Log row, carries three anchors: the
+- **Scope.** Every edge, and every Relationship Log row, carries three anchors: the
   [Project](project.md) it was learned in (optional), the attorney who recorded it (from the signed-in session, never a
   flag), and the [Firm](firm.md). It appears in the Project, attorney, and Firm graphs; scope records where a fact was
   learned and never hides it from a broader scope. Today a Project adversity write records its Project, author, and

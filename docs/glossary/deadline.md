@@ -37,8 +37,7 @@ malpractice-relevant records.
 
 **Role and status.** `calendar_role` is `firm` (our obligation), `opponent` (the other side's deadline), or `hearing`
 (an appearance, not our filing obligation). `status` is `open`, `complete`, or `cancelled`; neither transition deletes
-the row. *Hard* or *soft* is read from `authority_kind`, never stored. Every change, in Navigator or in Google Calendar,
-is recorded with who made it and where.
+the row. Every change, in Navigator or in Google Calendar, is recorded with who made it and where.
 
 [Deadlines, Tasks, and calendars](../deadlines.md) covers due dates and cutoffs, scheduling buffers, the calendar
 description, reminders, effort, completion and deferral, and where Deadlines show.

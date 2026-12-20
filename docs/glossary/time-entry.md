@@ -21,11 +21,11 @@ Code: `store::time_entries::TimeEntry`, `store::time_entries::edit`, `cli::proje
 - Approving staged work against a [Legal Plan Claim](legal-plan-claim.md) with verified terms prices and links the entry
   in the same transaction; the link replaces an equal attestation for the same service date and keeps the work out of
   direct invoices.
-- Before invoicing, a lawyer may correct it: fewer hours than were reasonable to bill, the date, description, activity,
-  or billable flag. The attorney edits their own entries; an admin of the matter's Firm, and the Owner, may edit
-  anyone's. An edit keeps the matter, attorney, and saved rate (an entry turned billable takes its rate then) and
-  appends an `edited` event with the before and after state. Once drawn into a billing batch, invoiced, or written off,
-  the entry is no longer editable.
+- Before invoicing, a lawyer may correct it: hours (a lawyer may bill fewer hours than the work earned), the date,
+  description, activity, or billable flag. The attorney edits their own entries; an admin of the matter's Firm, and the
+  Owner, may edit anyone's. An edit keeps the matter, attorney, and saved rate (an entry turned billable takes its rate
+  then) and appends an `edited` event with the before and after state. Once drawn into a billing batch, invoiced, or
+  written off, the entry is no longer editable.
 - Work billed directly in Stripe is linked to an imported invoice: see [Link existing Stripe
   charges](../stripe-billing.md#link-existing-stripe-charges-to-time-and-costs).
 
