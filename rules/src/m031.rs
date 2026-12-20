@@ -82,4 +82,14 @@ mod tests {
         let v = M031BlanksAroundFences.lint(&f("para\n```rust\ncode\n```\n"));
         assert_eq!(v.len(), 1);
     }
+    #[test]
+    fn flags_fence_without_following_blank() {
+        let v = M031BlanksAroundFences.lint(&f("para\n\n```rust\ncode\n```\nafter\n"));
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].line, 5);
+        assert_eq!(
+            v[0].message,
+            "Fenced code block must have a blank line after it"
+        );
+    }
 }

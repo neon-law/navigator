@@ -9,10 +9,6 @@ impl Rule for S105DocumentTerminology {
         "S105"
     }
 
-    fn description(&self) -> &'static str {
-        "Use the glossary's Pointer, Blob, and Matter Folder terms"
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let path = file.path.to_string_lossy().replace('\\', "/");
         if !(path.contains("docs/")

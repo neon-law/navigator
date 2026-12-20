@@ -163,10 +163,6 @@ impl Rule for S106MarkdownHygiene {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Markdown must be valid UTF-8 with no control characters or disallowed non-ASCII characters"
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let contents = &file.contents;
         contents
@@ -408,6 +404,35 @@ mod tests {
                 "{messages:?}"
             );
         }
+    }
+
+    #[test]
+    fn every_vulgar_fraction_has_its_ascii_spelling_and_the_fix_writes_it() {
+        let table = [
+            ('\u{2150}', "1/7"),
+            ('\u{2151}', "1/9"),
+            ('\u{2152}', "1/10"),
+            ('\u{2155}', "1/5"),
+            ('\u{2156}', "2/5"),
+            ('\u{2157}', "3/5"),
+            ('\u{2158}', "4/5"),
+            ('\u{2159}', "1/6"),
+            ('\u{215A}', "5/6"),
+            ('\u{215B}', "1/8"),
+            ('\u{215C}', "3/8"),
+            ('\u{215D}', "5/8"),
+        ];
+        for (ch, spelling) in table {
+            assert_eq!(S106MarkdownHygiene::ascii_spelling(ch), Some(spelling));
+            assert_eq!(
+                fixed(&format!("Lot {ch} share.\n")),
+                format!("Lot {spelling} share.\n")
+            );
+        }
+        // One-third has a spelling but is allowlisted, so it is never rewritten.
+        assert_eq!(S106MarkdownHygiene::ascii_spelling('\u{2153}'), Some("1/3"));
+        assert_eq!(fixed("Lot \u{2153} share.\n"), "Lot \u{2153} share.\n");
+        assert_eq!(S106MarkdownHygiene::ascii_spelling('x'), None);
     }
 
     #[test]

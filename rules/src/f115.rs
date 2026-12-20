@@ -516,23 +516,15 @@ fn check_declared_signer_backing(
                 continue;
             }
         }
+        // A `person__<role>` state always has the `person` type, which
+        // carries the name and email the envelope needs.
         let state = format!("person__{role}");
-        let Some(&ty) = state_type.get(state.as_str()) else {
+        if !state_type.contains_key(state.as_str()) {
             violations.push(violation(
                 file,
                 format!(
                     "declared signer role `{role}` has no questionnaire state \
                      `{state}` carrying at least a name and an email"
-                ),
-            ));
-            continue;
-        };
-        if ty != "person" {
-            violations.push(violation(
-                file,
-                format!(
-                    "declared signer role `{role}` must be backed by a `person` \
-                     state (`{state}`) carrying at least a name and an email"
                 ),
             ));
         }
@@ -783,6 +775,51 @@ mod tests {
             .lint(&file(&else_if_after_else))
             .iter()
             .any(|violation| violation.message.contains("cannot follow `{{else}}`")));
+    }
+
+    fn messages(states: &str, body: &str) -> Vec<String> {
+        F115PathResolution
+            .lint(&file(&tmpl(states, body)))
+            .into_iter()
+            .map(|violation| violation.message)
+            .collect()
+    }
+
+    #[test]
+    fn unbalanced_and_malformed_iterators_are_named() {
+        let states = "  BEGIN:\n    _: people__heirs\n  people__heirs:\n    _: END\n  END: {}\n";
+        assert_eq!(
+            messages(states, "{{#for heir people__heirs}}x"),
+            ["Malformed iterator `{{#for heir people__heirs}}` — expected `#for <var> in <state>`"]
+        );
+        assert_eq!(
+            messages(
+                states,
+                "{{#for heir in people__missing}}{{heir.name}}{{/for}}"
+            ),
+            [
+                "Iterator `#for heir in people__missing` names undeclared questionnaire state \
+              `people__missing`"
+            ]
+        );
+        assert_eq!(
+            messages(states, "Stray {{/for}} marker."),
+            ["`{{/for}}` without a matching `{{#for}}`"]
+        );
+    }
+
+    #[test]
+    fn stray_conditional_markers_are_named() {
+        let states =
+            "  BEGIN:\n    _: custom_yes_no__approved\n  custom_yes_no__approved:\n    _: END\n  END: {}\n";
+        assert_eq!(
+            messages(states, "{{else if custom_yes_no__approved}}x"),
+            ["`{{else if}}` without a matching `{{#if}}`"]
+        );
+        assert_eq!(
+            messages(states, "Stray {{/if}} marker."),
+            ["`{{/if}}` without a matching `{{#if}}`"]
+        );
     }
 
     fn choice_template(body: &str) -> String {
@@ -1048,8 +1085,7 @@ mod tests {
             v.iter().any(|x| {
                 x.code == "N115"
                     && x.message.contains("confirming_assignor")
-                    && (x.message.contains("questionnaire")
-                        || x.message.contains("name and an email"))
+                    && x.message.contains("name and an email")
             }),
             "a declared role with no person state must fail N115; got {v:?}"
         );

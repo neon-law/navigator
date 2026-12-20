@@ -31,10 +31,6 @@ impl Rule for S107CourtFilingMetadata {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Court-filing Agent Skills declare their metadata and entry guides describe registration"
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let path = file.path.to_string_lossy().replace('\\', "/");
         let Some(name) = skill_name(&path) else {

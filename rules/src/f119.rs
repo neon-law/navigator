@@ -153,10 +153,6 @@ impl Rule for F119GithubNotation {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         // Fires only on a declared GitHub notation. Everything else — a
         // legal template, a blog post, plain prose — is another family's

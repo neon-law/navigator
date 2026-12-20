@@ -369,10 +369,6 @@ impl Rule for F117GlossaryBackedCustomText {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let Some(fm) = frontmatter::extract(&file.contents) else {
             return Vec::new();

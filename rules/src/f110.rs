@@ -126,10 +126,6 @@ impl Rule for F110JurisdictionPath {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Notation templates live on the catalog shelves or as a direct Project blueprint file"
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let project_repository = is_project_repository_tree(&file.path);
         let Some((directory, rel)) = Self::segments_under_tree(&file.path, project_repository)

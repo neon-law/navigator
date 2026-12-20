@@ -20,10 +20,6 @@ impl Rule for E001EventTimestamp {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Events must declare both a `starts_at` timestamp and a `timezone`."
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let report = |message: &str| -> Vec<Violation> {
             vec![Violation {
@@ -100,5 +96,27 @@ mod tests {
         let v = E001EventTimestamp.lint(&file("---\ntimezone: America/Denver\n---\n"));
         assert_eq!(v.len(), 1);
         assert!(v[0].message.contains("starts_at"));
+    }
+
+    #[test]
+    fn flags_missing_frontmatter_and_blank_fields() {
+        let messages = |body: &str| -> Vec<String> {
+            E001EventTimestamp
+                .lint(&file(body))
+                .into_iter()
+                .map(|v| v.message)
+                .collect()
+        };
+        assert_eq!(
+            messages("No frontmatter here.\n"),
+            ["Missing frontmatter (an event must declare `starts_at` and `timezone`)"]
+        );
+        assert_eq!(
+            messages("---\nstarts_at: \"\"\ntimezone: \"\"\n---\n"),
+            [
+                "Frontmatter `starts_at` is empty",
+                "Frontmatter `timezone` is empty"
+            ]
+        );
     }
 }

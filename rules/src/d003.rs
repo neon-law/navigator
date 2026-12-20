@@ -29,10 +29,6 @@ impl Rule for D003RequiredSection {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let mut out = Vec::new();
         for page in declared_pages(&file.contents) {

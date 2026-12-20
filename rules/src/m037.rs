@@ -227,6 +227,23 @@ mod tests {
     }
 
     #[test]
+    fn fix_copies_code_spans_strong_runs_and_unpaired_markers_verbatim() {
+        // A double-tick span holding a single tick, a strong run whose
+        // closer is preceded by a lone marker, and an unpaired trailing
+        // marker all survive the trim untouched.
+        assert_eq!(
+            fixed("Run ``a ` b`` then * pad * and **x _y** z_ end _\n"),
+            "Run ``a ` b`` then *pad* and **x _y** z_ end _\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_marker_pair_is_not_padding() {
+        assert_eq!(M037NoSpaceInEmphasis.lint(&f("A * then *\n")).len(), 1);
+        assert!(M037NoSpaceInEmphasis.lint(&f("Odd *_* marks\n")).is_empty());
+    }
+
+    #[test]
     fn fix_trims_emphasis_padding() {
         assert_eq!(fixed("This * is * not fine.\n"), "This *is* not fine.\n");
         assert_eq!(

@@ -33,11 +33,6 @@ impl Rule for E002EventTemplateExclusive {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "A file is either an event (`starts_at`) or a notation template \
-         (`questionnaire`/`workflow`), never both."
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let is_event = has_key(&file.contents, "starts_at");
         let is_template =

@@ -1153,4 +1153,296 @@ mod tests {
             assert!(Due::from_fields(None, Some(date)).is_err());
         }
     }
+
+    fn at(value: &str) -> DateTime<FixedOffset> {
+        DateTime::parse_from_rfc3339(value).unwrap()
+    }
+
+    #[test]
+    fn instants_read_in_the_recorded_zone_or_the_matching_united_states_zone() {
+        // 20:00 at -05:00 in November is Eastern Standard Time.
+        let evening = at("2026-11-02T20:00:00-05:00");
+        assert_eq!(
+            readable_instant(evening, None),
+            "Monday, November 2, 2026 at 8 p.m. Eastern Time"
+        );
+        assert_eq!(
+            readable_instant(evening, Some(chrono_tz::America::Los_Angeles)),
+            "Monday, November 2, 2026 at 5 p.m. Pacific Time"
+        );
+        assert_eq!(
+            readable_instant(evening, Some(chrono_tz::Europe::London)),
+            "Tuesday, November 3, 2026 at 1 a.m. London time"
+        );
+        // No United States zone sits at +05:30, so the offset is spelled out.
+        assert_eq!(
+            readable_instant(at("2026-11-02T00:15:00+05:30"), None),
+            "Monday, November 2, 2026 at 12:15 a.m. (UTC+05:30)"
+        );
+        // Summer -07:00 is both Pacific Daylight and Arizona's Mountain
+        // Standard Time; with no recorded zone the first listed match wins.
+        assert_eq!(
+            submit_by_line(at("2026-07-14T12:30:00-07:00"), None),
+            "Submit by: Tuesday, July 14, 2026 at 12:30 p.m. Mountain Time"
+        );
+        assert_eq!(
+            zone_name(chrono_tz::America::Argentina::Buenos_Aires),
+            "Buenos Aires time"
+        );
+    }
+
+    #[test]
+    fn an_appearance_line_shortens_same_day_busy_times() {
+        let zone = Some(chrono_tz::America::Chicago);
+        let same_day = appearance_line(
+            at("2026-07-14T09:00:00-05:00"),
+            at("2026-07-14T08:00:00-05:00"),
+            at("2026-07-14T10:30:00-05:00"),
+            zone,
+        );
+        assert!(
+            same_day.starts_with(
+                "Starts Tuesday, July 14, 2026 at 9 a.m. Central Time. Busy from 8 a.m. until 10:30 a.m."
+            ),
+            "{same_day}"
+        );
+        let spanning = appearance_line(
+            at("2026-07-14T09:00:00-05:00"),
+            at("2026-07-13T17:00:00-05:00"),
+            at("2026-07-15T09:00:00-05:00"),
+            zone,
+        );
+        assert!(
+            spanning.contains(
+                "Busy from Monday, July 13, 2026 at 5 p.m. Central Time until Wednesday, July 15, \
+                 2026 at 9 a.m. Central Time"
+            ),
+            "{spanning}"
+        );
+    }
+
+    #[test]
+    fn event_details_list_the_deadline_facts_in_one_fixed_order() {
+        let due_on = DueOn {
+            date: NaiveDate::from_ymd_opt(2026, 7, 14).unwrap(),
+            timezone: chrono_tz::America::Denver,
+            cutoff: Some(NaiveTime::from_hms_opt(17, 0, 0).unwrap()),
+        };
+        let hard = EventDetails {
+            project_code: "sample-litigation",
+            title: Some("  Answer due "),
+            authority_kind: "court_rule",
+            authority: "Rule 12(a)",
+            due_at: at("2026-07-14T17:00:00-06:00"),
+            due_on: Some(&due_on),
+            notes: Some(" Confirm service date. "),
+            source_document: Some("documents/summons.pdf"),
+            origin: Some("https://navigator.example.com"),
+        };
+        assert_eq!(
+            hard.description(),
+            "What: Answer due\n\
+             Binds: Hard — court rule: Rule 12(a)\n\
+             Due: Tuesday, July 14, 2026 at 5 p.m. Mountain Time\n\
+             Notes: Confirm service date.\n\
+             Source document: documents/summons.pdf\n\
+             Matter page: https://navigator.example.com/app/projects/sample-litigation"
+        );
+        let soft = EventDetails {
+            title: Some("   "),
+            authority_kind: "internal",
+            authority: "Draft review",
+            due_on: None,
+            notes: Some("  "),
+            source_document: None,
+            origin: None,
+            ..hard
+        };
+        assert_eq!(
+            soft.description(),
+            "What: Matter deadline\n\
+             Binds: Soft — internal target\n\
+             Context: Draft review\n\
+             Due: Tuesday, July 14, 2026 at 5 p.m. Mountain Time"
+        );
+        let bare = EventDetails {
+            authority_kind: "contract",
+            authority: " ",
+            ..soft
+        };
+        assert!(bare.description().contains("Binds: Hard — contract\n"));
+        let internal_without_context = EventDetails {
+            authority_kind: "internal",
+            ..bare
+        };
+        assert!(!internal_without_context.description().contains("Context"));
+    }
+
+    #[test]
+    fn calendar_summaries_fall_back_to_the_role_and_category() {
+        let summary = |title: &str, role: &str, kind: &str, category, status: &str| {
+            calendar_summary("sample-estate", title, role, kind, category, status)
+        };
+        assert_eq!(
+            summary("File inventory", "deadline", "statute", None, "open"),
+            "sample-estate: File inventory"
+        );
+        assert_eq!(
+            summary(
+                " ",
+                "deadline",
+                "statute",
+                Some(Category::Court),
+                "complete"
+            ),
+            "sample-estate: DEADLINE – Statutory deadline (complete)"
+        );
+        assert_eq!(
+            summary(
+                "",
+                "hearing",
+                "court_setting",
+                Some(Category::Internal),
+                "open"
+            ),
+            "sample-estate: HEARING – Hearing"
+        );
+        assert_eq!(
+            summary(
+                "",
+                "opponent",
+                "court_order",
+                Some(Category::Discovery),
+                "open"
+            ),
+            "sample-estate: DISCOVERY – Court order deadline (opponent)"
+        );
+        for (kind, category, expected) in [
+            (
+                "court_rule",
+                Some(Category::Tickler),
+                "TICKLER – Court rule deadline",
+            ),
+            (
+                "case_law",
+                Some(Category::TrialDay),
+                "TRIAL – Case law deadline",
+            ),
+            (
+                "contract",
+                Some(Category::Deposition),
+                "DEPOSITION – Contract deadline",
+            ),
+            (
+                "internal",
+                Some(Category::Conference),
+                "CONFERENCE – Internal deadline",
+            ),
+            (
+                "internal",
+                Some(Category::Consult),
+                "CONSULT – Internal deadline",
+            ),
+            ("internal", Some(Category::Call), "CALL – Internal deadline"),
+            (
+                "internal",
+                Some(Category::Internal),
+                "INTERNAL – Internal deadline",
+            ),
+            ("internal", None, "Internal deadline"),
+        ] {
+            assert_eq!(
+                summary("", "deadline", kind, category, "open"),
+                format!("sample-estate: {expected}")
+            );
+        }
+    }
+
+    #[test]
+    fn default_reminders_follow_the_kind_and_the_internal_lead() {
+        assert_eq!(
+            default_reminders("open", Some(Category::Hearing), "court_setting", None),
+            Some(vec![1_440, 300])
+        );
+        assert_eq!(
+            default_reminders("open", Some(Category::Call), "internal", Some(1)),
+            Some(vec![1_440, 300])
+        );
+        assert_eq!(
+            default_reminders("open", None, "internal", None),
+            Some(vec![])
+        );
+        assert_eq!(
+            default_reminders("open", None, "internals", None),
+            Some(vec![10_080, 5_760, 1_440])
+        );
+        assert_eq!(
+            default_reminders("open", None, "intxrnal", None),
+            Some(vec![10_080, 5_760, 1_440])
+        );
+        assert_eq!(
+            default_reminders("open", Some(Category::Deposition), "statute", Some(7)),
+            Some(vec![10_080, 5_760, 1_440])
+        );
+        assert_eq!(
+            default_reminders("complete", Some(Category::Hearing), "statute", None),
+            Some(vec![])
+        );
+        assert_eq!(
+            default_reminders("open", Some(Category::Tickler), "statute", Some(i64::MAX)),
+            None
+        );
+    }
+
+    #[test]
+    fn court_review_and_effort_defaults_follow_the_authority_and_category() {
+        assert!(requires_court_review("deadline", "court_order", None));
+        assert!(requires_court_review("hearing", "internal", None));
+        assert!(requires_court_review(
+            "deadline",
+            "internal",
+            Some("trial_day")
+        ));
+        assert!(!requires_court_review(
+            "deadline",
+            "contract",
+            Some("internal")
+        ));
+        assert_eq!(Category::Court.default_effort_minutes(), 360);
+        assert_eq!(Category::Discovery.default_effort_minutes(), 240);
+        assert_eq!(Category::Internal.default_effort_minutes(), 30);
+        assert_eq!(Category::Tickler.default_effort_minutes(), 15);
+        assert_eq!(Category::Call.default_effort_minutes(), 0);
+        assert_eq!(EffortSource::Reviewed.label(), "Lawyer-reviewed estimate");
+    }
+
+    #[test]
+    fn due_fields_require_exactly_one_form_and_round_trip() {
+        assert_eq!(
+            Due::from_fields(None, None),
+            Err("supply exactly one of due_at and due_on")
+        );
+        assert_eq!(
+            Due::from_fields(Some("tomorrow"), None),
+            Err("due_at must be an RFC 3339 timestamp with an explicit offset")
+        );
+        let due = Due::from_fields(Some(" 2026-07-14T17:00:00-06:00 "), None).unwrap();
+        assert_eq!(
+            due.into_fields().unwrap(),
+            ("2026-07-14T17:00:00-06:00".to_string(), None)
+        );
+        let on = DueOn {
+            date: NaiveDate::from_ymd_opt(2026, 7, 14).unwrap(),
+            timezone: chrono_tz::America::Denver,
+            cutoff: None,
+        };
+        assert_eq!(on.display_date(), "Tuesday, July 14, 2026");
+        assert_eq!(on.cutoff_description(), None);
+        let (instant, kept) = Due::from_fields(None, Some(on.clone()))
+            .unwrap()
+            .into_fields()
+            .unwrap();
+        assert_eq!(instant, "2026-07-15T00:00:00-06:00");
+        assert_eq!(kept, Some(on));
+    }
 }

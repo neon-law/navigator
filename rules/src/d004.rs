@@ -21,10 +21,6 @@ impl Rule for D004LensComposition {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let known: Vec<&str> = Lens::ALL.iter().map(|l| l.as_str()).collect();
         let mut out = Vec::new();

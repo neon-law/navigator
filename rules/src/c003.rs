@@ -37,10 +37,6 @@ impl Rule for C003BlogFilename {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Blog post filenames must be `YYYYMMDD_slug.md`."
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let stem = file
             .path
