@@ -128,7 +128,7 @@ mod tests {
         assert!(config["spec"]["customRequestHeaders"].is_mapping());
     }
 
-    fn config(public_host: &str) -> ShipConfig {
+    fn config(public_host: &str, staging: bool) -> ShipConfig {
         ShipConfig {
             name: "example-prod".into(),
             environment: store::DeploymentEnvironment::Production,
@@ -140,6 +140,7 @@ mod tests {
             namespace: "navigator".into(),
             web_image_name: "neon-server".into(),
             public_host: public_host.into(),
+            staging,
             asset_base_url: format!("https://{public_host}/assets"),
             google_service_account_id: "navigator-web".into(),
             primary_domain: "example.test".into(),
@@ -150,8 +151,8 @@ mod tests {
 
     #[test]
     fn a_staging_row_or_a_dry_run_clears_nothing_and_a_clear_targets_every_path_of_one_url_map() {
-        invalidate(&config("www.neonlaw.com"), false).unwrap();
-        invalidate(&config("www.example.test"), true).unwrap();
+        invalidate(&config("www.neonlaw.com", true), false).unwrap();
+        invalidate(&config("www.example.test", false), true).unwrap();
         let command = invalidate_command("example-project", "k8s2-um-web");
         assert_eq!(command.get_program(), "gcloud");
         assert_eq!(
