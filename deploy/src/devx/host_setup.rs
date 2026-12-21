@@ -250,8 +250,16 @@ mod tests {
     use super::super::brand_readiness::{CommandOutcome, CommandRunner};
     use super::super::dns;
     use super::super::ship::ShipConfig;
-    use super::{gateway_ip, plan, run_with, sign_in_detours};
+    use super::{gateway_ip, plan, registrable_domain, run_with, sign_in_detours};
     use views::brand::BrandKey;
+
+    #[test]
+    fn a_subdomain_lives_in_the_zone_of_its_last_two_labels() {
+        assert_eq!(registrable_domain("brand.neonlaw.com"), "neonlaw.com");
+        assert_eq!(registrable_domain("a.b.example.org"), "example.org");
+        assert_eq!(registrable_domain("example.org"), "example.org");
+        assert_eq!(registrable_domain("localhost"), "localhost");
+    }
 
     /// A DNS zone holding `existing`, recording every write it is asked for.
     #[derive(Default)]

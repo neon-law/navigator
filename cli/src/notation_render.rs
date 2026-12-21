@@ -1363,6 +1363,46 @@ pub fn run(action: RenderCmd) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A letter reads its Firm from the nearest manifest: a malformed one is
+    /// refused, a Guieb & Shook letter falls back to the compiled frame with
+    /// no session, and an answered Firm name that disagrees is refused. Any
+    /// other frame binds the name without a letterhead.
+    #[tokio::test]
+    async fn firm_identity_follows_the_manifest_and_refuses_a_disagreeing_name() {
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("letter.md");
+        std::fs::write(&file, "---\nkind: letter\n---\nBody.\n").unwrap();
+        let letter = pdf::OutputFormat::Letter(pdf::LetterBlocks::default());
+        let resolve = |answers: &[(String, String)], format: &pdf::OutputFormat| {
+            resolve_firm_identity(&file, "---\nkind: letter\n---\n", answers, format, false)
+        };
+
+        std::fs::write(dir.path().join("navigator.yaml"), "project: [unclosed\n").unwrap();
+        assert!(resolve(&[], &letter).is_err());
+        assert!(resolve(&[], &pdf::OutputFormat::Plain).is_ok());
+
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  name: sample-matter\n  host: www.guiebshook.com\n  brand: guieb-shook\n",
+        )
+        .unwrap();
+        let identity = resolve(&[], &letter).unwrap();
+        let legal_name = identity.legal_name.clone().expect("a compiled Firm name");
+        let agreeing = [("firm.legal_name".to_string(), legal_name.clone())];
+        assert!(resolve(&agreeing, &letter).is_ok());
+        let disagreeing = [(
+            "firm.legal_name".to_string(),
+            "Another Firm PLLC".to_string(),
+        )];
+        let refusal = resolve(&disagreeing, &letter).err().unwrap();
+        assert!(refusal.contains("disagrees"), "{refusal}");
+
+        let plain = resolve(&disagreeing, &pdf::OutputFormat::Plain).unwrap();
+        assert_eq!(plain.legal_name.as_deref(), Some(legal_name.as_str()));
+        assert!(plain.provenance.is_empty());
+    }
     #[test]
     fn notation_render_timestamp_uses_source_commit_or_fixed_fallback() {
         let repository = tempfile::tempdir().expect("temporary repository");
@@ -1580,13 +1620,13 @@ mod tests {
         let (_dir, notice, contents) = washington_pleading(true);
         let answers = std::collections::BTreeMap::new();
         let preview = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, true).unwrap();
-        assert!(preview.contains("Counsel appears."), "{preview}");
-        assert!(!preview.contains(UNSIGNED_DATE_PLACEHOLDER), "{preview}");
+        assert!(preview.contains("Counsel appears."));
+        assert!(!preview.contains(UNSIGNED_DATE_PLACEHOLDER));
         let signed = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, false).unwrap();
-        assert!(signed.contains("Pat Sample"), "{signed}");
-        assert_ne!(preview, signed);
+        assert!(signed.contains("Pat Sample"));
+        assert!(preview != signed);
         let plain = pleading_body(&notice, &contents, "letter", &answers, false).unwrap();
-        assert!(!plain.contains("caption_title"), "{plain}");
+        assert!(!plain.contains("caption_title"));
     }
 
     #[test]
@@ -1594,10 +1634,10 @@ mod tests {
         let (_dir, notice, contents) = washington_pleading(false);
         let answers = std::collections::BTreeMap::new();
         let preview = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, true).unwrap();
-        assert!(preview.contains(UNSIGNED_DATE_PLACEHOLDER), "{preview}");
+        assert!(preview.contains(UNSIGNED_DATE_PLACEHOLDER));
         let refused =
             pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, false).unwrap_err();
-        assert!(refused.contains("signed_on"), "{refused}");
+        assert!(refused.contains("signed_on"));
         assert_eq!(
             pleading_signature_dates("no signature block", &notice, false).unwrap(),
             "no signature block"

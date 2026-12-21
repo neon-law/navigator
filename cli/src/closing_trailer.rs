@@ -334,6 +334,9 @@ Fixes ENG-104
             found[0].sentence,
             "The live apply against the three organizations was not performed."
         );
+        assert!(found[0]
+            .message()
+            .contains("says an apply is still pending"));
     }
 
     #[test]
@@ -342,6 +345,9 @@ Fixes ENG-104
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].step, PendingStep::CallerPin);
         assert_eq!(found[0].issues, ["ENG-104"]);
+        assert!(found[0]
+            .message()
+            .contains("says a caller pin is still pending"));
     }
 
     #[test]

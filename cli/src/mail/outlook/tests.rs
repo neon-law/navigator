@@ -1648,3 +1648,42 @@ async fn save_uses_a_chosen_name() {
         MIME
     );
 }
+
+#[tokio::test]
+async fn graph_paging_stops_at_the_page_limit_and_generic_draft_saving_is_refused() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/messages"))
+        .respond_with(move |request: &wiremock::Request| {
+            let skip: usize = request
+                .url
+                .query_pairs()
+                .find(|(key, _)| key == "$skip")
+                .map_or(0, |(_, value)| value.parse().unwrap());
+            ResponseTemplate::new(200).set_body_json(json!({
+                "value": [],
+                "@odata.nextLink": format!("{uri}/v1.0/me/messages?$skip={}", skip + 1)
+            }))
+        })
+        .mount(&server)
+        .await;
+    let client = client(&server);
+    let error = client.search("subject:Example", true).await.unwrap_err();
+    assert!(error.to_string().contains("page limit"), "{error}");
+    assert_eq!(server.received_requests().await.unwrap().len(), MAX_PAGES);
+
+    let profile = client.profile().await.unwrap();
+    assert_eq!(profile.email_address, "owner@example.test");
+    let draft = DraftMessage {
+        id: None,
+        thread_id: None,
+        raw: String::new(),
+    };
+    assert!(client
+        .save_draft(&draft)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("unavailable"));
+}

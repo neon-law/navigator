@@ -46,7 +46,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let options = match parse(std::env::args().skip(1)) {
+    execute(std::env::args().skip(1)).await
+}
+
+async fn execute(args: impl Iterator<Item = String>) -> ExitCode {
+    let options = match parse(args) {
         Ok(options) => options,
         Err(usage) => {
             eprintln!("{usage}");
@@ -97,6 +101,66 @@ mod tests {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .into_iter()
+    }
+
+    /// Every case reads the process environment, so they run in one test.
+    #[tokio::test]
+    async fn operator_runs_report_usage_failure_and_the_applied_versions() {
+        use sqlx::postgres::{PgConnectOptions, PgPool, PgSslMode};
+        assert_eq!(execute(args(&["--force", "1"])).await, ExitCode::from(2));
+
+        let port = store::test_support::postgres_test_port();
+        let admin_options = PgConnectOptions::new()
+            .host("127.0.0.1")
+            .port(port)
+            .username("postgres")
+            .password("synthetic")
+            .database("smoke")
+            .ssl_mode(PgSslMode::Disable);
+        let admin = PgPool::connect_with(admin_options).await.unwrap();
+        let name = format!("migrate_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(&admin)
+            .await
+            .unwrap();
+        for (key, value) in [
+            ("NAVIGATOR_POSTGRES_HOST", "127.0.0.1".to_owned()),
+            ("NAVIGATOR_POSTGRES_PORT", port.to_string()),
+            ("NAVIGATOR_POSTGRES_USER", "postgres".to_owned()),
+            ("NAVIGATOR_POSTGRES_PASSWORD", "synthetic".to_owned()),
+            ("NAVIGATOR_POSTGRES_DATABASE", name.clone()),
+            ("NAVIGATOR_POSTGRES_SSLMODE", "disable".to_owned()),
+        ] {
+            std::env::set_var(key, value);
+        }
+
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            execute(args(&["--dir", empty.path().to_str().unwrap()])).await,
+            ExitCode::FAILURE,
+            "a directory with no migrations is refused"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("20260101000000_probe.sql"),
+            "CREATE TABLE migrate_probe (id integer PRIMARY KEY);\n",
+        )
+        .unwrap();
+        let options = parse(args(&["--dir", dir.path().to_str().unwrap()])).unwrap();
+        assert_eq!(run(options).await.unwrap(), vec![20_260_101_000_000]);
+        assert_eq!(
+            execute(args(&["--dir", dir.path().to_str().unwrap()])).await,
+            ExitCode::SUCCESS,
+            "a rerun is idempotent"
+        );
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE {name} WITH (FORCE)"
+        )))
+        .execute(&admin)
+        .await
+        .unwrap();
+        admin.close().await;
     }
 
     #[test]

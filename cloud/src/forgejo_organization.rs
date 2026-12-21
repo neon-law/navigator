@@ -898,6 +898,55 @@ mod tests {
         ForgejoOrganizations::new(&server.uri(), "provisioner-token").unwrap()
     }
 
+    #[tokio::test]
+    async fn a_foreign_answer_or_a_refused_create_is_not_adopted() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/orgs/{ORG}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({ "id": 3, "username": "another-org", "visibility": "private" }),
+            ))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            client(&server).ensure(ORG).await,
+            Err(OrganizationError::Mismatch { expected, found })
+                if expected == ORG && found == "another-org"
+        ));
+
+        for (status, expected) in [(401_u16, "authentication"), (500, "500")] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(404))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+            let error = client(&server).ensure(ORG).await.unwrap_err();
+            assert!(
+                matches!(error, OrganizationError::Forge(_)),
+                "{status}: {error}"
+            );
+            assert!(
+                error.to_string().to_lowercase().contains(expected),
+                "{status}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relative_identity_directory_is_refused_before_it_is_read() {
+        let error = super::projected_credential(
+            std::path::Path::new("relative/identity"),
+            "https://forge.example.test",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, ForgeError::InvalidConfig(_)), "{error}");
+    }
+
     #[test]
     fn configuration_is_refused_before_any_request() {
         assert!(ForgejoOrganizations::new("http://forge.example.test", "t").is_err());

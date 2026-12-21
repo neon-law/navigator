@@ -3104,6 +3104,65 @@ mod tests {
         );
     }
 
+    /// A required-status-checks rule converges when the live rule carries at
+    /// least the wanted checks and otherwise the same parameters; a live rule
+    /// missing parameters, or the wanted check list, is drift.
+    #[test]
+    fn status_check_rules_compare_parameters_and_tolerate_extra_live_checks() {
+        let ruleset = |parameters: Option<serde_json::Value>| {
+            let mut payload = desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[]);
+            payload.rules = vec![Rule {
+                kind: "required_status_checks".into(),
+                parameters,
+            }];
+            payload
+        };
+        let checks = |names: &[&str]| {
+            serde_json::json!({
+                "strict_required_status_checks_policy": true,
+                "required_status_checks": names
+                    .iter()
+                    .map(|name| serde_json::json!({"context": name}))
+                    .collect::<Vec<_>>(),
+            })
+        };
+        let wanted = ruleset(Some(checks(&["ci"])));
+        assert!(ruleset_matches(
+            &wanted,
+            &ruleset(Some(checks(&["ci", "codeql"])))
+        ));
+        assert!(!ruleset_matches(
+            &wanted,
+            &ruleset(Some(checks(&["codeql"])))
+        ));
+        assert!(!ruleset_matches(&wanted, &ruleset(None)));
+        assert!(!ruleset_matches(
+            &wanted,
+            &ruleset(Some(
+                serde_json::json!({"strict_required_status_checks_policy": true})
+            ))
+        ));
+        assert!(ruleset_matches(&ruleset(None), &ruleset(None)));
+        assert!(!ruleset_matches(&ruleset(None), &wanted));
+        let plain = ruleset(Some(
+            serde_json::json!({"strict_required_status_checks_policy": true}),
+        ));
+        assert!(ruleset_matches(&plain, &plain.clone()));
+        assert!(!ruleset_matches(&plain, &wanted));
+    }
+
+    /// A workflow without a `jobs:` mapping posts no check at all.
+    #[test]
+    fn a_workflow_without_jobs_is_refused_by_both_check_readers() {
+        for workflow in ["name: ci\non: push\n", "jobs: []\n"] {
+            assert!(workflow_job_check_names(workflow).is_err(), "{workflow}");
+            assert!(
+                required_check_context_in(workflow, "neon-law/navigator").is_err(),
+                "{workflow}"
+            );
+        }
+    }
+
     /// The repository's own workflow satisfies the convention the policy
     /// requires. Without this the two drift apart in the direction that fails
     /// silently — the gate waits forever on a check nothing posts.

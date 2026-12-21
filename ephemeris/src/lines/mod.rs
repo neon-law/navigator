@@ -459,7 +459,7 @@ mod synthetic_kernel_tests {
     fn the_true_node_needs_a_moving_moon() {
         let t = TdbSeconds(0.0);
         let node = crate::true_node(&loaded(true).ephemeris, t).unwrap();
-        assert!((0.0..360.0).contains(&node.lon_deg), "{}", node.lon_deg);
+        assert!((0.0..360.0).contains(&node.lon_deg));
         assert!(node.lat_deg.abs() < 1e-9);
         assert!(matches!(
             crate::true_node(&loaded(false).ephemeris, t),

@@ -1708,6 +1708,37 @@ mod tests {
         );
     }
 
+    /// A refused update, or a refused read-back, names the step that failed.
+    #[tokio::test]
+    async fn repository_url_names_a_refused_update_or_read_back() {
+        const URL: &str = "https://forge.example.test/sample-firm/acme";
+        for (patch_status, expected) in [
+            (403, "update live Project repository_url failed"),
+            (200, "read back live Project failed"),
+        ] {
+            let id = uuid::Uuid::new_v4();
+            let (server, _login) = site(json!([{"id": id, "code": CODE}])).await;
+            let host = server.uri();
+            let route = format!("/app/api/projects/{id}");
+            answer(&server, "PATCH", &route, patch_status, json!({})).await;
+            answer(&server, "GET", &route, 500, json!({"error": "unavailable"})).await;
+            let error = outcome(
+                tempfile::tempdir().unwrap().path(),
+                SetRequest {
+                    project_override: Some(CODE),
+                    live_fields: LiveFields {
+                        repository_url: Some(URL),
+                        ..LiveFields::default()
+                    },
+                    ..request(&host)
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
     #[tokio::test]
     async fn repository_url_refuses_a_bad_shape_or_a_combined_request_before_any_request() {
         let (server, _login) = site(json!([])).await;

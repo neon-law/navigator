@@ -192,9 +192,22 @@ pub async fn query_report(query: &QueryConfig, window: u32) -> Result<BillingDig
     let token = adc_token_provider()
         .await
         .map_err(|error| error.to_string())?;
-    let client = BillingClient::new(query.project.clone(), token);
-    let mut accounts = Vec::with_capacity(query.tables.len());
-    for table in &query.tables {
+    report_from(
+        &BillingClient::new(query.project.clone(), token),
+        &query.tables,
+        window,
+    )
+    .await
+}
+
+/// Read each export table's current and prior windows through `client`.
+async fn report_from(
+    client: &BillingClient,
+    tables: &[String],
+    window: u32,
+) -> Result<BillingDigestReport, String> {
+    let mut accounts = Vec::with_capacity(tables.len());
+    for table in tables {
         accounts.push(AccountCost {
             account: billing_account_from_table(table),
             current: client
@@ -422,6 +435,54 @@ mod tests {
     };
     use billing::gcp_cost::{CostRow, ProjectCost};
     use chrono::{DateTime, Utc};
+
+    #[tokio::test]
+    async fn each_export_table_is_read_for_both_windows_and_a_refusal_stops_the_report() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/bigquery/v2/projects/example-project/queries"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jobComplete": true,
+                "rows": [{ "f": [{ "v": "Cloud Run" }, { "v": "12.5" }] }]
+            })))
+            .expect(8)
+            .mount(&server)
+            .await;
+        let client = billing::gcp_cost::BillingClient::new(
+            "example-project",
+            std::sync::Arc::new(billing::gcp_cost::StaticToken("synthetic".into())),
+        )
+        .with_base_url(server.uri());
+        let tables = [
+            "example.billing.gcp_billing_export_v1_000000_AAAAAA_000000".to_owned(),
+            "example.billing.gcp_billing_export_v1_000000_BBBBBB_000000".to_owned(),
+        ];
+        let report = super::report_from(&client, &tables, 7).await.unwrap();
+        assert_eq!(report.window_days, 7);
+        let accounts: Vec<&str> = report.accounts.iter().map(|a| a.account.as_str()).collect();
+        assert_eq!(accounts, ["000000-AAAAAA-000000", "000000-BBBBBB-000000"]);
+        for account in &report.accounts {
+            assert_eq!(account.current.len(), 1);
+            assert_eq!(account.prior.len(), 1);
+            assert_eq!(account.current_by_project.len(), 1);
+            assert_eq!(account.prior_by_project.len(), 1);
+        }
+
+        let refused = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+            .mount(&refused)
+            .await;
+        let client = billing::gcp_cost::BillingClient::new(
+            "example-project",
+            std::sync::Arc::new(billing::gcp_cost::StaticToken("synthetic".into())),
+        )
+        .with_base_url(refused.uri());
+        let error = super::report_from(&client, &tables, 7).await.unwrap_err();
+        assert!(error.contains("403"), "{error}");
+    }
 
     #[test]
     fn long_service_names_are_cut_to_the_table_width_with_an_ellipsis() {

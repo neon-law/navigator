@@ -522,6 +522,20 @@ mod tests {
         Mock, MockServer, ResponseTemplate,
     };
 
+    #[tokio::test(start_paused = true)]
+    async fn an_unreachable_journal_service_is_retried_then_reported() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let error = call(&base, "synthetic", reqwest::Method::GET, "/journal", None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "journal command transport unavailable after bounded retries"
+        );
+    }
+
     #[tokio::test]
     async fn read_commands_preserve_firm_and_optional_project_or_job_scope() {
         let server = MockServer::start().await;

@@ -6218,4 +6218,90 @@ let world = world(&db).await;
 
         });
     }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // Each lookup order is walked on one filed world.
+    async fn a_filed_original_is_found_by_message_id_then_digest() {
+        #[rustfmt::skip]
+        with_native_inbox_fixture!(db, pg, {
+let world = world(&db).await;
+        let find = |message_id: Option<&'static str>, sha: Option<&'static str>| {
+            filing::filed_original(world.firm, message_id, sha)
+        };
+        let file = |source: String, asset: Option<Uuid>| {
+            let pg = pg.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO communication (id, project_id, channel, direction, body, source_ref,
+                     asset_id, occurred_at, inserted_at, updated_at)
+                     VALUES ($1, $2, 'email', 'inbound', 'Synthetic filing', $3, $4, now(), now(), now())",
+                )
+                .bind(Uuid::now_v7())
+                .bind(world.project)
+                .bind(source)
+                .bind(asset)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+        };
+        let mut message = inbound(
+            world.firm,
+            channel::EMAIL,
+            "fixture-account",
+            "<filed-original@example.test>",
+            "client@example.com",
+        );
+        message.raw_storage_key = Some("mail/sha-filed-original.eml");
+        let ingested = ingest_inbound(&db, &message).await.unwrap();
+
+        assert_eq!(find(None, None).await.unwrap(), None);
+        assert_eq!(find(Some("  "), Some(" ")).await.unwrap(), None);
+        assert_eq!(
+            find(Some("<filed-original@example.test>"), Some("sha-filed-original")).await.unwrap(),
+            None,
+            "an unfiled Inbox Message is not a filing"
+        );
+
+        file(format!("inbox:{}", ingested.message_id), None).await;
+        assert_eq!(
+            find(Some(" <filed-original@example.test> "), None).await.unwrap(),
+            Some(world.project)
+        );
+        assert_eq!(
+            find(None, Some("sha-filed-original")).await.unwrap(),
+            Some(world.project)
+        );
+        assert_eq!(
+            filing::filed_original(world.other_firm, Some("<filed-original@example.test>"), Some("sha-filed-original"))
+                .await
+                .unwrap(),
+            None,
+            "another Firm's filings stay out of the lookup"
+        );
+
+        file("eml:<uploaded@example.test>".into(), None).await;
+        assert_eq!(
+            find(Some("<uploaded@example.test>"), None).await.unwrap(),
+            Some(world.project)
+        );
+
+        let asset = Uuid::now_v7();
+        sqlx::query("INSERT INTO asset (id, project_id, storage_key, content_type, byte_size, sha256_hex) VALUES ($1, $2, 'synthetic/filed-original', 'message/rfc822', 1, 'sha-uploaded-original')")
+            .bind(asset)
+            .bind(world.project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        file("eml:<digest-only@example.test>".into(), Some(asset)).await;
+        assert_eq!(
+            find(Some("<unknown@example.test>"), Some("sha-uploaded-original")).await.unwrap(),
+            Some(world.project)
+        );
+        assert_eq!(
+            find(Some("<unknown@example.test>"), Some("sha-unknown")).await.unwrap(),
+            None
+        );
+        });
+    }
 }

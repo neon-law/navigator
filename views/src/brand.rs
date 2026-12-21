@@ -2021,27 +2021,6 @@ pub fn firm_family() -> &'static [BrandKey] {
 pub fn firm_footer_nav() -> Vec<NavLink> {
     let branding = current();
     let mut nav: Vec<NavLink> = Vec::new();
-    // Another firm's brand links its own pages only: its blog, its contact
-    // page, and whichever of its privacy policy and terms it publishes. The
-    // shared row, Testimonials, and `/contact` are Guieb & Shook's.
-    if !branding.brand_key.is_guieb_shook() {
-        nav.push(NavLink::leaf("Blog", "/blog"));
-        let contact = if branding.consultation_url.is_empty() {
-            "/contact"
-        } else {
-            branding.consultation_url
-        };
-        nav.push(NavLink::leaf("Contact", contact));
-        for (label, href) in [
-            ("Privacy", branding.privacy_url),
-            ("Terms", branding.terms_url),
-        ] {
-            if !href.is_empty() {
-                nav.push(NavLink::leaf(label, href));
-            }
-        }
-        return nav;
-    }
     if !branding.firm_family.is_empty() {
         let shared = shared_footer_hrefs();
         nav.extend(FIRM_FOOTER_NAV.iter().map(|link| match link.href {

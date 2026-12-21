@@ -355,7 +355,7 @@ mod tests {
         let certificate = super::certificate_for(&notice, &contents, false)
             .unwrap()
             .unwrap();
-        assert!(certificate.contains("Example Counsel"), "{certificate}");
-        assert!(certificate.contains("200 Sample Street"), "{certificate}");
+        assert!(certificate.contains("Example Counsel"));
+        assert!(certificate.contains("200 Sample Street"));
     }
 }

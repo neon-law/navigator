@@ -1747,6 +1747,50 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
+    async fn the_capturing_bot_records_thread_replies_and_can_refuse_every_canvas_call() {
+        let bot = CapturingSlackBot::new();
+        bot.post_thread_reply("C1", "1.000000", "first reply")
+            .await
+            .unwrap();
+        assert_eq!(
+            bot.thread_replies(),
+            [("1.000000".to_owned(), "first reply".to_owned())]
+        );
+        let canvas = bot
+            .create_channel_canvas("C1", "Title", "body")
+            .await
+            .unwrap();
+        bot.replace_canvas(&canvas, "Renamed", "new body")
+            .await
+            .unwrap();
+        assert_eq!(
+            bot.canvas_writes(),
+            [
+                CanvasWrite::Created(canvas.clone()),
+                CanvasWrite::Edited(canvas)
+            ]
+        );
+        assert!(matches!(
+            bot.replace_canvas("F-missing", "Title", "body").await,
+            Err(SlackBotError::Api(code)) if code == "canvas_not_found"
+        ));
+
+        let refusing = CapturingSlackBot::new().failing_canvases("missing_scope");
+        let refused = |result: Result<(), SlackBotError>| {
+            assert!(matches!(result, Err(SlackBotError::Api(code)) if code == "missing_scope"));
+        };
+        refused(refusing.channel_canvas_id("C1").await.map(drop));
+        refused(
+            refusing
+                .create_channel_canvas("C1", "T", "b")
+                .await
+                .map(drop),
+        );
+        refused(refusing.replace_canvas("F1", "T", "b").await);
+        assert!(refusing.canvas_writes().is_empty());
+    }
+
+    #[tokio::test]
     async fn ops_notices_post_through_the_bot_to_the_ops_channel_or_capture() {
         let bot = CapturingSlackBot::new();
         let notifier = super::ops_notifier(Arc::new(bot.clone()), |key| {

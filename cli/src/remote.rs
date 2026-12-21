@@ -11020,6 +11020,90 @@ mod tests {
         );
     }
 
+    /// Opening a Project refuses, before any create, a half-named owner, an
+    /// onboarding jurisdiction with no canonical code, an unknown client with
+    /// no name to create, and a client of record who is not a client person.
+    #[tokio::test(flavor = "current_thread")]
+    async fn projects_create_refuses_incomplete_ownership_and_unusable_clients() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+        let server_uri = server.uri();
+        let _env = CredentialsEnv::new(&server_uri);
+        Mock::given(method("GET"))
+            .and(path("/app/api/jurisdictions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": Uuid::now_v7(), "name": "Nevada", "code": ""}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/people"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [{"id": Uuid::now_v7(), "email": "counsel@example.com",
+                          "name": "Sample Counsel", "role": "lawyer"}],
+                "links": {},
+                "meta": {"page": {"size": 50}}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/entities"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": Uuid::now_v7(), "name": "Acme LLC"}
+            ])))
+            .mount(&server)
+            .await;
+        let create = |client_email: &'static str,
+                      onboarding: Option<&'static str>,
+                      firm: Option<&'static str>| {
+            let host = server_uri.clone();
+            async move {
+                super::projects_create_with_checkout(
+                    Some(&host),
+                    "Acme Formation",
+                    "acme-formation",
+                    "",
+                    client_email,
+                    Some("Acme LLC"),
+                    None,
+                    onboarding,
+                    true,
+                    None,
+                    firm,
+                    None,
+                    crate::projects::setup::WorkspaceMode::Pending,
+                )
+                .await
+            }
+        };
+        assert_ne!(
+            create("client@example.com", None, Some("sample-firm")).await,
+            ExitCode::SUCCESS
+        );
+        assert_ne!(
+            create("client@example.com", Some("Nevada"), None).await,
+            ExitCode::SUCCESS
+        );
+        assert_ne!(
+            create("client@example.com", None, None).await,
+            ExitCode::SUCCESS
+        );
+        assert_ne!(
+            create("counsel@example.com", None, None).await,
+            ExitCode::SUCCESS
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+        assert!(requests
+            .iter()
+            .any(|request| request.url.path() == "/app/api/jurisdictions"));
+        assert!(requests
+            .iter()
+            .any(|request| request.url.path() == "/app/api/entities"));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn projects_create_refuses_a_people_link_to_another_host() {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
@@ -12202,6 +12286,52 @@ mod tests {
                 .find(|request| request.method == "POST")
                 .expect("the fill resumed the completed questionnaire");
             assert_eq!(resume.body, b"_nav_action=resume");
+        }
+    }
+
+    /// A prefill refuses a question the answers file does not answer, and a
+    /// question the server keeps asking after its saved answer was posted.
+    #[tokio::test(flavor = "current_thread")]
+    async fn prefill_refuses_an_unanswered_or_unaccepted_question() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        for (answers, expected) in [
+            (
+                "other__question: kept\n",
+                "has no answer for question `client__label`",
+            ),
+            (
+                "client__label: Sample Client\n",
+                "did not accept the saved answer for `client__label`",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            let uri = server.uri();
+            let _env = CredentialsEnv::new(&uri);
+            let notation = Uuid::new_v4();
+            Mock::given(method("GET"))
+                .and(path(format!("/app/lawyer/notations/{notation}/step")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "complete": false,
+                    "question": {
+                        "code": "client__label",
+                        "prompt": "What should the client be called?",
+                        "answer_type": "string"
+                    }
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path(format!("/app/lawyer/notations/{notation}/step")))
+                .respond_with(ResponseTemplate::new(303))
+                .mount(&server)
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("answers.yaml");
+            std::fs::write(&file, answers).unwrap();
+            let error = super::notation_prefill(Some(uri.as_str()), notation, &file)
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
         }
     }
 
@@ -16787,6 +16917,82 @@ mod tests {
             super::stamp_envelope_on_pointer(dir.path(), host, project, &sent).await;
         }
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    /// A Draft published unchanged on origin/main is adopted with its exact
+    /// source and commit; the deployment's answer is what the command prints.
+    #[tokio::test]
+    async fn envelope_adoption_posts_the_published_draft_and_its_commit() {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.email=fixture@example.test",
+                    "-c",
+                    "user.name=Fixture",
+                ])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        let origin = tempfile::tempdir().unwrap();
+        git(origin.path(), &["init", "-q", "-b", "main"]);
+        std::fs::create_dir(origin.path().join("drafts")).unwrap();
+        let draft = "drafts/onboarding__letter.md";
+        std::fs::write(origin.path().join(draft), "Synthetic engagement letter.\n").unwrap();
+        git(origin.path(), &["add", "--", draft]);
+        git(origin.path(), &["commit", "-qm", "Publish the Draft"]);
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path().join("acme");
+        git(
+            checkout.path(),
+            &["clone", "-q", origin.path().to_str().unwrap(), "acme"],
+        );
+        std::fs::write(root.join("navigator.yaml"), "project: acme\n").unwrap();
+        let commit = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&root)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap();
+
+        let project_id = Uuid::from_u128(61);
+        let envelope = Uuid::from_u128(62);
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": project_id, "code": "acme"}
+        ]))
+        .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/envelope-adoptions"
+            )))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "envelope_id": envelope,
+                "template_code": "onboarding__letter",
+                "source": "Synthetic engagement letter.\n",
+                "commit_sha": commit.trim(),
+            })))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(serde_json::json!({"adopted": true})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        super::adopt_envelope_in(&root, Some(&server.uri()), "acme", draft, envelope)
+            .await
+            .unwrap();
+
+        std::fs::write(root.join(draft), "Edited locally.\n").unwrap();
+        let error = super::adopt_envelope_in(&root, Some(&server.uri()), "acme", draft, envelope)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("differs from"), "{error}");
     }
 
     #[tokio::test]

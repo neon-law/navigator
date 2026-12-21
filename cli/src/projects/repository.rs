@@ -3181,6 +3181,41 @@ mod tests {
         );
     }
 
+    /// `blobs/` holds pointers only: stray bytes there are refused, and key
+    /// material is refused wherever it sits.
+    #[test]
+    fn stray_bytes_under_blobs_and_key_material_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        scaffold_minimal(root.path());
+        std::fs::create_dir_all(root.path().join("blobs")).unwrap();
+        std::fs::write(root.path().join("blobs/stray.pdf"), b"%PDF-synthetic").unwrap();
+        std::fs::write(root.path().join("blobs/signing.pem"), b"synthetic").unwrap();
+        let status = std::process::Command::new("git")
+            .args(["add", "--all"])
+            .current_dir(root.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let mut errors: Vec<Finding> = Vec::new();
+        let mut warnings = Vec::new();
+        validate_layout(root.path(), &mut errors, &mut warnings);
+        let at = |name: &str, message: &str| {
+            errors
+                .iter()
+                .any(|finding| finding.path.ends_with(name) && finding.message.contains(message))
+        };
+        assert!(
+            at("blobs/stray.pdf", "holds only `*.yaml` document pointers"),
+            "{errors:?}"
+        );
+        assert!(
+            at("blobs/stray.pdf", "legal documents and rendered output"),
+            "{errors:?}"
+        );
+        assert!(at("blobs/signing.pem", "credential material"), "{errors:?}");
+    }
+
     /// A committed `.claude/` or `.codex/` is the same mirror one directory
     /// deep, and it is the half that used to pass: nothing checked a path below
     /// its first component against [`ALLOWED_ROOTS`], so a mirrored `skills/`
@@ -4981,6 +5016,57 @@ mod tests {
         ] {
             assert!(firm_trade_name_claims(body).is_empty(), "{body}");
         }
+    }
+
+    /// The template lint reports an LLC named as a California firm of record,
+    /// a second template with the same stem, and a template it cannot read.
+    #[test]
+    fn project_template_lint_reports_california_llc_duplicate_stems_and_unreadable_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let letter = concat!(
+            "---\nkind: onboarding\ntitle: Letter\njurisdiction: CA\n---\n",
+            "Thank you for choosing Example Law PLLC.\n",
+        );
+        for folder in ["templates", "drafts"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+            std::fs::write(dir.path().join(folder).join("engagement.md"), letter).unwrap();
+        }
+        let mut errors: Vec<Finding> = Vec::new();
+        let mut warnings: Vec<Finding> = Vec::new();
+        let mut declared = std::collections::BTreeMap::new();
+        for folder in ["templates", "drafts"] {
+            let path = dir.path().join(folder).join("engagement.md");
+            lint_project_template(&path, &[], false, &mut declared, &mut errors, &mut warnings);
+        }
+        let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert!(
+            messages.iter().any(|message| message.starts_with(&format!(
+                "{}: line 6",
+                super::CALIFORNIA_LAW_FIRM_ENTITY_CODE
+            ))),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("duplicate template filename stem `engagement`")),
+            "{messages:?}"
+        );
+
+        let mut errors: Vec<Finding> = Vec::new();
+        let missing = dir.path().join("templates/absent.md");
+        lint_project_template(
+            &missing,
+            &[],
+            false,
+            &mut declared,
+            &mut errors,
+            &mut warnings,
+        );
+        assert!(
+            errors[0].message.starts_with("read template:"),
+            "{errors:?}"
+        );
     }
 
     #[test]
