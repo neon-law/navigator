@@ -120,11 +120,13 @@ mod tests {
             "KELVIN σ (x) and _Gloam",
             "a.gloam+case@example.test",
         ];
+        let kelvin_sign = '\u{212a}';
+        let kelvin = format!("{kelvin_sign}elvin");
         for term in [
             "Gloam",
             "gloam, LLC",
             "D’ÅVILA",
-            "Kelvin",
+            kelvin.as_str(),
             "ς",
             "(x)",
             "case@example.test",

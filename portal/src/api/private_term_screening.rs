@@ -21,6 +21,7 @@ use crate::session::SessionSource;
 const REPOSITORY: &str = "neon-law/navigator";
 const WINDOW: Duration = Duration::from_mins(5);
 const POINTS_PER_WINDOW: usize = screening::MAX_CHECK_CANDIDATES;
+static BUDGET: LazyLock<Budget> = LazyLock::new(Budget::default);
 
 #[derive(Deserialize)]
 struct Repository {
@@ -122,7 +123,6 @@ pub(super) async fn screen(
     {
         return Ok((StatusCode::BAD_REQUEST, Json(None)));
     }
-    static BUDGET: LazyLock<Budget> = LazyLock::new(Budget::default);
     if !BUDGET.consume(person, request.candidates.len().max(1024), Instant::now()) {
         return Ok((StatusCode::TOO_MANY_REQUESTS, Json(None)));
     }

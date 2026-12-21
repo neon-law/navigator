@@ -1234,7 +1234,7 @@ pub enum ProjectsCmd {
     },
     /// Check draft or Git content for private identifiers before sharing.
     /// Draft text stays local. Project screening uses the site login and verifies
-    /// source repository push permission with NAVIGATOR_SCREENING_GITHUB_TOKEN.
+    /// source repository push permission with `NAVIGATOR_SCREENING_GITHUB_TOKEN`.
     FeedbackCheck {
         /// Draft title and body; reads stdin when no other text is given.
         #[arg(long)]

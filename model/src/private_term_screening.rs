@@ -128,9 +128,9 @@ impl<'a> Batch<'a> {
 }
 
 /// Evaluate one request with an independent key scoped to this response.
-pub fn evaluate(
+pub fn evaluate<'a>(
     blinded: &[String],
-    terms: &HashSet<[u8; 32]>,
+    terms: impl IntoIterator<Item = &'a [u8; 32]>,
     unresolved_projects: usize,
 ) -> Result<Response> {
     ensure!(
@@ -144,7 +144,7 @@ pub fn evaluate(
     let server = VoprfServer::<Ristretto255>::new(&mut OsRng)?;
     let batch = server.batch_blind_evaluate(&mut OsRng, &inputs)?;
     let term_outputs = terms
-        .iter()
+        .into_iter()
         .map(|term| Ok(STANDARD.encode(server.evaluate(term)?)))
         .collect::<Result<_>>()?;
     Ok(Response {
@@ -178,10 +178,7 @@ mod tests {
     #[test]
     fn matches_only_terms_and_refuses_a_proof_from_another_batch() {
         let private = ["example matter", "unmentioned person"];
-        let terms = private
-            .map(|value| fingerprint(value).unwrap())
-            .into_iter()
-            .collect();
+        let terms = private.map(|value| fingerprint(value).unwrap());
         let candidates =
             ["ordinary text", "example matter"].map(|value| fingerprint(value).unwrap());
         let (batch, request) = Batch::blind(&candidates, Vec::new()).unwrap();
