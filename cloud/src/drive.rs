@@ -3307,4 +3307,32 @@ mod tests {
             Err(DriveError::Api { status: 503, .. })
         ));
     }
+
+    #[tokio::test]
+    async fn fake_drive_shares_files_directly_and_refuses_unknown_folders() {
+        let drive = FakeDrive::default();
+        assert!(!drive.set_folder_access_state("folder-missing", true, true));
+        assert!(!drive.block_folder_restriction("folder-missing"));
+        let folder = drive.create_folder("matter-4").await.unwrap();
+        assert!(drive.set_folder_access_state(&folder.id, true, false));
+        let file = drive
+            .add_file(&folder.id, "a.txt", "text/plain", b"a".to_vec(), None)
+            .unwrap();
+        let member = DriveMember {
+            kind: DriveMemberKind::User,
+            email: "reader@example.com".into(),
+        };
+        drive
+            .ensure_direct_member_permission(&file.id, &member, DriveRole::Reader)
+            .await
+            .unwrap();
+        let shared = drive.item_permissions(&file.id).await.unwrap();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].email.as_deref(), Some("reader@example.com"));
+        drive
+            .remove_member_permission(&file.id, &member)
+            .await
+            .unwrap();
+        assert!(drive.item_permissions(&file.id).await.unwrap().is_empty());
+    }
 }

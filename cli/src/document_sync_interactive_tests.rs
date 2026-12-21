@@ -1128,3 +1128,259 @@ async fn a_legacy_layout_is_refused_by_a_dry_run_and_migrated_by_a_real_one() {
     let moved = std::fs::read_to_string(root.join("blobs/doc.pdf.yaml")).unwrap();
     assert!(moved.contains(&id.to_string()));
 }
+
+/// An edit the person approves whose upload the deployment refuses fails the
+/// run and names the document; the local edit stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_upload_of_an_approved_edit_fails_the_run() {
+    let id = Uuid::now_v7();
+    let w = world(vec![live(id, FILED, "a/one.pdf")]).await;
+    put(w.root.path(), "documents/a/one.pdf", EDITED);
+    put(
+        w.root.path(),
+        "blobs/a/one.pdf.yaml",
+        pointer(id, FILED, 1, None),
+    );
+    w.answer("POST", "documents", 500, serde_json::json!({}))
+        .await;
+
+    let (result, asked) = w.run("y").await;
+
+    assert_eq!(asked.len(), 1);
+    assert!(result.is_err(), "a refused upload fails the run");
+    assert_eq!(w.uploads().await, 1);
+    assert_eq!(w.read("a/one.pdf"), EDITED);
+}
+
+/// An approved batch of new files whose upload the deployment refuses fails
+/// the run and leaves the files unfiled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_upload_of_new_files_fails_the_run() {
+    let w = world(Vec::new()).await;
+    put(w.root.path(), "documents/memos/one.pdf", b"one");
+    w.answer("POST", "documents", 500, serde_json::json!({}))
+        .await;
+
+    let (result, asked) = w.run("y").await;
+
+    assert_eq!(asked.len(), 1);
+    assert!(result.is_err(), "a refused upload fails the run");
+    assert_eq!(w.uploads().await, 1);
+    assert!(!w.root.path().join("blobs/memos/one.pdf.yaml").exists());
+}
+
+/// A deletion the deployment refuses fails the run and is asked again on
+/// the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_deletion_fails_the_run() {
+    let id = Uuid::now_v7();
+    let w = world(vec![live(id, FILED, "a/one.pdf")]).await;
+    remove_pointer(&w, "a/one.pdf", id, "internal");
+    w.answer(
+        "POST",
+        &format!("documents/{id}/delete"),
+        500,
+        serde_json::json!({}),
+    )
+    .await;
+
+    let (result, asked) = w.run_with("", true).await;
+
+    assert!(asked.is_empty());
+    assert!(result.is_err(), "a refused deletion fails the run");
+    assert_eq!(deletes(&w).await, 1);
+}
+
+/// The live Service records for a served revision are written into its
+/// pointer's `service:` list.
+#[tokio::test(flavor = "multi_thread")]
+async fn live_service_records_are_carried_into_the_pointer() {
+    let id = Uuid::now_v7();
+    let w = world(vec![live(id, FILED, "a/one.pdf")]).await;
+    put(w.root.path(), ".gitignore", "documents/\n");
+    put(w.root.path(), "documents/Docket Filings/a/one.pdf", FILED);
+    put(
+        w.root.path(),
+        "blobs/a/one.pdf.yaml",
+        pointer(id, FILED, 1, None),
+    );
+    w.serve(id, FILED).await;
+    w.answer(
+        "GET",
+        "service",
+        200,
+        serde_json::json!([{
+            "id": Uuid::now_v7(), "project_id": w.project_id, "document_id": id,
+            "recipient": "Synthetic Recipient", "recipient_person_id": null,
+            "recipient_entity_id": null, "counsel_for": null, "method": "mail",
+            "served_on": "2026-10-01", "address": "1 Example Way",
+            "declarant": "Synthetic Declarant", "declarant_person_id": null,
+            "letter_id": null, "sent_email_id": null,
+            "inserted_at": "2026-10-01T12:00:00Z", "updated_at": "2026-10-01T12:00:00Z"
+        }]),
+    )
+    .await;
+
+    let (result, _) = w.run("").await;
+
+    assert!(result.is_ok(), "{result:?}");
+    let written = std::fs::read_to_string(w.root.path().join("blobs/a/one.pdf.yaml")).unwrap();
+    assert!(written.contains("Synthetic Recipient"), "{written}");
+}
+
+/// A world whose one live unclassified document's bytes the owner moved into
+/// `Licenses and Renewals/`, away from where its pointer places them.
+async fn moved_world() -> (World, Uuid) {
+    let id = Uuid::now_v7();
+    let mut row = live(id, FILED, "notes.pdf");
+    row["kind"] = "unclassified".into();
+    let w = world(vec![row]).await;
+    let mut value: serde_json::Value = serde_yaml::from_str(&pointer(id, FILED, 1, None)).unwrap();
+    value["kind"] = "unclassified".into();
+    put(w.root.path(), ".gitignore", "documents/\n");
+    put(
+        w.root.path(),
+        "blobs/notes.pdf.yaml",
+        serde_yaml::to_string(&value).unwrap(),
+    );
+    put(
+        w.root.path(),
+        "documents/Licenses and Renewals/notes.pdf",
+        FILED,
+    );
+    (w, id)
+}
+
+/// A document the owner moved is offered as a move: a dry run names it, a
+/// decline leaves the pointer, a refusal without a terminal says how to
+/// approve it, and a yes moves the live row and its pointer to match.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_document_is_offered_and_followed_only_when_approved() {
+    let (w, _) = moved_world().await;
+    w.dry_run(false, false).await.unwrap();
+    assert!(w.root.path().join("blobs/notes.pdf.yaml").is_file());
+
+    let (_, asked) = w.run("nnnn").await;
+    assert!(asked[0].contains("Follow the move"), "{asked:?}");
+    assert!(w.root.path().join("blobs/notes.pdf.yaml").is_file());
+
+    let refused = reconcile_project(
+        w.root.path(),
+        &w.client(),
+        SyncMode {
+            dry_run: false,
+            approval: Approval::Refuse,
+            yes_delete: false,
+            scope: crate::document_sync::DocumentScope::all(),
+            pull: false,
+            force_open: false,
+        },
+    )
+    .await;
+    assert!(refused.is_err(), "a refused approval fails the run");
+    assert!(w.root.path().join("blobs/notes.pdf.yaml").is_file());
+
+    let (w, id) = moved_world().await;
+    w.answer(
+        "PATCH",
+        &format!("documents/{id}"),
+        200,
+        serde_json::json!({"slug": "Licenses and Renewals/notes.pdf"}),
+    )
+    .await;
+    let (_, asked) = w.run("ynnnn").await;
+    assert!(asked[0].contains("Follow the move"), "{asked:?}");
+    assert!(!w.root.path().join("blobs/notes.pdf.yaml").exists());
+    assert!(w
+        .root
+        .path()
+        .join("blobs/Licenses and Renewals/notes.pdf.yaml")
+        .is_file());
+
+    let (w, id) = moved_world().await;
+    w.answer(
+        "PATCH",
+        &format!("documents/{id}"),
+        500,
+        serde_json::json!({}),
+    )
+    .await;
+    let (_, asked) = w.run("ynnnn").await;
+    assert!(asked[0].contains("Follow the move"), "{asked:?}");
+    assert!(w.root.path().join("blobs/notes.pdf.yaml").is_file());
+}
+
+/// Without a terminal or `--yes`, an edit and a batch of new files are each
+/// refused rather than uploaded, and the run fails naming how to approve.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_approval_edits_and_new_files_are_refused() {
+    let id = Uuid::now_v7();
+    let w = world(vec![live(id, FILED, "a/one.pdf")]).await;
+    put(w.root.path(), "documents/a/one.pdf", EDITED);
+    put(
+        w.root.path(),
+        "blobs/a/one.pdf.yaml",
+        pointer(id, FILED, 1, None),
+    );
+    put(w.root.path(), "documents/memos/new.pdf", b"new");
+
+    let result = reconcile_project(
+        w.root.path(),
+        &w.client(),
+        SyncMode {
+            dry_run: false,
+            approval: Approval::Refuse,
+            yes_delete: false,
+            scope: crate::document_sync::DocumentScope::all(),
+            pull: false,
+            force_open: false,
+        },
+    )
+    .await;
+
+    assert!(result.is_err(), "refusals fail the run");
+    assert_eq!(w.uploads().await, 0);
+    assert_eq!(w.read("a/one.pdf"), EDITED);
+}
+
+/// A run scoped to one document whose committed pointer already agrees with
+/// the live row and its Folder refiles nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scoped_run_reports_an_already_reconciled_folder() {
+    let id = Uuid::now_v7();
+    let mut row = live(id, FILED, "a/one.pdf");
+    row["folder"] = "Discovery".into();
+    let w = world(vec![row]).await;
+    let mut value: serde_json::Value = serde_yaml::from_str(&pointer(id, FILED, 1, None)).unwrap();
+    value["folder"] = "Discovery".into();
+    put(w.root.path(), ".gitignore", "documents/\n");
+    put(
+        w.root.path(),
+        "blobs/a/one.pdf.yaml",
+        serde_yaml::to_string(&value).unwrap(),
+    );
+    w.serve(id, FILED).await;
+
+    let result = reconcile_project(
+        w.root.path(),
+        &w.client(),
+        SyncMode {
+            dry_run: false,
+            approval: Approval::Yes,
+            yes_delete: false,
+            scope: crate::document_sync::DocumentScope(Some("a/one.pdf".into())),
+            pull: false,
+            force_open: false,
+        },
+    )
+    .await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(w
+        .server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method != wiremock::http::Method::PATCH));
+}

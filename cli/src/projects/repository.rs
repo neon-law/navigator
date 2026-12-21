@@ -2893,10 +2893,10 @@ mod tests {
     }
 
     use super::{
-        blueprint_selection, california_law_firm_entity_claims, compiled_firm_legal_names,
-        emit_scaffold, firm_trade_name_claims, lint_project_template, misnamed_firm_entities,
-        missing_root_gitignore_lines, repair_root_gitignore, repair_skills, repository_name,
-        rewrite_firm_role_prose, rewrite_letter_family_prose, signature_line,
+        apply_firm_role_prose, blueprint_selection, california_law_firm_entity_claims,
+        compiled_firm_legal_names, emit_scaffold, firm_trade_name_claims, lint_project_template,
+        misnamed_firm_entities, missing_root_gitignore_lines, repair_root_gitignore, repair_skills,
+        repository_name, rewrite_firm_role_prose, rewrite_letter_family_prose, signature_line,
         validate_agent_contract, validate_client_visibility, validate_documents_gitignore,
         validate_gate, validate_layout, validate_skills, validate_templates, Finding,
         LayoutOutcome, AGENT_CONTRACT_BASE, ALLOWED_ROOTS, CLAUDE_SETTINGS,
@@ -5122,6 +5122,47 @@ mod tests {
         assert_eq!(
             rewrite_firm_role_prose(&wrapped, &names).expect("the role paragraph rewrites"),
             format!("{name}\nconverted from a PLLC.\n\nPrepared by the Firm.\n")
+        );
+    }
+
+    /// A local gate writes the role rewrite back to the file; a file it
+    /// cannot write keeps its text and draws a warning instead.
+    #[test]
+    fn a_local_gate_writes_the_firm_role_rewrite_or_warns_when_it_cannot() {
+        let names = compiled_firm_legal_names();
+        let name = names
+            .iter()
+            .copied()
+            .find(|name| name.contains('&'))
+            .expect("a compiled Firm legal name");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("README.md");
+        let contents = format!("Prepared by {name}.\n");
+        std::fs::write(&path, &contents).unwrap();
+        let mut warnings = Vec::new();
+        apply_firm_role_prose(&path, &contents, true, &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "Prepared by the Firm.\n"
+        );
+
+        apply_firm_role_prose(dir.path(), &contents, true, &mut warnings);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].message.starts_with(super::FIRM_ROLE_NAME_CODE)
+                && warnings[0].message.contains("could not rewrite"),
+            "{warnings:?}"
+        );
+
+        let mut warnings = Vec::new();
+        apply_firm_role_prose(&path, &contents, false, &mut warnings);
+        assert!(
+            !warnings.is_empty()
+                && warnings
+                    .iter()
+                    .all(|warning| warning.message.starts_with(super::FIRM_ROLE_NAME_CODE)),
+            "{warnings:?}"
         );
     }
 

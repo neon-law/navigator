@@ -7603,6 +7603,83 @@ fn now_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    /// A run pinned to a commit is marked stale only when the checkout can
+    /// prove its Draft changed; outside a Project checkout nothing is marked,
+    /// and a run already marked or with no pin is left as it is.
+    #[test]
+    fn checkout_staleness_marks_nothing_it_cannot_prove() {
+        let root = tempfile::tempdir().unwrap();
+        let row = |stale: bool, pinned: Option<&str>| super::ProjectNotationRow {
+            template_code: "onboarding".into(),
+            template_stale: stale,
+            template_source_commit_sha: pinned.map(str::to_owned),
+            ..super::ProjectNotationRow::default()
+        };
+        let mut rows = vec![
+            row(false, Some(&"a".repeat(40))),
+            row(false, None),
+            row(true, None),
+        ];
+        super::mark_checkout_stale_runs(root.path(), "sample-matter", &mut rows);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.template_stale)
+                .collect::<Vec<_>>(),
+            [false, false, true]
+        );
+    }
+
+    /// Revision and integrity reads name a refused connection, an unsendable
+    /// request, a deterministic refusal, and an unreadable body.
+    #[tokio::test]
+    async fn document_reads_report_transport_refusal_and_body_failures() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let project = uuid::Uuid::now_v7();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let unreachable =
+            super::DocumentClient::for_check_tests(format!("http://{closed}"), project);
+        assert!(unreachable.list_revisions("doc.pdf").await.is_err());
+        let error = unreachable.integrity_page(false, 0, 10).await.unwrap_err();
+        assert!(
+            error.to_string().contains("attempt 3 of 3"),
+            "a refused connection is retried: {error:#}"
+        );
+        let unsendable =
+            super::DocumentClient::for_check_tests("unsupported://navigator.example", project);
+        assert!(unsendable.list_revisions("doc.pdf").await.is_err());
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{project}/documents/revisions"
+            )))
+            .respond_with(ResponseTemplate::new(400).set_body_string("bad slug"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{project}/documents/integrity"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let client = super::DocumentClient::for_check_tests(server.uri(), project);
+        let error = client.list_revisions("doc.pdf").await.unwrap_err();
+        assert!(error.to_string().contains("400"), "{error:#}");
+        let error = client.integrity_page(true, 0, 10).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("parse document integrity response"),
+            "{error:#}"
+        );
+    }
+
     #[test]
     fn an_editor_lock_file_is_refused_before_upload() {
         let error = super::refuse_editor_artifact(std::path::Path::new("documents/~$a.docx"))
@@ -8221,6 +8298,61 @@ mod tests {
         match previous_token {
             Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", value),
             None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+        }
+    }
+
+    /// An unreadable token body and a request that cannot be sent are
+    /// terminal; an endpoint that refuses connections is retried and then
+    /// named in the error.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_oidc_token_body_or_transport_failure_is_reported() {
+        let _lock = CREDENTIALS_ENV_LOCK.lock().await;
+        let github = MockServer::start().await;
+        let previous_url = std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL").ok();
+        let previous_token = std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN").ok();
+        std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "github-oidc-request");
+        Mock::given(method("GET"))
+            .and(path("/"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .expect(1)
+            .mount(&github)
+            .await;
+        let client = reqwest::Client::new();
+        let mut errors = Vec::new();
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        for url in [
+            github.uri(),
+            "unsupported://navigator.example".to_owned(),
+            format!("http://{closed}/"),
+        ] {
+            std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", url);
+            errors.push(
+                super::actions_oidc_token(&client, "https://navigator.example")
+                    .await
+                    .expect_err("no token"),
+            );
+        }
+        match previous_url {
+            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", value),
+            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_URL"),
+        }
+        match previous_token {
+            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", value),
+            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+        }
+        assert!(
+            errors[0].to_string().contains("parse Forgejo Actions OIDC"),
+            "{:#}",
+            errors[0]
+        );
+        for error in &errors[1..] {
+            assert!(
+                error.to_string().contains("request Forgejo Actions OIDC"),
+                "{error:#}"
+            );
         }
     }
 

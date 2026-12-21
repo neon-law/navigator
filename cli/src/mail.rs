@@ -11002,6 +11002,228 @@ mod site_selected_verb_tests {
             "{error}"
         );
     }
+
+    fn file_thread_action(server: &wiremock::MockServer, thread: &str) -> MailAction {
+        MailAction::File {
+            thread: thread.into(),
+            project: Some("example".into()),
+            host: Some(server.uri()),
+            kind: None,
+            land: false,
+        }
+    }
+
+    /// A Project on an Outlook Firm refuses a Gmail link before it opens a
+    /// mailbox, and routes an Outlook reference to the Outlook mailbox.
+    #[tokio::test]
+    async fn a_project_selected_verb_checks_the_reference_against_its_provider() {
+        let (server, _login) = outlook_site().await;
+        let error = run_selected(file_thread_action(
+            &server,
+            "https://mail.google.com/mail/u/0/#inbox/18fa3bc2d4e5f6a7",
+        ))
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("uses Outlook"), "{error}");
+        assert_eq!(
+            run(file_thread_action(&server, "AAMkAGI2synthetic0001")).await,
+            ExitCode::FAILURE
+        );
+    }
+
+    /// A Project on a Gmail Firm opens the Gmail client, which needs this
+    /// machine's own setup, before any mailbox comparison.
+    #[tokio::test]
+    async fn a_gmail_project_opens_the_configured_gmail_client() {
+        let project = Uuid::from_u128(4);
+        let (server, _login) =
+            crate::projects::test_login::site(json!([{"id": project, "code": "example"}])).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "firm_id": Uuid::from_u128(1), "project": project,
+                "mail": {"provider": "gmail"}, "mailbox": "lawyer@example.test",
+            })))
+            .mount(&server)
+            .await;
+        assert!(
+            run_selected(file_thread_action(&server, "18fa3bc2d4e5f6a7"))
+                .await
+                .is_err()
+        );
+        let draft = MailAction::Draft {
+            to: vec!["client@example.com".into()],
+            cc: vec![],
+            bcc: vec![],
+            subject: Some("Synthetic".into()),
+            body_file: None,
+            html_body_file: None,
+            thread: Some("18fa3bc2d4e5f6a7".into()),
+            draft_id: None,
+            attach: vec![],
+            delete: None,
+            dry_run: false,
+            attach_notation: vec![],
+            project: Some("example".into()),
+            eml: None,
+            in_reply_to: None,
+            signature: DraftSignatureOptions::for_host(Some(&server.uri())),
+        };
+        assert!(run_selected(draft).await.is_err());
+    }
+
+    /// Plain `mail setup` on an Outlook Firm reports the Outlook public
+    /// client; only this machine's Keychain decides whether a credential shows.
+    #[tokio::test]
+    async fn outlook_setup_reports_the_firm_public_client() {
+        let (server, _login) = outlook_site().await;
+        let result = run_inner(
+            MailAction::Setup {
+                host: Some(server.uri()),
+                account: None,
+                client_id: None,
+                project: None,
+                secret: None,
+            },
+            &never,
+        )
+        .await;
+        if cfg!(target_os = "macos") {
+            result.unwrap();
+        } else {
+            assert!(result.is_err());
+        }
+    }
+
+    /// Archiving an Outlook message reads the Project's Mail Provider and
+    /// stops at the mailbox authorization this machine has not stored.
+    #[tokio::test]
+    async fn archiving_an_outlook_message_needs_the_stored_authorization() {
+        let (server, _login) = outlook_site().await;
+        assert!(archive_outlook(
+            &server.uri(),
+            "test-token",
+            Uuid::from_u128(4),
+            "AAMkAGI2synthetic0006",
+            "<synthetic@example.test>",
+        )
+        .await
+        .is_err());
+    }
+
+    /// A Project whose Firm has enrolled no mailbox has no mail route.
+    #[tokio::test]
+    async fn a_project_without_an_enrolled_mailbox_is_refused() {
+        let project = Uuid::from_u128(4);
+        let (server, _login) =
+            crate::projects::test_login::site(json!([{"id": project, "code": "example"}])).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "firm_id": Uuid::from_u128(1), "project": project, "mail": {"provider": "gmail"},
+            })))
+            .mount(&server)
+            .await;
+        let error = run_selected(file_thread_action(&server, "18fa3bc2d4e5f6a7"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("enrolled mailbox"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod offline_verb_tests {
+    use super::*;
+
+    fn never() -> BoxFuture<'static, Result<GmailClient>> {
+        panic!("this verb never connects to Gmail")
+    }
+
+    #[tokio::test]
+    async fn mail_id_prints_the_api_id_without_a_login() {
+        assert_eq!(
+            run(MailAction::Id {
+                reference: "18fa3bc2d4e5f6a7".into(),
+            })
+            .await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(MailAction::Id {
+                reference: "notes/body.txt".into(),
+            })
+            .await,
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn headers_needs_an_outlook_mailbox() {
+        let error = run_inner(
+            MailAction::Headers {
+                query: "subject:synthetic".into(),
+                all: false,
+                host: None,
+            },
+            &never,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("Outlook mailbox"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn the_disposition_report_refuses_a_directory_outside_a_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = run_inner(
+            MailAction::DispositionReport {
+                dir: dir.path().join("notes"),
+            },
+            &never,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("navigator.yaml"), "{error}");
+    }
+
+    #[test]
+    fn a_host_scoped_signature_keeps_every_other_default() {
+        let options = DraftSignatureOptions::for_host(Some("https://navigator.example.test"));
+        assert_eq!(
+            options.host.as_deref(),
+            Some("https://navigator.example.test")
+        );
+        assert!(!options.gmail_signature && !options.no_signature);
+        assert!(DraftSignatureOptions::for_host(None).host.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_prepared_signature_is_kept_and_a_sign_off_above_it_is_flagged() {
+        let gmail =
+            GmailClient::with_base_url("unused".into(), Url::parse("http://127.0.0.1:9/").unwrap());
+        let signed = "Please review.\n\nBest regards,\n\n-- \nExample Attorney".to_owned();
+        let body = account_signed(
+            &gmail,
+            "lawyer@example.test",
+            "ignored",
+            Some(signed.clone()),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(body.text, signed);
+        assert!(body.html_footer.is_none());
+    }
+
+    #[test]
+    fn a_filing_receipt_prints_only_for_a_communication() {
+        print_filing_receipt(
+            &json!({"communication_id": Uuid::nil().to_string()}),
+            Some("Gmail thread 18fa3bc2d4e5f6a7"),
+            &[PathBuf::from("documents/mail/synthetic.eml.yaml")],
+        );
+        print_filing_receipt(&json!({}), None, &[]);
+    }
 }
 
 #[cfg(test)]
@@ -11043,6 +11265,62 @@ mod provider_selection_tests {
         .await;
         assert_eq!(run(search()).await, ExitCode::FAILURE);
         server.verify().await;
+    }
+
+    /// Every host-selected verb on an Outlook Firm stops at the Outlook
+    /// mailbox authorization, whichever flag carried the host.
+    #[tokio::test]
+    async fn each_host_selected_verb_reaches_the_outlook_mailbox() {
+        let (server, _login) = crate::projects::test_login::site(json!([])).await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/mail-provider"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "firm_id": Uuid::from_u128(1),
+                "mail": {"provider": "outlook", "tenant_id": Uuid::from_u128(2), "client_id": Uuid::from_u128(3)},
+                "mailbox": "lawyer@example.test",
+            })))
+            .mount(&server)
+            .await;
+        let host = Some(server.uri());
+        for action in [
+            MailAction::Headers {
+                query: "subject:synthetic".into(),
+                all: false,
+                host: host.clone(),
+            },
+            MailAction::Parse {
+                reference: "AAMkAGI2synthetic0002".into(),
+                project: None,
+                host: host.clone(),
+                kind: None,
+                visibility: None,
+                gmail_thread_id: None,
+                mailbox: None,
+                body_as: None,
+                receipt: None,
+                land: false,
+            },
+            MailAction::ImportInbox {
+                reference: "AAMkAGI2synthetic0003".into(),
+                thread: false,
+                mailbox: "lawyer@example.test".into(),
+                apply: false,
+                host: host.clone(),
+            },
+            MailAction::Save {
+                reference: "AAMkAGI2synthetic0004".into(),
+                dir: None,
+                name: None,
+            },
+            MailAction::Attachments {
+                reference: "AAMkAGI2synthetic0005".into(),
+                dir: PathBuf::from("attachments"),
+                only: None,
+                include_inline: false,
+            },
+        ] {
+            assert!(run_selected(action).await.is_err());
+        }
     }
 
     /// A Gmail Firm opens the Gmail client, which needs this machine's setup.

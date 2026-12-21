@@ -3077,4 +3077,41 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[1].text, "\n");
     }
+
+    #[test]
+    fn a_reference_whose_label_differs_in_case_from_its_note_stays_as_written() {
+        let paragraphs = paragraphs("Text[^A] here.\n\n[^a]: The note.\n");
+        assert!(
+            paragraphs[0].text.contains("[^A]"),
+            "an unmatched reference keeps its source spelling"
+        );
+        assert!(paragraphs[0].fields.is_empty());
+    }
+
+    #[test]
+    fn empty_runs_tables_and_footer_columns_render_their_placeholders() {
+        let plain = super::RunStyle {
+            bold: false,
+            italic: false,
+            underline: false,
+            highlight: false,
+            anchor: false,
+        };
+        assert_eq!(super::runs_xml("", plain), "");
+        assert_eq!(
+            super::table_xml(&super::Table { rows: Vec::new() }, 9360),
+            ""
+        );
+        let footer = super::office_footer_xml(
+            None,
+            &[],
+            crate::paper::PageNumberPosition::BottomCenter,
+            false,
+        );
+        assert_eq!(footer.matches("<w:p/>").count(), 2, "{footer}");
+        let split = super::caption_table([4680, 4680], 480, &[String::new(), String::new()], true);
+        assert!(!split.contains("w:cantSplit"));
+        let kept = super::caption_table([4680, 4680], 480, &[String::new(), String::new()], false);
+        assert!(kept.contains(r#"<w:trHeight w:val="480" w:hRule="atLeast"/>"#));
+    }
 }

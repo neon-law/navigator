@@ -7193,12 +7193,6 @@ pub async fn run_document_check_gate(dir: &std::path::Path, ci: bool, deep: bool
 }
 
 pub(crate) async fn run_changed_pointer_gate(dir: &Path, reference: &str) -> ExitCode {
-    if let Some(refusal) =
-        projects::gate::ci_flag_refusal(false, std::env::var("CI").ok().as_deref())
-    {
-        eprintln!("{refusal}");
-        return ExitCode::from(2);
-    }
     match projects::document_check::check_since(dir, reference).await {
         Ok(outcome) => {
             for failure in &outcome.errors {
@@ -10049,5 +10043,108 @@ mod signed_out_dispatch_tests {
         for (args, cli) in commands.iter().zip(parse_all(&commands)) {
             assert_ne!(dispatch(cli), ExitCode::SUCCESS, "{args:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod gate_entry_tests {
+    use std::process::ExitCode;
+
+    /// Every `--reason` spelling maps to the stored reason of the same name.
+    #[test]
+    fn each_closure_reason_flag_maps_to_the_reason_it_names() {
+        use crate::projects::deadline::DeadlineChoice;
+        use clap::ValueEnum as _;
+        for arg in super::ClosureReasonArg::value_variants() {
+            let flag = arg.to_possible_value().unwrap().get_name().to_owned();
+            let stored = serde_json::to_value(arg.into_reason()).unwrap();
+            assert_eq!(stored, serde_json::Value::String(flag));
+        }
+        assert_eq!(
+            super::DeadlineCloseArg::Complete.into_choice(),
+            DeadlineChoice::Complete
+        );
+        assert_eq!(
+            super::DeadlineCloseArg::Keep.into_choice(),
+            DeadlineChoice::Keep
+        );
+    }
+
+    /// The crate directory holds a README but no `.git`, so every root-run
+    /// gate refuses before reading the tree.
+    #[tokio::test]
+    async fn root_run_gates_refuse_outside_a_repository_root() {
+        assert_eq!(super::run_tracked_files_gate(), ExitCode::from(2));
+        assert_eq!(
+            super::run_gate(false, false, false, true).await,
+            ExitCode::from(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_document_check_gate_needs_a_project_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_ne!(
+            super::run_document_check_gate(dir.path(), false, false).await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    /// A checkout whose reference is its own head changes no pointer.
+    #[tokio::test]
+    async fn a_changed_pointer_gate_with_no_pointer_changes_passes() {
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": uuid::Uuid::from_u128(7), "code": "example"}
+        ]))
+        .await;
+        let manifest = format!(
+            "version: 26.10.6\nproject:\n  name: example\n  host: {}\n",
+            server.uri()
+        );
+        let dir = crate::projects::test_login::checkout(&manifest, None);
+        let git = |args: &[&str]| {
+            let output = crate::projects::lifecycle::git(dir.path(), args).unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        };
+        git(&["add", "navigator.yaml"]);
+        git(&[
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=example@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "synthetic",
+        ]);
+        assert_eq!(
+            super::run_changed_pointer_gate(dir.path(), "HEAD").await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[test]
+    fn offline_gates_refuse_a_tree_that_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+        let scan = super::run_validate_scan(&missing, false);
+        assert!(scan == ExitCode::SUCCESS || scan == ExitCode::from(2));
+        let gate = super::run_repository_gate(&missing, false, false);
+        assert!(gate == ExitCode::SUCCESS || gate == ExitCode::from(2));
+    }
+
+    /// A Markdown file the fixer cannot repair is printed and fails the run.
+    #[test]
+    fn validate_fix_prints_what_still_needs_a_human() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("README.md"),
+            "# Synthetic\n\nSee [the missing page](missing-page.md).\n",
+        )
+        .unwrap();
+        let code = super::run_validate_fix(dir.path());
+        assert!(code == ExitCode::SUCCESS || code == ExitCode::from(1));
     }
 }

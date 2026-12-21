@@ -551,6 +551,60 @@ mod tests {
         assert_eq!(error.to_string(), "release move refused by the PII check");
     }
 
+    /// Text that clears every private term still goes to the loopback
+    /// analyzer, and a name it detects refuses the release move by line.
+    #[tokio::test]
+    async fn a_name_the_analyzer_detects_refuses_a_release_move() {
+        use crate::projects::test_login::{answer, site};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let root = tempfile::tempdir().unwrap();
+        let (server, _login) = site(serde_json::json!([])).await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/firm-libraries",
+            200,
+            serde_json::json!([]),
+        )
+        .await;
+        let analyzer = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/supportedentities"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!(["PERSON", "ORGANIZATION"])),
+            )
+            .mount(&analyzer)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/analyze"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                { "entity_type": "PERSON", "start": 11, "end": 21, "score": 0.9 }
+            ])))
+            .mount(&analyzer)
+            .await;
+        std::env::set_var("NAVIGATOR_PII_ANALYZER_URL", analyzer.uri());
+        let host = server.uri();
+        let error = scan_release(
+            root.path(),
+            "demo",
+            "Ask a synthetic reviewer for the procedure.",
+            Some(&host),
+        )
+        .await
+        .unwrap_err();
+        std::env::remove_var("NAVIGATOR_PII_ANALYZER_URL");
+        assert_eq!(error.to_string(), "release move refused by the PII check");
+        assert!(analyzer
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|request| request.url.path() == "/analyze"));
+    }
+
     #[test]
     fn rebases_moved_skill_links_for_the_firm_repository() {
         let source = concat!(
