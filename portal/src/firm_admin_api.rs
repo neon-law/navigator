@@ -14,6 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use model::mail_provider::MailProvider;
 use serde::Deserialize;
 use store::brands::BrandError;
 use store::firms::FirmError;
@@ -195,12 +196,27 @@ pub(crate) async fn mail_provider(
     let settings = store::firms::mail_provider(firm)
         .await
         .map_err(|error| ApiError::Db(error.to_string()))?;
-    // Read the enrolled Person address. Microsoft sign-in deliberately
-    // does not mark its mutable email claim as verified.
-    let mailbox = match session.person_id {
-        Some(person_id)
-            if query.project.is_some()
-                || matches!(settings, model::mail_provider::MailProvider::Outlook { .. }) =>
+    let project_lawyer = if let (Some(project), Some(person_id), MailProvider::Gmail) =
+        (query.project, session.person_id, settings)
+    {
+        let lawyers = store::projects::lawyer_dri_people(&state.application_store, project)
+            .await
+            .map_err(|error| ApiError::Db(error.to_string()))?;
+        // When multiple lawyers share responsibility, only the signed-in
+        // Lawyer DRI supplies the route.
+        if lawyers.len() == 1 {
+            lawyers.into_iter().next()
+        } else {
+            lawyers.into_iter().find(|lawyer| lawyer.id == person_id)
+        }
+    } else {
+        None
+    };
+    let mailbox = match (project_lawyer, session.person_id) {
+        (Some(lawyer), _) => Some(lawyer.attorney_email.unwrap_or(lawyer.email)),
+        // Microsoft sign-in does not mark its mutable email claim as verified.
+        (None, Some(person_id))
+            if query.project.is_some() || matches!(settings, MailProvider::Outlook { .. }) =>
         {
             store::persons::find_by_id(&state.application_store, person_id)
                 .await?
@@ -217,7 +233,7 @@ pub(crate) async fn set_mail_provider(
     State(state): State<ApiState>,
     AdminSession(session): AdminSession,
     Path(id): Path<Uuid>,
-    Json(settings): Json<model::mail_provider::MailProvider>,
+    Json(settings): Json<MailProvider>,
 ) -> Response {
     if session.scope.is_some() {
         return ApiError::Forbidden.into_response();
@@ -579,7 +595,6 @@ pub(crate) async fn delete_brand(
 mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::{header, Request};
-    use model::mail_provider::MailProvider;
     use store::{application_store::ApplicationStore, persons::Role};
     use tower::ServiceExt as _;
 
@@ -603,6 +618,7 @@ mod tests {
             };
             let lawyer = actor("Synthetic Lawyer", "lawyer@example.test", "lawyer").await.unwrap();
             let outsider = actor("Synthetic Other Lawyer", "other@example.test", "lawyer").await.unwrap();
+            let colleague = actor("Synthetic Colleague", "colleague@example.test", "lawyer").await.unwrap();
             let owner = actor("Synthetic Owner", "owner@example.test", "owner").await.unwrap();
             for (person, firm) in [(lawyer, firm), (outsider, other_firm)] {
                 sqlx::query("INSERT INTO person_firm_role (person_id, firm_id, membership) VALUES ($1,$2,'lawyer')")
@@ -647,6 +663,13 @@ mod tests {
                 &application_store, Some(other_firm), "Synthetic Other Matter",
             ).await;
             let project_path = format!("{read_path}?project={}", project.id);
+            let read_project_mail = async |person| {
+                let response = request("GET", &project_path, person, Role::Lawyer).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                serde_json::from_slice::<serde_json::Value>(
+                    &to_bytes(response.into_body(), 4_096).await.unwrap(),
+                ).unwrap()
+            };
             for (person, participation) in [(lawyer, "lawyer"), (outsider, "client")] {
                 sqlx::query("INSERT INTO person_project_role (person_id, project_id, participation) VALUES ($1,$2,$3)")
                     .bind(person).bind(project.id).bind(participation).execute(db.pool()).await.unwrap();
@@ -655,15 +678,31 @@ mod tests {
             assert_eq!(request("GET", &project_path, outsider, Role::Lawyer).await.status(), StatusCode::NOT_FOUND);
             sqlx::query("UPDATE person_project_role SET participation='lawyer' WHERE person_id=$1 AND project_id=$2")
                 .bind(outsider).bind(project.id).execute(db.pool()).await.unwrap();
-            let response = request("GET", &project_path, outsider, Role::Lawyer).await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let route: serde_json::Value = serde_json::from_slice(
-                &to_bytes(response.into_body(), 4_096).await.unwrap(),
-            ).unwrap();
+            let route = read_project_mail(outsider).await;
             assert_eq!(route["firm_id"], other_firm.to_string());
             assert_eq!(route["project"], project.id.to_string());
             assert_eq!(route["mail"]["provider"], "gmail");
             assert_eq!(route["mailbox"], "other@example.test");
+
+            sqlx::query("UPDATE person SET attorney_email='counsel@example.test' WHERE id=$1")
+                .bind(outsider).execute(db.pool()).await.unwrap();
+            sqlx::query("UPDATE person_project_role SET is_lawyer_dri=true WHERE person_id=$1 AND project_id=$2")
+                .bind(outsider).bind(project.id).execute(db.pool()).await.unwrap();
+            assert_eq!(read_project_mail(outsider).await["mailbox"], "counsel@example.test");
+
+            for person in [lawyer, colleague] {
+                sqlx::query("INSERT INTO person_firm_role (person_id, firm_id, membership) VALUES ($1,$2,'lawyer')")
+                    .bind(person).bind(other_firm).execute(db.pool()).await.unwrap();
+            }
+            sqlx::query("INSERT INTO person_project_role (person_id, project_id, participation) VALUES ($1,$2,'lawyer')")
+                .bind(colleague).bind(project.id).execute(db.pool()).await.unwrap();
+            assert_eq!(read_project_mail(colleague).await["mailbox"], "counsel@example.test");
+
+            sqlx::query("UPDATE person_project_role SET is_lawyer_dri=true WHERE person_id=$1 AND project_id=$2")
+                .bind(lawyer).bind(project.id).execute(db.pool()).await.unwrap();
+            assert_eq!(read_project_mail(lawyer).await["mailbox"], "lawyer@example.test");
+            assert_eq!(read_project_mail(outsider).await["mailbox"], "counsel@example.test");
+            assert_eq!(read_project_mail(colleague).await["mailbox"], "colleague@example.test");
         }).await;
     }
 }

@@ -13,9 +13,12 @@ local .eml, or a local file through the document-upload lane — and `save` writ
 checkout's git-ignored `mail/` folder. `attachments` writes a message's attachments into a directory. Filing and
 exporting use Gmail reads; draft commands save unsent drafts.
 
-From a Project checkout, run `navigator mail route` for the Project's live Firm Mail Provider, the signed-in Person's
-enrolled mailbox, and the draft interface. Outside a checkout, pass `--project <code> --host <host>`. The live route
-applies when one host serves Projects from multiple Firms and changes immediately with the owning Firm's settings.
+From a Project checkout, run `navigator mail route` for the Project's live Firm Mail Provider, mailbox, and draft
+interface. Outside a checkout, pass `--project <code> --host <host>`. For Gmail, the route uses the signed-in Lawyer DRI
+or the sole Lawyer DRI, preferring that Person's attorney email and falling back to their primary email. If neither rule
+identifies a Lawyer DRI, the route uses the signed-in Person's enrolled mailbox. Outlook uses the signed-in Person's
+enrolled mailbox. The route follows the settings of the Firm that owns the Project.
+
 Agents use the Gmail connector for Gmail mailbox actions and the designated Outlook mailbox for Microsoft 365. Navigator
 files the original into the Project. Compose and edit leave the message in Drafts for the lawyer.
 
