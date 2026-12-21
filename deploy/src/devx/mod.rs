@@ -780,24 +780,48 @@ pub enum GcpCmd {
         check: bool,
     },
     /// Converge the Firm's fixed egress: a VPC, firewall rules, and per site
-    /// a subnet, a reserved address, and a Tailscale VM; then each
-    /// application project's Cloud Armor policy that admits only those
-    /// addresses.
+    /// a dual-stack subnet, reserved IPv4 and IPv6 addresses, and a Tailscale
+    /// VM; then each application project's Cloud Armor policy that admits
+    /// only the IPv4 addresses of the sites that are not exit-only.
     ///
-    /// Existing VMs, subnets, and addresses are reused as they stand. A
-    /// Firm admin enrolls each VM over IAP. `--check` writes nothing and
-    /// exits nonzero on drift.
+    /// Existing VMs, subnets, and addresses are reused as they stand.
+    /// `ops gcp egress-tailscale` converges each VM's Tailscale settings.
+    /// `--check` writes nothing and exits nonzero on drift.
     Egress {
         /// The project that holds the egress VMs.
         #[arg(long, env = "NAVIGATOR_EGRESS_PROJECT_ID")]
         project_id: String,
-        /// Comma-separated `name=zone:machine-type:cidr` sites.
+        /// Comma-separated `name=zone:machine-type:cidr[:exit]` sites.
         #[arg(long, env = "NAVIGATOR_EGRESS_SITES")]
         sites: String,
         /// `project=policy` pairs, comma-separated: the application projects
         /// whose Cloud Armor policy allows only the egress addresses.
         #[arg(long, env = "NAVIGATOR_EGRESS_ARMOR", default_value = "")]
         armor: String,
+        /// Report drift without writing; exit nonzero when any exists.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Converge each egress VM's Tailscale settings over IAP.
+    ///
+    /// Every site is an exit node with Tailscale SSH; a site that is not
+    /// exit-only also carries the connector tag and advertises the
+    /// application routes. A signed-out VM runs `tailscale up`, which prints
+    /// the sign-in URL for a Firm admin. `--check` writes nothing and exits
+    /// nonzero on drift.
+    EgressTailscale {
+        /// The project that holds the egress VMs.
+        #[arg(long, env = "NAVIGATOR_EGRESS_PROJECT_ID")]
+        project_id: String,
+        /// Comma-separated `name=zone:machine-type:cidr[:exit]` sites.
+        #[arg(long, env = "NAVIGATOR_EGRESS_SITES")]
+        sites: String,
+        /// Comma-separated CIDRs every application site advertises.
+        #[arg(long, env = "NAVIGATOR_EGRESS_APP_ROUTES", default_value = "")]
+        app_routes: String,
+        /// Converge only this site.
+        #[arg(long)]
+        site: Option<String>,
         /// Report drift without writing; exit nonzero when any exists.
         #[arg(long)]
         check: bool,
@@ -1286,6 +1310,13 @@ fn dispatch_with_dns_provider(
             armor,
             check,
         })) => gcp_egress(&project_id, &sites, &armor, check),
+        crate::Command::Ops(crate::OpsCmd::Gcp(GcpCmd::EgressTailscale {
+            project_id,
+            sites,
+            app_routes,
+            site,
+            check,
+        })) => gcp_egress_tailscale(&project_id, &sites, &app_routes, site.as_deref(), check),
         crate::Command::Ops(crate::OpsCmd::Gcp(GcpCmd::Access {
             project_id,
             publish,
@@ -1945,6 +1976,87 @@ fn gcp_egress(project_id: &str, sites: &str, armor: &str, check: bool) -> Result
         println!("{project_id}: egress converged");
         Ok(())
     })
+}
+
+fn gcp_egress_tailscale(
+    project_id: &str,
+    sites: &str,
+    app_routes: &str,
+    only: Option<&str>,
+    check: bool,
+) -> Result<()> {
+    use gcp::egress::{advertised, parse_node, tailscale_command, tailscale_drift, READ_NODE};
+    let app_routes = gcp::egress::parse_routes(app_routes)?;
+    let sites: Vec<_> = gcp::egress::parse_sites(sites)?
+        .into_iter()
+        .filter(|site| only.is_none_or(|name| site.name == name))
+        .collect();
+    anyhow::ensure!(
+        !sites.is_empty(),
+        "no egress site is named {}",
+        only.unwrap_or("")
+    );
+    let ssh = |site: &gcp::egress::Site, command: &str| {
+        let mut ssh = std::process::Command::new("gcloud");
+        ssh.args([
+            "compute",
+            "ssh",
+            &site.vm(),
+            "--zone",
+            &site.zone,
+            "--project",
+            project_id,
+        ])
+        .args(["--tunnel-through-iap", "--quiet", "--command", command]);
+        ssh
+    };
+    let read = |site: &gcp::egress::Site| -> Result<_> {
+        let output = ssh(site, READ_NODE)
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .with_context(|| format!("run gcloud compute ssh {}", site.vm()))?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}: could not read Tailscale settings",
+            site.vm()
+        );
+        parse_node(&String::from_utf8_lossy(&output.stdout))
+            .with_context(|| format!("{}: read its Tailscale settings", site.vm()))
+    };
+    let mut pending = 0;
+    for site in &sites {
+        let want = advertised(site, &app_routes);
+        let live = read(site)?;
+        let drift = tailscale_drift(&want, live.as_ref());
+        for line in &drift {
+            println!("{}: {line}", site.vm());
+        }
+        if drift.is_empty() {
+            println!("{}: Tailscale converged", site.vm());
+            continue;
+        }
+        if check {
+            pending += drift.len();
+            continue;
+        }
+        let status = ssh(site, &tailscale_command(&want, live.as_ref()))
+            .status()
+            .with_context(|| format!("run gcloud compute ssh {}", site.vm()))?;
+        anyhow::ensure!(status.success(), "{}: tailscale exited {status}", site.vm());
+        let remaining = tailscale_drift(&want, read(site)?.as_ref());
+        anyhow::ensure!(
+            remaining.is_empty(),
+            "{}: still pending after apply: {}",
+            site.vm(),
+            remaining.join("; ")
+        );
+        println!("{}: Tailscale converged", site.vm());
+    }
+    anyhow::ensure!(
+        pending == 0,
+        "{project_id}: {pending} Tailscale change(s) pending"
+    );
+    Ok(())
 }
 
 fn gcp_services(project_id: &str) -> Result<()> {

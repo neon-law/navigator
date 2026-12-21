@@ -3,10 +3,12 @@
 //!
 //! One custom-mode VPC in the egress project holds, per site, a subnet, a
 //! reserved Premium-tier address, and a Debian VM that installs Tailscale and
-//! forwards for the tailnet. A Firm admin enrolls each VM over IAP; nothing
-//! here carries an enrollment credential. Each application project then gets
-//! a global Cloud Armor policy that allows the sites' reserved addresses and
-//! denies every other source. `ops ship` attaches that policy when the row
+//! forwards for the tailnet. Each site has a reserved IPv4 and IPv6 address.
+//! A Firm admin enrolls each VM over IAP; nothing here carries an enrollment
+//! credential, and [`advertised`] states the Tailscale settings each VM
+//! advertises. Each application project then gets a global Cloud Armor
+//! policy that allows the reserved IPv4 addresses of every site that is not
+//! exit-only and denies every other source. `ops ship` attaches that policy when the row
 //! names it in `NAVIGATOR_APP_ARMOR_POLICY`.
 //!
 //! Every resource is read first. A missing one is created in
@@ -30,15 +32,24 @@ const IAP_RANGE: &str = "35.235.240.0/20";
 /// Tailscale's direct `WireGuard` port.
 const WIREGUARD_PORT: &str = "41641";
 const STARTUP_SCRIPT: &str = include_str!("egress-startup.sh");
+/// The tag every egress VM carries; the tailnet policy auto-approves its exit
+/// node.
+pub const EGRESS_TAG: &str = "tag:egress";
+/// The tag an application site's VM adds for its app connector routes.
+pub const CONNECTOR_TAG: &str = "tag:connector";
+const EXIT_ROUTES: [&str; 2] = ["0.0.0.0/0", "::/0"];
 
 /// One egress site: a city name, the zone its VM runs in, the machine type,
-/// and the subnet range.
+/// the subnet range, and whether it is only a tailnet exit node. An
+/// exit-only site stays out of the Cloud Armor allowlist and advertises no
+/// application routes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Site {
     pub name: String,
     pub zone: String,
     pub machine_type: String,
     pub cidr: String,
+    pub exit_only: bool,
 }
 
 impl Site {
@@ -53,13 +64,22 @@ impl Site {
     fn address(&self) -> String {
         format!("{NETWORK}-{}-ip", self.name)
     }
+    fn address6(&self) -> String {
+        format!("{NETWORK}-{}-ipv6", self.name)
+    }
+    /// The VM's name, which is also its Tailscale hostname.
+    #[must_use]
+    pub fn vm(&self) -> String {
+        self.resource()
+    }
 }
 
 /// Parse `NAVIGATOR_EGRESS_SITES`: comma-separated
-/// `name=zone:machine-type:cidr` entries.
+/// `name=zone:machine-type:cidr[:exit]` entries.
 pub fn parse_sites(text: &str) -> anyhow::Result<Vec<Site>> {
-    let invalid =
-        |entry: &str| anyhow::anyhow!("egress site `{entry}` must be name=zone:machine-type:cidr");
+    let invalid = |entry: &str| {
+        anyhow::anyhow!("egress site `{entry}` must be name=zone:machine-type:cidr[:exit]")
+    };
     let lower = |s: &str| {
         !s.is_empty()
             && s.bytes()
@@ -72,16 +92,26 @@ pub fn parse_sites(text: &str) -> anyhow::Result<Vec<Site>> {
         .map(|entry| {
             let (name, rest) = entry.split_once('=').ok_or_else(|| invalid(entry))?;
             let mut parts = rest.split(':');
-            let (Some(zone), Some(machine_type), Some(cidr), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
-            else {
+            let (Some(zone), Some(machine_type), Some(cidr), role, None) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) else {
                 return Err(invalid(entry));
+            };
+            let exit_only = match role {
+                None => false,
+                Some("exit") => true,
+                Some(_) => return Err(invalid(entry)),
             };
             let site = Site {
                 name: name.into(),
                 zone: zone.into(),
                 machine_type: machine_type.into(),
                 cidr: cidr.into(),
+                exit_only,
             };
             let cidr_ok = cidr.split_once('/').is_some_and(|(ip, len)| {
                 ip.parse::<std::net::Ipv4Addr>().is_ok() && len.parse::<u8>().is_ok_and(|n| n <= 32)
@@ -141,45 +171,10 @@ pub async fn reconcile(
 
     let mut addresses = Vec::new();
     for site in sites {
-        let regional = format!(
-            "/compute/v1/projects/{project_id}/regions/{}",
-            site.region()
-        );
-        let operations = format!("{regional}/operations/{{name}}");
-        ensure(
-            client,
-            &format!("{regional}/subnetworks"),
-            &site.resource(),
-            &operations,
-            json!({"name": site.resource(), "ipCidrRange": site.cidr, "region": site.region(),
-                   "network": format!("projects/{project_id}/global/networks/{NETWORK}")}),
-            mode,
-            &mut drift,
-        )
-        .await?;
-        let address = ensure(
-            client,
-            &format!("{regional}/addresses"),
-            &site.address(),
-            &operations,
-            json!({"name": site.address(), "networkTier": "PREMIUM"}),
-            mode,
-            &mut drift,
-        )
-        .await?
-        .and_then(|resource| resource["address"].as_str().map(str::to_owned));
-        let zonal = format!("/compute/v1/projects/{project_id}/zones/{}", site.zone);
-        ensure(
-            client,
-            &format!("{zonal}/instances"),
-            &site.resource(),
-            &format!("{zonal}/operations/{{name}}"),
-            instance(project_id, site, address.as_deref()),
-            mode,
-            &mut drift,
-        )
-        .await?;
-        addresses.push(address);
+        let address = provision_site(client, project_id, site, mode, &mut drift).await?;
+        if !site.exit_only {
+            addresses.push(address);
+        }
     }
 
     // A site whose address does not exist yet (check mode) has no IP to
@@ -198,7 +193,72 @@ pub async fn reconcile(
     Ok(drift)
 }
 
-fn instance(project_id: &str, site: &Site, address: Option<&str>) -> Value {
+/// Ensure one site's subnet, addresses, and VM. Returns its reserved IPv4
+/// address, `None` when check mode left it missing.
+async fn provision_site(
+    client: &GcpClient,
+    project_id: &str,
+    site: &Site,
+    mode: Mode,
+    drift: &mut Vec<String>,
+) -> SetupResult<Option<String>> {
+    let regional = format!(
+        "/compute/v1/projects/{project_id}/regions/{}",
+        site.region()
+    );
+    let operations = format!("{regional}/operations/{{name}}");
+    ensure(
+        client,
+        &format!("{regional}/subnetworks"),
+        &site.resource(),
+        &operations,
+        json!({"name": site.resource(), "ipCidrRange": site.cidr, "region": site.region(),
+               "network": format!("projects/{project_id}/global/networks/{NETWORK}"),
+               "stackType": "IPV4_IPV6", "ipv6AccessType": "EXTERNAL"}),
+        mode,
+        drift,
+    )
+    .await?;
+    let address = ensure(
+        client,
+        &format!("{regional}/addresses"),
+        &site.address(),
+        &operations,
+        json!({"name": site.address(), "networkTier": "PREMIUM"}),
+        mode,
+        drift,
+    )
+    .await?
+    .and_then(|resource| resource["address"].as_str().map(str::to_owned));
+    let address6 = ensure(
+        client,
+        &format!("{regional}/addresses"),
+        &site.address6(),
+        &operations,
+        json!({"name": site.address6(), "networkTier": "PREMIUM", "ipVersion": "IPV6",
+               "ipv6EndpointType": "VM",
+               "subnetwork": format!("projects/{project_id}/regions/{}/subnetworks/{}",
+                                     site.region(), site.resource())}),
+        mode,
+        drift,
+    )
+    .await?
+    .and_then(|resource| resource["address"].as_str().map(str::to_owned));
+    let zonal = format!("/compute/v1/projects/{project_id}/zones/{}", site.zone);
+    ensure(
+        client,
+        &format!("{zonal}/instances"),
+        &site.resource(),
+        &format!("{zonal}/operations/{{name}}"),
+        instance(project_id, site, address.as_deref(), address6.as_deref()),
+        mode,
+        drift,
+    )
+    .await?;
+    Ok(address)
+}
+
+fn instance(project_id: &str, site: &Site, address: Option<&str>, address6: Option<&str>) -> Value {
     let zone = &site.zone;
     json!({
         "name": site.resource(),
@@ -220,8 +280,12 @@ fn instance(project_id: &str, site: &Site, address: Option<&str>) -> Value {
         }}],
         "networkInterfaces": [{
             "subnetwork": format!("projects/{project_id}/regions/{}/subnetworks/{}", site.region(), site.resource()),
+            "stackType": "IPV4_IPV6",
             "accessConfigs": [{"name": "External NAT", "type": "ONE_TO_ONE_NAT",
                                "natIP": address, "networkTier": "PREMIUM"}],
+            "ipv6AccessConfigs": [{"name": "External IPv6", "type": "DIRECT_IPV6",
+                                   "externalIpv6": address6, "externalIpv6PrefixLength": 96,
+                                   "networkTier": "PREMIUM"}],
         }],
     })
 }
@@ -376,6 +440,139 @@ async fn converge_policy(
     Ok(())
 }
 
+/// The Tailscale settings an egress VM advertises.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Advertised {
+    pub tags: Vec<String>,
+    pub routes: Vec<String>,
+    pub ssh: bool,
+    pub connector: bool,
+}
+
+/// Parse `NAVIGATOR_EGRESS_APP_ROUTES`: comma-separated IPv4 or IPv6 CIDRs
+/// that every application site advertises alongside its exit node.
+pub fn parse_routes(text: &str) -> anyhow::Result<Vec<String>> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|route| !route.is_empty())
+        .map(|route| {
+            let valid = route.split_once('/').is_some_and(|(ip, len)| {
+                let len = len.parse::<u8>().ok();
+                match ip.parse::<std::net::IpAddr>() {
+                    Ok(std::net::IpAddr::V4(_)) => len.is_some_and(|n| n <= 32),
+                    Ok(std::net::IpAddr::V6(_)) => len.is_some_and(|n| n <= 128),
+                    Err(_) => false,
+                }
+            });
+            anyhow::ensure!(valid, "egress route `{route}` must be a CIDR");
+            Ok(route.to_owned())
+        })
+        .collect()
+}
+
+/// What `site` advertises: every site is a tailnet exit node with Tailscale
+/// SSH; an application site also carries the connector tag and the
+/// application routes.
+#[must_use]
+pub fn advertised(site: &Site, app_routes: &[String]) -> Advertised {
+    let mut routes: Vec<String> = EXIT_ROUTES.iter().map(|&r| r.to_owned()).collect();
+    let mut tags = vec![EGRESS_TAG.to_owned()];
+    if !site.exit_only {
+        tags.push(CONNECTOR_TAG.to_owned());
+        routes.extend(app_routes.iter().cloned());
+    }
+    tags.sort();
+    routes.sort();
+    Advertised {
+        tags,
+        routes,
+        ssh: true,
+        connector: !site.exit_only,
+    }
+}
+
+/// The command, run on the VM, whose output [`parse_node`] reads: the node's
+/// local settings and its status, whose tags are the ones the tailnet
+/// granted, including tags an admin set in the console.
+pub const READ_NODE: &str = r#"printf '{"prefs":%s,"status":%s}' "$(sudo tailscale debug prefs)" "$(tailscale status --json)""#;
+
+/// Read [`READ_NODE`]'s output. `None` means the node is not signed in.
+pub fn parse_node(json: &str) -> anyhow::Result<Option<Advertised>> {
+    let node: Value = serde_json::from_str(json)?;
+    let prefs = &node["prefs"];
+    if prefs["LoggedOut"].as_bool().unwrap_or(true) {
+        return Ok(None);
+    }
+    let strings = |value: &Value| {
+        let mut values: Vec<String> = value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect();
+        values.sort();
+        values
+    };
+    Ok(Some(Advertised {
+        tags: strings(&node["status"]["Self"]["Tags"]),
+        routes: strings(&prefs["AdvertiseRoutes"]),
+        ssh: prefs["RunSSH"].as_bool().unwrap_or(false),
+        connector: prefs["AppConnector"]["Advertise"]
+            .as_bool()
+            .unwrap_or(false),
+    }))
+}
+
+/// One line per setting `live` lacks; empty means converged.
+#[must_use]
+pub fn tailscale_drift(want: &Advertised, live: Option<&Advertised>) -> Vec<String> {
+    let Some(live) = live else {
+        return vec!["sign in to the tailnet".into()];
+    };
+    let mut drift = Vec::new();
+    if live.tags != want.tags {
+        drift.push(format!("advertise tags {}", want.tags.join(",")));
+    }
+    if live.routes != want.routes {
+        drift.push(format!("advertise routes {}", want.routes.join(",")));
+    }
+    if live.ssh != want.ssh {
+        drift.push(format!("set Tailscale SSH to {}", want.ssh));
+    }
+    if live.connector != want.connector {
+        drift.push(format!("set the app connector to {}", want.connector));
+    }
+    drift
+}
+
+/// The shell command, run on the VM, that converges it. Tags change only
+/// through `tailscale up`, which a signed-out node needs anyway and which
+/// prints the sign-in URL for a Firm admin.
+#[must_use]
+pub fn tailscale_command(want: &Advertised, live: Option<&Advertised>) -> String {
+    let app_routes: Vec<&str> = want
+        .routes
+        .iter()
+        .map(String::as_str)
+        .filter(|route| !EXIT_ROUTES.contains(route))
+        .collect();
+    let flags = format!(
+        "--advertise-exit-node --advertise-routes={} --advertise-connector={} --ssh={}",
+        app_routes.join(","),
+        want.connector,
+        want.ssh
+    );
+    match live {
+        Some(live) if live.tags == want.tags => {
+            format!("sudo tailscale set {flags} --auto-update")
+        }
+        _ => format!(
+            "sudo tailscale up --reset --advertise-tags={} {flags} && sudo tailscale set --auto-update",
+            want.tags.join(",")
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -418,10 +615,20 @@ mod tests {
         ] {
             exists(server, &resource, json!({})).await;
         }
+        addresses_exist(server).await;
+    }
+
+    async fn addresses_exist(server: &MockServer) {
         exists(
             server,
             &format!("{PROJECT}/regions/example-north1/addresses/{NETWORK}-north-ip"),
             json!({"address": "192.0.2.10"}),
+        )
+        .await;
+        exists(
+            server,
+            &format!("{PROJECT}/regions/example-north1/addresses/{NETWORK}-north-ipv6"),
+            json!({"address": "2001:db8::"}),
         )
         .await;
     }
@@ -431,11 +638,17 @@ mod tests {
         let site = &sites()[0];
         assert_eq!(site.region(), "example-north1");
         assert_eq!(site.address(), "firm-egress-north-ip");
+        assert_eq!(site.vm(), "firm-egress-north");
+        assert!(!site.exit_only);
+        let exit = parse_sites("east=example-east1-a:e2-micro:10.0.0.16/28:exit").unwrap();
+        assert!(exit[0].exit_only);
         for bad in [
             "",
             "north",
             "north=zone:e2-micro",
             "north=example-north1-a:e2-micro:10.0.0.0",
+            "north=example-north1-a:e2-micro:10.0.0.0/28:app",
+            "north=example-north1-a:e2-micro:10.0.0.0/28:exit:more",
         ] {
             assert!(parse_sites(bad).is_err(), "{bad}");
         }
@@ -491,7 +704,8 @@ mod tests {
         let drift = reconcile(&client, PROJECT, &sites(), &armor, Mode::Check)
             .await
             .unwrap();
-        assert_eq!(drift.len(), 7, "{drift:?}");
+        assert_eq!(drift.len(), 8, "{drift:?}");
+        assert!(drift.contains(&"create addresses firm-egress-north-ipv6".to_owned()));
         assert!(drift.contains(&"create instances firm-egress-north".to_owned()));
         assert!(drift.last().unwrap().contains("Cloud Armor"));
     }
@@ -538,12 +752,7 @@ mod tests {
         ] {
             exists(&server, &resource, json!({})).await;
         }
-        exists(
-            &server,
-            &format!("{PROJECT}/regions/example-north1/addresses/{NETWORK}-north-ip"),
-            json!({"address": "192.0.2.10"}),
-        )
-        .await;
+        addresses_exist(&server).await;
         let instance = format!("/compute/v1/projects/{PROJECT}/zones/example-north1-a/instances");
         Mock::given(method("GET"))
             .and(path(format!("{instance}/{NETWORK}-north")))
@@ -558,9 +767,11 @@ mod tests {
             .await;
         Mock::given(method("POST"))
             .and(path(instance))
-            .and(body_partial_json(
-                json!({"networkInterfaces": [{"accessConfigs": [{"natIP": "192.0.2.10"}]}]}),
-            ))
+            .and(body_partial_json(json!({"networkInterfaces": [{
+                "stackType": "IPV4_IPV6",
+                "accessConfigs": [{"natIP": "192.0.2.10"}],
+                "ipv6AccessConfigs": [{"externalIpv6": "2001:db8::"}],
+            }]})))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"name": "op", "status": "DONE"})),
             )
@@ -578,5 +789,126 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(drift, vec!["create instances firm-egress-north".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn an_exit_only_site_stays_out_of_the_allowlist() {
+        let (server, client) = server().await;
+        egress_exists(&server).await;
+        exists(
+            &server,
+            &format!("{APP}/global/securityPolicies/example-policy"),
+            json!({"rules": [{"priority": 1000, "match": {"config": {"srcIpRanges": ["192.0.2.10/32"]}}}]}),
+        )
+        .await;
+        let mut sites = sites();
+        let mut exit = parse_sites("east=example-east1-a:e2-micro:10.0.0.16/28:exit").unwrap();
+        for resource in [
+            format!("{PROJECT}/regions/example-east1/subnetworks/{NETWORK}-east"),
+            format!("{PROJECT}/zones/example-east1-a/instances/{NETWORK}-east"),
+            format!("{PROJECT}/regions/example-east1/addresses/{NETWORK}-east-ipv6"),
+        ] {
+            exists(&server, &resource, json!({})).await;
+        }
+        exists(
+            &server,
+            &format!("{PROJECT}/regions/example-east1/addresses/{NETWORK}-east-ip"),
+            json!({"address": "198.51.100.7"}),
+        )
+        .await;
+        sites.append(&mut exit);
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let armor = [(APP.to_owned(), "example-policy".to_owned())];
+        let drift = reconcile(&client, PROJECT, &sites, &armor, Mode::Check)
+            .await
+            .unwrap();
+        assert!(drift.is_empty(), "{drift:?}");
+    }
+
+    #[test]
+    fn app_routes_parse_and_a_bad_route_is_refused() {
+        assert_eq!(
+            parse_routes(" 192.0.2.1/32, 2001:db8::/48 ,").unwrap(),
+            vec!["192.0.2.1/32".to_owned(), "2001:db8::/48".to_owned()]
+        );
+        assert!(parse_routes("").unwrap().is_empty());
+        for bad in ["192.0.2.1", "192.0.2.1/33", "2001:db8::/129", "host/24"] {
+            assert!(parse_routes(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_application_site_advertises_more_than_an_exit_only_site() {
+        let routes = vec!["192.0.2.1/32".to_owned()];
+        let app = advertised(&sites()[0], &routes);
+        assert_eq!(app.tags, vec![CONNECTOR_TAG, EGRESS_TAG]);
+        assert_eq!(app.routes, vec!["0.0.0.0/0", "192.0.2.1/32", "::/0"]);
+        assert!(app.ssh && app.connector);
+        let exit = parse_sites("east=example-east1-a:e2-micro:10.0.0.16/28:exit").unwrap();
+        let exit = advertised(&exit[0], &routes);
+        assert_eq!(exit.tags, vec![EGRESS_TAG]);
+        assert_eq!(exit.routes, vec!["0.0.0.0/0", "::/0"]);
+        assert!(exit.ssh && !exit.connector);
+    }
+
+    #[test]
+    fn a_node_reads_back_its_granted_tags_and_advertised_settings() {
+        let node = json!({
+            "prefs": {"LoggedOut": false, "RunSSH": true, "AdvertiseTags": ["tag:egress"],
+                      "AdvertiseRoutes": ["::/0", "0.0.0.0/0"], "AppConnector": {"Advertise": false}},
+            "status": {"Self": {"Tags": ["tag:egress", "tag:connector"]}},
+        });
+        let live = parse_node(&node.to_string()).unwrap().unwrap();
+        assert_eq!(live.tags, vec![CONNECTOR_TAG, EGRESS_TAG]);
+        assert_eq!(live.routes, vec!["0.0.0.0/0", "::/0"]);
+        assert!(live.ssh && !live.connector);
+        assert_eq!(
+            parse_node(r#"{"prefs": {"LoggedOut": true}}"#).unwrap(),
+            None
+        );
+        assert!(parse_node("not json").is_err());
+    }
+
+    #[test]
+    fn drift_names_each_setting_and_picks_the_command_that_converges_it() {
+        let routes = vec!["192.0.2.1/32".to_owned()];
+        let want = advertised(&sites()[0], &routes);
+        assert_eq!(tailscale_drift(&want, None), vec!["sign in to the tailnet"]);
+        assert!(tailscale_drift(&want, Some(&want)).is_empty());
+        let stale = Advertised {
+            tags: vec![EGRESS_TAG.into()],
+            routes: vec![],
+            ssh: false,
+            connector: false,
+        };
+        assert_eq!(tailscale_drift(&want, Some(&stale)).len(), 4);
+
+        let up = tailscale_command(&want, Some(&stale));
+        assert!(
+            up.starts_with("sudo tailscale up --reset --advertise-tags=tag:connector,tag:egress"),
+            "{up}"
+        );
+        assert!(
+            up.contains("--advertise-routes=192.0.2.1/32 --advertise-connector=true --ssh=true"),
+            "{up}"
+        );
+        assert!(up.ends_with("&& sudo tailscale set --auto-update"), "{up}");
+        assert!(tailscale_command(&want, None).starts_with("sudo tailscale up"));
+        let set = tailscale_command(
+            &want,
+            Some(&Advertised {
+                routes: vec![],
+                ..want.clone()
+            }),
+        );
+        assert!(
+            set.starts_with("sudo tailscale set --advertise-exit-node"),
+            "{set}"
+        );
+        assert!(set.ends_with("--auto-update"), "{set}");
     }
 }
