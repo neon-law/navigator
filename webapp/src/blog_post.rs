@@ -180,6 +180,30 @@ pub fn BlogPostPage(chrome: PublicChrome, content: BlogPostContent, head_title: 
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_post_head_title_leads_with_the_brand() {
+        let post = BlogPostContent {
+            title: "Sample post".to_owned(),
+            ..BlogPostContent::default()
+        };
+        let view = crate::public_chrome::in_public_request(
+            move |extensions| {
+                extensions.insert(InjectedBlogPost(post));
+            },
+            blog_post_view(),
+        )
+        .await
+        .expect("the injected post resolves");
+        assert_eq!(view.head_title, "Example Firm | Sample post");
+        assert_eq!(view.content.title, "Sample post");
+        let untitled = crate::public_chrome::in_public_request(|_| {}, blog_post_view())
+            .await
+            .expect("a route without a post still resolves");
+        assert_eq!(untitled.head_title, "Example Firm");
+        assert!(untitled.content == BlogPostContent::default());
+    }
+
     fn ssr(app: fn() -> Element) -> String {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();

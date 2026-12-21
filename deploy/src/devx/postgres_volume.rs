@@ -216,6 +216,15 @@ pub(super) fn parse_quantity(quantity: &str) -> Result<u128> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_claim_reports_its_requested_storage_only_when_it_names_one() {
+        let claim = serde_json::json!({"spec": {"resources": {"requests": {"storage": "20Gi"}}}});
+        assert_eq!(claim_storage(&claim), Some("20Gi"));
+        assert_eq!(claim_storage(&serde_json::json!({"spec": {}})), None);
+        let numeric = serde_json::json!({"spec": {"resources": {"requests": {"storage": 20}}}});
+        assert_eq!(claim_storage(&numeric), None);
+    }
+
     fn postgres(storage: &str) -> ClaimTemplate {
         ClaimTemplate {
             statefulset: "navigator-postgres".into(),

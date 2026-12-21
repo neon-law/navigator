@@ -695,6 +695,25 @@ mod tests {
     }
 
     #[test]
+    fn the_project_store_refuses_targets_it_cannot_manage() {
+        let (dir, store) = checkout();
+        let name = "DKT 0004 - Notice of Hearing.pdf";
+        std::fs::create_dir_all(dir.path().join("documents/Docket Filings").join(name))
+            .expect("a directory where the bytes belong");
+        assert!(matches!(
+            store.sha256_of(name),
+            Err(StorageError::Io { .. })
+        ));
+
+        let not_a_checkout = tempfile::NamedTempFile::new().expect("a plain file");
+        let store = ProjectFilingStore::new(not_a_checkout.path().to_path_buf());
+        assert!(matches!(
+            store.file(name, &request("4", "Notice of Hearing")),
+            Err(StorageError::Pointer { name: refused, .. }) if refused == name
+        ));
+    }
+
+    #[test]
     fn the_project_store_files_bytes_and_pointer_in_the_prescribed_layout() {
         let (dir, store) = checkout();
         let outcome = resolve_filing(&store, &request("4", "Notice of Hearing")).expect("filed");

@@ -355,6 +355,47 @@ mod server {
             assert!(from_lines(vec!["Example".into()]).map.is_none());
         }
 
+        /// A configured loopback geocoder is asked for exactly one structured
+        /// address; an answer naming a different house is not a point.
+        #[tokio::test]
+        async fn a_loopback_geocoder_answer_must_name_the_same_house() {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = vec![0_u8; 4096];
+                let read = socket.read(&mut request).await.unwrap();
+                let body = r#"[{"lat":"36","lon":"-115","address":{"house_number":"14","road":"Main St","postcode":"00001","country_code":"us"}}]"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+                String::from_utf8_lossy(&request[..read]).into_owned()
+            });
+            std::env::set_var(
+                "NAVIGATOR_NOMINATIM_URL",
+                format!("http://127.0.0.1:{port}/nominatim/"),
+            );
+            assert!(resolve(&address("12 Main St", "00001", "US"))
+                .await
+                .is_none());
+            let request = server.await.unwrap();
+            let line = request.lines().next().unwrap();
+            assert!(line.starts_with("GET /nominatim/search?"), "{line}");
+            for pair in [
+                "street=12+Main+St",
+                "postalcode=00001",
+                "countrycodes=US",
+                "format=jsonv2",
+                "limit=2",
+            ] {
+                assert!(line.contains(pair), "{pair} missing from {line}");
+            }
+        }
+
         #[test]
         fn only_a_cluster_or_loopback_geocoder_is_searched() {
             assert_eq!(

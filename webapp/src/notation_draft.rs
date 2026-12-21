@@ -273,6 +273,33 @@ mod tests {
     use crate::notation_demo::DemoQuestion;
     use crate::notation_workflow::WorkflowStateView;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_draft_view_is_matched_only_on_the_draft_route() {
+        let view = crate::public_chrome::in_public_request(
+            |extensions| {
+                extensions.insert(InjectedNotationDraft {
+                    content: Some(project_draft_source("---\ntitle: Letter\n---\n\nBody.\n")),
+                    run_path: Some("/portal/runs/example".to_owned()),
+                });
+            },
+            notation_draft_view(),
+        )
+        .await
+        .expect("the injected draft resolves");
+        assert!(view.matched);
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert_eq!(
+            view.content.map(|content| content.title),
+            Some("Letter".to_owned())
+        );
+        assert_eq!(view.run_path.as_deref(), Some("/portal/runs/example"));
+        let other = crate::public_chrome::in_public_request(|_| {}, notation_draft_view())
+            .await
+            .expect("another route resolves unmatched");
+        assert!(!other.matched && other.content.is_none() && other.run_path.is_none());
+    }
+
     fn ssr(app: fn() -> Element) -> String {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
@@ -415,6 +442,37 @@ mod tests {
             .expect("a declared-but-unreadable questionnaire fails loud");
         assert!(error.contains("no steps resolve"), "{error}");
         assert!(content.demo_questions.is_empty());
+    }
+
+    /// A readable questionnaire projects every question, schedule columns
+    /// included, onto the demo the draft page renders.
+    #[test]
+    fn a_draft_questionnaire_projects_its_schedule_columns_onto_the_demo() {
+        let source = "---\ntitle: Licenses\nquestionnaire:\n  - heading: Licenses\n    questions:\n      - state: schedule__licenses\n        prompt: List each license.\n        columns:\n          - name: product\n            label: Product\n            type: text\n          - name: seats\n            type: number\n---\n\nBody.\n";
+        let content = project_draft_source(source);
+        assert!(content.questionnaire_error.is_none());
+        let [question] = content.demo_questions.as_slice() else {
+            panic!("one question: {:?}", content.demo_questions.len());
+        };
+        assert_eq!(question.code, "schedule__licenses");
+        assert_eq!(question.prompt, "List each license.");
+        let columns: Vec<(&str, &str, &str)> = question
+            .columns
+            .iter()
+            .map(|column| {
+                (
+                    column.name.as_str(),
+                    column.label.as_str(),
+                    column.value_type.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            columns,
+            [("product", "Product", "text"), ("seats", "seats", "number")]
+        );
+        assert_eq!(content.title, "Licenses");
+        assert!(content.firm_legal_name.is_none());
     }
 
     /// A draft with no questionnaire block at all stays failure-free —

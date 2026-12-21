@@ -287,6 +287,30 @@ pub fn template_detail_body(view: &TemplateDetailView) -> Element {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_detail_view_reads_its_injected_template() {
+        let content = TemplateDetailContent {
+            download_href: "/templates/sample.md".to_owned(),
+            ..TemplateDetailContent::default()
+        };
+        let injected = content.clone();
+        let view = crate::public_chrome::in_public_request(
+            move |extensions| {
+                extensions.insert(InjectedTemplateDetail(injected));
+            },
+            template_detail_view(),
+        )
+        .await
+        .expect("the injected view resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert!(view.content == content);
+        let bare = crate::public_chrome::in_public_request(|_| {}, template_detail_view())
+            .await
+            .expect("a route without the extension still resolves");
+        assert!(bare.content == TemplateDetailContent::default());
+    }
+
     fn chrome() -> PublicChrome {
         PublicChrome {
             brand_name: "Neon Law".to_string(),

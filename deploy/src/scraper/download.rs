@@ -312,6 +312,25 @@ mod tests {
         SiteKey::new("la-superior").expect("valid key")
     }
 
+    #[test]
+    fn an_unreadable_or_unwritable_ledger_is_an_io_error_not_a_fresh_site() {
+        let root = tempfile::tempdir().expect("tempdir");
+        assert!(matches!(
+            DownloadLedger::load(root.path().to_path_buf()),
+            Err(DownloadError::Io { path, .. }) if path == root.path()
+        ));
+        let orphan = root.path().join("site/ledger.json");
+        let mut ledger = DownloadLedger::load(orphan.clone()).expect("a fresh ledger");
+        std::fs::write(root.path().join("site"), b"not a directory").unwrap();
+        let refused = ledger.record(CompletedDownload {
+            key: key(),
+            path: root.path().join("staged.pdf"),
+            sha256: "0".repeat(64),
+            bytes: 1,
+        });
+        assert!(matches!(refused, Err(DownloadError::Io { path, .. }) if path == orphan));
+    }
+
     fn key() -> NoticeKey {
         NoticeKey::new(&site(), "0004", "7")
     }

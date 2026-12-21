@@ -361,6 +361,14 @@ mod tests {
         dioxus_ssr::render_element(sandbox_body(view))
     }
 
+    #[cfg(feature = "server")]
+    #[test]
+    fn the_served_page_is_a_signed_in_document_around_the_sandbox() {
+        let html = page_html(&view(Some(credit(500))));
+        assert!(html.contains(PAGE_TITLE));
+        assert!(html.contains(&render(&view(Some(credit(500))))));
+    }
+
     // -- state classification ------------------------------------------------
 
     /// > 20% remaining is Active.

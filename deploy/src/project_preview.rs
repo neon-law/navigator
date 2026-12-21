@@ -1208,6 +1208,26 @@ mod tests {
     }
 
     #[test]
+    fn an_unformatted_page_is_reported_as_a_formatting_warning_not_fixed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("navigator.yaml"), manifest("Timeline")).unwrap();
+        let unformatted = "# Notes\n\nA first short line\nwrapped early by hand.\n";
+        std::fs::write(dir.path().join("notes.md"), unformatted).unwrap();
+        let findings = super::offline_findings(dir.path());
+        let formatting = findings
+            .iter()
+            .find(|finding| finding.location == "notes.md" && finding.code == "F001")
+            .unwrap_or_else(|| panic!("no formatting finding in {:?}", findings.len()));
+        assert!(formatting.warning);
+        assert!(formatting.message.contains("navigator project gate"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+            unformatted,
+            "the preview reports a fix without writing it"
+        );
+    }
+
+    #[test]
     fn an_unauthenticated_preview_fails_closed_with_the_login_command() {
         for session in [MatchingSession::Absent, MatchingSession::Expired] {
             let refusal = session_or_refusal("h.example.com", session).unwrap_err();

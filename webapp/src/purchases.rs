@@ -235,6 +235,33 @@ fn renewal_controls(row: &OfferingRow, content: &PurchasePageContent, csrf_token
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_purchase_view_reads_its_decision_and_session_token() {
+        let content = PurchasePageContent {
+            title: "Purchases".to_owned(),
+            ..PurchasePageContent::default()
+        };
+        let injected = content.clone();
+        let view = crate::public_chrome::in_public_request(
+            move |extensions| {
+                extensions.insert(InjectedPurchasePage(injected));
+                extensions.insert(PurchasePageCsrf("csrf-example".to_owned()));
+            },
+            purchase_page_view(),
+        )
+        .await
+        .expect("the injected view resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert_eq!(view.csrf_token, "csrf-example");
+        assert!(view.content == content);
+        let bare = crate::public_chrome::in_public_request(|_| {}, purchase_page_view())
+            .await
+            .expect("a route without the extensions still resolves");
+        assert!(bare.content == PurchasePageContent::default());
+        assert!(bare.csrf_token.is_empty());
+    }
+
     fn content(action: OfferingAction, google_hint: Option<String>) -> PurchasePageContent {
         PurchasePageContent {
             renewal_consent_label: "I agree to renewal and cancellation terms".into(),

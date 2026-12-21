@@ -347,6 +347,26 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_whose_words_do_not_match_its_line_count_is_refused() {
+        let file = synthetic_type21(
+            20_002_060,
+            0,
+            15,
+            &[line_with(15, 4.0, 3.0)],
+            &[DAY, 2.0 * DAY],
+            0.0,
+        );
+        match crate::spk::Ephemeris::new(vec![file])
+            .barycentric_position_id(20_002_060, crate::time::TdbSeconds(DAY / 2.0))
+        {
+            Err(crate::error::EphemerisError::MalformedSegment { problem, .. }) => {
+                assert!(problem.contains("type-21 line count 1"), "{problem}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
     fn higher_order_difference_lines_evaluate_and_bad_orders_are_refused() {
         let position = evaluate(15, line_with(15, 4.0, 3.0)).expect("covered");
         assert!(position.iter().all(|axis| axis.is_finite()));

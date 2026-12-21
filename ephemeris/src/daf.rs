@@ -276,6 +276,27 @@ mod tests {
     }
 
     #[test]
+    fn word_addresses_outside_the_file_space_are_malformed() {
+        let daf = DafFile::from_bytes(minimal_file_record()).expect("valid record");
+        for word in [0, -5, i64::MAX / 4] {
+            for error in [
+                daf.f64_word(word).expect_err("unaddressable word"),
+                daf.int_pair(word).expect_err("unaddressable word"),
+            ] {
+                assert!(
+                    matches!(&error, EphemerisError::MalformedSegment { problem, .. }
+                        if problem == &format!("word address {word} overflows")),
+                    "{error:?}"
+                );
+            }
+        }
+        assert!(matches!(
+            daf.int_pair(10_000),
+            Err(EphemerisError::Truncated { .. })
+        ));
+    }
+
+    #[test]
     fn out_of_bounds_word_is_truncated_error() {
         let daf = DafFile::from_bytes(minimal_file_record()).expect("valid record");
         let error = daf.f64_word(10_000).expect_err("out of bounds");

@@ -107,6 +107,30 @@ pub fn CertificateSentPage(chrome: PublicChrome, content: CertificateSentContent
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_sent_view_reads_which_workshop_was_completed() {
+        let content = CertificateSentContent {
+            workshop_title: "Sample workshop".to_owned(),
+            ..CertificateSentContent::default()
+        };
+        let injected = content.clone();
+        let view = crate::public_chrome::in_public_request(
+            move |extensions| {
+                extensions.insert(InjectedCertificateSent(injected));
+            },
+            certificate_sent_view(),
+        )
+        .await
+        .expect("the injected view resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert!(view.content == content);
+        let bare = crate::public_chrome::in_public_request(|_| {}, certificate_sent_view())
+            .await
+            .expect("a route without the extension still resolves");
+        assert!(bare.content == CertificateSentContent::default());
+    }
+
     fn ssr(app: fn() -> Element) -> String {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();

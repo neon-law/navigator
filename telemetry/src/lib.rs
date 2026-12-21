@@ -1724,6 +1724,13 @@ mod label_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn spaced_phone_numbers_and_employer_ids_read_as_sensitive() {
+        assert!(super::contains_sensitive_text("call 702 555 0100 11"));
+        assert!(super::contains_sensitive_text("ein 12-3456789"));
+        assert!(!super::contains_sensitive_text("12-345678"));
+        assert!(!super::contains_sensitive_text("70255501"));
+    }
 
     #[test]
     fn the_sanitizing_subscriber_forwards_span_lifecycle_to_its_inner_subscriber() {

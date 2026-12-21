@@ -63,6 +63,13 @@ pub fn vertical_line(body: LineBody, angle: Angle, longitude_deg: f64) -> Angula
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_ic_meridian_is_opposite_the_mc_meridian() {
+        assert!((ic_longitude_degrees(10.0, 0.0) - 190.0).abs() < 1e-12);
+        assert!((ic_longitude_degrees(200.0, 10.0) - 10.0).abs() < 1e-12);
+        assert!((ic_longitude_degrees(5.0, 0.0) - mc_ic_longitudes(5.0, 0.0).1).abs() < 1e-12);
+    }
+
     /// Wrap arithmetic: RA ahead of GAST gives an east-of-Greenwich MC.
     #[test]
     fn mc_longitude_wraps_into_half_open_range() {

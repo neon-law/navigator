@@ -470,6 +470,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_service_has_its_own_googleapis_origin() {
+        let services = [
+            GcpService::Storage,
+            GcpService::ServiceUsage,
+            GcpService::Compute,
+            GcpService::Container,
+            GcpService::Iap,
+            GcpService::CloudResourceManager,
+            GcpService::ArtifactRegistry,
+            GcpService::Iam,
+            GcpService::SecretManager,
+            GcpService::CloudKms,
+        ];
+        let origins: std::collections::BTreeSet<_> = services
+            .iter()
+            .map(|service| service.default_base_url())
+            .collect();
+        assert_eq!(origins.len(), services.len());
+        for origin in origins {
+            let host = origin.strip_prefix("https://").expect(origin);
+            assert!(
+                host.ends_with(".googleapis.com") && !host.contains('/'),
+                "{origin}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn with_base_url_redirects_traffic_for_that_service() {
         let server = MockServer::start().await;

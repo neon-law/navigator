@@ -371,3 +371,100 @@ mod seam_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod synthetic_kernel_tests {
+    use super::*;
+    use crate::spk::test_support::synthetic_type2;
+    use crate::{
+        BirthTimeReference, BirthTimeScale, ChartInstant, Ephemeris, EphemerisError,
+        EphemerisManifest, TdbSeconds,
+    };
+
+    const RADIUS: f64 = 6_000_000_000.0;
+
+    /// Every line body sits still on its own axis offset; the Moon alone
+    /// moves, on an inclined path, so its osculating node is defined.
+    fn loaded(moon_moves: bool) -> LoadedEphemeris {
+        let mut bodies = vec![Body::Earth];
+        bodies.extend(LINE_BODIES.iter().filter_map(|body| body.spk_body()));
+        let files = bodies
+            .iter()
+            .enumerate()
+            .map(|(index, body)| {
+                let offset = 150_000_000.0 + f64::from(u32::try_from(index).unwrap()) * 1_000_000.0;
+                let (x, y, z) = match body {
+                    Body::Earth => ([0.0, 0.0], [0.0, 0.0], [0.0, 0.0]),
+                    Body::Moon if moon_moves => {
+                        ([384_400.0, 0.0], [0.0, 1.0 * RADIUS], [0.0, 0.1 * RADIUS])
+                    }
+                    Body::Moon => ([384_400.0, 0.0], [0.0, 0.0], [0.0, 0.0]),
+                    _ => ([offset, 0.0], [0.0, 0.0], [0.0, 0.0]),
+                };
+                synthetic_type2(
+                    body.naif_id(),
+                    0,
+                    -RADIUS,
+                    2.0 * RADIUS,
+                    &[(0.0, RADIUS, &x, &y, &z)],
+                )
+            })
+            .collect();
+        LoadedEphemeris {
+            ephemeris: Ephemeris::new(files),
+            manifest: EphemerisManifest {
+                version: crate::MANIFEST_VERSION,
+                time_scale_model: "synthetic".to_owned(),
+                reference_frame: "synthetic".to_owned(),
+                files: Vec::new(),
+            },
+        }
+    }
+
+    fn assert_four_lines_per_body(lines: &[AngularLine]) {
+        assert_eq!(lines.len(), LINE_BODIES.len() * 4);
+        for (body, group) in LINE_BODIES.iter().zip(lines.chunks(4)) {
+            assert!(group.iter().all(|line| line.body == *body));
+            let angles: Vec<Angle> = group.iter().map(|line| line.angle).collect();
+            assert_eq!(angles, [Angle::Mc, Angle::Ic, Angle::Asc, Angle::Dsc]);
+            assert!(group.iter().all(|line| !line.points.is_empty()));
+        }
+    }
+
+    #[test]
+    fn every_line_body_draws_two_meridians_and_two_horizon_curves() {
+        let loaded = loaded(false);
+        let utc = Epoch::from_gregorian_utc_at_noon(2000, 1, 1);
+        assert_four_lines_per_body(&lines_for(&loaded, utc).unwrap());
+        let instant = ChartInstant::from_reference(BirthTimeReference {
+            calendar: chrono::NaiveDate::from_ymd_opt(1950, 6, 1)
+                .and_then(|date| date.and_hms_opt(0, 0, 0))
+                .unwrap(),
+            scale: BirthTimeScale::Ut1,
+        })
+        .unwrap();
+        assert_four_lines_per_body(&lines_for_instant(&loaded, instant).unwrap());
+    }
+
+    #[test]
+    fn a_missing_body_kernel_fails_the_whole_set() {
+        let empty = LoadedEphemeris {
+            ephemeris: Ephemeris::new(Vec::new()),
+            manifest: loaded(false).manifest,
+        };
+        assert!(lines_for(&empty, Epoch::from_gregorian_utc_at_noon(2000, 1, 1)).is_err());
+    }
+
+    #[test]
+    fn the_true_node_needs_a_moving_moon() {
+        let t = TdbSeconds(0.0);
+        let node = crate::true_node(&loaded(true).ephemeris, t).unwrap();
+        assert!((0.0..360.0).contains(&node.lon_deg), "{}", node.lon_deg);
+        assert!(node.lat_deg.abs() < 1e-9);
+        assert!(matches!(
+            crate::true_node(&loaded(false).ephemeris, t),
+            Err(EphemerisError::InvalidGeocentricDirection)
+        ));
+        assert!(crate::true_node(&Ephemeris::new(Vec::new()), t).is_err());
+    }
+}
