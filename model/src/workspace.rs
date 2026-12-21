@@ -166,13 +166,9 @@ pub enum GoogleWorkspace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeploymentWorkspace {
     /// The deployment names its own Projects folder in
-    /// [`NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID`].
+    /// [`NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID`]. No project id selects a
+    /// deployment: which GCP project a deployment runs in is configuration.
     Configured,
-    /// Deprecated: selected by project id, for a deployment that has not set
-    /// [`NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID`] yet.
-    NeonLawProduction,
-    /// Deprecated, as [`Self::NeonLawProduction`].
-    NeonLawStaging,
 }
 
 /// The maximum length of a Project code.
@@ -346,20 +342,10 @@ impl DeploymentWorkspace {
     pub fn from_lookup<F: Fn(&str) -> Option<String>>(
         get: F,
     ) -> Result<Self, WorkspaceConfigError> {
-        let project_id = get(NAVIGATOR_GCP_PROJECT_ID)
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .ok_or(WorkspaceConfigError::MissingDeployment)?;
-        if get(NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID)
-            .is_some_and(|value| !value.trim().is_empty())
-        {
-            return Ok(Self::Configured);
-        }
-        match project_id.as_str() {
-            "neon-law" | "neon-law-prod" => Ok(Self::NeonLawProduction),
-            "neon-law-stg" => Ok(Self::NeonLawStaging),
-            _ => Ok(Self::Configured),
-        }
+        get(NAVIGATOR_GCP_PROJECT_ID)
+            .filter(|value| !value.trim().is_empty())
+            .map(|_| Self::Configured)
+            .ok_or(WorkspaceConfigError::MissingDeployment)
     }
 
     pub fn from_env() -> Result<Self, WorkspaceConfigError> {
@@ -372,13 +358,6 @@ impl DeploymentWorkspace {
         self.facts().projects_root_folder_id_key
     }
 
-    /// Whether the deployment was selected by project id rather than by its
-    /// own [`NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID`].
-    #[must_use]
-    pub const fn is_deprecated_selection(self) -> bool {
-        !matches!(self, Self::Configured)
-    }
-
     const fn facts(self) -> DeploymentFacts {
         match self {
             Self::Configured => DeploymentFacts {
@@ -387,22 +366,6 @@ impl DeploymentWorkspace {
                 expected_projects_root_name: DEFAULT_PROJECTS_ROOT_NAME,
                 shared_drive_id_key: "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID",
                 projects_root_folder_id_key: NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID,
-            },
-            Self::NeonLawProduction => DeploymentFacts {
-                customer: WorkspaceCustomer::NeonLaw,
-                google_workspace: GoogleWorkspace::NeonLaw,
-                expected_projects_root_name: "Projects",
-                shared_drive_id_key: "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID",
-                projects_root_folder_id_key:
-                    "NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID",
-            },
-            Self::NeonLawStaging => DeploymentFacts {
-                customer: WorkspaceCustomer::NeonLaw,
-                google_workspace: GoogleWorkspace::NeonLaw,
-                expected_projects_root_name: "Staging Projects",
-                shared_drive_id_key: "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID",
-                projects_root_folder_id_key:
-                    "NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID",
             },
         }
     }
@@ -470,14 +433,11 @@ impl WorkspaceConfig {
             deployment,
             customer: facts.customer,
             google_workspace: facts.google_workspace,
-            expected_projects_root_name: match deployment {
-                DeploymentWorkspace::Configured => defaulted(
-                    &get,
-                    NAVIGATOR_DRIVE_PROJECTS_ROOT_NAME,
-                    facts.expected_projects_root_name,
-                )?,
-                _ => facts.expected_projects_root_name.to_string(),
-            },
+            expected_projects_root_name: defaulted(
+                &get,
+                NAVIGATOR_DRIVE_PROJECTS_ROOT_NAME,
+                facts.expected_projects_root_name,
+            )?,
             organization: required(&get, NAVIGATOR_GITHUB_ORG)?,
             host: defaulted(&get, NAVIGATOR_GIT_HOST, DEFAULT_GIT_HOST)?,
             shared_drive_id_key: facts.shared_drive_id_key,
@@ -594,11 +554,11 @@ mod tests {
     use super::DriveSetup;
     use super::{
         documents_prefix, is_navigator_repository, is_valid_slug, DeploymentWorkspace,
-        GoogleWorkspace, WorkspaceConfig, WorkspaceConfigError, WorkspaceCustomer,
-        DEFAULT_GIT_HOST, LEGACY_NAVIGATOR_REPOSITORY_URL, NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER,
-        NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT, NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID,
-        NAVIGATOR_DRIVE_PROJECTS_ROOT_NAME, NAVIGATOR_GCP_PROJECT_ID, NAVIGATOR_GITHUB_ORG,
-        NAVIGATOR_GIT_HOST, NAVIGATOR_REPOSITORY_URL, RESERVED_PROJECT_CODES, SLUG_MAX_LEN,
+        WorkspaceConfig, WorkspaceConfigError, DEFAULT_GIT_HOST, LEGACY_NAVIGATOR_REPOSITORY_URL,
+        NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER, NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT,
+        NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID, NAVIGATOR_DRIVE_PROJECTS_ROOT_NAME,
+        NAVIGATOR_GCP_PROJECT_ID, NAVIGATOR_GITHUB_ORG, NAVIGATOR_GIT_HOST,
+        NAVIGATOR_REPOSITORY_URL, RESERVED_PROJECT_CODES, SLUG_MAX_LEN,
     };
     use std::collections::HashMap;
 
@@ -626,8 +586,7 @@ mod tests {
         pairs
     }
 
-    /// A deployment that names no Projects folder, so only its project id can
-    /// select it: the deprecated path.
+    /// A deployment that names no Projects folder.
     fn selected_by_project_id(project_id: &'static str) -> Vec<(&'static str, &'static str)> {
         vec![
             (NAVIGATOR_GCP_PROJECT_ID, project_id),
@@ -639,7 +598,6 @@ mod tests {
     fn a_deployment_names_its_own_projects_folder() {
         let workspace = WorkspaceConfig::from_lookup(lookup(&forge(A_PROJECT))).unwrap();
         assert_eq!(workspace.deployment, DeploymentWorkspace::Configured);
-        assert!(!workspace.deployment.is_deprecated_selection());
         let drive = workspace
             .drive_coordinates(lookup(&[
                 (
@@ -665,101 +623,6 @@ mod tests {
                 NAVIGATOR_DRIVE_PROJECTS_ROOT_NAME
             ))
         );
-
-        // The deployment's own folder wins over selection by project id.
-        let both = WorkspaceConfig::from_lookup(lookup(&forge("neon-law-stg"))).unwrap();
-        assert_eq!(both.deployment, DeploymentWorkspace::Configured);
-    }
-
-    #[test]
-    fn deployment_maps_drive_paths_without_network_io() {
-        let cases = [
-            (
-                "neon-law",
-                "drive-neon",
-                "root-production",
-                "Projects",
-                WorkspaceCustomer::NeonLaw,
-            ),
-            (
-                "neon-law-prod",
-                "drive-neon",
-                "root-production",
-                "Projects",
-                WorkspaceCustomer::NeonLaw,
-            ),
-            (
-                "neon-law-stg",
-                "drive-neon",
-                "root-staging",
-                "Staging Projects",
-                WorkspaceCustomer::NeonLaw,
-            ),
-        ];
-
-        for (project_id, shared_drive_id, root_folder_id, root_name, customer) in cases {
-            let workspace =
-                WorkspaceConfig::from_lookup(lookup(&selected_by_project_id(project_id)))
-                    .expect("known deployment resolves");
-            assert_eq!(workspace.customer, customer, "{project_id}");
-            assert_eq!(
-                workspace.google_workspace,
-                GoogleWorkspace::NeonLaw,
-                "{project_id}"
-            );
-
-            // The organization this deployment's own automation lives in.
-            // Nothing here composes a Project's source coordinate: that is a
-            // whole URL stored on the Project, on whatever forge hosts it.
-            assert_eq!(workspace.organization, AN_ORGANIZATION, "{project_id}");
-
-            let root_key = match project_id {
-                "neon-law" | "neon-law-prod" => {
-                    "NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID"
-                }
-                "neon-law-stg" => "NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID",
-                _ => unreachable!(),
-            };
-            let drive = workspace
-                .drive_coordinates(lookup(&[
-                    (
-                        "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID",
-                        shared_drive_id,
-                    ),
-                    (root_key, root_folder_id),
-                ]))
-                .expect("selected deployment reads only its coordinates");
-            assert_eq!(drive.shared_drive_id, shared_drive_id, "{project_id}");
-            assert_eq!(
-                drive.projects_root_folder_id, root_folder_id,
-                "{project_id}"
-            );
-            assert_eq!(
-                drive.project_path("matter-42"),
-                format!("{root_name}/matter-42")
-            );
-        }
-    }
-
-    #[test]
-    fn deployment_workspace_does_not_fall_back_to_another_deployments_coordinates() {
-        let staging =
-            WorkspaceConfig::from_lookup(lookup(&selected_by_project_id("neon-law-stg"))).unwrap();
-        let error = staging
-            .drive_coordinates(lookup(&[
-                ("NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID", "drive-neon"),
-                (
-                    "NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID",
-                    "wrong-root",
-                ),
-            ]))
-            .expect_err("staging must not borrow production's root");
-        assert_eq!(
-            error,
-            WorkspaceConfigError::MissingCoordinate(
-                "NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID"
-            )
-        );
     }
 
     #[test]
@@ -773,70 +636,54 @@ mod tests {
 
     #[test]
     fn drive_ingest_is_optional_and_a_partial_setup_names_every_missing_key() {
-        for (project_id, root_key, other_root) in [
-            (
-                "neon-law",
-                "NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID",
-                "NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID",
-            ),
-            (
-                "neon-law-stg",
-                "NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID",
-                "NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID",
-            ),
-        ] {
-            let workspace =
-                WorkspaceConfig::from_lookup(lookup(&selected_by_project_id(project_id))).unwrap();
-            assert_eq!(workspace.drive_setup(lookup(&[])), DriveSetup::Disabled);
-            // Calendar's delegation alone leaves Drive ingest off.
-            assert_eq!(
-                workspace.drive_setup(lookup(&[
-                    (
-                        NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER,
-                        "calendar@example.test"
-                    ),
-                    (
-                        NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT,
-                        "drive@example.iam.gserviceaccount.com"
-                    ),
-                ])),
-                DriveSetup::Disabled
-            );
-            // Another deployment's root is the wrong scope, not this one's.
-            assert_eq!(
-                workspace.drive_setup(lookup(&[
-                    (
-                        "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID",
-                        "drive-synthetic"
-                    ),
-                    (other_root, "root-of-another-deployment"),
-                ])),
-                DriveSetup::Incomplete(vec![
-                    root_key,
-                    NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER,
-                    NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT,
-                ])
-            );
-            let configured = workspace.drive_setup(lookup(&[
-                (
-                    "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID",
-                    "drive-synthetic",
-                ),
-                (root_key, "root-synthetic"),
+        let root_key = NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID;
+        let workspace =
+            WorkspaceConfig::from_lookup(lookup(&selected_by_project_id(A_PROJECT))).unwrap();
+        assert_eq!(workspace.drive_setup(lookup(&[])), DriveSetup::Disabled);
+        // Calendar's delegation alone leaves Drive ingest off.
+        assert_eq!(
+            workspace.drive_setup(lookup(&[
                 (
                     NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER,
-                    "ingest@example.test",
+                    "calendar@example.test"
                 ),
                 (
                     NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT,
-                    "drive@example.iam.gserviceaccount.com",
+                    "drive@example.iam.gserviceaccount.com"
                 ),
-            ]));
-            let DriveSetup::Configured(drive) = configured else {
-                panic!("a complete setup resolves: {configured:?}");
-            };
-            assert_eq!(drive.projects_root_folder_id, "root-synthetic");
-        }
+            ])),
+            DriveSetup::Disabled
+        );
+        assert_eq!(
+            workspace.drive_setup(lookup(&[(
+                "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID",
+                "drive-synthetic"
+            )])),
+            DriveSetup::Incomplete(vec![
+                root_key,
+                NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER,
+                NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT,
+            ])
+        );
+        let configured = workspace.drive_setup(lookup(&[
+            (
+                "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID",
+                "drive-synthetic",
+            ),
+            (root_key, "root-synthetic"),
+            (
+                NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER,
+                "ingest@example.test",
+            ),
+            (
+                NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT,
+                "drive@example.iam.gserviceaccount.com",
+            ),
+        ]));
+        let DriveSetup::Configured(drive) = configured else {
+            panic!("a complete setup resolves: {configured:?}");
+        };
+        assert_eq!(drive.projects_root_folder_id, "root-synthetic");
     }
 
     #[test]

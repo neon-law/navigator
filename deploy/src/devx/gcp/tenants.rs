@@ -26,29 +26,17 @@ pub const HUB_PROJECT_ID: &str = "ghcr";
 /// order.
 pub const NAVIGATOR_ENVIRONMENT_PROJECT_IDS: &str = "NAVIGATOR_ENVIRONMENT_PROJECT_IDS";
 
-/// Deprecated: the environments recorded when
-/// [`NAVIGATOR_ENVIRONMENT_PROJECT_IDS`] is unset.
-const DEPRECATED_ENVIRONMENT_PROJECT_IDS: &[&str] = &["neon-law-stg", "neon-law"];
-
-/// The recorded environment projects: `configured` split on commas, or the
-/// deprecated default when it is unset or names none.
+/// The recorded environment projects: `configured` split on commas. Unset
+/// records none, and the guard then allows every target.
 #[must_use]
 pub fn environment_project_ids(configured: Option<&str>) -> Vec<String> {
-    let named: Vec<String> = configured
+    configured
         .into_iter()
         .flat_map(|value| value.split(','))
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_string)
-        .collect();
-    if named.is_empty() {
-        DEPRECATED_ENVIRONMENT_PROJECT_IDS
-            .iter()
-            .map(ToString::to_string)
-            .collect()
-    } else {
-        named
-    }
+        .collect()
 }
 
 fn recorded_environments() -> Vec<String> {
@@ -165,12 +153,10 @@ mod tests {
     #[test]
     fn the_recorded_environments_come_from_configuration() {
         assert_eq!(environments(), ["example-staging", "example-production"]);
-        // Unset, blank, and comma-only all name none: the deprecated default.
-        let default = environment_project_ids(None);
-        assert!(!default.is_empty());
-        assert_eq!(environment_project_ids(Some(" ")), default);
-        assert_eq!(environment_project_ids(Some(" , ")), default);
-        assert!(!default.iter().any(|id| id == HUB_PROJECT_ID));
+        // Unset, blank, and comma-only all record none.
+        for unset in [None, Some(" "), Some(" , ")] {
+            assert!(environment_project_ids(unset).is_empty());
+        }
     }
 
     #[test]

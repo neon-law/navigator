@@ -158,19 +158,6 @@ pub fn diagnose(probe: &Probe<'_>) -> Diagnosis {
         }
     };
 
-    if workspace.deployment.is_deprecated_selection() {
-        checks.push(Check::warn(
-            "projects folder",
-            format!(
-                "this deployment's Projects folder is selected by its project id, which is \
-                 deprecated; set {} (and {} unless the folder is named {:?})",
-                model::workspace::NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID,
-                model::workspace::NAVIGATOR_DRIVE_PROJECTS_ROOT_NAME,
-                model::workspace::DEFAULT_PROJECTS_ROOT_NAME,
-            ),
-        ));
-    }
-
     checks.push(Check::ok(
         "google workspace",
         format!(
@@ -679,7 +666,10 @@ mod tests {
         vec![
             (GCP, project_id),
             (DRIVE_ID, "drive-neon"),
-            (root_key(project_id), "root-folder"),
+            (
+                cloud::workspace::NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID,
+                "root-folder",
+            ),
             (
                 cloud::workspace::NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER,
                 "ingest@example.test",
@@ -711,72 +701,56 @@ mod tests {
         creds
     }
 
-    /// The root-folder env key each deployment reads — deliberately spelled
-    /// out here rather than derived, so a change to the mapping has to be
-    /// made twice on purpose.
-    fn root_key(project_id: &str) -> &'static str {
-        match project_id {
-            "neon-law" => "NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID",
-            "neon-law-stg" => "NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID",
-            _ => cloud::workspace::NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID,
-        }
-    }
-
     /// One repository coordinate per Project, in the configured organization.
     #[test]
     fn every_deployment_resolves_its_own_drive_and_one_repository_coordinate() {
-        for (project_id, root_name) in [
-            ("example-project", "Projects"),
-            ("neon-law", "Projects"),
-            ("neon-law-stg", "Staging Projects"),
-        ] {
-            let creds = logged_in("https://www.neonlaw.com", 10_000);
-            let lookup = env(&deployment(project_id));
-            let diagnosis = diagnose(&Probe {
-                env: &lookup,
-                credentials: &creds,
-                now: 0,
-                host: None,
-                project_code: Some("acme"),
-            });
+        let (project_id, root_name) = ("example-project", "Projects");
+        let creds = logged_in("https://www.neonlaw.com", 10_000);
+        let lookup = env(&deployment(project_id));
+        let diagnosis = diagnose(&Probe {
+            env: &lookup,
+            credentials: &creds,
+            now: 0,
+            host: None,
+            project_code: Some("acme"),
+        });
 
-            assert!(
-                diagnosis.is_healthy(),
-                "{project_id} should be healthy: {:?}",
-                diagnosis.checks
-            );
-            let deployment_detail = &diagnosis.check("deployment").unwrap().detail;
-            assert!(
-                deployment_detail.contains(cloud::workspace::NAVIGATOR_GCP_PROJECT_ID),
-                "{deployment_detail}"
-            );
-            assert!(
-                deployment_detail.contains(NAVIGATOR_GITHUB_ORG),
-                "{deployment_detail}"
-            );
-            let drive_detail = &diagnosis.check("drive ingest").unwrap().detail;
-            assert!(drive_detail.contains("drive-neon"), "{drive_detail}");
-            assert!(
-                !drive_detail.contains("ingest@example.test"),
-                "credentials stay out of the report: {drive_detail}"
-            );
-            assert_eq!(
-                diagnosis.check("project folder").unwrap().detail,
-                format!("{root_name}/acme"),
-                "{project_id}"
-            );
-            assert!(
-                diagnosis.check("portal mount").is_none(),
-                "the Portal is retired, so there is no mount to report"
-            );
-            // A Project's repository is a URL stored on the matter, so a
-            // configuration doctor has nothing to derive and must not report
-            // one. It holds no database connection to read the real value.
-            assert!(
-                diagnosis.check("project repository").is_none(),
-                "{project_id} must report no derived repository coordinate"
-            );
-        }
+        assert!(
+            diagnosis.is_healthy(),
+            "{project_id} should be healthy: {:?}",
+            diagnosis.checks
+        );
+        let deployment_detail = &diagnosis.check("deployment").unwrap().detail;
+        assert!(
+            deployment_detail.contains(cloud::workspace::NAVIGATOR_GCP_PROJECT_ID),
+            "{deployment_detail}"
+        );
+        assert!(
+            deployment_detail.contains(NAVIGATOR_GITHUB_ORG),
+            "{deployment_detail}"
+        );
+        let drive_detail = &diagnosis.check("drive ingest").unwrap().detail;
+        assert!(drive_detail.contains("drive-neon"), "{drive_detail}");
+        assert!(
+            !drive_detail.contains("ingest@example.test"),
+            "credentials stay out of the report: {drive_detail}"
+        );
+        assert_eq!(
+            diagnosis.check("project folder").unwrap().detail,
+            format!("{root_name}/acme"),
+            "{project_id}"
+        );
+        assert!(
+            diagnosis.check("portal mount").is_none(),
+            "the Portal is retired, so there is no mount to report"
+        );
+        // A Project's repository is a URL stored on the matter, so a
+        // configuration doctor has nothing to derive and must not report
+        // one. It holds no database connection to read the real value.
+        assert!(
+            diagnosis.check("project repository").is_none(),
+            "{project_id} must report no derived repository coordinate"
+        );
     }
 
     /// A named deployment missing its organization fails closed.
@@ -790,7 +764,7 @@ mod tests {
     fn a_named_deployment_without_its_organization_fails_and_names_the_key() {
         let creds = Credentials::default();
         let missing = NAVIGATOR_GITHUB_ORG;
-        let mut pairs = deployment("neon-law");
+        let mut pairs = deployment("example-project");
         pairs.retain(|(key, _)| *key != missing);
         let lookup = env(&pairs);
         let diagnosis = diagnose(&Probe {
@@ -821,7 +795,7 @@ mod tests {
     #[test]
     fn a_named_deployment_whose_host_is_blank_fails_and_names_the_key() {
         let creds = Credentials::default();
-        let mut pairs = deployment("neon-law");
+        let mut pairs = deployment("example-project");
         pairs.push((NAVIGATOR_GIT_HOST, "   "));
         let lookup = env(&pairs);
         let diagnosis = diagnose(&Probe {
@@ -874,40 +848,11 @@ mod tests {
     }
 
     #[test]
-    fn selection_by_project_id_is_reported_as_deprecated() {
+    fn a_partial_drive_setup_names_every_missing_key() {
         let creds = Credentials::default();
-        let warned = |project_id: &'static str| {
-            diagnose(&Probe {
-                env: &env(&without_drive(project_id)),
-                credentials: &creds,
-                now: 0,
-                host: None,
-                project_code: None,
-            })
-            .check("projects folder")
-            .map(|check| (check.status, check.detail.clone()))
-        };
-        let (status, detail) = warned("neon-law-stg").expect("the deprecated path is reported");
-        assert_eq!(status, Status::Warn);
-        assert!(
-            detail.contains(cloud::workspace::NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID),
-            "{detail}"
-        );
-        assert!(warned("example-project").is_none());
-    }
-
-    #[test]
-    fn staging_does_not_borrow_productions_root_folder() {
-        let creds = Credentials::default();
-        // Production's root is present; staging's is not. Staging must fail
-        // rather than silently write into the production Drive.
         let lookup = env(&[
-            (GCP, "neon-law-stg"),
+            (GCP, "example-project"),
             (DRIVE_ID, "drive-neon"),
-            (
-                "NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID",
-                "root-production",
-            ),
             (NAVIGATOR_GITHUB_ORG, AN_ORGANIZATION),
         ]);
         let diagnosis = diagnose(&Probe {
@@ -923,7 +868,7 @@ mod tests {
         assert_eq!(drive.status, Status::Fail);
         // Every missing key, in one run.
         for key in [
-            "NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID",
+            cloud::workspace::NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID,
             cloud::workspace::NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER,
             cloud::workspace::NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT,
         ] {
@@ -940,7 +885,7 @@ mod tests {
     fn calendar_delegation_follows_the_workspace_keys() {
         let creds = Credentials::default();
         let bare = diagnose(&Probe {
-            env: &env(&without_drive("neon-law")),
+            env: &env(&without_drive("example-project")),
             credentials: &creds,
             now: 0,
             host: None,
@@ -954,7 +899,7 @@ mod tests {
             .contains("https://www.googleapis.com/auth/calendar.freebusy"));
 
         let ready = diagnose(&Probe {
-            env: &env(&deployment("neon-law")),
+            env: &env(&deployment("example-project")),
             credentials: &creds,
             now: 0,
             host: None,
@@ -965,7 +910,7 @@ mod tests {
             Status::Ok
         );
 
-        let mut partial = deployment("neon-law");
+        let mut partial = deployment("example-project");
         partial
             .retain(|(key, _)| *key != cloud::workspace::NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT);
         let diagnosis = diagnose(&Probe {
@@ -986,32 +931,31 @@ mod tests {
     #[test]
     fn a_deployment_without_drive_is_healthy_and_needs_no_folder() {
         let creds = Credentials::default();
-        for project_id in ["example-project", "neon-law-stg"] {
-            let lookup = env(&without_drive(project_id));
-            let diagnosis = diagnose(&Probe {
-                env: &lookup,
-                credentials: &creds,
-                now: 0,
-                host: None,
-                project_code: Some("acme"),
-            });
-            assert!(diagnosis.is_healthy(), "{:?}", diagnosis.checks);
-            assert_eq!(
-                diagnosis.check("drive ingest").unwrap().status,
-                Status::Warn
-            );
-            let folder = diagnosis.check("project folder").unwrap();
-            assert_eq!(folder.status, Status::Ok);
-            assert!(folder.detail.contains("disabled"), "{}", folder.detail);
-            // Not logged in is likewise only a warning, and no mount is read.
-            assert_eq!(diagnosis.check("site login").unwrap().status, Status::Warn);
-            assert!(diagnosis.check("drive mount").is_none());
-        }
+        let project_id = "example-project";
+        let lookup = env(&without_drive(project_id));
+        let diagnosis = diagnose(&Probe {
+            env: &lookup,
+            credentials: &creds,
+            now: 0,
+            host: None,
+            project_code: Some("acme"),
+        });
+        assert!(diagnosis.is_healthy(), "{:?}", diagnosis.checks);
+        assert_eq!(
+            diagnosis.check("drive ingest").unwrap().status,
+            Status::Warn
+        );
+        let folder = diagnosis.check("project folder").unwrap();
+        assert_eq!(folder.status, Status::Ok);
+        assert!(folder.detail.contains("disabled"), "{}", folder.detail);
+        // Not logged in is likewise only a warning, and no mount is read.
+        assert_eq!(diagnosis.check("site login").unwrap().status, Status::Warn);
+        assert!(diagnosis.check("drive mount").is_none());
     }
 
     #[test]
     fn an_expired_token_fails_while_a_live_one_reports_its_identity() {
-        let lookup = env(&deployment("neon-law"));
+        let lookup = env(&deployment("example-project"));
 
         let expired = logged_in("https://www.neonlaw.com", 100);
         let diagnosis = diagnose(&Probe {
@@ -1043,7 +987,7 @@ mod tests {
 
     #[test]
     fn an_explicit_host_selects_that_login_rather_than_the_sole_one() {
-        let lookup = env(&deployment("neon-law"));
+        let lookup = env(&deployment("example-project"));
         let creds = logged_in("https://www.neonlaw.com", 10_000);
 
         // Asking about a host with no stored token warns, even though
@@ -1067,7 +1011,7 @@ mod tests {
     #[test]
     fn without_a_project_code_no_per_project_check_is_reported() {
         let creds = Credentials::default();
-        let lookup = env(&deployment("neon-law"));
+        let lookup = env(&deployment("example-project"));
         let diagnosis = diagnose(&Probe {
             env: &lookup,
             credentials: &creds,

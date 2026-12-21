@@ -93,15 +93,11 @@ impl DriveWorkspaceConfig {
                     match crate::workspace::DeploymentWorkspace::from_lookup(&get) {
                         Ok(deployment) => {
                             let key = deployment.projects_root_folder_key();
-                            match get(key).filter(|id| !id.trim().is_empty()) {
-                                Some(id) => id,
-                                None if deployment.is_deprecated_selection() => {
-                                    return Err(DriveError::MissingConfig(key.into()));
-                                }
-                                // A deployment naming no folder uses a
-                                // dedicated Projects shared drive.
-                                None => projects_drive_id.clone(),
-                            }
+                            // A deployment naming no folder uses a
+                            // dedicated Projects shared drive.
+                            get(key)
+                                .filter(|id| !id.trim().is_empty())
+                                .unwrap_or_else(|| projects_drive_id.clone())
                         }
                         // Standalone configurations use a dedicated Projects shared drive.
                         Err(_) => projects_drive_id.clone(),

@@ -189,9 +189,7 @@ The selected Workspace block in each deployment's config is:
 
 Every deployment that uses Drive supplies `NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID` and its own Projects folder in
 `NAVIGATOR_DRIVE_PROJECTS_ROOT_FOLDER_ID`, plus `NAVIGATOR_DRIVE_PROJECTS_ROOT_NAME` when that folder is not named
-`Projects`. The per-tier keys `NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID` and
-`NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID` are deprecated: only a deployment that has not set the
-folder variable reads one, selected by its project id, and `navigator project doctor` warns. Drive and Contacts use
+`Projects`. No project id selects a deployment's folder. Drive and Contacts use
 `NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER`. Calendar uses `NAVIGATOR_CALENDAR_NEON_LAW_OWNER`. Both use the
 deployment-specific keyless signing account `NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT`. Drive ingest is optional: a
 deployment that sets neither the shared Drive ID nor its root ID has it disabled, and `navigator project doctor` reports
@@ -235,8 +233,8 @@ once its contents are verified elsewhere.
 
 `<archives-prefix>` is `NAVIGATOR_ARCHIVES_BUCKET_PREFIX`. `hudson ops gcp setup` classifies a bucket as an archive by
 that prefix, and reads the installation's runtime projects from the comma-separated `NAVIGATOR_ENVIRONMENT_PROJECT_IDS`
-to refuse provisioning the image hub into one. Both have a deprecated built-in default for a deployment that has not set
-them.
+to refuse provisioning the image hub into one. The prefix defaults to `navigator-archives-`; an unset project list
+records none. Neither names a real project or bucket in source.
 
 The two locked buckets live in the archive project, never the deployment's; each `--*-project-id` flag names it beside
 the `--*-bucket` flag. Bundles come from `hudson ops forgejo bundle archive` and the nightly repository backup. Bundles
