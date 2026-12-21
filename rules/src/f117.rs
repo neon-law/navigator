@@ -70,6 +70,13 @@ pub const ALLOWED_CUSTOM_TEXT_ROLES: &[&str] = &[
     "traffic_court",           // The court printed on the citation, verbatim.
     "traffic_prior_record", // The driver's own account of recent tickets, deferrals, or traffic school.
     "traffic_violation",    // The charge as printed, with speed and posted limit.
+    // H-1B intake: the employer's own description of the position and the
+    // employee's history. No glossary noun has these shapes; the attorney
+    // tests each against the specialty-occupation rules at lawyer_review.
+    "h1b_job_title",      // the position's title as the employer uses it
+    "h1b_job_duties",     // day-to-day duties with the share of time for each
+    "h1b_degree",         // degree, field of study, and granting school
+    "h1b_status_history", // current status and prior H-1B or L-1 time
     // Business instruments: lawyer-authored schedules and negotiated provisions.
     // Parties, dates, notice addresses, and governing law use typed states.
     "business_acceptance", // Describe the actual notice and assent mechanism, including how changes are accepted.

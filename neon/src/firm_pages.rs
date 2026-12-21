@@ -223,6 +223,8 @@ const FORM_990: &str =
 const NATURALIZATION: &str = include_str!(
     "../../templates/notations/forms/united_states/federal/uscis/us__naturalization.md"
 );
+const H1B_PETITION: &str =
+    include_str!("../../templates/notations/forms/united_states/federal/uscis/us__h1b_petition.md");
 const NV_LLC: &str =
     include_str!("../../templates/notations/forms/united_states/nevada/state/nv__llc_formation.md");
 const NV_PROFIT_CORP: &str = include_str!(
@@ -628,6 +630,11 @@ fn notation_preview_docs() -> Vec<webapp::notation_preview::PreviewDoc> {
             "application-for-naturalization",
             "notations/forms/united_states/federal/uscis/us__naturalization.md",
             NATURALIZATION,
+        ),
+        preview_doc(
+            "h1b-petition",
+            "notations/forms/united_states/federal/uscis/us__h1b_petition.md",
+            H1B_PETITION,
         ),
         preview_doc(
             "nevada-llc-formation",
@@ -1094,6 +1101,13 @@ fn notations_index_content() -> webapp::catalog_index::CatalogIndexContent {
                 "application-for-naturalization",
                 "Intake summary for Form N-400.",
                 NATURALIZATION,
+            ),
+            notation_card(
+                "Federal",
+                "H-1B Petition (Form I-129)",
+                "h1b-petition",
+                "Intake summary for an H-1B petition, from the Labor Condition Application to the decision.",
+                H1B_PETITION,
             ),
             notation_card(
                 "Nevada",

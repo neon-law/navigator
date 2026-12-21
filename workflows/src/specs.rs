@@ -150,6 +150,10 @@ pub const BUNDLED_SPEC_YAML: &[(&str, &str)] = &[
         include_str!("../specs/us__naturalization.yaml"),
     ),
     (
+        "us__h1b_petition",
+        include_str!("../specs/us__h1b_petition.yaml"),
+    ),
+    (
         "ca__name_change_petition",
         include_str!("../specs/ca__name_change_petition.yaml"),
     ),
