@@ -3044,8 +3044,9 @@ pub enum DeadlineCmd {
         /// Civil due date displayed on every calendar in this matter.
         #[arg(long)]
         due_on: Option<chrono::NaiveDate>,
-        /// Governing IANA time zone. Defaults to the Project calendar zone.
-        #[arg(long, requires = "due_on")]
+        /// Governing IANA time zone. Defaults to the Project calendar zone. For a timed hearing or other
+        /// appearance, the zone its start is read in; the start itself does not move.
+        #[arg(long)]
         due_timezone: Option<chrono_tz::Tz>,
         /// Verified local cutoff on the due date (HH:MM:SS).
         #[arg(long, requires = "due_on")]
@@ -3139,8 +3140,9 @@ pub enum DeadlineCmd {
         /// Civil due date displayed on every calendar in this matter.
         #[arg(long)]
         due_on: Option<chrono::NaiveDate>,
-        /// Governing IANA time zone. Defaults to the Project calendar zone.
-        #[arg(long, requires = "due_on")]
+        /// Governing IANA time zone. Defaults to the Project calendar zone. For a timed hearing or other
+        /// appearance, the zone its start is read in; the start itself does not move.
+        #[arg(long)]
         due_timezone: Option<chrono_tz::Tz>,
         /// Verified local cutoff on the due date (HH:MM:SS).
         #[arg(long, requires = "due_on")]
@@ -4589,7 +4591,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                         timezone: due_timezone,
                         cutoff,
                     }),
-                    projects::deadline::hearing_details(hearing_minutes, hearing_location),
+                    projects::deadline::hearing_details(
+                        hearing_minutes,
+                        hearing_location,
+                        due_timezone.filter(|_| due_on.is_none()),
+                    ),
                     projects::deadline::DepositionOptions {
                         role: deponent_role,
                         taken_by,
@@ -4656,7 +4662,11 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                         timezone: due_timezone,
                         cutoff,
                     }),
-                    projects::deadline::hearing_details(hearing_minutes, hearing_location),
+                    projects::deadline::hearing_details(
+                        hearing_minutes,
+                        hearing_location,
+                        due_timezone.filter(|_| due_on.is_none()),
+                    ),
                     effort,
                     filing,
                     clear_filing,

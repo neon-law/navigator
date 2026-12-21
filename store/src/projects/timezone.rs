@@ -62,8 +62,21 @@ fn venue_zone<'a>(venues: impl Iterator<Item = (Option<&'a str>, Option<&'a str>
     selected
 }
 
-/// The clock the Firm's lawyers keep in New York. A matter time in another zone is shown with this time beside it.
-pub const FIRM_CLOCK: Tz = America::New_York;
+pub use model::project_deadlines::FIRM_CLOCK;
+
+/// The zone every open case's court on the Project shares, when each names one unambiguous civil time.
+pub(crate) async fn court_timezone(
+    db: &ApplicationStore,
+    project: uuid::Uuid,
+) -> Result<Option<Tz>, ProjectStoreError> {
+    let cases = crate::cases::for_project(db, project).await?;
+    Ok(venue_zone(
+        cases
+            .iter()
+            .filter(|case| case.status != "closed")
+            .map(|case| (case.forum.as_deref(), case.jurisdiction.as_deref())),
+    ))
+}
 
 /// An explicit Project setting, its governing jurisdiction, the zone shared by
 /// its current case venues, or Eastern Time. This only selects a default.
@@ -87,14 +100,7 @@ pub async fn calendar_timezone(
             return Ok(zone);
         }
     }
-    let cases = crate::cases::for_project(db, project.id).await?;
-    Ok(venue_zone(
-        cases
-            .iter()
-            .filter(|case| case.status != "closed")
-            .map(|case| (case.forum.as_deref(), case.jurisdiction.as_deref())),
-    )
-    .unwrap_or(FIRM_CLOCK))
+    Ok(court_timezone(db, project.id).await?.unwrap_or(FIRM_CLOCK))
 }
 
 #[cfg(test)]

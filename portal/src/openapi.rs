@@ -9412,6 +9412,7 @@ fn add_court_date_schemas(document: &mut Value) {
             "category":{"enum":model::project_deadlines::CATEGORIES},"calendar_role":{"enum":model::project_deadlines::CALENDAR_ROLES},
             "hearing":{"type":"object","properties":{
                 "duration_minutes":{"type":"integer","minimum":1,"maximum":1440},"location":{"type":"string"},
+                "timezone":{"type":"string","description":"IANA time zone the appearance's start is read in. It does not move the start."},
                 "appearance":{"type":"object","properties":{
                     "kind":{"enum":["trial_day","deposition"]},
                     "additional_starts":{"type":"array","items":{"type":"string","format":"date-time"}},

@@ -869,6 +869,7 @@ mod tests {
 
         let mut short = hearing.clone();
         short.hearing = Some(store::project_deadlines::Hearing {
+            timezone: None,
             duration_minutes: std::num::NonZeroU32::new(30),
             location: None,
             attendance: None,

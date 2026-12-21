@@ -264,6 +264,13 @@ impl Out {
             self.line(&format!("LOCATION:{}", escape(location)));
         }
         let base = calendar.base_url.trim_end_matches('/');
+        let clocks = model::project_deadlines::Clocks::with_firm(
+            event
+                .due_on
+                .as_ref()
+                .map(|on| on.timezone)
+                .or_else(|| event.hearing.as_ref().and_then(|details| details.timezone)),
+        );
         let mut description = model::project_deadlines::EventDetails {
             project_code: calendar.project_code,
             title: Some(&event.title),
@@ -271,6 +278,7 @@ impl Out {
             authority: &event.authority,
             due_at: event.due,
             due_on: event.due_on.as_ref(),
+            clocks,
             notes: Some(&event.description),
             source_document: event.source_document_name.as_deref(),
             origin: (!base.is_empty()).then_some(base),
@@ -283,10 +291,7 @@ impl Out {
             let _ = write!(
                 description,
                 "\n{}",
-                model::project_deadlines::submit_by_line(
-                    at,
-                    event.due_on.as_ref().map(|on| on.timezone)
-                )
+                model::project_deadlines::submit_by_line(at, clocks)
             );
         }
         self.line(&format!("DESCRIPTION:{}", escape(&description)));
@@ -424,7 +429,7 @@ mod tests {
         assert!(result.contains("DTSTART;VALUE=DATE:20280712\r\n"));
         assert!(result
             .replace("\r\n ", "")
-            .contains("Due: Wednesday\\, July 12\\, 2028 at 11:59 p.m. Pacific Time"));
+            .contains("Due: Wednesday\\, July 12\\, 2028 at 11:59 p.m. Pacific Time (2:59 a.m. Eastern Time on Thursday\\, July 13\\, 2028)"));
         assert!(result.contains("SUMMARY:sample: File response"));
         assert!(result.contains("TRIGGER;VALUE=DATE-TIME:20280713T064400Z"));
         // A filing deadline's defaults: 1 week, 4 days and 1 day before.
@@ -482,7 +487,7 @@ mod tests {
         }
         assert!(text.contains("PRODID:"));
         let unfolded = text.replace("\r\n ", "");
-        assert!(unfolded.contains("\\nSource document: Docket Filings/2026.10.01_order-setting-briefing.pdf\\nMatter page: https://navigator.example.test/app/projects/acme\\nSubmit by: Monday\\, November 2\\, 2026 at 4:45 p.m. Pacific Time\r\n"), "{unfolded}");
+        assert!(unfolded.contains("\\nSource document: Docket Filings/2026.10.01_order-setting-briefing.pdf\\nMatter page: https://navigator.example.test/app/projects/acme\\nSubmit by: Monday\\, November 2\\, 2026 at 4:45 p.m. Pacific Time (7:45 p.m. Eastern Time)\r\n"), "{unfolded}");
         assert!(!unfolded.contains("Catch up"), "{unfolded}");
         assert!(!unfolded.contains("Deadline: 0190a000"), "{unfolded}");
         assert!(unfolded.contains("Binds: Hard — "), "{unfolded}");

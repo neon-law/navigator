@@ -1605,6 +1605,7 @@ async fn update_existing(
         (Some(changes), Some(current)) => Some(Hearing {
             duration_minutes: changes.duration_minutes.or(current.duration_minutes),
             location: changes.location.clone().or(current.location),
+            timezone: changes.timezone.or(current.timezone),
             attendance: changes.attendance.clone().or(current.attendance),
             appearance: changes.appearance.clone().or(current.appearance),
             prep: current.prep,
