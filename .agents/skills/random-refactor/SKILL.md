@@ -29,15 +29,16 @@ Record the path, the crate, and `rtk git log -1 --oneline -- <path>`. Refuse `ta
 
 `spannercg explore <file-stem>` and `spannercg callers <symbol>` ([`docs/code-graph.md`](../../../docs/code-graph.md))
 show who depends on the file. rustc, clippy, and rustfmt review first (`M-STATIC-VERIFICATION`); lint overrides use
-`#[expect]` (`M-LINT-OVERRIDE-EXPECT`). `cargo fmt --check` and `rtk cargo clippy -p <crate> --all-targets -- -D
-warnings`. Grep std at `$(rustc --print sysroot)/lib/rustlib/src/rust/library/std` (`rustup component add rust-src`)
-before a local helper; never invent a std API. Read only the Book and Rust by Example chapters the file uses (Foundation
-learn catalog; Klabnik/Nichols/Krycho), and Writing Automated Tests and Test Organization when tests are the finding.
+`#[expect]` (`M-LINT-OVERRIDE-EXPECT`). `cargo fmt --check` and
+`rtk cargo clippy -p <crate> --all-targets -- -D warnings`. Grep `library/std` and `library/core` under
+`$(rustc --print sysroot)/lib/rustlib/src/rust/library` (`rustup component add rust-src`) before a local helper; never
+invent a std API. Read only the Book and Rust by Example chapters the file uses (Foundation learn catalog;
+Klabnik/Nichols/Krycho), and Writing Automated Tests and Test Organization when tests are the finding.
 
 Cite the [API Guidelines](https://rust-lang.github.io/api-guidelines/checklist.html) (C-CONV, C-GETTER, C-CTOR,
 C-GOOD-ERR), the [Clippy lint index](https://rust-lang.github.io/rust-clippy/master/), or Microsoft's [Pragmatic Rust
 Guidelines](https://microsoft.github.io/rust-guidelines/) (`M-UPSTREAM-GUIDELINES`, `M-REGULAR-FN`, `M-AVOID-WRAPPERS`,
-`M-LOG-STRUCTURED`) only for the finding that rests on them. A public item with no caller is unused.
+`M-LOG-STRUCTURED`, `M-STRONG-TYPES-GUARD`) only for the finding they name. A public item with no caller is unused.
 
 ## 3. Compare similar patterns
 
@@ -52,8 +53,8 @@ Each answer needs `path:line`. "Seems fine" is not an answer.
 
 - **Is this actually needed?** Delete the unused path and its seam, rather than documenting why it remains.
 - **Does it describe only the present?** (`M-NO-META-DESIGN-DOCUMENTATION`). Remove chronology; keep the live why.
-- **Is it tested?** Name the covering test, or the missing behavior. Private helpers: Book ch.11 unit tests.
-  Public API: `tests/` (`M-INTEGRATION-TESTS`). Cover observable behavior (`M-DESIGN-FOR-AI`, `M-TAUTOLOGICAL-TESTS`).
+- **Is it tested?** Name the covering test, or rustc coverage's missed lines. Book ch.11: unit tests.
+  Public API: `tests/` (`M-INTEGRATION-TESTS`). Observable behavior (`M-DESIGN-FOR-AI`, `M-TAUTOLOGICAL-TESTS`).
 - **Is it documented?** Module docs and `docs/` describe today. Do not doc a private helper whose name is the contract.
 - **If applicable, is it featured in our Presentations or Workshops?** Search `server/content/workshops/navigator/`
   (`RUST_IN_PEACE.md` is the presentations catalog). A cited code slide is the source: update it with the file. Leave
@@ -73,10 +74,10 @@ take exactly one action and keep the covering test green.
   covering test needs (a removal removes the whole seam, per `rust`), never a second finding. Covering test first,
   present tense. Run `cargo fmt`, the focused test, `rtk cargo clippy -p <crate> --all-targets -- -D warnings`, and
   `cargo run -p cli --quiet -- project gate`. A deletion lands only with coverage re-verified; the floor never drops.
-  The only number that may *raise* the floor is the latest CI required-scope `coverage floor` Lines TOTAL print ([rustc
-  instrument-coverage](https://doc.rust-lang.org/rustc/instrument-coverage.html)): move `--fail-under-lines`,
-  `AGENTS.md`, `docs/agent-workflows.md`, and `docs/oss-install.md` together when that print leaves at least 0.3pt of
-  headroom after the new floor. Never from a local `llvm-cov`.
+  The only number that may *raise* the floor is the latest CI Lines TOTAL after `Coverage for the required source
+  scope` (`coverage floor`, [rustc instrument-coverage](https://doc.rust-lang.org/rustc/instrument-coverage.html)), not
+  the expanded workspace table and not Regions: move `--fail-under-lines`, `AGENTS.md`, `docs/agent-workflows.md`, and
+  `docs/oss-install.md` together when that print leaves 0.3pt headroom. Never from a local `llvm-cov`.
 - **Teaching-surface drift only:** fix the doc, comment, or test. Do not rewrite workshop spoken words.
 
 Open the change through [`create-pr`](../create-pr/SKILL.md): the report, minus anything private, is the PR body.
