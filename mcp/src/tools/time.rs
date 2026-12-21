@@ -290,3 +290,46 @@ pub(super) async fn rate(
             .map_err(|error| entry_error(&error))?;
     Ok(output("Attorney Rate read.", &json!({"rate":rate})))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_duration_is_minutes_or_tenths_of_an_hour_but_not_both() {
+        assert_eq!(duration(Some(42), None).unwrap(), Some(42));
+        assert_eq!(duration(None, None).unwrap(), None);
+        assert_eq!(duration(None, Some(5)).unwrap(), Some(30));
+        for (minutes, tenths) in [(None, Some(i32::MAX)), (Some(6), Some(1))] {
+            assert!(matches!(
+                duration(minutes, tenths),
+                Err(ToolError::InvalidArguments(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn time_entry_failures_read_as_the_tool_error_a_caller_can_act_on() {
+        use time_entries::TimeEntryError;
+        for error in [TimeEntryError::NotFound, TimeEntryError::NotParticipant] {
+            assert!(matches!(entry_error(&error), ToolError::NotFound(_)));
+        }
+        for error in [
+            TimeEntryError::Invalid("synthetic"),
+            TimeEntryError::Conflict,
+        ] {
+            assert!(matches!(
+                entry_error(&error),
+                ToolError::InvalidArguments(_)
+            ));
+        }
+        assert!(matches!(
+            entry_error(&TimeEntryError::Database(sqlx::Error::PoolTimedOut)),
+            ToolError::Database(_)
+        ));
+        assert_eq!(
+            output("Recorded.", &json!({"minutes": 6}))["content"][0]["text"],
+            "Recorded."
+        );
+    }
+}

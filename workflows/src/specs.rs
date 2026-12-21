@@ -426,6 +426,29 @@ mod tests {
     const GOVERNING_LAW_PROMPT: &str = "Which state's law governs this engagement? Nevada, unless the Firm has agreed otherwise; California and Washington are the alternatives available.";
 
     #[test]
+    fn audiences_read_from_frontmatter_closed_at_the_end_of_the_file() {
+        let audiences =
+            super::audiences_from_template("---\naudiences:\n  client_review__trust: client\n---")
+                .unwrap();
+        assert_eq!(audiences["client_review__trust"], "client");
+        assert!(
+            super::audiences_from_template("---\ntitle: Synthetic\n---\nBody")
+                .unwrap()
+                .is_empty()
+        );
+        for missing in [
+            super::audiences_from_template("No frontmatter").map(|_| ()),
+            questionnaire_spec_from_template("No frontmatter").map(|_| ()),
+        ] {
+            assert!(missing
+                .unwrap_err()
+                .to_string()
+                .contains("template has no YAML frontmatter"));
+        }
+        assert!(super::audiences_from_yaml("audiences: [not, a, map]").is_err());
+    }
+
+    #[test]
     fn mutual_nda_renders_after_lawyer_review_and_waits_for_signatures() {
         let template = include_str!("../../templates/notations/neon_law/mutual_nda.md");
         let catalog = bundled_spec_yaml("mutual_nda").expect("bundled mutual NDA");

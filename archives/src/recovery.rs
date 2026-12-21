@@ -769,7 +769,78 @@ async fn validate_source_staging(
 
 #[cfg(test)]
 mod tests {
-    use super::{archive_age_labels, verify_age_labels};
+    use super::{archive_age_labels, restore_largeobjects, verify_age_labels};
+    use arrow_array58::{BinaryArray, Int32Array, RecordBatch, StringArray};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    fn pages(oid: u32, pages: &[(i32, &[u8])]) -> RecordBatch {
+        RecordBatch::try_from_iter([
+            (
+                "loid",
+                Arc::new(StringArray::from(vec![oid.to_string(); pages.len()])) as _,
+            ),
+            (
+                "pageno",
+                Arc::new(Int32Array::from(
+                    pages.iter().map(|(page, _)| *page).collect::<Vec<_>>(),
+                )) as _,
+            ),
+            (
+                "data",
+                Arc::new(BinaryArray::from(
+                    pages.iter().map(|(_, bytes)| *bytes).collect::<Vec<_>>(),
+                )) as _,
+            ),
+        ])
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn large_object_pages_restore_only_into_captured_identities() {
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let mut tx = pg.pool().begin().await.unwrap();
+            let oid: i64 = sqlx::query_scalar("SELECT pg_catalog.lo_create(0)::bigint")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            let oid = u32::try_from(oid).unwrap();
+            let batch = pages(oid, &[(0, b"first page"), (1, b"second page")]);
+            let uncaptured = restore_largeobjects(&mut tx, &batch, &mut BTreeSet::new()).await;
+            assert!(uncaptured
+                .unwrap_err()
+                .to_string()
+                .contains("no captured metadata identity"));
+            let mut tx = pg.pool().begin().await.unwrap();
+            let oid: i64 = sqlx::query_scalar("SELECT pg_catalog.lo_create(0)::bigint")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            let oid = u32::try_from(oid).unwrap();
+            let batch = pages(oid, &[(0, b"first page"), (1, b"second page")]);
+            restore_largeobjects(&mut tx, &batch, &mut BTreeSet::from([oid]))
+                .await
+                .unwrap();
+            let restored: Vec<u8> =
+                sqlx::query_scalar("SELECT pg_catalog.lo_get($1::oid, 2048, 11)")
+                    .bind(i64::from(oid))
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            assert_eq!(restored, b"second page");
+            let mismatched =
+                RecordBatch::try_from_iter([("loid", Arc::new(Int32Array::from(vec![1])) as _)])
+                    .unwrap();
+            assert!(
+                restore_largeobjects(&mut tx, &mismatched, &mut BTreeSet::new())
+                    .await
+                    .is_err()
+            );
+            tx.rollback().await.unwrap();
+        })
+        .await;
+    }
 
     #[test]
     fn recovery_refuses_shifted_label_ids_before_copying_raw_graphids() {

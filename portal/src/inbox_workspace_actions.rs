@@ -323,6 +323,20 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(detail.conversation.work.owner, Some(person_id));
+            let location =
+                |response: Response| response.headers()[LOCATION].to_str().unwrap().to_string();
+            for email in [None, Some("nobody@example.test")] {
+                let mut unknown = work_form(WorkAction::Assign);
+                unknown.email = email.map(Into::into);
+                assert!(location(work(&db, &actor, conversation, unknown).await)
+                    .contains("?error=Choose"));
+            }
+            let mut assign = work_form(WorkAction::Assign);
+            assign.email = Some(" lawyer@example.test ".into());
+            assert_eq!(
+                location(work(&db, &actor, conversation, assign).await),
+                format!("/app/inbox/{conversation}")
+            );
             review_with_tag(
                 &db,
                 &actor,

@@ -177,7 +177,8 @@ pub(crate) async fn slack_interactivity_door(
         tracing::warn!(project_id = %project.id, "Slack interactivity callback failed signature verification");
         return Err(unauthorized());
     }
-    Ok(complete_from_click(&state, &project, &payload, value).await)
+    let ingress = workflows::trigger::dbos_ingress_from_env().ok();
+    Ok(complete_from_click(&state, &project, &payload, value, ingress).await)
 }
 
 /// The verified click: resolve the clicker, authorize the action, dispatch
@@ -187,6 +188,7 @@ async fn complete_from_click(
     project: &store::projects::Project,
     payload: &InteractivityPayload,
     action: workflows::deadline_action::CompleteAction,
+    ingress: Option<(String, String)>,
 ) -> Response {
     let (Some(channel), Some(message)) = (payload.channel.as_ref(), payload.message.as_ref())
     else {
@@ -228,7 +230,7 @@ async fn complete_from_click(
         Ok(false) => return forbidden("you do not hold a firm-side participation on this Project"),
         Err(error) => return internal_error(&error.to_string()),
     }
-    let Ok((ingress, token)) = workflows::trigger::dbos_ingress_from_env() else {
+    let Some((ingress, token)) = ingress else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({
@@ -398,6 +400,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one door walked through each refusal to its success
     async fn signed_callbacks_require_a_project_channel_and_an_admitted_participant() {
         with_postgres(async {
             let db = ApplicationStore::uninitialized();
@@ -494,6 +497,60 @@ mod tests {
                 body["message"],
                 "you do not hold a firm-side participation on this Project"
             );
+
+            store::participation::add_participant(
+                &db,
+                &store::participation::AddParticipantCommand {
+                    project_id: project.id,
+                    person_id: lawyer.id,
+                    dri: store::participation::DriRequest::Designate(
+                        store::projects::DriSide::Lawyer,
+                    ),
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            let click = || {
+                let body = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("payload", &payload.to_string())
+                    .finish();
+                let parsed = parse_form_payload(body.as_bytes()).unwrap();
+                let value =
+                    parse_complete_action_value(parsed.actions[0].value.as_deref().unwrap())
+                        .unwrap();
+                (parsed, value)
+            };
+            let project = store::projects::find_by_id(&db, project.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut state = crate::expense_forms::tests::api_state(db.clone()).await;
+            state.canonical_base_url = Some("https://navigator.example.com".into());
+            let (parsed, value) = click();
+            let unavailable = complete_from_click(&state, &project, &parsed, value, None).await;
+            assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+            let worker = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .and(wiremock::matchers::path(
+                    "/internal/dbos/deadline-slack-action",
+                ))
+                .and(wiremock::matchers::body_string_contains(
+                    "portal_origin=https",
+                ))
+                .respond_with(wiremock::ResponseTemplate::new(202))
+                .up_to_n_times(1)
+                .mount(&worker)
+                .await;
+            let ingress = Some((worker.uri(), "synthetic-ingress-token".to_string()));
+            let (parsed, value) = click();
+            let queued =
+                complete_from_click(&state, &project, &parsed, value, ingress.clone()).await;
+            assert_eq!(queued.status(), StatusCode::OK);
+            let (parsed, value) = click();
+            let refused = complete_from_click(&state, &project, &parsed, value, ingress).await;
+            assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
         })
         .await;
     }

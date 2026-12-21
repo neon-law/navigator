@@ -196,6 +196,26 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(calendar.channels(), open);
+            // Google's notices on that channel reach the matter: the first
+            // only confirms it, a change schedules one settled reconcile.
+            let state = crate::test_support::app_state(db.clone()).await;
+            let mut headers = HeaderMap::new();
+            headers.insert("x-goog-channel-id", id.to_string().parse().unwrap());
+            headers.insert("x-goog-channel-token", channel.token.parse().unwrap());
+            headers.insert("x-goog-resource-state", "sync".parse().unwrap());
+            assert_eq!(
+                webhook(State(state.clone()), headers.clone()).await,
+                StatusCode::OK
+            );
+            assert!(!PENDING.lock().unwrap().contains(&project_id));
+            headers.insert("x-goog-resource-state", "exists".parse().unwrap());
+            for _ in 0..2 {
+                assert_eq!(
+                    webhook(State(state.clone()), headers.clone()).await,
+                    StatusCode::OK
+                );
+            }
+            assert!(PENDING.lock().unwrap().contains(&project_id));
             // One expiring soon is replaced and stopped.
             sqlx::query("UPDATE calendar_watch_channels SET expires_at=now()+interval '1 day'")
                 .execute(pg.pool())

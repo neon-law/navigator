@@ -170,6 +170,40 @@ mod tests {
                     Err(ApiError::NotFound)
                 ));
             }
+            let requester = store::persons::create(
+                &state.application_store,
+                &store::persons::NewPerson::with_role(
+                    "Archive Admin",
+                    "archive-admin@example.test",
+                    store::persons::Role::Admin,
+                ),
+            )
+            .await
+            .unwrap();
+            let accepted = request(
+                State(state.clone()),
+                admin(Some(requester.id)),
+                body("26.12.20"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+            let conflict = request(
+                State(state.clone()),
+                admin(Some(requester.id)),
+                body("26.12.21"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(conflict.status(), StatusCode::CONFLICT);
+            let recorded = read(
+                State(state.clone()),
+                admin(None),
+                Path(("synthetic-rollout".into(), "pre".into())),
+            )
+            .await
+            .unwrap();
+            assert_eq!(recorded.status(), StatusCode::OK);
             match read(
                 State(state),
                 admin(None),

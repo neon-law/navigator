@@ -4646,6 +4646,22 @@ pub async fn seed_no_charge_fee_clause(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_seed_summary_names_every_count_even_when_zero() {
+        let quiet = super::SeedReport::default().summary();
+        assert!(quiet.starts_with("Seeded: 0 jurisdictions, 0 entity_types"));
+        assert!(quiet.ends_with("0 posts, 0 glossary_terms."));
+        let report = super::SeedReport {
+            persons_inserted: 3,
+            persons_updated: 1,
+            glossary_terms_written: 7,
+            ..super::SeedReport::default()
+        };
+        let summary = report.summary();
+        assert!(summary.contains("3 persons (+1 role updates)"), "{summary}");
+        assert!(summary.ends_with("7 glossary_terms."), "{summary}");
+    }
+
+    #[test]
     fn sample_matter_lookups_agree_with_one_another() {
         let codes = super::sample_matter_codes();
         assert_eq!(codes.len(), super::sample_matter_names().len());

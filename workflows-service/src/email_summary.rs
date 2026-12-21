@@ -696,6 +696,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_sender_gate_fails_closed_without_an_approved_identity() {
+        use super::{check_sender, SenderGate};
+        use crate::workflow_step_error::WorkflowStepError;
+        use cloud::StorageService;
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let project = Some(Uuid::now_v7());
+            let gate = |bytes: Option<&[u8]>, receipt: EmailReceipt, project: Option<Uuid>| {
+                let db = db.clone();
+                let storage: Arc<dyn StorageService> = Arc::new(MemoryStorage {
+                    bytes: bytes.map(<[u8]>::to_vec),
+                });
+                async move { check_sender(storage, &db, &receipt, project).await }
+            };
+            let reason = |gate: Result<SenderGate, WorkflowStepError>| match gate.unwrap() {
+                SenderGate::Unknown { reason } => reason,
+                SenderGate::Known => panic!("no sender identity is approved"),
+            };
+            let digest = "a".repeat(64);
+            assert_eq!(
+                reason(gate(Some(ARCHIVE), receipt(&digest), None).await),
+                "message is not assigned to a Project"
+            );
+            assert!(gate(None, receipt(&digest), project).await.is_err());
+            let mut unauthenticated = receipt(&digest);
+            unauthenticated.sender_authenticated = false;
+            assert_eq!(
+                reason(gate(Some(ARCHIVE), unauthenticated, project).await),
+                "sender domain did not pass provider authentication"
+            );
+            let mut unscoped = receipt(&digest);
+            unscoped.firm_id = None;
+            let unapproved = "sender identity is not approved for this provider account";
+            assert_eq!(
+                reason(gate(Some(ARCHIVE), unscoped, project).await),
+                unapproved
+            );
+            assert_eq!(
+                reason(gate(Some(ARCHIVE), receipt(&digest), project).await),
+                unapproved
+            );
+            assert_eq!(
+                reason(gate(Some(b"not a MIME message"), receipt(&digest), project).await),
+                "no readable sender"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn missing_provider_configuration_is_a_bounded_failure() {
         let digest = "a".repeat(64);
         let result = summarize_provider(
