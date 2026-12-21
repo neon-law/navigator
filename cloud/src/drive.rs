@@ -93,15 +93,11 @@ impl DriveWorkspaceConfig {
                     match crate::workspace::DeploymentWorkspace::from_lookup(&get) {
                         Ok(deployment) => {
                             let key = deployment.projects_root_folder_key();
-                            match get(key).filter(|id| !id.trim().is_empty()) {
-                                Some(id) => id,
-                                None if deployment.is_deprecated_selection() => {
-                                    return Err(DriveError::MissingConfig(key.into()));
-                                }
-                                // A deployment naming no folder uses a
-                                // dedicated Projects shared drive.
-                                None => projects_drive_id.clone(),
-                            }
+                            // A deployment naming no folder uses a
+                            // dedicated Projects shared drive.
+                            get(key)
+                                .filter(|id| !id.trim().is_empty())
+                                .unwrap_or_else(|| projects_drive_id.clone())
                         }
                         // Standalone configurations use a dedicated Projects shared drive.
                         Err(_) => projects_drive_id.clone(),
@@ -1968,21 +1964,6 @@ mod tests {
 
     /// A deployment still selected by project id must name its Projects
     /// folder; it never falls back to the shared drive root.
-    #[test]
-    fn a_project_id_selected_deployment_requires_its_folder() {
-        let error = DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, |key| {
-            match key {
-                crate::workspace::NAVIGATOR_GCP_PROJECT_ID => Some("neon-law-stg"),
-                key if key.ends_with("ROOT_FOLDER_ID") => None,
-                key if key.starts_with("NAVIGATOR_DRIVE_NEON_LAW_") => Some("synthetic"),
-                _ => None,
-            }
-            .map(str::to_owned)
-        })
-        .unwrap_err();
-        assert!(matches!(error, DriveError::MissingConfig(_)));
-    }
-
     #[test]
     fn configuration_redacts_the_delegated_user() {
         let config = DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, |key| match key {

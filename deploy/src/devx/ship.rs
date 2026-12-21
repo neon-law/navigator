@@ -998,16 +998,6 @@ where
             "NAVIGATOR_DRIVE_PROJECTS_ROOT_NAME",
             get,
         ),
-        optional_env_entry_substitution(
-            "            # NAVIGATOR_OPTIONAL_ENV NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID\n",
-            "NAVIGATOR_DRIVE_NEON_LAW_STAGING_PROJECTS_ROOT_FOLDER_ID",
-            get,
-        ),
-        optional_env_entry_substitution(
-            "            # NAVIGATOR_OPTIONAL_ENV NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID\n",
-            "NAVIGATOR_DRIVE_NEON_LAW_PRODUCTION_PROJECTS_ROOT_FOLDER_ID",
-            get,
-        ),
         // Microsoft is a second provider next to Google. Its tenant allowlist
         // is optional here because the provider's boot check owns that
         // dependency once the client id is non-empty.

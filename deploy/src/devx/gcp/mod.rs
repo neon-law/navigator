@@ -123,17 +123,17 @@ pub const ARCHIVED_PROJECTS_BUCKET_SUFFIX: &str = "-archived-projects";
 /// `<prefix><deployment>`: named for the archive family first and the
 /// deployment second, where every other lane uses a suffix.
 pub const NAVIGATOR_ARCHIVES_BUCKET_PREFIX: &str = "NAVIGATOR_ARCHIVES_BUCKET_PREFIX";
-/// Deprecated: the prefix when [`NAVIGATOR_ARCHIVES_BUCKET_PREFIX`] is unset.
-const DEPRECATED_ARCHIVES_BUCKET_PREFIX: &str = "neon-law-archives-";
+/// The prefix when [`NAVIGATOR_ARCHIVES_BUCKET_PREFIX`] is unset.
+const DEFAULT_ARCHIVES_BUCKET_PREFIX: &str = "navigator-archives-";
 
-/// The archive bucket prefix: `configured`, or the deprecated default when it
-/// is unset or blank.
+/// The archive bucket prefix: `configured`, or the default when it is unset or
+/// blank.
 #[must_use]
 pub fn archives_bucket_prefix(configured: Option<&str>) -> String {
     configured
         .map(str::trim)
         .filter(|prefix| !prefix.is_empty())
-        .unwrap_or(DEPRECATED_ARCHIVES_BUCKET_PREFIX)
+        .unwrap_or(DEFAULT_ARCHIVES_BUCKET_PREFIX)
         .to_string()
 }
 /// The offsite Iceberg archive bucket, `<deployment>-archives-offsite`, created
