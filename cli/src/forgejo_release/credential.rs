@@ -441,22 +441,13 @@ mod tests {
         ];
         let origin = "https://forge.invalid:3443";
         let expires = chrono::Utc::now().timestamp() + 600;
-        approve_git_credential(
-            origin,
-            "synthetic-operator",
-            "synthetic-token",
-            expires,
-            &env,
-        )
-        .unwrap();
+        let token = uuid::Uuid::new_v4().to_string();
+        approve_git_credential(origin, "synthetic-operator", &token, expires, &env).unwrap();
         assert!(std::fs::read_to_string(&store)
             .unwrap()
             .contains("forge.invalid"));
-        assert_eq!(
-            git_credential_token(origin, &env).unwrap(),
-            "synthetic-token"
-        );
-        assert!(approve_git_credential("ftp://forge.invalid", "u", "p", expires, &env).is_err());
+        assert_eq!(git_credential_token(origin, &env).unwrap(), token);
+        assert!(approve_git_credential("ftp://forge.invalid", "u", &token, expires, &env).is_err());
     }
 
     #[test]
