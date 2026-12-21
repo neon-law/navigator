@@ -87,6 +87,7 @@ Each release builds these images from `images/`, tagged with the release version
 | --- | --- | --- |
 | `neon-server` | `images/Containerfile.neon` | `web`, and `/app/navigator-migrate` |
 | `navigator-*-trigger`, `navigator-general-nag` | `images/Containerfile.trigger` | scheduled workflow triggers |
+| `navigator-ops`, `navigator-cli` | none: wraps the Linux release binaries | Hudson Jobs; `hudson ops ship` |
 
 The release workflow mirrors every digest to `ghcr.io/<owner>/navigator/<image>:<tag>` and signs the mirror with cosign.
 Pull those anonymously, or build your own:

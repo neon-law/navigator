@@ -695,21 +695,20 @@ fn operator_image_carries_hudson() {
         &std::fs::read_to_string(workspace().join(".github/workflows/deploy.yml")).unwrap(),
     )
     .unwrap();
-    let matrix = workflow["jobs"]["publish-triggers"]["strategy"]["matrix"]["include"]
+    let job = &workflow["jobs"]["publish-cli-image"];
+    let legs = job["strategy"]["matrix"]["include"].as_sequence().unwrap();
+    assert!(legs.iter().any(|leg| leg["image"] == "navigator-ops"));
+    let script = serde_yaml::to_string(job).unwrap();
+    assert!(script.contains("hudson-linux"));
+    assert!(script.contains("COPY hudson /app/trigger"));
+    assert!(script.contains("ENTRYPOINT [\"/app/trigger\"]"));
+    let triggers = workflow["jobs"]["publish-triggers"]["strategy"]["matrix"]["include"]
         .as_sequence()
         .unwrap();
-    let entry = matrix
+    assert!(!triggers
         .iter()
-        .find(|entry| entry["image"] == "navigator-ops")
-        .unwrap();
-    assert_eq!(entry["dockerfile"], "images/Containerfile.trigger");
-    assert!(entry["alias"].is_null());
-    let arguments = entry["build-args"].as_str().unwrap();
-    assert!(arguments.lines().any(|line| line == "CRATE=hudson"));
-    assert!(arguments.lines().any(|line| line == "BIN=hudson"));
-    assert!(!matrix
-        .iter()
-        .any(|entry| entry["image"] == "navigator-surreal-archive"));
+        .any(|entry| entry["image"] == "navigator-ops"
+            || entry["image"] == "navigator-surreal-archive"));
     for (path, expected) in [
         (
             "k8s/postgres/admission/application-readiness-job.yaml",

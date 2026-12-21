@@ -1497,15 +1497,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Scheduled and operator images share Containerfile.trigger; CRATE
-          # and BIN select the executable. Compatibility aliases reuse its digest.
-          - image: navigator-ops
-            dockerfile: images/Containerfile.trigger
-            # Hudson links the portal graph and requires the operator build capacity.
-            runner: blacksmith-8vcpu-ubuntu-2404
-            build-args: |
-              CRATE=hudson
-              BIN=hudson
+          # Scheduled images share Containerfile.trigger; CRATE and BIN select
+          # the executable. `navigator-ops` is not here: `publish-cli-image`
+          # wraps the `hudson` release archive instead of compiling it again.
           - image: navigator-nightly-project-update-trigger
             dockerfile: images/Containerfile.trigger
             runner: blacksmith-4vcpu-ubuntu-2404
@@ -1748,26 +1742,6 @@ jobs:
           test -n "${IMAGE_DIGEST}"
           scripts/cosign-sign.sh "${IMAGE_REF}@${IMAGE_DIGEST}"
           echo "digest=${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/slack-progress
-        timeout-minutes: 90
-        if: matrix.image == 'navigator-ops'
-        with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
-          tag: "${{ needs.release-version.outputs.tag }}"
-          stage: "publish-triggers ${{ matrix.image }}"
-          step: "verify operator image commands"
-      - name: verify operator image commands
-        timeout-minutes: 5
-        if: matrix.image == 'navigator-ops'
-        env:
-          IMAGE_REF: ${{ steps.img.outputs.name }}
-          IMAGE_DIGEST: ${{ steps.digest.outputs.digest }}
-        run: |
-          set -euo pipefail
-          image="${IMAGE_REF}@${IMAGE_DIGEST}"
-          docker run --rm "$image" --version
-          docker run --rm "$image" ops postgres ready --help
-          docker run --rm "$image" ops forgejo runner-controller --help
       - uses: ./.github/actions/slack-progress
         timeout-minutes: 90
         with:
@@ -3734,43 +3708,73 @@ jobs:
           echo "Ship instructions posted to #navigator"
 
   publish-cli-image:
-    name: publish the Navigator CLI container
+    name: publish ${{ matrix.image }} from the release binaries
     needs: [release-version, release-tag, release-cli-build-linux, release-deploy-cli-build-linux]
     if: needs.release-version.outputs.publishable == 'true'
-    # Standard runner. The image is `FROM scratch` plus the already-built
-    # binary, so buildx compiles nothing.
+    # Standard runner. Each image wraps binaries the archive jobs already built
+    # and tested, so buildx compiles nothing.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # `navigator-cli` carries both CLIs for `release-deploy.yml`, which
+        # rolls a release with `hudson ops ship` from it. `navigator-ops` is
+        # the operator image the cluster's admission Jobs and Forgejo runner
+        # controller run. Compiling `hudson` again inside an image build took
+        # over an hour on the 8-vCPU runner (thin LTO, one codegen unit,
+        # no cache) and peaked at 20 GB, while the archive build makes the same
+        # static musl binary in 11-20 minutes.
+        include:
+          - image: navigator-cli
+          - image: navigator-ops
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: navigator-linux-cli
           path: dist
-      # `release-deploy.yml` rolls a release with `hudson ops ship`
-      # from this image, so it carries the operator CLI beside `navigator`.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: hudson-linux
           path: dist
-      - name: extract the release CLIs
+      - name: extract the release binaries
         env:
+          IMAGE: ${{ matrix.image }}
           TAG: ${{ needs.release-version.outputs.tag }}
         run: |
           set -euo pipefail
-          mkdir cli-image
-          tar -xzf "dist/navigator-${TAG}-linux.tar.gz" -C cli-image navigator
-          tar -xzf "dist/hudson-${TAG}-linux.tar.gz" -C cli-image hudson
-          printf 'FROM scratch\nCOPY navigator /navigator\nCOPY hudson /hudson\nENTRYPOINT ["/navigator"]\n' > cli-image/Containerfile
+          mkdir image
+          if [ "${IMAGE}" = navigator-cli ]; then
+              tar -xzf "dist/navigator-${TAG}-linux.tar.gz" -C image navigator
+              tar -xzf "dist/hudson-${TAG}-linux.tar.gz" -C image hudson
+              printf 'FROM scratch\nCOPY navigator /navigator\nCOPY hudson /hudson\nENTRYPOINT ["/navigator"]\n' > image/Containerfile
+          else
+              # The entrypoint, user, and license files of the image
+              # `images/Containerfile.trigger` used to compile, which the
+              # manifests' `args: [ops, …]` rely on. The archive carries the
+              # license files beside the binary.
+              tar -xzf "dist/hudson-${TAG}-linux.tar.gz" -C image hudson LICENSE LICENSE-MIT LICENSE-APACHE-2 NOTICE
+              {
+                printf 'FROM gcr.io/distroless/cc-debian12:nonroot\n'
+                printf 'WORKDIR /app\n'
+                printf 'COPY hudson /app/trigger\n'
+                printf 'COPY LICENSE LICENSE-MIT LICENSE-APACHE-2 NOTICE /app/\n'
+                printf 'ENV RUST_LOG=info NAVIGATOR_RELEASE_TAG=%s\n' "${TAG}"
+                printf 'LABEL org.opencontainers.image.licenses="MIT OR Apache-2.0" org.opencontainers.image.vendor="Guieb & Shook P.C." org.opencontainers.image.source="https://github.com/neon-law/navigator"\n'
+                printf 'USER nonroot:nonroot\n'
+                printf 'ENTRYPOINT ["/app/trigger"]\n'
+              } > image/Containerfile
+          fi
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Build CLI image
+      - name: Build image
         run: |
-          docker buildx build --platform linux/amd64 --file cli-image/Containerfile \
-            --output type=cacheonly cli-image
+          docker buildx build --platform linux/amd64 --file image/Containerfile \
+            --output type=cacheonly image
       - name: authenticate to Artifact Registry
         id: auth
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
@@ -3783,40 +3787,54 @@ jobs:
           registry: ${{ secrets.NAVIGATOR_REGISTRY_HOST }}
           username: oauth2accesstoken
           password: ${{ steps.auth.outputs.access_token }}
-      - name: publish CLI image
+      - name: publish image
         id: publish
         env:
-          IMAGE_REF: ${{ env.NAVIGATOR_IMAGE_REGISTRY }}/navigator-cli
+          IMAGE_REF: ${{ env.NAVIGATOR_IMAGE_REGISTRY }}/${{ matrix.image }}
           TAG: ${{ needs.release-version.outputs.tag }}
         run: |
           set -euo pipefail
-          digest="$(docker buildx build --platform linux/amd64 --file cli-image/Containerfile \
-              --tag "${IMAGE_REF}:${TAG}" --push --metadata-file /tmp/cli-image-metadata.json cli-image \
-              >/dev/null && jq -r '.["containerimage.digest"]' /tmp/cli-image-metadata.json)"
+          digest="$(docker buildx build --platform linux/amd64 --file image/Containerfile \
+              --tag "${IMAGE_REF}:${TAG}" --push --metadata-file /tmp/image-metadata.json image \
+              >/dev/null && jq -r '.["containerimage.digest"]' /tmp/image-metadata.json)"
           test -n "${digest}"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: sign and record CLI image
+      - name: sign and record image
         env:
-          IMAGE_REF: ${{ env.NAVIGATOR_IMAGE_REGISTRY }}/navigator-cli
+          IMAGE: ${{ matrix.image }}
+          IMAGE_REF: ${{ env.NAVIGATOR_IMAGE_REGISTRY }}/${{ matrix.image }}
           IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
         run: |
           set -euo pipefail
           scripts/cosign-sign.sh "${IMAGE_REF}@${IMAGE_DIGEST}"
-          jq -n --arg image "navigator-cli" --arg digest "${IMAGE_DIGEST}" '{($image): $digest}' > image-digest.json
+          jq -n --arg image "${IMAGE}" --arg digest "${IMAGE_DIGEST}" '{($image): $digest}' > image-digest.json
+      - name: verify operator image commands
+        timeout-minutes: 5
+        if: matrix.image == 'navigator-ops'
+        env:
+          IMAGE_REF: ${{ env.NAVIGATOR_IMAGE_REGISTRY }}/${{ matrix.image }}
+          IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
+          TAG: ${{ needs.release-version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="${IMAGE_REF}@${IMAGE_DIGEST}"
+          test "$(docker run --rm "$image" --version)" = "hudson ${TAG}"
+          docker run --rm "$image" ops postgres ready --help
+          docker run --rm "$image" ops forgejo runner-controller --help
       - name: mirror the same digest to public GHCR
         timeout-minutes: 5
         env:
           GHCR_REGISTRY: ghcr.io/${{ github.repository_owner }}/navigator
           GHCR_TOKEN: ${{ github.token }}
           GHCR_USER: ${{ github.actor }}
-          IMAGE_REF: ${{ env.NAVIGATOR_IMAGE_REGISTRY }}/navigator-cli
+          IMAGE_REF: ${{ env.NAVIGATOR_IMAGE_REGISTRY }}/${{ matrix.image }}
           IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
           RELEASE_TAG: ${{ needs.release-version.outputs.tag }}
         run: |
           set -euo pipefail
           echo "${GHCR_TOKEN}" | docker login ghcr.io --username "${GHCR_USER}" --password-stdin
-          target="${GHCR_REGISTRY}/navigator-cli"
+          target="${GHCR_REGISTRY}/${{ matrix.image }}"
           for attempt in 1 2 3 4 5; do
               if docker buildx imagetools create --prefer-index=false --tag "${target}:${RELEASE_TAG}" --tag "${target}:latest" "${IMAGE_REF}@${IMAGE_DIGEST}" \
                   && source_digest="$(docker buildx imagetools inspect --raw "${IMAGE_REF}@${IMAGE_DIGEST}" | sha256sum | cut -d' ' -f1)" \
@@ -3831,7 +3849,7 @@ jobs:
           exit 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: image-digest-navigator-cli
+          name: image-digest-${{ matrix.image }}
           path: image-digest.json
           if-no-files-found: error
 

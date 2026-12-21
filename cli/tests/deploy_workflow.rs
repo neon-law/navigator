@@ -211,11 +211,9 @@ fn trigger_build_matrix_matches_rendered_trigger_manifests() {
     let matrix = workflow["jobs"]["publish-triggers"]["strategy"]["matrix"]["include"]
         .as_sequence()
         .expect("publish-triggers must declare an include matrix");
-    assert!(matrix.iter().any(|leg| leg["image"] == "navigator-ops"));
     let built: BTreeSet<String> = matrix
         .iter()
         .filter_map(|leg| leg["image"].as_str())
-        .filter(|image| *image != "navigator-ops")
         .map(str::to_owned)
         .collect();
 
@@ -1731,7 +1729,8 @@ fn the_cli_image_uses_the_published_archive_and_joins_the_digest_manifest() {
     assert!(cli.contains("navigator-linux-cli"));
     assert!(cli.contains("FROM scratch"));
     assert!(cli.contains("scripts/cosign-sign.sh"));
-    assert!(cli.contains("image-digest-navigator-cli"));
+    assert!(cli.contains("hudson-linux"));
+    assert!(cli.contains("image-digest-${{ matrix.image }}"));
     let dispatcher = job_text(&workflow, "release-deploy");
     assert!(dispatcher.contains("jq -s 'add'"));
     assert!(dispatcher.contains("image-digests=\"${IMAGE_DIGESTS}\""));
