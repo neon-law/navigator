@@ -1532,7 +1532,11 @@ fn verify_edge_armor_policy(
         .with_context(|| format!("read {policy_key} from Cloud Armor"))?;
     ensure!(
         output.status.success(),
-        "could not read the policy configured by {policy_key}"
+        "could not read the policy configured by {policy_key}: {}\nThe ship identity needs the custom \
+         `{}` role on {}; re-run `hudson ops gcp setup` for this row to grant it.",
+        String::from_utf8_lossy(&output.stderr).trim(),
+        super::gcp::release_ship::ARMOR_POLICY_READER_ROLE_ID,
+        cfg.project_id,
     );
     let policy = serde_json::from_slice(&output.stdout).context("decode Cloud Armor policy")?;
     verify_app_armor_response(&policy, &expected).with_context(|| format!("verify {policy_key}"))
