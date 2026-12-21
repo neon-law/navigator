@@ -444,7 +444,12 @@ mod tests {
             Ok(changes)
         }
 
-        async fn create_channel_canvas(&self, _: &str, _: &str) -> Result<String, SlackBotError> {
+        async fn create_channel_canvas(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<String, SlackBotError> {
             Ok("FCANVAS".to_string())
         }
 

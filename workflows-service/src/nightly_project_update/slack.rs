@@ -114,7 +114,7 @@ pub async fn upsert_canvas(
     };
     let forgejo = forgejo_repository(application_store, forge, project_id, &canvas.code).await;
     let markdown = render_canvas(&canvas, forgejo.as_deref(), portal_origin, ran_on);
-    match upsert_channel_canvas(slack, channel_id, &markdown)
+    match upsert_channel_canvas(slack, channel_id, "Navigator Project", &markdown)
         .await
         .map_err(slack_error)?
     {

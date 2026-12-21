@@ -48,15 +48,18 @@ spec:
     - name: nightly-project-update-missed
       interval: 5m
       rules:
-        # The run fires at 05:55 UTC. No finished run in 26 hours means the
-        # trigger, the worker, or the parent workflow stopped — the run series
-        # is zero-started at worker boot so a restart cannot hide the gap.
+        # Runs are due at 03:33 UTC Tuesday through Saturday. Start checking
+        # after the first run of the week has had two hours to finish. The
+        # run series is zero-started at worker boot.
         - alert: NightlyProjectUpdateMissed
           expr: |
             (
               sum(increase({otel_metric_name="navigator.nightly_project_update.run"}[26h]))
               or vector(0)
             ) < 1
+            and day_of_week() >= 2
+            and day_of_week() <= 6
+            and (day_of_week() > 2 or (hour() * 60 + minute()) >= 333)
           for: 15m
           annotations:
             summary: "Nightly Project Update has not finished in 26 hours"

@@ -774,12 +774,12 @@ mod tests {
     }
 
     #[test]
-    fn the_daily_trigger_runs_at_0333_utc() {
+    fn the_trigger_runs_on_eastern_weeknights_at_the_existing_utc_hour() {
         let manifest: serde_yaml::Value = serde_yaml::from_str(include_str!(
             "../../examples/deploy/k8s/exports/cron-nightly-project-update-trigger.yaml"
         ))
         .unwrap();
-        assert_eq!(manifest["spec"]["schedule"].as_str(), Some("33 3 * * *"));
+        assert_eq!(manifest["spec"]["schedule"].as_str(), Some("33 3 * * 2-6"));
         assert_eq!(manifest["spec"]["timeZone"].as_str(), Some("Etc/UTC"));
         assert_eq!(
             manifest["metadata"]["name"].as_str(),

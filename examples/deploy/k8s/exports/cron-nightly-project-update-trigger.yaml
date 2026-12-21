@@ -1,6 +1,7 @@
-# Daily trigger for NightlyProjectUpdate. DBOS reconciles open Project calendars, guests, channels, and repositories.
+# Weeknight trigger for NightlyProjectUpdate. DBOS reconciles open Project calendars, guests, channels, and repositories.
 # Each open Project receives its daily notice in its internal Slack channel.
-# Schedule is 03:33 UTC daily; the UTC date is the idempotency key.
+# At 03:33 UTC Tuesday through Saturday, it is Monday through Friday night in New York.
+# The UTC date is the idempotency key.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -10,7 +11,7 @@ metadata:
     app: nightly-project-update-trigger
 spec:
   suspend: false
-  schedule: "33 3 * * *"
+  schedule: "33 3 * * 2-6"
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 7

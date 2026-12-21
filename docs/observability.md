@@ -157,8 +157,9 @@ Two counters are recorded once per run, in a journaled step so a replay does not
   `slack_other`, or `other`.
 
 [`dash0-check-rules.yaml`](../examples/deploy/k8s/observability/dash0-check-rules.yaml) alerts on both: any child
-failure in the last day, which is critical at five or more for one tag, and no finished run in 26 hours. Dash0 is
-staging-only today, so production relies on the Slack headline until a production row declares `DASH0_ENDPOINT`.
+failure in the last day, which is critical at five or more for one tag, and no finished run in 26 hours during the
+weeknight run window. Dash0 is staging-only today, so production relies on the Slack headline until a production row
+declares `DASH0_ENDPOINT`.
 
 ## Forgejo Actions
 

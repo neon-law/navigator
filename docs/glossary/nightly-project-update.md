@@ -1,14 +1,15 @@
 ---
 title: "Nightly Project Update"
 description: >-
-  A Nightly Project Update is the parent DAG that walks every Project each night and runs tagged child DAGs for
+  A Nightly Project Update is the parent DAG that walks every Project each weeknight and runs tagged child DAGs for
   membership, Slack, repository, and calendar.
 ---
 
-The daily routine cleanup of every [Project](project.md) in a [Deployment Environment](deployment-environment.md).
-Kubernetes starts `NightlyProjectUpdate` at **03:33 UTC daily**, keyed by the UTC date. The DBOS parent journals the
-roster and runs a DAG of DAGs: one child DAG per applicable Project and tag. A blocked provider or failed child is
-counted per Project and tag, and the pass continues with the others.
+The weeknight routine cleanup of every [Project](project.md) in a [Deployment Environment](deployment-environment.md).
+Kubernetes starts `NightlyProjectUpdate` at **03:33 UTC Tuesday through Saturday**, which is Monday through Friday
+nights in New York. The UTC date is the run key. The DBOS parent journals the roster and runs a DAG of DAGs with one
+child DAG per applicable Project and tag. A blocked provider or failed child is counted per Project and tag, and the
+pass continues with the others.
 
 Code: `workflows_service::nightly_project_update::Tag`, `workflows_service::dbos_nightly_project_update::register`,
 `workflows_service::nightly_project_update::membership::reconcile_project`.
@@ -28,7 +29,7 @@ include work not yet implemented.
   Project no longer names. A participant who keeps demo matters out (`person.simulated_matters_hidden`) is not a member
   on a simulated-matters deployment. Removal waits until every assigned email resolves in Slack, so a lookup gap never
   empties a channel.
-- `slack` — upsert the internal channel's one canvas and post a daily notice to the private Project channel: latest
+- `slack` — update the private Project channel's single **Navigator Project** Canvas. Post a notice with the latest
   repository commit, open Deadlines ready to share, Tasks due today, and the next week's calendar events.
 - `repository` — create or adopt the private repository on the Firm's Forgejo, reconcile its [Repository
   Governance](repository-governance.md), and open an update pull request when its `navigator.yaml` `version:` pin is
