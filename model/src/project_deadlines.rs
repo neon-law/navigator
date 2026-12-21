@@ -1302,7 +1302,7 @@ mod tests {
             .ends_with("10 a.m. Mountain Time (12 p.m. Eastern Time)"));
         assert!(arizona
             .instant(at("2026-07-14T17:00:00Z"))
-            .ends_with("10 a.m. Mountain Time (1 p.m. Eastern Time)"));
+            .ends_with("10 a.m. Mountain Time (1 p.m. Eastern Time)")); // pii-scan: allow (time zone names)
         for eastern in [FIRM_CLOCK, chrono_tz::America::Detroit] {
             assert_eq!(
                 Clocks::with_firm(Some(eastern)).instant(at("2026-12-22T18:00:00Z")),

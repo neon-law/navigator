@@ -3467,7 +3467,7 @@ mod tests {
             assert!(after
                 .google_description()
                 .unwrap()
-                .contains("at 11 a.m. Mountain Time (1 p.m. Eastern Time)"));
+                .contains("at 11 a.m. Mountain Time (1 p.m. Eastern Time)")); // pii-scan: allow (time zone names)
             assert_eq!(
                 after.in_google().unwrap().start,
                 event.in_google().unwrap().start
