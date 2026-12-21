@@ -19,7 +19,20 @@ The cut is where KIND gets verified. No nightly run does it: step 3 runs the bro
 bump's `deploy.yml` run proves the full KIND integration suite before it tags. Between releases, push a
 `kind-ci/<topic>` branch to verify on demand.
 
-1. **Branch.** Use an isolated worktree from current `origin/main`. Keep the tree clean.
+1. **Wait for a green `main`, then branch.** A push to `main` runs no Rust suite, so `main` can be red while its own
+   checks pass. A red `main` fails `cargo test (workspace)` on every open PR, the release PR included. Before branching,
+   read the newest open PRs' `cargo test (workspace)` results:
+
+   ```bash
+   gh pr list --state open --json number,title,headRefName
+   gh pr checks <number>
+   ```
+
+   When unrelated PRs fail the same test, or an open PR says it repairs `main`, stop the cut. Wait until that fix
+   merges, then branch from the `origin/main` that contains it. A browser-gate repair rides in the release PR (step 3).
+   A fix for a red `main` lands on its own PR first. Use an isolated worktree from current `origin/main`. Keep the tree
+   clean.
+
 2. **Name it.** When the operator names no version, run:
 
    ```bash
