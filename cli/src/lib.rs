@@ -10,6 +10,7 @@ pub mod answers_file;
 pub(crate) mod archive_receipts;
 pub mod atomic_directory;
 pub mod attorney_rates;
+mod audiobook;
 pub mod authorities;
 pub mod billing;
 pub mod blog;

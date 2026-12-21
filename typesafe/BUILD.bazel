@@ -1,0 +1,7 @@
+load("//bazel:crate.bzl", "navigator_lib")
+
+navigator_lib(
+    crate_name = "typesafe",
+)
+
+exports_files(["Cargo.toml"])

@@ -72,6 +72,24 @@ naming the recording's Pointer.
 navigator site document transcribe blobs/path/recording.wav.yaml --text-file ./recording-review.md
 ```
 
+## Create a local audiobook on macOS
+
+Install FFmpeg and list the narration voices installed on your Mac.
+
+```sh
+brew install ffmpeg
+say -v '?'
+```
+
+Give each chapter a Markdown heading and narration in the reviewed script. Pick a new `.m4b` output path.
+
+```sh
+navigator audiobook --file ./script.md --voice Samantha --out ./book.m4b
+```
+
+Navigator narrates the script on your Mac and adds a QuickTime chapter track to the AAC audiobook. Open the file in
+Apple Books to navigate by chapter. Keep private scripts and audiobooks in approved local storage.
+
 ## Set up a Project checkout with Jujutsu
 
 On macOS, get the repository URL from the Project’s Navigator page. Replace the example URL and code in these commands

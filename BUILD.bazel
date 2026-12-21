@@ -22,9 +22,9 @@ filegroup(
         ".github/pii/**",
         ".github/workflows/*.yml",
         "skills/**",
-        "store/seeds/**",
         "templates/**",
-    ]),
+        "vendor/legal-aid-plugin/skills/**",
+    ]) + ["//store:seeds"],
     visibility = ["//visibility:public"],
 )
 

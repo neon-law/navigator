@@ -118,3 +118,7 @@ __pycache__/
 
 # Bazel convenience symlinks
 /bazel-*
+
+# rust-analyzer project data generated from the local Bazel graph
+/rust-project.json
+/.rules_rust_analyzer/

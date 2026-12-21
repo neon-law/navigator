@@ -13,18 +13,32 @@ on:
       - Cargo.toml
       - Cargo.lock
       - 'bazel/**'
+      - 'archives/**'
+      - 'billing-workflows/**'
+      - 'billing/**'
       - 'cli/**'
       - 'cloud/**'
+      - 'ephemeris/**'
       - 'forms/**'
+      - 'gateway/**'
       - 'geotime/**'
+      - 'import/**'
       - 'live-inquiry/**'
       - 'model/**'
       - 'pdf/**'
       - 'project-scaffold/**'
+      - 'repos/**'
       - 'rules/**'
+      - 'sandbox-skills/**'
+      - 'store/**'
       - 'telemetry/**'
+      - 'templates/**'
+      - 'typesafe/**'
+      - 'vendor/legal-aid-plugin/skills/**'
       - 'views/**'
       - 'word/**'
+      - 'workflows-service/**'
+      - 'workflows/**'
       - rust-toolchain.toml
   workflow_dispatch:
 
@@ -53,7 +67,7 @@ jobs:
           echo "24f30faa845410547a4fdeaa8d083e2eb9e95438b996ca76a0102ff8ef171334  $binary" | sha256sum --check
           chmod +x "$binary"
           echo "$install_dir" >> "$GITHUB_PATH"
-      - name: Build navigator, test geotime, and check cache reuse
+      - name: Build Navigator and libraries, test geotime, and check cache reuse
         env:
           READ_ONLY_CACHE: ${{ github.job == 'verify' }}
         run: |
@@ -64,7 +78,10 @@ jobs:
           fi
           log="$(mktemp)"
           bazel test --test_output=errors --noshow_progress \
-            "${flags[@]}" //cli:navigator //geotime:all 2>&1 | tee "$log"
+            "${flags[@]}" //cli:navigator //geotime:all \
+            //archives //billing //billing-workflows //ephemeris //gateway //import \
+            //repos //sandbox-skills //store //typesafe //workflows //workflows-service \
+            2>&1 | tee "$log"
           if [[ "$READ_ONLY_CACHE" == "true" ]] && ! grep -Eq '[1-9][0-9]* remote cache hit' "$log"; then
             echo "::error::The fresh runner did not retrieve outputs from Blacksmith's Bazel cache."
             exit 1
