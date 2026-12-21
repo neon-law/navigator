@@ -117,7 +117,6 @@ mod gcp_tests {
             assert_eq!(
                 error.to_string(),
                 "GCP project and secret must be nonempty resource identifiers",
-                "{project:?} {secret:?}"
             );
         }
     }
