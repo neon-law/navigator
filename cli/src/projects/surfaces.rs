@@ -360,4 +360,78 @@ mod tests {
         assert!(rendered.contains("403"), "{rendered}");
         assert!(rendered.contains("admin tier"), "{rendered}");
     }
+
+    #[tokio::test]
+    async fn the_reconcile_door_classifies_an_unconfigured_forgejo_apart_from_faults() {
+        let server = MockServer::start().await;
+        let id = Uuid::nil();
+        let route = format!("/app/api/project-surfaces/{id}");
+        let reply = |status: u16, body: &str| {
+            Mock::given(method("POST"))
+                .and(path(route.clone()))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body.to_owned()))
+        };
+        let scoped = reply(
+            422,
+            r#"{"error":"forgejo_unavailable","message":"the Firm has no Forgejo identity"}"#,
+        )
+        .mount_as_scoped(&server)
+        .await;
+        assert_eq!(
+            post_reconcile_classified(&server.uri(), "token", id)
+                .await
+                .unwrap_err(),
+            ReconcileDoorError::Unavailable("the Firm has no Forgejo identity".into())
+        );
+        let error = post_reconcile(&server.uri(), "token", id)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("422 Unprocessable Entity: the Firm"),
+            "{error}"
+        );
+        drop(scoped);
+        for (status, body, expected) in [
+            (
+                422,
+                r#"{"error":"other"}"#,
+                "surfaces reconcile failed: 422",
+            ),
+            (500, "store down\nmore", "surfaces reconcile failed: 500"),
+            (200, "not json", "parse POST"),
+        ] {
+            let scoped = reply(status, body).mount_as_scoped(&server).await;
+            let error = post_reconcile(&server.uri(), "token", id)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+            drop(scoped);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_team_read_is_absent_on_no_content_and_refused_on_error() {
+        let server = MockServer::start().await;
+        let id = Uuid::nil();
+        let route = format!("/app/api/project-forgejo-team/{id}");
+        Mock::given(method("GET"))
+            .and(path(route.clone()))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(500).set_body_string("team sync failed"))
+            .mount(&server)
+            .await;
+        assert!(project_team(&server.uri(), "token", id, false)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(project_team(&server.uri(), "token", id, true)
+            .await
+            .is_err());
+    }
 }

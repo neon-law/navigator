@@ -314,4 +314,48 @@ mod tests {
         assert!(html.contains("missing-paper"));
         assert!(!html.contains("No recipients"));
     }
+
+    #[test]
+    fn a_packet_without_recipients_says_so_and_the_command_writes_the_page() {
+        let dir = packet();
+        let mut manifest = Manifest::read(dir.path()).unwrap();
+        manifest.recipients.clear();
+        std::fs::write(
+            dir.path().join(super::super::MANIFEST),
+            serde_yaml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let html = render(dir.path()).unwrap();
+        assert!(html.contains("No recipients in"), "{html}");
+        assert_eq!(run(dir.path(), false), ExitCode::SUCCESS);
+        let page = std::fs::read_to_string(dir.path().join(PAGE)).unwrap();
+        assert!(page.contains("No recipients in"));
+        assert_ne!(run(&dir.path().join("absent"), false), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_new_case_reads_its_service_papers_from_the_reviewed_returns() {
+        let dir = packet();
+        let mut manifest = Manifest::read(dir.path()).unwrap();
+        manifest.court = Some("wa-clark-superior".into());
+        manifest.new_case = Some(
+            serde_yaml::from_str(
+                "cover_sheet: cover.pdf
+initiating_paper: petition.pdf
+intake_email: intake-message
+fee_receipt: 00000000-0000-4000-8000-000000000001
+cause_number_notice: clerk-assignment
+initial_papers: [petition]
+service_papers: [petition]",
+            )
+            .unwrap(),
+        );
+        std::fs::write(
+            dir.path().join(super::super::MANIFEST),
+            serde_yaml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let html = render(dir.path()).unwrap();
+        assert!(html.contains("role=\"alert\""), "{html}");
+    }
 }

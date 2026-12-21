@@ -2124,4 +2124,153 @@ mod tests {
             );
         }
     }
+
+    /// One locked-archive run against a bucket that already exists, with each later call answering as given.
+    async fn locked_archive_refusal(
+        create: u16,
+        list: Option<u16>,
+        clear: u16,
+        metadata: (u16, serde_json::Value),
+        lock: (u16, serde_json::Value),
+    ) -> super::SetupError {
+        const NAME: &str = "example-deployment-archives-offsite";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/storage/v1/b"))
+            .respond_with(ResponseTemplate::new(create).set_body_string("create answer"))
+            .mount(&server)
+            .await;
+        match list {
+            None => mount_archive_project_listing(&server, true).await,
+            Some(status) => {
+                Mock::given(method("GET"))
+                    .and(path("/storage/v1/b"))
+                    .respond_with(ResponseTemplate::new(status).set_body_string("list answer"))
+                    .mount(&server)
+                    .await;
+            }
+        }
+        Mock::given(method("PATCH"))
+            .and(path(format!("/storage/v1/b/{NAME}")))
+            .respond_with(ResponseTemplate::new(clear).set_body_string("clear answer"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/storage/v1/b/{NAME}")))
+            .respond_with(ResponseTemplate::new(metadata.0).set_body_json(metadata.1))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/storage/v1/b/{NAME}/lockRetentionPolicy")))
+            .respond_with(ResponseTemplate::new(lock.0).set_body_json(lock.1))
+            .mount(&server)
+            .await;
+        ensure_locked_archive(
+            &client_pointed_at(&server),
+            "example-archive",
+            NAME,
+            "us-west4",
+            LockedLane::OffsiteArchives,
+        )
+        .await
+        .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_locked_archive_stops_at_the_first_refused_call_and_never_locks_an_unverified_policy()
+    {
+        let verified = || {
+            json!({
+                "metageneration": "4",
+                "retentionPolicy": {"retentionPeriod": "788940000", "isLocked": false},
+                "iamConfiguration": {
+                    "uniformBucketLevelAccess": {"enabled": true},
+                    "publicAccessPrevention": "enforced"
+                }
+            })
+        };
+        let locked = || json!({"retentionPolicy": {"isLocked": true}});
+        let operation = |error: super::SetupError| match error {
+            super::SetupError::BadStatus {
+                operation, status, ..
+            } => format!("{operation} ({status})"),
+            super::SetupError::AmbiguousLiveState { detail, .. } => detail,
+            super::SetupError::Malformed(detail) => detail.to_owned(),
+            other => format!("other: {other}"),
+        };
+
+        let refused =
+            locked_archive_refusal(500, None, 200, (200, verified()), (200, locked())).await;
+        assert_eq!(
+            operation(refused),
+            "create offsite archive bucket example-deployment-archives-offsite (500)"
+        );
+        let refused =
+            locked_archive_refusal(409, Some(403), 200, (200, verified()), (200, locked())).await;
+        assert_eq!(
+            operation(refused),
+            "list archive project buckets for example-deployment-archives-offsite (403)"
+        );
+        let refused =
+            locked_archive_refusal(409, None, 500, (200, verified()), (200, locked())).await;
+        assert_eq!(
+            operation(refused),
+            "clear lifecycle for offsite archive bucket example-deployment-archives-offsite (500)"
+        );
+        let refused =
+            locked_archive_refusal(409, None, 200, (404, json!({})), (200, locked())).await;
+        assert_eq!(
+            operation(refused),
+            "read offsite archive bucket example-deployment-archives-offsite (404)"
+        );
+        let mut public = verified();
+        public["iamConfiguration"]["publicAccessPrevention"] = json!("inherited");
+        let refused = locked_archive_refusal(409, None, 200, (200, public), (200, locked())).await;
+        assert!(operation(refused)
+            .starts_with("public access prevention is Some(String(\"inherited\"))"),);
+        let mut fine_grained = verified();
+        fine_grained["iamConfiguration"]["uniformBucketLevelAccess"]["enabled"] = json!(false);
+        let refused =
+            locked_archive_refusal(409, None, 200, (200, fine_grained), (200, locked())).await;
+        assert!(operation(refused).starts_with("uniform bucket-level access is Some(Bool(false))"));
+        let refused =
+            locked_archive_refusal(409, None, 200, (200, verified()), (412, json!({}))).await;
+        assert_eq!(
+            operation(refused),
+            "lock retention policy on offsite archive bucket example-deployment-archives-offsite (412)"
+        );
+        let refused = locked_archive_refusal(
+            409,
+            None,
+            200,
+            (200, verified()),
+            (200, json!({"retentionPolicy": {"isLocked": false}})),
+        )
+        .await;
+        assert_eq!(
+            operation(refused),
+            "lock retention policy response does not report the policy as locked"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_lifecycle_write_names_its_bucket() {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path("/storage/v1/b/proj-telemetry"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+            .mount(&server)
+            .await;
+        let error = ensure_lifecycle(&client_pointed_at(&server), "proj-telemetry")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                super::SetupError::BadStatus { operation, status: 403, body }
+                    if operation == "set lifecycle for bucket proj-telemetry" && body == "denied"
+            ),
+            "{error}"
+        );
+    }
 }

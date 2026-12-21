@@ -1153,4 +1153,110 @@ mod tests {
         assert!(body.contains("AUTO_ONLY"), "{body}");
         assert!(body.contains("ALL_SUBNETWORKS_ALL_IP_RANGES"), "{body}");
     }
+
+    #[tokio::test]
+    async fn each_refused_router_call_is_named_and_stops_setup() {
+        // (first read, create, read after conflict, patch) — `None` mounts nothing for that call.
+        type Case = (
+            ResponseTemplate,
+            Option<u16>,
+            Option<u16>,
+            Option<u16>,
+            String,
+        );
+        let config = SetupConfig::default();
+        let router = router_name(&config.cluster_name);
+        let router_path = format!(
+            "/compute/v1/projects/p/regions/{}/routers/{router}",
+            config.region
+        );
+        let collection = format!("/compute/v1/projects/p/regions/{}/routers", config.region);
+        let drifted = json!({
+            "network": "projects/p/global/networks/navigator-vpc",
+            "nats": [{"name": nat_name(&config.cluster_name), "natIpAllocateOption": "MANUAL_ONLY"}],
+        });
+        let cases: [Case; 4] = [
+            (
+                ResponseTemplate::new(500),
+                None,
+                None,
+                None,
+                format!("read Cloud Router {router} (500)"),
+            ),
+            (
+                ResponseTemplate::new(404),
+                Some(403),
+                None,
+                None,
+                format!("create Cloud Router {router} (403)"),
+            ),
+            (
+                ResponseTemplate::new(404),
+                Some(409),
+                Some(503),
+                None,
+                format!("verify Cloud Router after create conflict {router} (503)"),
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(drifted),
+                None,
+                None,
+                Some(500),
+                format!("patch Cloud Router {router} (500)"),
+            ),
+        ];
+        for (first, create, after_conflict, patch, expected) in cases {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path(&router_path))
+                .respond_with(first)
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            if let Some(status) = after_conflict {
+                Mock::given(method("GET"))
+                    .and(path(&router_path))
+                    .respond_with(ResponseTemplate::new(status))
+                    .mount(&server)
+                    .await;
+            }
+            if let Some(status) = create {
+                Mock::given(method("POST"))
+                    .and(path(&collection))
+                    .respond_with(ResponseTemplate::new(status))
+                    .mount(&server)
+                    .await;
+            }
+            if let Some(status) = patch {
+                Mock::given(method("PATCH"))
+                    .and(path(&router_path))
+                    .respond_with(ResponseTemplate::new(status))
+                    .mount(&server)
+                    .await;
+            }
+            let error = ensure_router_and_nat(&client_for(&server), "p", &config)
+                .await
+                .unwrap_err();
+            match error {
+                SetupError::BadStatus {
+                    operation, status, ..
+                } => assert_eq!(format!("{operation} ({status})"), expected),
+                other => panic!("{expected}: {other}"),
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(&router_path))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            ensure_router_and_nat(&client_for(&server), "p", &config).await,
+            Err(SetupError::Json {
+                what: "Cloud Router lookup response",
+                ..
+            })
+        ));
+    }
 }

@@ -392,4 +392,45 @@ mod tests {
         assert!(error.contains("HTTP 403"));
         assert!(error.contains("not admitted"));
     }
+
+    /// The sent letter is filed only with its delivery evidence, message,
+    /// and date, each file carried with its own content type.
+    #[tokio::test]
+    async fn the_sent_letter_files_with_its_delivery_evidence() {
+        use crate::projects::test_login::{answer, site};
+        let error = file_sent(None, "sample-matter", &Disengagement::default())
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("--delivered-on together"),
+            "{error}"
+        );
+
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let route = format!("/app/api/projects/{id}/legal-plan-disengagement");
+        answer(&server, "POST", &route, 200, json!({"filed": true})).await;
+        let dir = tempfile::tempdir().unwrap();
+        let letter = dir.path().join("letter.pdf");
+        let delivery = dir.path().join("delivery.eml");
+        std::fs::write(&letter, b"%PDF-1.4 synthetic").unwrap();
+        std::fs::write(&delivery, b"From: client@example.test\r\n\r\nReceived.").unwrap();
+        let flags = Disengagement {
+            sent_letter: Some(letter),
+            delivery_evidence: Some(delivery),
+            sent_message: Some("synthetic-message".into()),
+            delivered_on: Some("2026-12-01".parse().unwrap()),
+            ..Disengagement::default()
+        };
+        let host = server.uri();
+        let filed = file_sent(Some(&host), "sample-matter", &flags)
+            .await
+            .unwrap();
+        assert_eq!(filed["filed"], true);
+        let requests = server.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        assert_eq!(body["letter"]["content_type"], "application/pdf");
+        assert_eq!(body["delivery"]["content_type"], "message/rfc822");
+        assert_eq!(body["sent_message_id"], "synthetic-message");
+    }
 }

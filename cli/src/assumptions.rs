@@ -163,3 +163,93 @@ async fn execute_at(firm: Uuid, base: &str, token: &str, action: AssumptionsCmd)
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{execute_at, run, AssumptionsCmd};
+    use serde_json::json;
+    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const FIRM: uuid::Uuid = uuid::Uuid::from_u128(0x0192_f0a0_0000_7000_8000_0000_0000_00a1);
+    const KEY: &str = "plan.target_minutes.document_review";
+
+    #[tokio::test]
+    async fn every_verb_reads_or_writes_its_own_firm_route() {
+        let server = MockServer::start().await;
+        let route = format!("/app/api/firms/{FIRM}/assumptions");
+        for (verb, at) in [
+            ("GET", route.clone()),
+            ("GET", format!("{route}/{KEY}")),
+            ("GET", format!("{route}/{KEY}/history")),
+            ("GET", "/app/api/assumptions".to_owned()),
+        ] {
+            Mock::given(method(verb))
+                .and(path(at))
+                .and(header("authorization", "Bearer synthetic"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path(format!("{route}/{KEY}")))
+            .and(body_json(json!({ "value": 45, "reason": "revised plan" })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "version": 2 })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let base = server.uri();
+        for action in [
+            AssumptionsCmd::List,
+            AssumptionsCmd::Show { key: KEY.into() },
+            AssumptionsCmd::History { key: KEY.into() },
+            AssumptionsCmd::Catalog,
+            AssumptionsCmd::Set {
+                key: KEY.into(),
+                value: "45".into(),
+                reason: "revised plan".into(),
+            },
+        ] {
+            execute_at(FIRM, &base, "synthetic", action).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_value_that_is_not_json_and_a_client_refusal_both_fail() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let base = server.uri();
+        let error = execute_at(
+            FIRM,
+            &base,
+            "synthetic",
+            AssumptionsCmd::Set {
+                key: KEY.into(),
+                value: "forty-five".into(),
+                reason: "typo".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "the --value must be one JSON value");
+
+        let error = execute_at(FIRM, &base, "synthetic", AssumptionsCmd::List)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "assumptions command refused (403 Forbidden)"
+        );
+
+        let _login = crate::test_paths::stored_login(&base);
+        assert_eq!(
+            run(FIRM, Some(base), AssumptionsCmd::Catalog).await,
+            std::process::ExitCode::FAILURE
+        );
+    }
+}

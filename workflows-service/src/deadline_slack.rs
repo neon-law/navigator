@@ -709,6 +709,32 @@ mod tests {
     }
 
     #[test]
+    fn a_cutoff_just_after_midnight_reminds_from_the_start_of_its_day() {
+        let mut deadline = deadline();
+        let on = deadline.due_on.as_mut().unwrap();
+        on.cutoff = NaiveTime::from_hms_opt(0, 30, 0);
+        // 00:05 Pacific on the due day: an hour before the cutoff falls on the day before.
+        assert_eq!(
+            stage(&deadline, at("2026-12-07T08:05:00Z")),
+            Some(Stage::DueToday)
+        );
+    }
+
+    #[test]
+    fn a_sunday_date_is_reminded_on_the_friday_before() {
+        let mut deadline = deadline();
+        let on = deadline.due_on.as_mut().unwrap();
+        on.date = NaiveDate::from_ymd_opt(2026, 12, 6).unwrap();
+        deadline.due_at = "2026-12-06T17:00:00-08:00".into();
+        deadline.internal_lead_days = None;
+        assert_eq!(
+            stage(&deadline, at("2026-12-04T16:00:00Z")),
+            Some(Stage::BusinessDayBefore)
+        );
+        assert_eq!(stage(&deadline, at("2026-12-05T16:00:00Z")), None);
+    }
+
+    #[test]
     fn deadline_slack_uses_the_project_zone_for_timestamp_only_rows() {
         let mut deadline = deadline();
         let zone = deadline.due_on.take().unwrap().timezone;

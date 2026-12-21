@@ -543,6 +543,124 @@ mod tests {
         assert!(error.contains("dockets: 00CV000000, B327654"), "{error}");
     }
 
+    #[test]
+    fn a_declared_matter_names_an_unreadable_invalid_absent_or_malformed_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("navigator.yaml");
+        let unreadable = super::declared(&manifest).unwrap_err();
+        assert!(
+            unreadable.starts_with("read navigator.yaml"),
+            "{unreadable}"
+        );
+        std::fs::write(&manifest, "matter: [unclosed\n").unwrap();
+        let invalid = super::declared(&manifest).unwrap_err();
+        assert!(invalid.contains("is not valid YAML"), "{invalid}");
+        std::fs::write(&manifest, "version: v1\n").unwrap();
+        let absent = super::declared(&manifest).unwrap_err();
+        assert!(absent.contains("needs a `matter:` block"), "{absent}");
+        std::fs::write(&manifest, "matter:\n  court: 7\n  parties: nope\n").unwrap();
+        let malformed = super::declared(&manifest).unwrap_err();
+        assert!(
+            malformed.contains("`matter:` in navigator.yaml is malformed"),
+            "{malformed}"
+        );
+    }
+
+    #[test]
+    fn counsel_name_and_signed_on_read_the_nearest_manifest() {
+        let (_dir, notice) = washington_tree(NAMED_COUNSEL, "WA");
+        assert_eq!(super::counsel_name(&notice).unwrap(), "Pat Sample");
+        assert_eq!(
+            super::signed_on(&notice).unwrap().as_deref(),
+            Some("2026-11-12")
+        );
+        let unnamed = "    name: \"  \"\n    appears_for: Respondent\n";
+        let (_unnamed_dir, unnamed_notice) = washington_tree(unnamed, "WA");
+        assert_eq!(
+            super::counsel_name(&unnamed_notice).unwrap_err(),
+            "navigator.yaml is missing counsel.name"
+        );
+    }
+
+    #[test]
+    fn a_named_pleading_frame_wins_and_an_unknown_one_lists_the_frames() {
+        use pdf::pleading::Variant;
+        let (_dir, notice) = washington_tree(NAMED_COUNSEL, "WA");
+        let named = "---\nkind: pleading\npleading_frame: appellate\n---\n";
+        assert_eq!(
+            super::pleading_frame(&notice, named),
+            Ok(Variant::Appellate)
+        );
+        let unknown = "---\nkind: pleading\npleading_frame: parchment\n---\n";
+        let refused = super::pleading_frame(&notice, unknown).unwrap_err();
+        assert!(
+            refused.starts_with("`pleading_frame:` must be one of "),
+            "{refused}"
+        );
+        assert!(refused.contains("washoe_district"), "{refused}");
+    }
+
+    #[test]
+    fn only_a_washington_override_without_the_first_page_margin_warns() {
+        let wa = |frame: &str| format!("---\njurisdiction: WA\npleading_frame: {frame}\n---\n");
+        let warning = super::pleading_margin_warning(&wa("appellate")).expect("a warning");
+        assert!(warning.contains("pleading_frame `appellate`"), "{warning}");
+        assert_eq!(
+            super::pleading_margin_warning(&wa("washington_limited")),
+            None
+        );
+        assert_eq!(super::pleading_margin_warning(&wa("parchment")), None);
+        assert_eq!(
+            super::pleading_margin_warning("---\njurisdiction: WA\n---\n"),
+            None
+        );
+        assert_eq!(
+            super::pleading_margin_warning(
+                "---\njurisdiction: NV\npleading_frame: appellate\n---\n"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_pleading_without_a_manifest_or_with_an_undeclared_docket_is_not_captioned() {
+        let orphan = tempfile::tempdir().unwrap();
+        let alone = orphan.path().join("alone.md");
+        let contents = "---\nkind: pleading\njurisdiction: WA\ncaption_title: NOTICE\n---\n";
+        std::fs::write(&alone, contents).unwrap();
+        if super::find_manifest(&alone).is_none() {
+            let refused = super::caption_for(&alone, contents).unwrap_err();
+            assert!(refused.contains("no navigator.yaml found"), "{refused}");
+            assert!(super::counsel_name(&alone)
+                .unwrap_err()
+                .contains("no navigator.yaml"));
+            assert!(super::signed_on(&alone)
+                .unwrap_err()
+                .contains("no navigator.yaml"));
+        }
+        let (dir, notice) = washington_tree(NAMED_COUNSEL, "WA");
+        let manifest = dir.path().join("navigator.yaml");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str("dockets:\n  - 26-3-00001-00\n");
+        std::fs::write(&manifest, text).unwrap();
+        let docketed = std::fs::read_to_string(&notice).unwrap().replacen(
+            "kind: pleading\n",
+            "kind: pleading\ndocket: 26-3-00001-00\n",
+            1,
+        );
+        let caption = super::caption_for_preview(&notice, &docketed).unwrap();
+        assert!(caption.contains("26-3-00001-00"), "{caption}");
+        let stray = docketed.replace("docket: 26-3-00001-00", "docket: 26-3-99999-00");
+        let refused = super::caption_for(&notice, &stray).unwrap_err();
+        assert!(
+            refused.contains("26-3-99999-00 is not declared"),
+            "{refused}"
+        );
+        // The fixture's court assignments are complete, so a final export
+        // captions exactly what the preview did.
+        assert_eq!(super::caption_for_final(&notice, &docketed), Ok(caption));
+    }
+
     /// The synthetic Washington matter in a tempdir, its counsel block
     /// replaced by `counsel`, and a pleading declaring `jurisdiction`.
     fn washington_tree(
@@ -660,5 +778,83 @@ mod tests {
         let (_dir, notice) = washington_tree(NAMED_COUNSEL, "WA");
         let contents = std::fs::read_to_string(&notice).unwrap();
         assert_eq!(super::counsel_state_mismatch(&notice, &contents), None);
+    }
+
+    /// A blank bar number is filled from the signed-in lawyer's admission in
+    /// the Project's jurisdiction, and each reason it cannot be is named.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_blank_bar_number_reads_the_signed_in_admission() {
+        use crate::projects::test_login::{answer, site};
+        use serde_json::json;
+        let (server, _login) = site(json!([])).await;
+        let manifest = format!(
+            "project:\n  host: {}\n  name: sample-matter\n",
+            server.uri()
+        );
+        let block = |number: &str, status: &str| {
+            json!({
+                "identity": {
+                    "person_id": uuid::Uuid::nil(), "name": "Test Counsel",
+                    "email": "counsel@example.test", "firm": "Sample Firm",
+                    "brand": "neon", "booking_url": null,
+                },
+                "jurisdiction": "NV",
+                "admission": {"number": number, "status": status, "license_url": null},
+                "office": null,
+            })
+        };
+        answer(
+            &server,
+            "GET",
+            "/app/api/counsel/NV",
+            200,
+            block("00042", "active"),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/counsel/WA",
+            200,
+            block("00043", "inactive"),
+        )
+        .await;
+        let counsel = |name: &str| word::matter::Counsel {
+            name: name.into(),
+            bar_jurisdiction: "nv".into(),
+            ..Default::default()
+        };
+        let mut named = counsel("Test Counsel");
+        super::resolve_bar_admission(&mut named, &manifest, "NV").unwrap();
+        assert_eq!(
+            (named.bar_number.as_str(), named.bar_jurisdiction.as_str()),
+            ("00042", "NV")
+        );
+
+        let mut other = counsel("Other Counsel");
+        let error = super::resolve_bar_admission(&mut other, &manifest, "NV").unwrap_err();
+        assert!(error.contains("must match the counsel name"), "{error}");
+
+        let mut inactive = counsel("Test Counsel");
+        let error = super::resolve_bar_admission(&mut inactive, &manifest, "WA").unwrap_err();
+        assert!(error.contains("no usable bar admission"), "{error}");
+
+        let error = super::resolve_bar_admission(&mut counsel("Test Counsel"), &manifest, "CA")
+            .unwrap_err();
+        assert!(
+            error.contains("could not verify a bar admission"),
+            "{error}"
+        );
+
+        let error = super::resolve_bar_admission(
+            &mut counsel("Test Counsel"),
+            "project:\n  name: sample-matter\n",
+            "NV",
+        )
+        .unwrap_err();
+        assert!(error.contains("host"), "{error}");
+
+        let mut pro_per = counsel("");
+        assert!(super::resolve_bar_admission(&mut pro_per, "not: [yaml", "NV").is_ok());
     }
 }

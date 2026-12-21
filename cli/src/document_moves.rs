@@ -348,4 +348,141 @@ mod tests {
             "bytes where the pointer places them were not moved"
         );
     }
+
+    fn moved_memo(root: &Path, to_slug: &str) -> LocalMove {
+        let mut pointer = pointer("memo", &"a".repeat(64));
+        pointer.folder = Some(model::document_pointers::Folder::parse("Case Notes").unwrap());
+        write(
+            root,
+            "blobs/memo.docx.yaml",
+            pointer.to_yaml().unwrap().as_bytes(),
+        );
+        LocalMove {
+            asset_id: Uuid::from_u128(1),
+            from_pointer: PathBuf::from("blobs/memo.docx.yaml"),
+            from_slug: "memo.docx".into(),
+            to_relative: PathBuf::from(format!("Case Notes/{to_slug}")),
+            to_slug: to_slug.into(),
+            pointer,
+        }
+    }
+
+    async fn deployment(moved_slug: &str, rollback_status: u16) -> wiremock::MockServer {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let route = format!(
+            "/app/api/projects/{}/documents/{}",
+            Uuid::from_u128(9),
+            Uuid::from_u128(1)
+        );
+        Mock::given(method("PATCH"))
+            .and(path(route.clone()))
+            .and(body_partial_json(serde_json::json!({"slug": "memo.docx"})))
+            .respond_with(
+                ResponseTemplate::new(rollback_status)
+                    .set_body_json(serde_json::json!({"slug": "memo.docx"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(route.clone()))
+            .and(body_partial_json(serde_json::json!({"reslug": true})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"slug": moved_slug})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(route))
+            .and(body_partial_json(
+                serde_json::json!({"folder": "Case Notes"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn client(server: &wiremock::MockServer) -> crate::remote::DocumentClient {
+        crate::remote::DocumentClient::for_check_tests(server.uri(), Uuid::from_u128(9))
+    }
+
+    #[tokio::test]
+    async fn following_a_move_reslugs_the_live_row_moves_the_pointer_and_sets_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let planned = moved_memo(root, "Smith/memo.docx");
+        assert_eq!(
+            planned.describe(root, &root.join("documents/Case Notes/memo.docx")),
+            "documents/Case Notes/memo.docx -> documents/Case Notes/Smith/memo.docx"
+        );
+        assert_eq!(
+            planned.describe(Path::new("/elsewhere"), Path::new("/outside/memo.docx")),
+            "memo.docx -> documents/Case Notes/Smith/memo.docx"
+        );
+        let server = deployment("Smith/memo.docx", 200).await;
+        let target = follow(root, &client(&server), &planned).await.unwrap();
+        assert_eq!(target, root.join("blobs/Smith/memo.docx.yaml"));
+        assert!(!root.join("blobs/memo.docx.yaml").exists());
+        let moved = read_pointer(&target).unwrap().unwrap();
+        assert_eq!(moved.current_version.asset_id, Uuid::from_u128(1));
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_occupied_target_or_an_unconfirmed_reslug_leaves_the_pointer_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let planned = moved_memo(root, "Smith/memo.docx");
+        write(root, "blobs/Smith/memo.docx.yaml", b"occupied");
+        let server = deployment("Smith/memo.docx", 200).await;
+        let error = follow(root, &client(&server), &planned).await.unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error:#}");
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let planned = moved_memo(root, "Smith/memo.docx");
+        let server = deployment("somewhere-else.docx", 200).await;
+        let error = follow(root, &client(&server), &planned).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("did not move to Smith/memo.docx"),
+            "{error:#}"
+        );
+        assert!(root.join("blobs/memo.docx.yaml").is_file());
+    }
+
+    #[tokio::test]
+    async fn a_pointer_that_cannot_be_written_moves_the_live_row_back() {
+        for (rollback, expected) in [
+            (200, "the live document was moved back"),
+            (500, "could not be moved back"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let planned = moved_memo(root, "Smith/memo.docx");
+            // A file where the pointer's folder belongs blocks the write.
+            write(root, "blobs/Smith", b"not a folder");
+            let server = deployment("Smith/memo.docx", rollback).await;
+            let error = follow(root, &client(&server), &planned).await.unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+            assert!(root.join("blobs/memo.docx.yaml").is_file());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_same_slug_move_only_refiles_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut planned = moved_memo(root, "memo.docx");
+        planned.to_relative = PathBuf::from("Case Notes/memo.docx");
+        let server = deployment("memo.docx", 200).await;
+        let target = follow(root, &client(&server), &planned).await.unwrap();
+        assert_eq!(target, root.join("blobs/memo.docx.yaml"));
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1, "no reslug for an unchanged slug");
+    }
 }

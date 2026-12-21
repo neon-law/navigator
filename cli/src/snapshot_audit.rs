@@ -1284,4 +1284,43 @@ mod tests {
         assert_eq!(audit.findings[0].path, ".env");
         assert_eq!(audit.unused_entries.len(), 1);
     }
+
+    #[test]
+    fn webp_jpeg_and_pdf_metadata_are_reported_by_chunk_name() {
+        let mut webp = b"RIFF\0\0\0\0WEBP".to_vec();
+        for (kind, body) in [
+            (&b"VP8 "[..], &b"abc"[..]),
+            (b"EXIF", b"ex"),
+            (b"XMP ", b"x"),
+        ] {
+            webp.extend_from_slice(kind);
+            webp.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
+            webp.extend_from_slice(body);
+            if body.len() % 2 == 1 {
+                webp.push(0);
+            }
+        }
+        let names = |extension: &str, bytes: &[u8]| -> Vec<String> {
+            binary_findings("asset", extension, bytes)
+                .into_iter()
+                .map(|finding| {
+                    assert_eq!(finding.class.as_str(), "binary-metadata");
+                    finding.value
+                })
+                .collect()
+        };
+        assert_eq!(names("webp", &webp), ["EXIF", "XMP"]);
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xED, 0x00, 0x02, 0xFF, 0xDA];
+        assert_eq!(names("jpg", &jpeg), ["APP13 (IPTC)"]);
+        assert_eq!(
+            names(
+                "pdf",
+                b"/Author <> /Author <4142> <dc:creator>x</dc:creator>"
+            ),
+            ["Author", "dc:creator"]
+        );
+        assert!(names("pdf", b"/Author 12").is_empty());
+        let binary = binary_findings("asset", "bin", b"\0");
+        assert_eq!(binary[0].class.as_str(), "binary");
+    }
 }

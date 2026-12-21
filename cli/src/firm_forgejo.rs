@@ -303,4 +303,80 @@ mod tests {
             "{error}"
         );
     }
+
+    #[tokio::test]
+    async fn the_command_reports_the_provisioned_organization_or_the_refusal() {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        Mock::given(method("GET"))
+            .and(path("/app/api/firms"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "id": FIRM, "name": "Example Law PC", "slug": "example-law-pc" }
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{FIRM}/forgejo-organization")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "organization": "example-law-pc", "owner_login": "firm-account",
+                "created": false, "made_private": false, "owner_added": false
+            })))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            super::provision(Some(&base), "example-law-pc", false, None).await,
+            std::process::ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::provision(Some(&base), "absent-firm", false, None).await,
+            std::process::ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn refusals_unrecorded_teams_and_private_organizations_are_named() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/firms"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("down"))
+            .mount(&server)
+            .await;
+        let error = provision_at(&server.uri(), "session", "example-law-pc", false, None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().starts_with("list Firms failed"),
+            "{error}"
+        );
+
+        let server = MockServer::start().await;
+        directory(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/firms/{FIRM}/forgejo-organization")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "organization": "example-law-pc", "owner_login": "firm-account",
+                "created": false, "made_private": true, "owner_added": false
+            })))
+            .mount(&server)
+            .await;
+        let report = provision_at(&server.uri(), "session", "example-law-pc", false, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            report,
+            "organization example-law-pc: made private; firm-account already in its owners team"
+        );
+        let error = provision_at(&server.uri(), "session", "example-law-pc", false, Some(4))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the deployment did not record Project team 4"
+        );
+        let error = provision_at(&server.uri(), "session", "example-law-pc", true, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Firm Library main"), "{error}");
+    }
 }

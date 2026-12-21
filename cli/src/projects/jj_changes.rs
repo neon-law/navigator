@@ -43,3 +43,34 @@ pub(super) fn change(dir: &Path, revision: &str) -> Result<JujutsuChange> {
     ensure!(selected.len() == 1, "select exactly one Jujutsu change");
     Ok(selected.remove(0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROW: &str = r#"{"commit_id":"c1","change_id":"k1","description":"File answer","signed":true,"conflict":false,"divergent":false}"#;
+
+    #[test]
+    fn changes_decode_each_logged_line_and_change_needs_exactly_one() {
+        let _jj = crate::projects::test_login::jj_stand_in();
+        let dir = tempfile::tempdir().unwrap();
+        let outside = change(dir.path(), "@").err().unwrap();
+        assert_eq!(outside.to_string(), "run from a Jujutsu checkout root");
+        std::fs::create_dir(dir.path().join(".jj")).unwrap();
+        std::fs::write(dir.path().join(".jj/log"), format!("{ROW}\n")).unwrap();
+        let one = change(dir.path(), "@").unwrap();
+        assert_eq!(
+            (one.commit_id.as_str(), one.change_id.as_str()),
+            ("c1", "k1")
+        );
+        assert_eq!(one.description, "File answer");
+        assert!(one.signed && !one.conflict && !one.divergent);
+        std::fs::write(dir.path().join(".jj/log"), format!("{ROW}\n{ROW}\n")).unwrap();
+        assert_eq!(changes(dir.path(), "all()").unwrap().len(), 2);
+        let many = change(dir.path(), "all()").err().unwrap();
+        assert_eq!(many.to_string(), "select exactly one Jujutsu change");
+        std::fs::write(dir.path().join(".jj/log"), "not json\n").unwrap();
+        let garbled = changes(dir.path(), "@").err().unwrap();
+        assert_eq!(garbled.to_string(), "decode Jujutsu change");
+    }
+}

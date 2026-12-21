@@ -1669,4 +1669,116 @@ mod tests {
             server.reset().await;
         }
     }
+
+    /// Archiving patches the repository, the review page reads open pulls,
+    /// and a dry-run reconcile names each control that drifted without
+    /// writing.
+    #[tokio::test]
+    async fn archive_reviews_and_a_policy_preview_read_this_repository() {
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), REPOSITORY, "t".into()).unwrap();
+        Mock::given(method("PATCH"))
+            .and(path(format!("/api/v1/repos/{REPOSITORY}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"archived": true})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        forge.set_archived().await.unwrap();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/repos/{REPOSITORY}/pulls")))
+            .and(query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "number": 3, "title": "Synthetic review", "draft": false,
+                "html_url": "https://forge.example/pulls/3", "user": {"login": "synthetic"},
+                "requested_reviewers": [], "requested_teams": []
+            }])))
+            .mount(&server)
+            .await;
+        assert_eq!(forge.review_page(2).await.unwrap().len(), 1);
+
+        answer(
+            &server,
+            "GET",
+            &format!("repos/{REPOSITORY}"),
+            json!({"private": true}),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            &format!("repos/{REPOSITORY}/branch_protections"),
+            json!([]),
+        )
+        .await;
+        forge.reconcile_policy(true).await.unwrap();
+        assert!(forge.require_review_team("Not A Slug", true).await.is_err());
+        assert_eq!(
+            server
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|request| request.method.as_str() == "PATCH")
+                .count(),
+            1,
+            "the preview writes nothing"
+        );
+    }
+
+    /// A repository whose readable controls already match the policy passes
+    /// the workspace check, previews and applies no reconcile drift, and keeps
+    /// the selected reviewer team it already requires.
+    #[tokio::test]
+    async fn matching_governance_verifies_and_keeps_the_review_team() {
+        use model::forgejo_governance::Policy;
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), REPOSITORY, "t".into()).unwrap();
+        let mut repository = Policy::repository();
+        repository["private"] = json!(true);
+        repository["has_actions"] = json!(true);
+        repository["full_name"] = json!(REPOSITORY);
+        answer(&server, "GET", &format!("repos/{REPOSITORY}"), repository).await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/api/v1/repos/{REPOSITORY}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        answer(
+            &server,
+            "GET",
+            &format!("repos/{REPOSITORY}/branch_protections"),
+            json!([{"rule_name": "main"}]),
+        )
+        .await;
+        let mut main = Policy::new(REQUIRED_CHECK_CONTEXT).unwrap().branch();
+        for (key, value) in [
+            ("required_approvals", json!(1)),
+            ("enable_approvals_whitelist", json!(true)),
+            ("approvals_whitelist_teams", json!(["reviewers"])),
+            ("approvals_whitelist_username", json!([])),
+            ("dismiss_stale_approvals", json!(true)),
+        ] {
+            main[key] = value;
+        }
+        answer(
+            &server,
+            "GET",
+            &format!("repos/{REPOSITORY}/branch_protections/main"),
+            main,
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            &format!("repos/{REPOSITORY}/teams/reviewers"),
+            json!({"name": "reviewers", "permission": "admin"}),
+        )
+        .await;
+        forge.verify_workspace().await.unwrap();
+        forge.reconcile_policy(true).await.unwrap();
+        forge.reconcile_policy(false).await.unwrap();
+        forge.require_review_team("reviewers", true).await.unwrap();
+        forge.require_review_team("reviewers", false).await.unwrap();
+    }
 }

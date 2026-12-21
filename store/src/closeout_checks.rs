@@ -371,4 +371,44 @@ mod tests {
         );
         assert!(paid.billing_complete);
     }
+
+    #[test]
+    fn only_carrier_claims_awaiting_a_decision_or_cash_block_payment_closeout() {
+        let settlement = |plan: &str, facts| ClaimSettlement {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            plan_name: plan.into(),
+            facts,
+        };
+        assert_eq!(
+            settlement("ARAG", claim("approved", Some(12_345), 2_000)).payment_blocker(),
+            Some(format!(
+                "Legal Plan Claim {} has $103.45 outstanding",
+                Uuid::nil()
+            ))
+        );
+        assert_eq!(
+            settlement("LegalEASE", claim("approved", Some(5_000), 5_000)).payment_blocker(),
+            None
+        );
+        assert_eq!(
+            settlement("ARAG", claim("denied", None, 0)).payment_blocker(),
+            None
+        );
+        for stage in ["completed", "prepared", "submitted"] {
+            assert_eq!(
+                settlement("ARAG", claim(stage, None, 0)).payment_blocker(),
+                Some(format!(
+                    "Legal Plan Claim {} is awaiting a decision",
+                    Uuid::nil()
+                ))
+            );
+        }
+        assert_eq!(
+            settlement("Example Plan", claim("submitted", None, 0)).payment_blocker(),
+            None,
+            "a plan outside the named carriers is settled by its own terms"
+        );
+        assert_eq!(dollars(7), "$0.07");
+    }
 }

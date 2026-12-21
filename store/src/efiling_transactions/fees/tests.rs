@@ -423,3 +423,103 @@ async fn an_envelope_fee_waits_for_an_accepted_lead_and_settles_once() {
     .unwrap();
     assert_eq!(fee_rows, vec![ENVELOPE.to_owned()]);
 }
+
+#[tokio::test]
+async fn observations_list_the_projects_fees_and_a_second_receipt_or_charge_is_refused() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let matter = crate::firm_side::tests::matter(&pg).await;
+        let project = matter.project_id;
+        assert!(observations(project).await.unwrap().is_empty());
+
+        let receipt = receipt_document(&pg, project, ENVELOPE, "internal").await;
+        let recorded = record_postgres_with_fee(&pg, &report(project, "accepted"), Some(receipt))
+            .await
+            .unwrap();
+        let listed = observations(project).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        let observed = &listed[&recorded.filing.id];
+        assert_eq!(
+            (observed.receipt_document_id, observed.amount_cents, observed.status),
+            (receipt, 1225, "pending")
+        );
+
+        let replacement = receipt_document(&pg, project, ENVELOPE, "internal").await;
+        assert!(
+            record_postgres_with_fee(&pg, &report(project, "accepted"), Some(replacement))
+                .await
+                .is_err(),
+            "an envelope keeps its first fee observation"
+        );
+
+        let missing = settle(&pg, project, matter.lawyer, "SYNTHETIC-NONE", &settled_charge()).await;
+        assert!(missing.is_err(), "no observed fee, no settlement");
+
+        sqlx::query(
+            "UPDATE asset SET metadata=jsonb_set(metadata,'{receipt,payee}','\"Changed\"') WHERE id=$1",
+        )
+        .bind(receipt)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        let charge = settled_charge();
+        let first = settle(&pg, project, matter.lawyer, ENVELOPE, &charge)
+            .await
+            .unwrap();
+        assert_eq!(
+            observations(project).await.unwrap()[&recorded.filing.id].status,
+            "settled"
+        );
+        let other_charge = settled_charge();
+        assert!(
+            existing_settlement(
+                &pg,
+                project,
+                ENVELOPE,
+                other_charge.bank_account,
+                other_charge.transaction
+            )
+            .await
+            .is_err(),
+            "a different charge cannot claim a settled envelope"
+        );
+        assert!(settle(&pg, project, matter.lawyer, ENVELOPE, &other_charge)
+            .await
+            .is_err());
+        assert_eq!(
+            existing_settlement(&pg, project, ENVELOPE, charge.bank_account, charge.transaction)
+                .await
+                .unwrap(),
+            Some(first)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn settlement_refuses_a_receipt_changed_after_observation() {
+    let Some((pg, matter, _)) = fixture().await else {
+        return;
+    };
+    let project = matter.project_id;
+    let receipt = receipt_document(&pg, project, ENVELOPE, "internal").await;
+    record_postgres_with_fee(&pg, &report(project, "accepted"), Some(receipt))
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE asset SET metadata=jsonb_set(metadata,'{receipt,currency}','\"CAD\"') WHERE id=$1",
+    )
+    .bind(receipt)
+    .execute(pg.pool())
+    .await
+    .unwrap();
+    assert!(
+        settle(&pg, project, matter.lawyer, ENVELOPE, &settled_charge())
+            .await
+            .is_err()
+    );
+    assert!(costs::list_for_project(&pg, project)
+        .await
+        .unwrap()
+        .is_empty());
+}

@@ -1253,6 +1253,34 @@ mod tests {
         }
     }
 
+    /// The command reports what a description-only run would change, and
+    /// names a run with no Project to target.
+    #[tokio::test]
+    async fn the_command_reports_a_dry_run_and_names_a_missing_target() {
+        let described = SetRequest {
+            project_override: Some(CODE),
+            live_fields: LiveFields {
+                description: Some("Synthetic matter"),
+                ..LiveFields::default()
+            },
+            dry_run: true,
+            ..request("https://site.example.test")
+        };
+        assert_eq!(super::run(described).await, std::process::ExitCode::SUCCESS);
+        let untargeted = SetRequest {
+            host_override: None,
+            live_fields: LiveFields {
+                description: Some("Synthetic matter"),
+                ..LiveFields::default()
+            },
+            ..request("unused")
+        };
+        assert_eq!(
+            super::run(untargeted).await,
+            std::process::ExitCode::from(1)
+        );
+    }
+
     fn checkout(manifest: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("navigator.yaml");

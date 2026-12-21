@@ -19,10 +19,6 @@ impl Rule for M025SingleH1 {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let mut seen_h1 = false;
         let mut violations = Vec::new();

@@ -99,4 +99,62 @@ mod tests {
             "/app/projects/acme/communications?error=Write%20the%20note%20before%20adding%20it."
         );
     }
+
+    /// A blank note returns with a flash; a written one is logged and returns to the Communications tab.
+    #[tokio::test]
+    async fn a_firm_side_viewer_adds_a_note() {
+        use axum::Extension;
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "synthetic-notes").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic notes").await;
+            store::test_support::grant_project_firm_admin(&db, project.id, admin).await;
+            store::participation::add_participant(
+                &db,
+                &store::participation::AddParticipantCommand {
+                    project_id: project.id,
+                    person_id: admin,
+                    dri: store::participation::DriRequest::Unchanged,
+                    actor: store::participation::DriActor::System,
+                },
+            )
+            .await
+            .unwrap();
+            let mut session = crate::session::SessionData::fresh(
+                "synthetic-admin@example.test",
+                store::persons::Role::Admin,
+            );
+            session.person_id = Some(admin);
+            let post = |body: &str| {
+                create(
+                    State(db.clone()),
+                    Some(Extension(session.clone())),
+                    Path(project.code.clone()),
+                    Form(NoteForm { body: body.into() }),
+                )
+            };
+            let blank = post("   ").await;
+            assert!(blank.headers()[axum::http::header::LOCATION]
+                .to_str()
+                .unwrap()
+                .contains("error="));
+            let written = post("Synthetic follow-up call").await;
+            assert_eq!(
+                written.headers()[axum::http::header::LOCATION],
+                format!("/app/projects/{}/communications", project.code).as_str()
+            );
+            let refused = create(
+                State(db.clone()),
+                None,
+                Path(project.code.clone()),
+                Form(NoteForm {
+                    body: "Synthetic".into(),
+                }),
+            )
+            .await;
+            assert_eq!(refused.status(), axum::http::StatusCode::NOT_FOUND);
+        })
+        .await;
+    }
 }

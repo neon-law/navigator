@@ -440,4 +440,164 @@ mod tests {
         // A named directory as an explicit --file is an error.
         assert!(collect_payloads(&[nested], None).is_err());
     }
+
+    fn new_import(
+        source: &str,
+        files: Vec<std::path::PathBuf>,
+        base: &str,
+    ) -> super::NewInboxImport {
+        super::NewInboxImport {
+            source: source.into(),
+            mailbox: "lawyer@example.com".into(),
+            files,
+            dir: None,
+            project: None,
+            dry_run: false,
+            host: Some(base.into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn imports_report_each_message_and_name_every_refusal() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let payload = dir.path().join("message.eml");
+        std::fs::write(&payload, "Subject: hello\n\nbody").unwrap();
+        let empty = dir.path().join("empty.eml");
+        std::fs::write(&empty, "").unwrap();
+        let imported = serde_json::json!({
+            "archived_key": "inbox/archive/1",
+            "imported": [{
+                "message_id": uuid::Uuid::from_u128(1),
+                "conversation_id": uuid::Uuid::from_u128(2),
+                "deduped": true,
+                "direction": "inbound",
+                "attachments": [{"filename": "a.pdf", "asset_id": uuid::Uuid::from_u128(3)}]
+            }]
+        });
+        Mock::given(method("POST"))
+            .and(path("/app/api/inbox/import"))
+            .and(body_partial_json(serde_json::json!({"source": "linkedin"})))
+            .respond_with(ResponseTemplate::new(422).set_body_string("bad payload\nmore"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/inbox/import"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&imported))
+            .mount(&server)
+            .await;
+
+        super::import(new_import("email", vec![payload.clone()], &base))
+            .await
+            .unwrap();
+        super::import_gmail_message(Some(&base), "lawyer@example.com", b"raw", Some("thread-1"))
+            .await
+            .unwrap();
+        let error = super::import(new_import("linkedin", vec![payload.clone()], &base))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "import refused: 422 Unprocessable Entity bad payload"
+        );
+        let error = super::import(new_import("email", vec![empty.clone()], &base))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().ends_with("is empty"), "{error}");
+
+        let mut dry = new_import("gmail", vec![payload.clone()], "http://127.0.0.1:1");
+        dry.dry_run = true;
+        super::import(dry).await.unwrap();
+        let mut dry = new_import("email", vec![payload.clone()], "http://127.0.0.1:1");
+        dry.dry_run = true;
+        super::import(dry).await.unwrap();
+
+        let mut refusals = vec![
+            (new_import("fax", vec![], &base), "unknown --source `fax`"),
+            (new_import("email", vec![], &base), "pass --file"),
+        ];
+        let mut blank = new_import("email", vec![], &base);
+        blank.mailbox = " ".into();
+        refusals.push((blank, "--mailbox is required"));
+        let mut filed = new_import("gmail", vec![], &base);
+        filed.project = Some("acme".into());
+        refusals.push((filed, "before confirming each Project filing"));
+        for (request, expected) in refusals {
+            let error = super::import(request).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fi_import_is_validated_locally_before_the_report_is_printed() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let mapping = dir.path().join("mapping.json");
+        std::fs::write(
+            &mapping,
+            serde_json::json!({
+                "columns": {"kind": "type", "direction": "way", "counterparty": "phone",
+                    "timestamp": ["at"], "duration": "length", "identity": "id", "status": null},
+                "kinds": {"C": "call"}, "directions": {"I": "inbound"},
+                "timestamp_format": "%+", "timestamp_separator": " ",
+                "timezone": {"mode": "embedded_offset"}, "duration_unit": "seconds"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let csv = dir.path().join("fi.csv");
+        std::fs::write(
+            &csv,
+            "type,way,phone,at,length,id\nC,I,+15555550456,2026-10-30T18:00:00-04:00,30,call-one\n",
+        )
+        .unwrap();
+        Mock::given(method("POST"))
+            .and(path("/app/api/inbox/import/fi"))
+            .and(body_partial_json(serde_json::json!({"dry_run": true})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"rows": 1})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/inbox/import/fi"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({"rows": 0})))
+            .mount(&server)
+            .await;
+        let fi =
+            |file: &std::path::Path, mapping: &std::path::Path, apply: bool| super::NewFiImport {
+                file: file.to_path_buf(),
+                mapping: mapping.to_path_buf(),
+                account: "+15555550123".into(),
+                brand: "example".into(),
+                project: None,
+                apply,
+                host: Some(base.clone()),
+            };
+        super::import_fi(fi(&csv, &mapping, false)).await.unwrap();
+        let error = super::import_fi(fi(&csv, &mapping, true))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().starts_with("Fi import refused: 409"),
+            "{error}"
+        );
+
+        let bad_csv = dir.path().join("bad.csv");
+        std::fs::write(&bad_csv, "nothing,useful\n1,2\n").unwrap();
+        let error = super::import_fi(fi(&bad_csv, &mapping, false))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "validate Fi metadata CSV");
+        let big = dir.path().join("big.json");
+        std::fs::write(&big, vec![b' '; 70_000]).unwrap();
+        let error = super::import_fi(fi(&csv, &big, false)).await.unwrap_err();
+        assert_eq!(error.to_string(), "Fi mapping exceeds 64 KiB");
+    }
 }

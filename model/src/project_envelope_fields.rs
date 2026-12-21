@@ -288,6 +288,41 @@ mod tests {
     }
 
     #[test]
+    fn radio_groups_render_choices_and_malformed_fields_are_refused() {
+        let spec: FieldSpec = serde_yaml::from_str(
+            "fields:\n  - role: applicant\n    kind: radio\n    label: plan\n    tooltip: Pick one\n    required: false\n    choices:\n      - {value: a, position: {page: 1, x: 1, y: 2}}\n      - {value: b, position: {page: 1, x: 1, y: 9}}\n  - role: applicant\n    kind: checkbox\n    label: agree\n    width: 12\n    tooltip: Tick\n    position: {page: 1, x: 5, y: 5}\n",
+        )
+        .unwrap();
+        assert!(validate(&spec.fields, 1, |_| true).is_ok());
+        let radio = spec.fields[0].docusign();
+        assert_eq!(radio["groupName"], "plan");
+        assert_eq!(radio["radios"][1]["value"], "b");
+        assert_eq!(radio["radios"][0]["required"], "false");
+        assert_eq!(radio["radios"][0]["tooltip"], "Pick one");
+        let checkbox = spec.fields[1].docusign();
+        assert_eq!(checkbox["width"], "12");
+        assert_eq!(checkbox["tooltip"], "Tick");
+        assert!(checkbox.get("locked").is_none());
+
+        let refused = |edit: fn(&mut Vec<SignerField>)| {
+            let mut fields = spec.fields.clone();
+            edit(&mut fields);
+            validate(&fields, 1, |role| role == "applicant").unwrap_err()
+        };
+        assert!(refused(|f| f[0].role = "stranger".into()).contains("not a declared signer"));
+        assert!(refused(|f| f[1].label = "plan".into()).contains("unique field label"));
+        assert!(refused(|f| f[1].label = "nlsig-x".into()).contains("unique field label"));
+        assert!(refused(|f| f[0].choices.truncate(1)).contains("radio group"));
+        assert!(refused(|f| f[1].width = Some(0)).contains("positive width"));
+        assert!(refused(|f| f[1].position = None).contains("positive width"));
+        assert!(refused(|f| f[1].when = Some(Condition {
+            group: "plan".into(),
+            value: "zz".into(),
+        }))
+        .contains("agree"));
+    }
+
+    #[test]
     fn a_reviewed_form_binds_the_exact_bytes_and_identifies_its_revision() {
         let mut form = ReviewedForm {
             court_profile: "sample-court".into(),

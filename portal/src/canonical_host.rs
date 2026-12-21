@@ -666,4 +666,138 @@ mod tests {
         assert_eq!(cfg.local_ports().collect::<Vec<_>>(), vec![20_630]);
         assert!(CanonicalHost::new(None).local_ports().next().is_none());
     }
+
+    #[test]
+    fn another_brands_legal_page_redirects_off_site_or_is_absent() {
+        for key in [
+            BrandKey::Neon,
+            BrandKey::DeleteYourData,
+            BrandKey::Vesta,
+            BrandKey::Abhaya,
+            BrandKey::DeleteYourDebt,
+            BrandKey::Daybridge,
+            BrandKey::GuiebShook,
+        ] {
+            assert!(super::other_firm_legal_page(key, "/contact").is_none());
+            let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
+            for (path, target) in [
+                ("/privacy/", branding.privacy_url),
+                ("/terms", branding.terms_url),
+            ] {
+                let response = super::other_firm_legal_page(key, path);
+                if target == path.trim_end_matches('/') {
+                    assert!(response.is_none(), "{key:?} {path}");
+                } else if target.starts_with("https://") {
+                    let response = response.expect("an off-site legal page");
+                    assert_eq!(response.headers()[axum::http::header::LOCATION], target);
+                } else {
+                    let response = response.expect("an unpublished legal page");
+                    assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+                }
+            }
+        }
+    }
+
+    async fn route(
+        config: CanonicalHost,
+        host: Option<&str>,
+        path: &str,
+    ) -> axum::response::Response {
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use axum::{middleware, Router};
+        use tower::ServiceExt as _;
+
+        let app = Router::new()
+            .fallback(|| async { StatusCode::NO_CONTENT })
+            .layer(middleware::from_fn_with_state(
+                config,
+                super::resolve_brand_and_enforce_host,
+            ));
+        let mut request = Request::get(path);
+        if let Some(host) = host {
+            request = request.header(header::HOST, host);
+        }
+        app.oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn enforcement_redirects_unknown_hosts_to_the_canonical_host_except_health_probes() {
+        use axum::http::{header, StatusCode};
+
+        let enforced = || CanonicalHost::new(Some("www.example.test".into()));
+        let probe = route(enforced(), Some("10.0.0.7:8080"), "/app/readyz").await;
+        assert_eq!(probe.status(), StatusCode::NO_CONTENT);
+        let health = route(enforced(), None, "/app/health").await;
+        assert_eq!(health.status(), StatusCode::NO_CONTENT);
+
+        let moved = route(enforced(), Some("unknown.example.org"), "/blog?page=2").await;
+        assert_eq!(moved.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(
+            moved.headers()[header::LOCATION],
+            "https://www.example.test/blog?page=2"
+        );
+        let hostless = route(enforced(), None, "/").await;
+        assert_eq!(
+            hostless.headers()[header::LOCATION],
+            "https://www.example.test/"
+        );
+
+        let canonical = route(enforced(), Some("www.example.test:443"), "/").await;
+        assert_eq!(canonical.status(), StatusCode::NO_CONTENT);
+        let open = route(CanonicalHost::new(None), Some("unknown.example.org"), "/").await;
+        assert_eq!(open.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn a_launched_brand_apex_moves_permanently_to_its_own_www_host() {
+        use axum::http::{header, StatusCode};
+
+        let launched: Vec<_> = apexes()
+            .filter(|(_, apex)| views::brand::admitted_brand_key_for_apex(apex).is_some())
+            .collect();
+        for (key, apex) in launched {
+            let response = route(
+                CanonicalHost::new(Some("www.example.test".into())),
+                Some(apex),
+                "/about?ref=apex",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY, "{apex}");
+            assert_eq!(
+                response.headers()[header::LOCATION],
+                format!("https://{}/about?ref=apex", key.canonical_host())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_port_opens_its_brand_and_other_hosts_sign_in_on_the_callback_origin() {
+        use axum::http::{header, StatusCode};
+
+        let local = CanonicalHost::new(Some("www.example.test".into()))
+            .with_local_ports([(20_630, BrandKey::DeleteYourData)].into_iter().collect());
+        let served = route(local, Some("localhost:20630"), "/").await;
+        assert_eq!(served.status(), StatusCode::NO_CONTENT);
+
+        let signing = || {
+            CanonicalHost::new(Some("www.example.test".into()))
+                .with_sign_in_origin(Some("https://www.example.test/auth/callback"))
+        };
+        let detour = route(
+            signing(),
+            Some("other.example.test"),
+            "/auth/login?next=%2Fapp",
+        )
+        .await;
+        assert_eq!(detour.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            detour.headers()[header::LOCATION],
+            "https://www.example.test/auth/login?next=%2Fapp"
+        );
+        let home = route(signing(), Some("www.example.test"), "/auth/login").await;
+        assert_eq!(home.status(), StatusCode::NO_CONTENT);
+    }
 }

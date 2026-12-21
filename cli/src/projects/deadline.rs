@@ -2701,4 +2701,13 @@ mod tests {
         assert_eq!(rows[0].due_at, "2028-05-01T12:00:00Z");
         assert_eq!(no_match, 1);
     }
+
+    #[test]
+    fn hearing_details_exist_only_when_a_duration_or_location_is_given() {
+        assert!(super::hearing_details(None, None).is_none());
+        let minutes = std::num::NonZeroU32::new(30);
+        let hearing = super::hearing_details(minutes, Some("Department 1".into())).unwrap();
+        assert_eq!(hearing.duration_minutes, minutes);
+        assert_eq!(hearing.location.as_deref(), Some("Department 1"));
+    }
 }

@@ -891,6 +891,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_compiled_key_resolves_its_catalogued_face_and_palette() {
+        use crate::brand::BrandKey;
+        for key in [
+            BrandKey::Neon,
+            BrandKey::DeleteYourData,
+            BrandKey::GuiebShook,
+            BrandKey::Vesta,
+            BrandKey::Abhaya,
+            BrandKey::DeleteYourDebt,
+            BrandKey::Daybridge,
+        ] {
+            assert!(!key.default_typeface().stack.is_empty(), "{key:?}");
+            assert!(!key.default_palette().id.is_empty(), "{key:?}");
+            assert!(key.display_typeface().is_none(), "{key:?}");
+        }
+        assert_eq!(BrandKey::Abhaya.default_typeface().id, "mukta");
+        assert_eq!(
+            BrandKey::DeleteYourDebt.default_palette().id,
+            "delete-your-debt"
+        );
+    }
+
+    #[test]
+    fn an_uploaded_face_is_named_and_a_catalogued_one_falls_back() {
+        use crate::brand::BrandKey;
+        assert_eq!(
+            font_stack_for(Some("uploaded"), Some("Synthetic Sans"), None).as_deref(),
+            Some("'Synthetic Sans', sans-serif")
+        );
+        assert_eq!(font_stack_for(Some("uploaded"), None, None), None);
+        assert_eq!(
+            font_stack_for(Some("mukta"), None, None).as_deref(),
+            Some(typeface_by_id("mukta").unwrap().stack)
+        );
+        assert_eq!(
+            font_stack_for(Some("not-catalogued"), None, Some(BrandKey::Vesta)).as_deref(),
+            Some(BrandKey::Vesta.default_typeface().stack)
+        );
+        assert_eq!(font_stack_for(None, None, None), None);
+        let uploaded = font_face_for(
+            Some("uploaded"),
+            Some(("Synthetic Sans", "/assets/synthetic.woff2")),
+        )
+        .expect("an uploaded face");
+        assert!(uploaded.contains("Synthetic Sans"), "{uploaded}");
+        assert_eq!(font_face_for(Some("uploaded"), None), None);
+        assert_eq!(font_face_for(None, None), None);
+    }
+
+    #[test]
     fn slide_tokens_match_site_tokens_without_changing_the_page_brand() {
         for key in [
             BrandKey::Neon,

@@ -799,6 +799,61 @@ mod tests {
     const ORG: &str = "example-law-pc";
 
     #[tokio::test]
+    async fn the_project_team_is_a_read_team_scoped_to_chosen_repositories() {
+        use wiremock::matchers::query_param;
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/orgs/{ORG}/teams")))
+            .and(query_param("page", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 7, "name": "Owners", "permission": "owner", "includes_all_repositories": true},
+                {"id": 8, "name": "everything", "permission": "read", "includes_all_repositories": true},
+                {"id": 9, "name": "projects", "permission": "read", "includes_all_repositories": false}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/orgs/{ORG}/teams")))
+            .and(query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/locked-org/teams"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/broken-org/teams"))
+            .respond_with(ResponseTemplate::new(502))
+            .mount(&server)
+            .await;
+        let client = ForgejoOrganizations::new(&server.uri(), "synthetic-token").unwrap();
+        assert_eq!(client.project_team(ORG, 9).await.unwrap(), "projects");
+        for team in [7, 8, 10] {
+            assert!(matches!(
+                client.project_team(ORG, team).await,
+                Err(OrganizationError::ProjectTeam { id, .. }) if id == team
+            ));
+        }
+        assert!(matches!(
+            client.project_team("locked-org", 9).await,
+            Err(OrganizationError::Forge(ForgeError::Authentication))
+        ));
+        assert!(matches!(
+            client.project_team("broken-org", 9).await,
+            Err(OrganizationError::Forge(ForgeError::Api {
+                status: 502,
+                ..
+            }))
+        ));
+        assert!(matches!(
+            client.project_team("Not A Slug", 9).await,
+            Err(OrganizationError::Forge(ForgeError::InvalidConfig(_)))
+        ));
+    }
+
+    #[tokio::test]
     async fn provisioner_reads_renewed_grant_and_refuses_lost_or_foreign_binding() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
         let server = MockServer::start().await;

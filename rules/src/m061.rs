@@ -33,10 +33,6 @@ impl Rule for M061WebPortableLink {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         if !is_web_published(&file.path) {
             return Vec::new();

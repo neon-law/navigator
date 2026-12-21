@@ -60,10 +60,6 @@ impl Rule for F121GeneratePdfPrecedesSignature {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let Some(fm) = crate::frontmatter::extract(&file.contents) else {
             return Vec::new();

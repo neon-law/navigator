@@ -2561,4 +2561,44 @@ mod tests {
         assert!(error.to_string().contains("its own checkout"), "{error:#}");
         Ok(())
     }
+
+    /// Before publishing, a forge credential that lapses within the push
+    /// reserve is refused, and a standing one with no expiry passes.
+    #[tokio::test]
+    async fn a_publish_recheck_refuses_a_forge_credential_about_to_expire() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_publish_recheck_refuses_a_forge_credential_about_to_expire"
+        )) {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        fleet(&root)?;
+        let _login = sessions_for(&["https://www.neonlaw.com"], 7_200).await;
+        let config = root.join("gitconfig");
+        let helper = |expiry: &str| {
+            format!(
+                "[credential]\n\thelper = \"!f() {{ echo username=synthetic; echo password=fixture-only{expiry}; }}; f\"\n"
+            )
+        };
+        std::fs::write(
+            &config,
+            helper(&format!(
+                "; echo password_expiry_utc={}",
+                chrono::Utc::now().timestamp() + 60
+            )),
+        )?;
+        std::env::set_var("GIT_CONFIG_GLOBAL", &config);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        let primary = "http://127.0.0.1:9/firm/canary.git";
+        let error = recheck_sessions(&root.join("canary"), primary).unwrap_err();
+        assert!(
+            error.to_string().contains("expires within five minutes"),
+            "{error:#}"
+        );
+        std::fs::write(&config, helper(""))?;
+        recheck_sessions(&root.join("canary"), primary)?;
+        Ok(())
+    }
 }

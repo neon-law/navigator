@@ -38,10 +38,6 @@ impl Rule for M036NoEmphasisAsHeading {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let body = frontmatter::body_lines(&file.contents);
         let mut violations = Vec::new();

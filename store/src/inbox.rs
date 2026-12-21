@@ -3120,6 +3120,110 @@ mod tests {
     use crate::projects::{self, NewProject};
     use crate::test_support::seed_entity;
 
+    #[test]
+    fn channel_classifiers_separate_social_phone_and_email_conversations() {
+        use crate::external_identities::ExternalSystem;
+        let social = [
+            (channel::FACEBOOK, Some(ExternalSystem::Facebook)),
+            (channel::INSTAGRAM, Some(ExternalSystem::Instagram)),
+            (channel::THREADS, Some(ExternalSystem::Threads)),
+            (channel::YOUTUBE, Some(ExternalSystem::Youtube)),
+            (channel::TIKTOK, Some(ExternalSystem::Tiktok)),
+            (channel::X, None),
+            (channel::LINKEDIN, None),
+        ];
+        for (name, system) in social {
+            assert!(is_social_channel(name), "{name}");
+            assert!(!has_phone_counterparty(name), "{name}");
+            assert_eq!(social_system(name), system, "{name}");
+        }
+        for name in [channel::SMS, channel::VOICE] {
+            assert!(has_phone_counterparty(name));
+            assert!(!is_social_channel(name));
+        }
+        for name in [channel::EMAIL, channel::SCRAPER] {
+            assert!(!is_social_channel(name));
+            assert!(!has_phone_counterparty(name));
+            assert_eq!(social_system(name), None);
+        }
+    }
+
+    #[test]
+    fn an_auto_created_sender_takes_the_display_name_or_the_address() {
+        assert_eq!(
+            sender_display_name(Some("  Sample Client "), "client@example.com"),
+            "Sample Client"
+        );
+        assert_eq!(
+            sender_display_name(Some("   "), " client@example.com "),
+            "client@example.com"
+        );
+        assert_eq!(
+            sender_display_name(None, "client@example.com"),
+            "client@example.com"
+        );
+    }
+
+    #[test]
+    fn collaborator_errors_surface_as_store_errors_with_their_messages() {
+        let errors = [
+            InboxError::from(persons::PersonError::Postgres("synthetic people".into())),
+            InboxError::from(communications::CommunicationError::Invalid(
+                "synthetic call".into(),
+            )),
+            InboxError::from(crate::email_conversations::EmailConversationError::TokenTaken),
+            InboxError::from(ProjectStoreError::LifecycleUnavailable),
+        ];
+        let messages: Vec<_> = errors
+            .iter()
+            .map(|error| match error {
+                InboxError::Db(message) => message.as_str(),
+                other => panic!("expected a store error, got {other:?}"),
+            })
+            .collect();
+        assert!(messages[0].contains("synthetic people"));
+        assert_eq!(messages[1], "synthetic call");
+        assert!(messages[2].contains("already in use"));
+        assert!(messages[3].contains("unavailable"));
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_preview_refuses_inputs_from_another_firm_before_any_read() {
+        let db = ApplicationStore::uninitialized();
+        let firm = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let scope = MailboxPreviewScope::new(
+            firm,
+            "synthetic-brand".into(),
+            "intake@example.com".into(),
+            Some((firm, "intake@example.com")),
+        );
+        assert!(scope.includes_unbranded_intake);
+        assert!(assignment_candidates(&db, Vec::new(), Some(&scope))
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            assignment_candidates(
+                &db,
+                vec![(other, "someone@example.org".into())],
+                Some(&scope)
+            )
+            .await,
+            Err(InboxError::Denied)
+        ));
+        assert!(matches!(
+            pacer_assignment_project(other, Some(&scope), Some(Uuid::now_v7())).await,
+            Err(InboxError::Denied)
+        ));
+        assert_eq!(
+            pacer_assignment_project(firm, Some(&scope), None)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
     struct RecordingTransport {
         calls: Mutex<Vec<OutboundEnvelope>>,
         outcome: Mutex<TransportOutcome>,

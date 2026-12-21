@@ -3669,3 +3669,147 @@ mod guieb_shook_letterhead_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod letterhead_and_path_tests {
+    use super::{BrandKey, FirmOffice, NavLink};
+
+    fn letterhead_row(
+        brand_key: &str,
+        mark: model::brand_letterheads::LetterheadMark,
+    ) -> model::brand_letterheads::BrandLetterhead {
+        model::brand_letterheads::BrandLetterhead {
+            brand_key: brand_key.into(),
+            wordmark: "Synthetic Practice".into(),
+            mark,
+            logo_object_key: None,
+            firm_legal_name: Some("Synthetic Firm P.C.".into()),
+            phone: None,
+            email: Some("letters@example.com".into()),
+            web: None,
+            postal_address: Some("1 Example Way".into()),
+            font_family: None,
+            font_object_key: None,
+            updated_at: Some("2030-01-01T00:00:00Z".into()),
+        }
+    }
+
+    #[test]
+    fn a_runtime_letterhead_prints_its_mark_or_announces_the_fallback() {
+        use model::brand_letterheads::LetterheadMark as Stored;
+        let row = letterhead_row("vesta", Stored::Logo);
+        let (letterhead, warning) = super::runtime_letterhead(&row, None, "");
+        assert_eq!(letterhead.mark, pdf::LetterheadMark::Wordmark);
+        assert!(warning.unwrap().contains("no uploaded mark object"));
+        let (_, warning) =
+            super::runtime_letterhead(&row, Some(Err("synthetic read failure".into())), "");
+        assert!(warning.unwrap().contains("synthetic read failure"));
+        let (letterhead, warning) = super::runtime_letterhead(&row, Some(Ok(vec![1, 2])), "");
+        assert_eq!(letterhead.mark, pdf::LetterheadMark::Png(vec![1, 2]));
+        assert!(warning.is_none());
+        assert!(super::letterhead_wants_logo(&row));
+
+        let (letterhead, warning) =
+            super::runtime_letterhead(&letterhead_row("guieb-shook", Stored::Logo), None, "US-NV");
+        assert_eq!(letterhead.mark, pdf::LetterheadMark::GuiebShook);
+        assert_eq!(letterhead.font_family, "Instrument Sans");
+        assert_ne!(letterhead.postal_address, "1 Example Way");
+        assert!(warning.is_none());
+        assert!(!super::letterhead_wants_logo(&letterhead_row(
+            "guieb-shook",
+            Stored::Logo
+        )));
+    }
+
+    #[test]
+    fn each_compiled_letterhead_wears_its_brands_mark() {
+        assert_eq!(
+            super::letterhead(BrandKey::Neon).unwrap().mark,
+            pdf::LetterheadMark::Compiled
+        );
+        let guieb_shook = super::letterhead(BrandKey::GuiebShook).unwrap();
+        assert_eq!(guieb_shook.mark, pdf::LetterheadMark::GuiebShook);
+        assert_eq!(guieb_shook.font_family, "Instrument Sans");
+        assert!(!guieb_shook.postal_address.is_empty());
+        assert!(matches!(
+            super::letterhead(BrandKey::Daybridge).unwrap().mark,
+            pdf::LetterheadMark::Png(_)
+        ));
+        assert_eq!(
+            super::letterhead(BrandKey::Vesta).unwrap().mark,
+            pdf::LetterheadMark::Wordmark
+        );
+        assert_eq!(super::letterhead_brand_key("  "), "neon");
+        assert_eq!(super::letterhead_brand_key(" vesta "), "vesta");
+    }
+
+    #[test]
+    fn an_address_without_a_city_comma_stays_on_one_line() {
+        let office = FirmOffice {
+            state: "Nevada",
+            address: "PO Box 1, Reno",
+            note: None,
+            default: false,
+        };
+        assert_eq!(office.address_lines(), ["PO Box 1, Reno"]);
+        let icon = NavLink::leaf_with_icon("Docs", "/docs", "book");
+        assert_eq!(icon.icon, Some("book"));
+        assert!(!icon.is_dropdown());
+    }
+
+    #[test]
+    fn each_brand_publishes_only_its_own_firm_paths() {
+        for (path, publishing) in [
+            ("/probate", &[BrandKey::Vesta][..]),
+            (
+                "/free-legal-resources/nv",
+                &[BrandKey::Neon, BrandKey::Vesta],
+            ),
+            ("/blog/post", &BRAND_KEYS[..]),
+            ("/pricing", &[BrandKey::Daybridge]),
+            ("/ppp", &[BrandKey::Daybridge, BrandKey::Vesta]),
+            ("/contact/sent", &BRAND_KEYS[..]),
+            ("/purchases/receipt", &BRAND_KEYS[..]),
+            ("/world/resolve_birth_data", &[BrandKey::Vesta]),
+            ("/team/someone", &[BrandKey::GuiebShook]),
+            ("/practice/estates", &[BrandKey::GuiebShook]),
+        ] {
+            for key in BRAND_KEYS {
+                assert_eq!(
+                    key.publishes_firm_path(path),
+                    publishing.contains(&key),
+                    "{key:?} {path}"
+                );
+            }
+        }
+        assert!(BrandKey::Vesta
+            .client_portal_href()
+            .ends_with("/portal/projects"));
+    }
+
+    const BRAND_KEYS: [BrandKey; 7] = [
+        BrandKey::Neon,
+        BrandKey::DeleteYourData,
+        BrandKey::Vesta,
+        BrandKey::Abhaya,
+        BrandKey::DeleteYourDebt,
+        BrandKey::Daybridge,
+        BrandKey::GuiebShook,
+    ];
+
+    #[test]
+    fn a_live_brand_host_names_its_project_portal() {
+        let (key, host) = super::live_brand_hosts()
+            .into_iter()
+            .next()
+            .expect("a live brand host");
+        let href = super::project_portal_href(key.as_str(), "synthetic-matter", Some(host))
+            .expect("a portal on a live host");
+        assert!(
+            href.ends_with("/portal/projects/synthetic-matter"),
+            "{href}"
+        );
+        assert!(href.starts_with("https://"), "{href}");
+        assert!(super::project_portal_href("not-a-brand", "x", Some(host)).is_none());
+    }
+}

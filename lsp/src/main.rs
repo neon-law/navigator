@@ -169,3 +169,126 @@ fn notification(out: lsp::state::Outgoing) -> Value {
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(body: &str) -> Vec<u8> {
+        format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    fn call(server: &mut Server, message: &Value) -> Option<Value> {
+        handle(server, message, &mut false).unwrap()
+    }
+
+    #[test]
+    fn framing_round_trips_and_rejects_malformed_headers() {
+        let mut out = Vec::new();
+        write_message(&mut out, &json!({"id": 1})).unwrap();
+        let mut reader = io::Cursor::new(out);
+        assert_eq!(read_message(&mut reader).unwrap(), Some(json!({"id": 1})));
+        assert_eq!(read_message(&mut reader).unwrap(), None);
+
+        let mut missing = io::Cursor::new(b"X-Other: 1\r\n\r\n{}".to_vec());
+        let error = read_message(&mut missing).unwrap_err();
+        assert!(error.to_string().contains("missing Content-Length"));
+        let mut bad_length = io::Cursor::new(b"Content-Length: many\r\n\r\n".to_vec());
+        assert!(read_message(&mut bad_length).is_err());
+        let mut bad_json = io::Cursor::new(frame("{not json"));
+        assert!(read_message(&mut bad_json).is_err());
+        let mut short = io::Cursor::new(b"Content-Length: 10\r\n\r\n{}".to_vec());
+        assert!(read_message(&mut short).is_err());
+    }
+
+    #[test]
+    fn document_lifecycle_answers_each_request() {
+        let mut server = Server::new();
+        let uri = "file:///tmp/example.md";
+        let init = call(
+            &mut server,
+            &json!({"id": 1, "method": "initialize", "params": {}}),
+        )
+        .unwrap();
+        assert_eq!(init["id"], 1);
+        assert!(init["result"].is_object());
+        assert!(call(&mut server, &json!({"method": "initialized"})).is_none());
+
+        let opened = call(
+            &mut server,
+            &json!({"method": "textDocument/didOpen", "params": {"textDocument": {
+                "uri": uri, "languageId": "markdown", "version": 1, "text": "# Title\n"
+            }}}),
+        )
+        .unwrap();
+        assert_eq!(opened["method"], "textDocument/publishDiagnostics");
+        let changed = call(
+            &mut server,
+            &json!({"method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri, "version": 2},
+                "contentChanges": [{"text": "# Title\n\nBody.\n"}]
+            }}),
+        )
+        .unwrap();
+        assert_eq!(changed["method"], "textDocument/publishDiagnostics");
+
+        let position =
+            json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 0}});
+        let hover = call(
+            &mut server,
+            &json!({"id": 2, "method": "textDocument/hover", "params": position}),
+        )
+        .unwrap();
+        assert_eq!(hover["id"], 2);
+        let completion = call(
+            &mut server,
+            &json!({"id": 3, "method": "textDocument/completion", "params": position}),
+        )
+        .unwrap();
+        assert!(completion["result"].is_array());
+        let actions = call(
+            &mut server,
+            &json!({"id": 4, "method": "textDocument/codeAction", "params": {
+                "textDocument": {"uri": uri},
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+                "context": {"diagnostics": []}
+            }}),
+        )
+        .unwrap();
+        assert!(actions["result"].is_array());
+        assert!(call(
+            &mut server,
+            &json!({"method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}}),
+        )
+        .is_none());
+
+        let mut shutdown = false;
+        let reply = handle(
+            &mut server,
+            &json!({"id": 5, "method": "shutdown"}),
+            &mut shutdown,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(shutdown);
+        assert!(reply["result"].is_null());
+    }
+
+    #[test]
+    fn unknown_methods_and_bad_params_are_reported() {
+        let mut server = Server::new();
+        let reply = call(
+            &mut server,
+            &json!({"id": 9, "method": "workspace/unknown"}),
+        )
+        .unwrap();
+        assert_eq!(reply["error"]["code"], -32601);
+        assert!(call(&mut server, &json!({"method": "$/cancelRequest"})).is_none());
+        assert!(handle(
+            &mut server,
+            &json!({"method": "textDocument/didOpen", "params": {}}),
+            &mut false
+        )
+        .is_err());
+    }
+}

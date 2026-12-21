@@ -382,6 +382,48 @@ mod tests {
     }
 
     #[test]
+    fn frontmatter_yaml_cannot_read_falls_back_to_line_fields() {
+        let raw = "---\n\
+                   title: Synthetic: a colon YAML refuses\n\
+                   \x20 stray indented line\n\
+                   no colon here\n\
+                   description: >\n\
+                   \x20 folded\n\
+                   \x20 description\n\
+                   notes: |\n\
+                   \x20 first\n\
+                   \x20 second\n\
+                   quoted: 'single'\n\
+                   ---\n\
+                   Body.\n";
+        let doc = parse(raw, "fallback").expect("frontmatter parses line by line");
+        assert_eq!(doc.title, "Synthetic: a colon YAML refuses");
+        assert_eq!(doc.slug, "fallback");
+        assert_eq!(doc.description, "folded description");
+        assert_eq!(
+            doc.metadata.get("notes").map(String::as_str),
+            Some("first\nsecond")
+        );
+        assert_eq!(
+            doc.metadata.get("quoted").map(String::as_str),
+            Some("single")
+        );
+        assert!(!doc.metadata.contains_key("no colon here"));
+    }
+
+    #[test]
+    fn non_scalar_frontmatter_values_are_left_out() {
+        let raw = "---\ntitle: Typed\norder: 3\npublished: true\ntags:\n  - a\n---\nBody.\n";
+        let doc = parse(raw, "typed").unwrap();
+        assert_eq!(doc.metadata.get("order").map(String::as_str), Some("3"));
+        assert_eq!(
+            doc.metadata.get("published").map(String::as_str),
+            Some("true")
+        );
+        assert!(!doc.metadata.contains_key("tags"));
+    }
+
+    #[test]
     fn parse_returns_none_without_frontmatter() {
         assert!(parse("just body, no frontmatter", "x").is_none());
     }

@@ -447,6 +447,14 @@ mod tests {
         assert!(catch_up(Some(empty.path()), Some(&server.uri()))
             .await
             .is_err());
+        assert_eq!(
+            run(Some(workspace.path()), Some(&server.uri())).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(Some(empty.path()), Some(&server.uri())).await,
+            ExitCode::from(2)
+        );
     }
 
     /// Route `jj` through a wrapper that pins a synthetic identity, or `None`
@@ -579,6 +587,10 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
         assert!(!catch_up(Some(workspace.path()), Some(&server.uri()))
             .await
             .unwrap());
+        assert_eq!(
+            run(Some(workspace.path()), Some(&server.uri())).await,
+            ExitCode::FAILURE
+        );
         drop((server, login));
 
         let (server, _login) = crate::projects::test_login::site(serde_json::json!([

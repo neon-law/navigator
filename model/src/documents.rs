@@ -795,3 +795,116 @@ mod expense_category_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod upload_limit_tests {
+    use super::{
+        document_upload_size_message_for_kind, human_bytes, max_document_upload_bytes,
+        streaming_upload_size_message, validate_document_slug, ExpenseCategory, ReceiptMetadata,
+        ReceiptMetadataError, MAX_DOCUMENT_UPLOAD_BYTES, MAX_MEDIA_DOCUMENT_UPLOAD_BYTES,
+    };
+
+    #[test]
+    fn transcripts_take_the_media_limit_and_refusals_name_the_streaming_lane() {
+        assert_eq!(
+            max_document_upload_bytes("transcript"),
+            MAX_MEDIA_DOCUMENT_UPLOAD_BYTES
+        );
+        assert_eq!(
+            max_document_upload_bytes("letter"),
+            MAX_DOCUMENT_UPLOAD_BYTES
+        );
+        assert_eq!(human_bytes(1024 * 1024 * 1024), "1 GiB");
+        assert_eq!(human_bytes(25 * 1024 * 1024), "25 MiB");
+        assert_eq!(human_bytes(1500), "1500 bytes");
+        let message = document_upload_size_message_for_kind("transcript", 7);
+        assert!(message.contains(&MAX_MEDIA_DOCUMENT_UPLOAD_BYTES.to_string()));
+        assert!(message.contains("up to 1 GiB"));
+        assert!(streaming_upload_size_message(9).contains("received 9 bytes"));
+    }
+
+    #[test]
+    fn a_slug_must_keep_the_source_extension() {
+        assert!(validate_document_slug("Scan.PDF", "2026-01-02_scan.pdf").is_ok());
+        let error = validate_document_slug("scan.pdf", "2026-01-02_scan").unwrap_err();
+        assert!(error.to_string().contains("use `2026-01-02_scan.pdf`"));
+        let error = validate_document_slug("scan.pdf", "notes.txt").unwrap_err();
+        assert!(error.to_string().contains("use `notes.pdf`"));
+        let error = validate_document_slug("no-extension", "notes.txt").unwrap_err();
+        assert!(!error.to_string().contains("use `"));
+    }
+
+    type Edit = fn(&mut ReceiptMetadata);
+
+    fn receipt() -> ReceiptMetadata {
+        ReceiptMetadata {
+            amount_cents: 1250,
+            currency: "USD".into(),
+            payee: "Example Courier".into(),
+            category: ExpenseCategory::ProcessService,
+            description: None,
+            journal_entry_id: None,
+            transaction_id: None,
+        }
+    }
+
+    #[test]
+    fn receipt_metadata_validates_each_field() {
+        assert_eq!(
+            receipt().validate("letter"),
+            Err(ReceiptMetadataError::Kind)
+        );
+        let edits: [(Edit, ReceiptMetadataError); 6] = [
+            (|r| r.currency = "usd".into(), ReceiptMetadataError::Amount),
+            (|r| r.amount_cents = 0, ReceiptMetadataError::Amount),
+            (|r| r.payee = " ".into(), ReceiptMetadataError::Payee),
+            (
+                |r| r.description = Some(" ".into()),
+                ReceiptMetadataError::Description,
+            ),
+            (
+                |r| r.journal_entry_id = Some(uuid::Uuid::nil()),
+                ReceiptMetadataError::Reference,
+            ),
+            (
+                |r| {
+                    r.journal_entry_id = Some(uuid::Uuid::from_u128(1));
+                    r.transaction_id = Some("txn".into());
+                },
+                ReceiptMetadataError::Reference,
+            ),
+        ];
+        for (edit, expected) in edits {
+            let mut metadata = receipt();
+            edit(&mut metadata);
+            assert_eq!(metadata.validate("receipt"), Err(expected));
+        }
+        let mut linked = receipt();
+        linked.journal_entry_id = Some(uuid::Uuid::from_u128(1));
+        assert!(linked.validate("receipt").is_ok());
+        linked.journal_entry_id = None;
+        linked.transaction_id = Some("txn_example".into());
+        assert!(linked.validate("receipt").is_ok());
+
+        let block = serde_json::json!({"receipt": {
+            "amount_cents": 1250, "currency": "USD", "payee": "Example Courier",
+            "category": "process_service"
+        }});
+        assert_eq!(
+            ReceiptMetadata::from_asset_metadata("receipt", Some(&block)).unwrap(),
+            Some(receipt())
+        );
+        assert_eq!(
+            ReceiptMetadata::from_asset_metadata("receipt", None).unwrap(),
+            None
+        );
+        let bad = serde_json::json!({"receipt": {"amount_cents": "many"}});
+        assert_eq!(
+            ReceiptMetadata::from_asset_metadata("receipt", Some(&bad)),
+            Err(ReceiptMetadataError::Shape)
+        );
+        assert!(ExpenseCategory::ALL
+            .iter()
+            .all(|category| !category.label().is_empty()));
+    }
+}

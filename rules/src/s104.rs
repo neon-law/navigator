@@ -56,10 +56,6 @@ impl Rule for S104MissingKind {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let template_lane = template_lane(&file.path);
         let Some(fm) = frontmatter::extract(&file.contents) else {

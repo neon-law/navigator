@@ -20,10 +20,6 @@ impl Rule for C001ContentTitle {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Content pages must declare a non-empty `title`."
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let report = |message: &str| -> Vec<Violation> {
             vec![Violation {

@@ -23,10 +23,6 @@ impl Rule for E004EventLumaLink {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Events must declare a `luma_url` to check it out on Luma."
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let report = |message: &str| -> Vec<Violation> {
             vec![Violation {

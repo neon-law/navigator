@@ -928,6 +928,97 @@ fn schedule_from_row(row: &sqlx::postgres::PgRow) -> Result<PlanFeeSchedule, Leg
 mod tests {
     use super::{LegalPlanError, NewLegalPlan, NewPlanFeeSchedule, PlanMatterType};
 
+    #[test]
+    fn claim_filing_requires_a_destination_clean_text_and_distinct_proof() {
+        use super::{ClaimFiling, ClaimProof};
+        let filing = ClaimFiling {
+            file_with: "claims@plan.example".into(),
+            subject: Some("Claim {case_number} for review".into()),
+            invoice_to: Some("invoices@plan.example".into()),
+            form_title: Some("Attorney Claim Form".into()),
+            proof: vec![ClaimProof::EngagementLetter, ClaimProof::FiledDocument],
+        };
+        assert!(filing.validate().is_ok());
+        assert_eq!(
+            filing.subject_for("CASE-7").as_deref(),
+            Some("Claim CASE-7 for review")
+        );
+        let refused = |change: fn(&mut ClaimFiling)| {
+            let mut changed = filing.clone();
+            change(&mut changed);
+            match changed.validate() {
+                Err(LegalPlanError::Invalid(field)) => field,
+                other => panic!("expected a refused field, got {other:?}"),
+            }
+        };
+        assert_eq!(refused(|f| f.file_with = "  ".into()), "file_with");
+        assert_eq!(refused(|f| f.file_with = "x".repeat(321)), "file_with");
+        assert_eq!(
+            refused(|f| f.subject = Some("line\nbreak".into())),
+            "subject"
+        );
+        assert_eq!(
+            refused(|f| f.invoice_to = Some(String::new())),
+            "invoice_to"
+        );
+        assert_eq!(
+            refused(|f| f.form_title = Some("x".repeat(321))),
+            "form_title"
+        );
+        assert_eq!(
+            refused(|f| f.proof = vec![ClaimProof::FiledDocument, ClaimProof::FiledDocument]),
+            "proof"
+        );
+        let bare = ClaimFiling {
+            subject: None,
+            ..filing
+        };
+        assert_eq!(bare.subject_for("CASE-7"), None);
+    }
+
+    #[test]
+    fn only_a_rated_hourly_cap_has_a_verified_ceiling() {
+        use super::verified_hourly_ceiling;
+        use model::plan_benefit::{PlanBenefitTerms, PlanCapShape};
+        let hourly = PlanBenefitTerms {
+            cap_shape: PlanCapShape::HourlyCap,
+            cap_cents: None,
+            cap_minutes: Some(90),
+            contested_cap_cents: None,
+            plan_rate_cents_per_hour: Some(10_000),
+            paralegal_rate_cents_per_hour: None,
+            member_rate_cents_per_hour: None,
+        };
+        assert_eq!(verified_hourly_ceiling(&hourly), Some(15_000));
+        for terms in [
+            PlanBenefitTerms {
+                cap_minutes: None,
+                ..hourly.clone()
+            },
+            PlanBenefitTerms {
+                plan_rate_cents_per_hour: None,
+                ..hourly.clone()
+            },
+            PlanBenefitTerms {
+                cap_shape: PlanCapShape::DollarCap,
+                ..hourly.clone()
+            },
+        ] {
+            assert_eq!(verified_hourly_ceiling(&terms), None);
+        }
+    }
+
+    #[test]
+    fn state_codes_are_short_lowercase_letters() {
+        use super::valid_state_code;
+        for code in ["ny", "nv", "dc", "federal"] {
+            assert!(valid_state_code(code), "{code}");
+        }
+        for code in ["NY", "n", "n-y", "ny1", "abcdefghijklmnopq", ""] {
+            assert!(!valid_state_code(code), "{code}");
+        }
+    }
+
     fn plan() -> NewLegalPlan {
         NewLegalPlan {
             name: "ARAG".into(),

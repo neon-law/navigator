@@ -730,6 +730,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn customer_refresh_refuses_foreign_deleted_and_unconfirmed_customers() {
+        let server = MockServer::start().await;
+        let mut client = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
+        client.base = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
+        let person = Uuid::from_u128(7);
+        let other = Uuid::from_u128(8);
+        let customer = |id: &str, body: serde_json::Value| {
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path(format!("/v1/customers/{id}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        };
+        customer("cus_Mismatch", json!({"id":"cus_Other","livemode":false}))
+            .mount(&server)
+            .await;
+        customer("cus_Deleted", json!({"id":"cus_Deleted","deleted":true}))
+            .mount(&server)
+            .await;
+        customer(
+            "cus_Foreign",
+            json!({"id":"cus_Foreign","livemode":false,"metadata":{"navigator_person_id":other.to_string()}}),
+        )
+        .mount(&server)
+        .await;
+        customer(
+            "cus_Stale",
+            json!({"id":"cus_Stale","livemode":false,"name":"Old"}),
+        )
+        .mount(&server)
+        .await;
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/customers/cus_Stale"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"cus_Stale","livemode":false,"name":"Old"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("POST"))
+            .and(matchers::path("/v1/customers"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"id":"bad","livemode":false})),
+            )
+            .mount(&server)
+            .await;
+        let identity = (person, "Fixture Person", "fixture@example.test");
+        let message = |error: BillingError| error.to_string();
+        for (id, expected) in [
+            ("not-a-customer", "Stripe customer identity invalid"),
+            ("cus_Mismatch", "Stripe customer identity mismatch"),
+            ("cus_Deleted", "Stripe customer was deleted"),
+            ("cus_Foreign", "Stripe customer belongs to another Person"),
+            ("cus_Stale", "Stripe did not confirm the updated customer"),
+        ] {
+            let error = client.sync_customer(id, identity).await.unwrap_err();
+            assert!(message(error).contains(expected), "{id}");
+        }
+        let error = client
+            .ensure_customer(Some("cus_Deleted"), "create-key", identity)
+            .await
+            .unwrap_err();
+        assert!(message(error).contains("Stripe returned an invalid customer"));
+    }
+
+    #[tokio::test]
     async fn expired_draft_recovery_reads_only_and_refuses_incomplete_lines() {
         let server = MockServer::start().await;
         let mut client = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();

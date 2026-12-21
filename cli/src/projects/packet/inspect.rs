@@ -330,3 +330,63 @@ impl pdf_extract::OutputDev for Collector {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::{dictionary, Object, Stream};
+
+    #[test]
+    fn colour_spaces_read_icc_components_indexed_bases_and_named_spaces() {
+        let mut document = lopdf::Document::with_version("1.5");
+        let rgb_profile = document.add_object(Stream::new(dictionary! { "N" => 3 }, Vec::new()));
+        let grey_profile = document.add_object(Stream::new(dictionary! { "N" => 1 }, Vec::new()));
+        let name = |value: &str| Object::Name(value.as_bytes().to_vec());
+        let array = |parts: Vec<Object>| Object::Array(parts);
+        for (space, colour) in [
+            (name("DeviceRGB"), true),
+            (name("DeviceCMYK"), true),
+            (name("DeviceGray"), false),
+            (
+                array(vec![name("ICCBased"), Object::Reference(rgb_profile)]),
+                true,
+            ),
+            (
+                array(vec![name("ICCBased"), Object::Reference(grey_profile)]),
+                false,
+            ),
+            (array(vec![name("ICCBased")]), false),
+            (array(vec![name("Indexed"), name("DeviceRGB")]), true),
+            (array(vec![name("Indexed"), name("DeviceGray")]), false),
+            (array(vec![name("Lab")]), true),
+            (array(vec![name("Separation")]), false),
+            (array(vec![Object::Integer(1)]), false),
+            (Object::Integer(3), false),
+        ] {
+            assert_eq!(colour_space(&document, &space), colour, "{space:?}");
+        }
+    }
+
+    #[test]
+    fn colour_operands_and_matrices_follow_the_pdf_rules() {
+        assert!(is_colour(&[1.0, 0.0, 0.0]));
+        assert!(!is_colour(&[0.5, 0.5, 0.5]));
+        assert!(is_colour(&[0.0, 0.2, 0.0, 0.0]));
+        assert!(!is_colour(&[0.0, 0.0, 0.0, 1.0]));
+        assert!(!is_colour(&[0.5]));
+        let scaled = multiply(
+            &[2.0, 0.0, 0.0, 2.0, 10.0, 20.0],
+            &[1.0, 0.0, 0.0, 1.0, 5.0, 5.0],
+        );
+        let expected = [2.0, 0.0, 0.0, 2.0, 15.0, 25.0];
+        assert!(scaled
+            .iter()
+            .zip(expected)
+            .all(|(got, want)| (got - want).abs() < f64::EPSILON));
+    }
+
+    #[test]
+    fn an_unreadable_pdf_is_refused() {
+        assert!(text_pages(b"not a pdf").is_err());
+    }
+}

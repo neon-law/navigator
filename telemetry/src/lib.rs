@@ -1671,7 +1671,92 @@ pub fn set_span_parent(span: &tracing::Span, traceparent: Option<&str>, tracesta
 }
 
 #[cfg(test)]
+mod label_tests {
+    use super::{EmailOutcome, EmailStage, FunnelChannel, PairExtractor};
+    use opentelemetry::propagation::Extractor;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn email_stage_and_outcome_labels_are_distinct_bounded_values() {
+        let stages: BTreeSet<&str> = [
+            EmailStage::Received,
+            EmailStage::Archive,
+            EmailStage::Trigger,
+            EmailStage::SenderGate,
+            EmailStage::Summary,
+            EmailStage::Delivery,
+        ]
+        .into_iter()
+        .map(EmailStage::label)
+        .collect();
+        assert_eq!(stages.len(), 6);
+        assert!(stages.contains("sender_gate"));
+        let outcomes: BTreeSet<&str> = [
+            EmailOutcome::Succeeded,
+            EmailOutcome::Failed,
+            EmailOutcome::Skipped,
+            EmailOutcome::Confirmed,
+            EmailOutcome::Unknown,
+            EmailOutcome::Retry,
+        ]
+        .into_iter()
+        .map(EmailOutcome::label)
+        .collect();
+        assert_eq!(outcomes.len(), 6);
+        assert_eq!(FunnelChannel::Email.as_str(), "email");
+    }
+
+    #[test]
+    fn the_pair_extractor_lists_only_present_trace_headers() {
+        let both = PairExtractor {
+            traceparent: Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+            tracestate: Some("vendor=value"),
+        };
+        assert_eq!(both.keys(), ["traceparent", "tracestate"]);
+        assert_eq!(both.get("baggage"), None);
+        let parent_only = PairExtractor {
+            traceparent: Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+            tracestate: None,
+        };
+        assert_eq!(parent_only.keys(), ["traceparent"]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_sanitizing_subscriber_forwards_span_lifecycle_to_its_inner_subscriber() {
+        use tracing_subscriber::layer::SubscriberExt;
+        let subscriber = super::SanitizingSubscriber::new(
+            tracing_subscriber::registry()
+                .with(tracing_subscriber::fmt::layer().with_writer(std::io::sink)),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            let outer = tracing::info_span!("outer", stage = tracing::field::Empty);
+            outer.record("stage", "archive");
+            let inner = tracing::info_span!("inner");
+            inner.follows_from(&outer);
+            let copy = inner.clone();
+            {
+                let _entered = copy.enter();
+                assert_eq!(
+                    tracing::Span::current()
+                        .metadata()
+                        .map(tracing::Metadata::name),
+                    Some("inner")
+                );
+                super::set_span_parent(
+                    &copy,
+                    Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+                    Some("vendor=value"),
+                );
+            }
+            drop(copy);
+            drop(inner);
+            assert!(outer.metadata().is_some());
+        });
+    }
 
     #[test]
     fn init_without_a_collector_installs_the_subscriber_and_exports_nothing() {

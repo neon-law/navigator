@@ -709,6 +709,64 @@ mod tests {
         ));
     }
 
+    /// One stored entry with central-directory bytes at `offset` replaced,
+    /// so a header can claim what no writer would produce.
+    fn patched_central(offset: usize, bytes: &[u8]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("drafts/a.md", options).unwrap();
+        writer.write_all(b"# Draft\n").unwrap();
+        let mut archive = writer.finish().unwrap().into_inner();
+        let central = archive
+            .windows(4)
+            .position(|window| window == [0x50, 0x4b, 0x01, 0x02])
+            .unwrap();
+        archive[central + offset..central + offset + bytes.len()].copy_from_slice(bytes);
+        archive
+    }
+
+    #[test]
+    fn headers_claiming_encryption_other_codecs_or_huge_sizes_are_refused() {
+        let path = || "drafts/a.md".to_string();
+        assert_eq!(
+            canonicalize(&patched_central(8, &1_u16.to_le_bytes())),
+            Err(SourceArchiveError::Encrypted(path()))
+        );
+        assert_eq!(
+            canonicalize(&patched_central(10, &14_u16.to_le_bytes())),
+            Err(SourceArchiveError::UnsupportedCompression(path()))
+        );
+        let huge = u32::try_from(super::MAX_ENTRY_BYTES + 1).unwrap();
+        assert_eq!(
+            canonicalize(&patched_central(24, &huge.to_le_bytes())),
+            Err(SourceArchiveError::EntryTooLarge(path()))
+        );
+        assert_eq!(
+            canonicalize(&patched_central(24, &10_000_u32.to_le_bytes())),
+            Err(SourceArchiveError::RatioTooHigh(path()))
+        );
+    }
+
+    #[test]
+    fn nul_bytes_and_too_many_entries_are_refused() {
+        assert_eq!(
+            canonicalize(&zip(&[("drafts/a.md", b"text\0more")])),
+            Err(SourceArchiveError::NotText("drafts/a.md".into()))
+        );
+        let names: Vec<String> = (0..=super::MAX_ENTRIES)
+            .map(|index| format!("drafts/{index}.md"))
+            .collect();
+        let entries: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), b"x".as_slice()))
+            .collect();
+        assert_eq!(
+            canonicalize(&zip(&entries)),
+            Err(SourceArchiveError::TooManyEntries)
+        );
+    }
+
     #[test]
     fn an_in_memory_tree_obeys_the_same_rules() {
         assert!(CanonicalTree::from_files(BTreeMap::new()).is_err());

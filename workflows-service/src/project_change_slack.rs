@@ -613,6 +613,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn each_noticed_change_heads_its_post_in_plain_words() {
+        for (change, heading) in [
+            (Change::TaskReopened, "*Task reopened*"),
+            (Change::TaskCancelled, "*Task cancelled*"),
+            (Change::TaskRescheduled, "*Task rescheduled*"),
+            (Change::DeadlineUpdated, "*Deadline updated*"),
+            (Change::DeadlineCompleted, "*Deadline completed*"),
+            (Change::DeadlineCancelled, "*Deadline cancelled*"),
+            (Change::DeadlineReopened, "*Deadline reopened*"),
+        ] {
+            let post = message(
+                change,
+                "Answer",
+                None,
+                Some("Agent Placeholder"),
+                false,
+                "/x",
+            );
+            assert!(post.starts_with(&format!("{heading} — Answer\n")), "{post}");
+            assert!(post.contains("Assigned: Agent Placeholder"), "{post}");
+        }
+        let filed = message(
+            Change::HearingOutcomeFiled,
+            "Status hearing",
+            None,
+            Some("Agent Placeholder"),
+            false,
+            "/x",
+        );
+        assert!(filed.contains("Filed by: Agent Placeholder"), "{filed}");
+    }
+
+    #[test]
+    fn a_civil_cutoff_shows_its_time_and_a_cancelled_task_names_who_held_it() {
+        let cutoff = change(
+            ChangedItem::Deadline,
+            None,
+            None,
+            json!({"due_at": "2026-12-15T01:00:00+00:00",
+                   "due_on": {"date": "2026-12-14", "timezone": "America/Los_Angeles", "cutoff": "17:00:00"}}),
+        );
+        let shown = when(&cutoff, chrono_tz::America::Chicago).unwrap();
+        assert!(shown.contains("5:00 PM -08:00"), "{shown}");
+
+        let holder = Uuid::now_v7();
+        let cancelled = change(
+            ChangedItem::Task,
+            Some("deleted"),
+            Some(json!({"assignee_id": holder.to_string()})),
+            json!({"assignee_id": null}),
+        );
+        assert_eq!(assignee_id(&cancelled), Some(holder));
+        let outcome = change(
+            ChangedItem::HearingOutcome,
+            None,
+            None,
+            json!({"filed_by": holder.to_string()}),
+        );
+        assert_eq!(assignee_id(&outcome), Some(holder));
+    }
+
     async fn file_outcome(
         pg: &PostgresDb,
         project: Uuid,

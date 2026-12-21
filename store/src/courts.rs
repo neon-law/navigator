@@ -592,6 +592,72 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_filing_office_is_refused() {
+        let mut form = form("nv__adult_name_change_petition");
+        form.filing_office = String::new();
+        let err = validate(&[court("eighth_judicial_district_court", "NV", vec![form])])
+            .expect_err("a blank filing office must fail");
+        assert!(matches!(
+            err,
+            RegistryError::BlankField(_, _, "filing_office")
+        ));
+    }
+
+    fn surveyed() -> super::SurveyedForm {
+        super::SurveyedForm {
+            key: "nc_100_info".to_string(),
+            title: "Name Change Information".to_string(),
+            form_number: Some("NC-100".to_string()),
+            source_url: "https://example.org/forms/nc-100.pdf".to_string(),
+            sha256: VALID_SHA256.to_string(),
+            filing_office: "Civil Clerk".to_string(),
+            filing_fee: Some(FilingFee {
+                amount: "435.00".to_string(),
+                currency: "USD".to_string(),
+            }),
+            fee_note: None,
+            fillability: Some(super::Fillability::Unverified),
+        }
+    }
+
+    #[test]
+    fn surveyed_forms_carry_the_same_provenance_checks() {
+        let with = |mutate: fn(&mut super::SurveyedForm)| {
+            let mut entry = surveyed();
+            mutate(&mut entry);
+            let mut court = court("eighth_judicial_district_court", "NV", Vec::new());
+            court.surveyed_forms = vec![entry];
+            validate(&[court])
+        };
+        with(|_| {}).expect("a complete surveyed form validates");
+        assert!(matches!(
+            with(|f| f.title = " ".to_string()),
+            Err(RegistryError::BlankField(_, _, "title"))
+        ));
+        assert!(matches!(
+            with(|f| f.filing_office = String::new()),
+            Err(RegistryError::BlankField(_, _, "filing_office"))
+        ));
+        assert!(matches!(
+            with(|f| f.source_url = "ftp://example.org/x.pdf".to_string()),
+            Err(RegistryError::InsecureSourceUrl(..))
+        ));
+        assert!(matches!(
+            with(|f| f.sha256 = "abc".to_string()),
+            Err(RegistryError::BadSha256(..))
+        ));
+        assert!(matches!(
+            with(|f| f.filing_fee.as_mut().unwrap().currency = "usd".to_string()),
+            Err(RegistryError::BadFeeCurrency(..))
+        ));
+        assert!(matches!(
+            with(|f| f.filing_fee.as_mut().unwrap().amount = "1.2.3".to_string()),
+            Err(RegistryError::BadFeeAmount(..))
+        ));
+        with(|f| f.filing_fee = None).expect("a surveyed form may omit a flat fee");
+    }
+
+    #[test]
     fn pin_and_amount_shapes() {
         assert!(is_sha256_pin(VALID_SHA256));
         assert!(!is_sha256_pin("DEADBEEF"));

@@ -2116,6 +2116,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn desired_pointer_refuses_a_chain_it_cannot_describe() {
+        let asset_id = Uuid::now_v7();
+        let mut hidden = operative_revision(asset_id);
+        hidden.visibility = String::new();
+        assert!(desired_pointer(None, "onboarding", &[hidden])
+            .unwrap_err()
+            .contains("no visibility"));
+        let mut orphan = operative_revision(asset_id);
+        orphan.version = 3;
+        assert!(desired_pointer(None, "onboarding", &[orphan])
+            .unwrap_err()
+            .contains("no revision 2"));
+        let mut superseded = operative_revision(asset_id);
+        superseded.operative = false;
+        assert!(desired_pointer(None, "onboarding", &[superseded])
+            .unwrap_err()
+            .contains("no operative revision"));
+        let mut second = operative_revision(Uuid::now_v7());
+        second.version = 2;
+        let mut first = operative_revision(asset_id);
+        first.operative = false;
+        let pointer = desired_pointer(None, "onboarding", &[first, second]).unwrap();
+        assert_eq!(pointer.current_version.version, 2);
+    }
+
     /// The live signing record lands on the pointer; a block recorded by
     /// hand survives while the live row has none and the pointer still
     /// names the operative revision; neither is required.
@@ -4475,6 +4501,34 @@ mod tests {
             cloud
         )
         .is_none());
+    }
+
+    #[test]
+    fn an_unreadable_mount_root_or_drive_names_the_folder_it_could_not_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let locked = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let cloud = tempfile::tempdir().unwrap();
+        let root = cloud.path().join("CloudStorage");
+        let my_drive = root.join("GoogleDrive-lawyer@example.test/My Drive");
+        std::fs::create_dir_all(&my_drive).unwrap();
+        std::fs::write(root.join("README.txt"), "not a mount").unwrap();
+
+        locked(&my_drive, 0o000);
+        let candidate = resolve_drive_local_in("sample-matter", &root).unwrap_err();
+        locked(&my_drive, 0o755);
+        assert!(
+            format!("{candidate:#}").contains("sample-matter"),
+            "{candidate:#}"
+        );
+
+        locked(&root, 0o000);
+        let mount = resolve_drive_local_in("sample-matter", &root).unwrap_err();
+        locked(&root, 0o755);
+        assert!(format!("{mount:#}").starts_with("read "), "{mount:#}");
+        let other = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(cloud_storage_permission_note(&other, &root), None);
     }
 
     #[test]

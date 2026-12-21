@@ -575,4 +575,145 @@ mod tests {
         assert!(safe_ref(BRANCH, "ref").is_ok());
         assert!(safe_ref("navigator.yaml", "path").is_ok());
     }
+
+    async fn no_pull_yet(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path(format!("{API}/pulls/main/{BRANCH}")))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(1)
+            .mount(server)
+            .await;
+    }
+
+    async fn branch_holds(server: &MockServer, text: &str) {
+        Mock::given(method("GET"))
+            .and(path(format!("{API}/contents/navigator.yaml")))
+            .and(query_param("ref", BRANCH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(contents(text, "blob-2")))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_earlier_branch_is_rewritten_in_place_and_a_racing_pull_request_is_adopted() {
+        let server = MockServer::start().await;
+        governed(&server).await;
+        no_pull_yet(&server).await;
+        branch_holds(&server, "version: 26.10.4\n").await;
+        Mock::given(method("PUT"))
+            .and(path(format!("{API}/contents/navigator.yaml")))
+            .and(body_partial_json(
+                json!({"sha": "blob-2", "branch": BRANCH}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // Another writer opened the pull request first.
+        Mock::given(method("POST"))
+            .and(path(format!("{API}/pulls")))
+            .respond_with(ResponseTemplate::new(409))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{API}/pulls/main/{BRANCH}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(pull("open", false)))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{API}/pulls/7/merge")))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let proposal = client(&server)
+            .propose_file_update(REPO, REQUIRED_CHECK_CONTEXT, &update())
+            .await
+            .unwrap();
+        assert_eq!(proposal, UpdateProposal::Opened);
+    }
+
+    #[tokio::test]
+    async fn a_refused_pull_request_or_a_conflicting_write_stops_the_proposal() {
+        let server = MockServer::start().await;
+        governed(&server).await;
+        Mock::given(method("GET"))
+            .and(path(format!("{API}/pulls/main/{BRANCH}")))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        branch_holds(&server, update().content).await;
+        Mock::given(method("POST"))
+            .and(path(format!("{API}/pulls")))
+            .respond_with(ResponseTemplate::new(422))
+            .mount(&server)
+            .await;
+        let error = client(&server)
+            .propose_file_update(REPO, REQUIRED_CHECK_CONTEXT, &update())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Forgejo refused to open the update pull request (422 Unprocessable Entity)"
+        );
+
+        // The caller's read still matches the branch, but the write loses a race.
+        let server = MockServer::start().await;
+        governed(&server).await;
+        no_pull_yet(&server).await;
+        branch_holds(&server, "version: 26.10.4\n").await;
+        Mock::given(method("PUT"))
+            .and(path(format!("{API}/contents/navigator.yaml")))
+            .respond_with(ResponseTemplate::new(409))
+            .mount(&server)
+            .await;
+        let guarded = FileUpdate {
+            expected_content: Some("version: 26.10.4\n"),
+            ..update()
+        };
+        let error = client(&server)
+            .propose_file_update(REPO, REQUIRED_CHECK_CONTEXT, &guarded)
+            .await
+            .unwrap_err();
+        assert!(error.is::<SourceChanged>());
+    }
+
+    #[tokio::test]
+    async fn a_guarded_rerun_checks_the_open_proposal_still_holds_its_content() {
+        let server = MockServer::start().await;
+        governed(&server).await;
+        Mock::given(method("GET"))
+            .and(path(format!("{API}/pulls/main/{BRANCH}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(pull("open", false)))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{API}/contents/navigator.yaml")))
+            .and(query_param("ref", "synthetic-head"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(contents(update().content, "blob-3")),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{API}/pulls/7/merge")))
+            .and(body_partial_json(
+                json!({"head_commit_id": "synthetic-head"}),
+            ))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let guarded = FileUpdate {
+            expected_content: Some("version: 26.10.4\n"),
+            ..update()
+        };
+        let proposal = client(&server)
+            .propose_file_update(REPO, REQUIRED_CHECK_CONTEXT, &guarded)
+            .await
+            .unwrap();
+        assert_eq!(proposal, UpdateProposal::Pending);
+    }
 }

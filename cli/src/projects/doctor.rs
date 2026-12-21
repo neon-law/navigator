@@ -1187,6 +1187,45 @@ mod tests {
     }
 
     #[test]
+    fn warnings_leave_the_workspace_verified_and_deployment_errors_name_the_fix() {
+        let healthy = Diagnosis {
+            checks: vec![
+                Check::ok("site", "signed in"),
+                Check::warn("firm links", "none linked"),
+            ],
+        };
+        assert_eq!(report(&healthy), ExitCode::SUCCESS);
+        let missing = deployment_error_detail(&WorkspaceConfigError::MissingDeployment);
+        assert!(missing.contains("GCP project"), "{missing}");
+        let other = deployment_error_detail(&WorkspaceConfigError::MissingCoordinate(
+            "NAVIGATOR_EXAMPLE_KEY",
+        ));
+        assert!(other.contains("NAVIGATOR_EXAMPLE_KEY"), "{other}");
+    }
+
+    #[test]
+    fn links_without_a_manifest_firm_warn_toward_naming_one() {
+        let manifest = checkout_manifest(
+            "version: 26.11.1\nproject:\n  host: https://example.test\n  name: acme\n",
+        );
+        let one = tempfile::TempDir::new().unwrap();
+        linked_checkout(&one, Some("../../../.firm/firm-a/AGENTS.md"), &[]);
+        let check = firm_link_check("acme", Some(&manifest), one.path()).unwrap();
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.detail.contains("`firm: firm-a`"), "{}", check.detail);
+
+        let two = tempfile::TempDir::new().unwrap();
+        linked_checkout(
+            &two,
+            Some("../../../.firm/firm-a/AGENTS.md"),
+            &["../../../.agents/skills/firm-b/intake"],
+        );
+        let check = firm_link_check("acme", Some(&manifest), two.path()).unwrap();
+        assert_eq!(check.status, Status::Warn);
+        assert!(check.detail.contains("firm-a, firm-b"), "{}", check.detail);
+    }
+
+    #[test]
     fn a_checkout_with_no_firm_anywhere_reports_nothing() {
         let root = tempfile::TempDir::new().unwrap();
         let manifest = checkout_manifest(

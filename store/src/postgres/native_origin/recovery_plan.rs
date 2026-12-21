@@ -719,6 +719,351 @@ mod tests {
         })
     }
 
+    fn synthetic_plan() -> RecoveryPlan {
+        let creation = Uuid::from_u128(0x0123_4567_89ab_7def_8123_4567_89ab_cdef);
+        let name = super::super::database_name(creation).unwrap();
+        let contract = super::super::schema_contract();
+        RecoveryPlan {
+            format_version: 1,
+            database_name: name.clone(),
+            source_origin: serde_json::json!({
+                "creation_operation": creation,
+                "format_version": 1,
+                "origin": "fresh_native",
+                "database_name": name,
+                "database_oid": 16_384,
+                "authority_contract": authority_contract(),
+                "tier_id": Uuid::from_u128(1),
+                "namespace_uid": Uuid::from_u128(2),
+                "cluster_name": "synthetic-tier",
+                "schema_contract": contract,
+            }),
+            source_upgrades: Vec::new(),
+            source_migrations: super::super::schema_contract(),
+            prior_recovery: Vec::new(),
+            relations: vec![RecoveryRelation {
+                schema: "public".into(),
+                name: "synthetic_relation".into(),
+                kind: "r".into(),
+                columns: vec![("id".into(), "uuid".into())],
+                column_contract: Vec::new(),
+                view_definition: None,
+                sequence_options: None,
+                rows: 0,
+                sha256: hex::encode(Sha256::digest([])),
+            }],
+            constraints: Vec::new(),
+            large_objects: Vec::new(),
+        }
+    }
+
+    fn creation(plan: &RecoveryPlan) -> Uuid {
+        uuid(&plan.source_origin, "creation_operation").unwrap()
+    }
+
+    fn refuses(plan: &RecoveryPlan) -> bool {
+        matches!(
+            plan.validate_source(),
+            Err(OriginError::Recovery | OriginError::Identity)
+        )
+    }
+
+    #[test]
+    fn a_synthetic_fresh_native_plan_validates_and_each_lineage_defect_refuses() {
+        let plan = synthetic_plan();
+        plan.validate_source().unwrap();
+
+        let origin_edits: Vec<(&str, Value)> = vec![
+            ("creation_operation", serde_json::json!(Uuid::nil())),
+            ("creation_operation", serde_json::json!("not-a-uuid")),
+            ("format_version", serde_json::json!(2)),
+            ("origin", serde_json::json!("adopted")),
+            ("database_name", serde_json::json!("navigator_native_other")),
+            ("database_oid", serde_json::json!(0)),
+            ("authority_contract", serde_json::json!([])),
+            ("tier_id", serde_json::json!(Uuid::nil())),
+            ("cluster_name", serde_json::json!("not a dns label")),
+            ("cluster_name", Value::Null),
+            ("schema_contract", Value::Null),
+            ("schema_contract", serde_json::json!([[1, "foreign"]])),
+        ];
+        for (key, value) in origin_edits {
+            let mut changed = plan.clone();
+            if value.is_null() {
+                changed.source_origin.as_object_mut().unwrap().remove(key);
+            } else {
+                changed.source_origin[key] = value.clone();
+            }
+            assert!(refuses(&changed), "{key} = {value} must refuse");
+        }
+
+        let mut version = plan.clone();
+        version.format_version = 2;
+        assert!(refuses(&version));
+        let mut renamed = plan.clone();
+        renamed.database_name = "navigator_native_other".into();
+        assert!(refuses(&renamed));
+        let mut unknown = plan.clone();
+        unknown
+            .source_migrations
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!([29_991_231_999_999_i64, "unknown"]));
+        assert!(refuses(&unknown), "a newer source schema refuses");
+        let mut empty = plan.clone();
+        empty.relations.clear();
+        assert!(refuses(&empty));
+    }
+
+    fn upgraded_plan() -> RecoveryPlan {
+        let mut plan = synthetic_plan();
+        let full = plan.source_migrations.clone();
+        let older = serde_json::json!(full.as_array().unwrap()[..1].to_vec());
+        plan.source_origin["schema_contract"] = older.clone();
+        let creation = creation(&plan);
+        plan.source_upgrades = vec![serde_json::json!({
+            "upgrade_operation": Uuid::from_u128(0x0123_4567_89ab_7def_8123_4567_89ab_0001),
+            "predecessor_operation": creation,
+            "creation_operation": creation,
+            "from_schema_contract": older,
+            "to_schema_contract": full,
+            "authority_contract": authority_contract(),
+            "completed_at": "2026-01-02T03:04:05Z",
+        })];
+        plan
+    }
+
+    #[test]
+    fn upgrade_lineage_must_chain_exactly_from_creation_to_the_captured_schema() {
+        let plan = upgraded_plan();
+        assert!(
+            plan.source_migrations.as_array().unwrap().len() > 1,
+            "the release carries more than one migration"
+        );
+        plan.validate_source().unwrap();
+
+        let step_edits: Vec<(&str, Value)> = vec![
+            ("upgrade_operation", serde_json::json!(Uuid::nil())),
+            ("upgrade_operation", serde_json::json!(creation(&plan))),
+            ("creation_operation", serde_json::json!(Uuid::from_u128(9))),
+            ("from_schema_contract", serde_json::json!([])),
+            ("authority_contract", serde_json::json!([])),
+            ("completed_at", Value::Null),
+            (
+                "to_schema_contract",
+                plan.source_origin["schema_contract"].clone(),
+            ),
+            ("to_schema_contract", serde_json::json!([[1, "foreign"]])),
+            (
+                "predecessor_operation",
+                serde_json::json!(Uuid::from_u128(9)),
+            ),
+        ];
+        for (key, value) in step_edits {
+            let mut changed = plan.clone();
+            changed.source_upgrades[0][key] = value.clone();
+            assert!(refuses(&changed), "upgrade {key} = {value} must refuse");
+        }
+        let mut missing_target = plan.clone();
+        missing_target.source_upgrades[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("to_schema_contract");
+        assert!(refuses(&missing_target));
+
+        let mut forked = plan.clone();
+        let twin = forked.source_upgrades[0].clone();
+        forked.source_upgrades.push(twin);
+        assert!(refuses(&forked), "two successors of one operation refuse");
+
+        let mut incomplete = synthetic_plan();
+        incomplete.source_origin["schema_contract"] = plan.source_origin["schema_contract"].clone();
+        assert!(
+            refuses(&incomplete),
+            "an unupgraded older origin does not reach the captured schema"
+        );
+    }
+
+    #[test]
+    fn inventory_refuses_malformed_relations_and_prior_recoveries() {
+        let plan = synthetic_plan();
+        let relation_edits: Vec<fn(&mut RecoveryRelation)> = vec![
+            |r| r.schema.clear(),
+            |r| r.name.clear(),
+            |r| r.schema = "pub\0lic".into(),
+            |r| r.name = "a\0b".into(),
+            |r| r.sha256 = "abc".into(),
+            |r| r.sha256 = "Z".repeat(64),
+            |r| r.kind = "f".into(),
+        ];
+        for edit in relation_edits {
+            let mut changed = plan.clone();
+            edit(&mut changed.relations[0]);
+            assert!(refuses(&changed));
+        }
+        let mut duplicate = plan.clone();
+        duplicate.relations.push(duplicate.relations[0].clone());
+        assert!(refuses(&duplicate), "a relation identity appears once");
+
+        let creation = creation(&plan);
+        let digest = "a".repeat(64);
+        let prior = serde_json::json!({
+            "creation_operation": creation,
+            "recovery_operation": Uuid::from_u128(7),
+            "manifest_sha256": digest,
+            "verified_plan_sha256": digest,
+            "row_sha256": digest,
+        });
+        let mut recovered = plan.clone();
+        recovered.prior_recovery = vec![prior.clone()];
+        recovered.validate_source().unwrap();
+        let mut two = recovered.clone();
+        two.prior_recovery.push(prior.clone());
+        assert!(refuses(&two));
+        let prior_edits: Vec<(&str, Value)> = vec![
+            ("creation_operation", serde_json::json!(Uuid::from_u128(9))),
+            ("recovery_operation", serde_json::json!(Uuid::nil())),
+            ("manifest_sha256", serde_json::json!("short")),
+            ("verified_plan_sha256", serde_json::json!("G".repeat(64))),
+            ("row_sha256", Value::Null),
+        ];
+        for (key, value) in prior_edits {
+            let mut changed = recovered.clone();
+            changed.prior_recovery[0][key] = value.clone();
+            assert!(refuses(&changed), "prior {key} = {value} must refuse");
+        }
+    }
+
+    #[test]
+    fn exported_sequence_bytes_rebind_only_a_known_sequence() {
+        let mut plan = synthetic_plan();
+        assert!(matches!(
+            plan.bind_exported_sequence("public", "synthetic_relation", 5, true),
+            Err(OriginError::Recovery)
+        ));
+        plan.relations[0].kind = "S".into();
+        plan.bind_exported_sequence("public", "synthetic_relation", 5, true)
+            .unwrap();
+        let mut hash = Sha256::new();
+        hash.update((b"[5, true]".len() as u64).to_be_bytes());
+        hash.update(b"[5, true]");
+        assert_eq!(plan.relations[0].rows, 1);
+        assert_eq!(plan.relations[0].sha256, hex::encode(hash.finalize()));
+        assert_eq!(ident("we\"ird"), "\"we\"\"ird\"");
+    }
+
+    fn envelope(plan: &RecoveryPlan) -> Value {
+        serde_json::json!({
+            "format_version": 1,
+            "paired": {
+                "format_version": 1,
+                "cross_database_atomic": false,
+                "databases": [
+                    {"database": "navigator", "database_name": plan.database_name, "recovery_plan": plan},
+                    {"database": "forgejo"},
+                ],
+            },
+        })
+    }
+
+    #[test]
+    fn parse_accepts_only_the_paired_navigator_then_forgejo_envelope() {
+        let plan = synthetic_plan();
+        let bytes = serde_json::to_vec(&envelope(&plan)).unwrap();
+        assert_eq!(parse(&bytes).unwrap(), plan);
+        let unpaired = envelope(&plan)["paired"].clone();
+        assert_eq!(
+            parse(&serde_json::to_vec(&unpaired).unwrap()).unwrap(),
+            plan
+        );
+
+        assert!(parse(b"not json").is_err());
+        assert!(parse(&vec![b' '; 16 * 1024 * 1024 + 1]).is_err());
+        let edits: Vec<fn(&mut Value)> = vec![
+            |v| v["format_version"] = serde_json::json!(2),
+            |v| v["paired"]["format_version"] = serde_json::json!(2),
+            |v| v["paired"]["cross_database_atomic"] = serde_json::json!(true),
+            |v| v["paired"]["databases"] = serde_json::json!("none"),
+            |v| {
+                v["paired"]["databases"].as_array_mut().unwrap().pop();
+            },
+            |v| v["paired"]["databases"][0]["database"] = serde_json::json!("forgejo"),
+            |v| v["paired"]["databases"][1]["database"] = serde_json::json!("navigator"),
+            |v| {
+                v["paired"]["databases"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("recovery_plan");
+            },
+            |v| v["paired"]["databases"][0]["recovery_plan"]["extra"] = serde_json::json!(1),
+            |v| v["paired"]["databases"][0]["database_name"] = serde_json::json!("other"),
+            |v| {
+                v["paired"]["databases"][0]["recovery_plan"]["format_version"] =
+                    serde_json::json!(3);
+            },
+        ];
+        for edit in edits {
+            let mut value = envelope(&plan);
+            edit(&mut value);
+            assert!(
+                parse(&serde_json::to_vec(&value).unwrap()).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    fn recovery_row(plan: &RecoveryPlan) -> Value {
+        let manifest = serde_json::to_vec(&envelope(plan)).unwrap();
+        let canonical = serde_json::to_vec(plan).unwrap();
+        serde_json::json!({
+            "creation_operation": creation(plan),
+            "recovery_operation": Uuid::from_u128(7),
+            "completed_at": "2026-01-02T03:04:05Z",
+            "manifest_bytes": format!("\\x{}", hex::encode(&manifest)),
+            "manifest_sha256": hex::encode(Sha256::digest(&manifest)),
+            "source_identity_bytes": format!("\\x{}", hex::encode(&canonical)),
+            "verified_plan_sha256": hex::encode(Sha256::digest(&canonical)),
+        })
+    }
+
+    #[test]
+    fn recovery_rows_summarize_only_when_their_bytes_match_their_digests() {
+        let plan = synthetic_plan();
+        let row = recovery_row(&plan);
+        let summary = summarize_recovery_rows(std::slice::from_ref(&row)).unwrap();
+        assert_eq!(summary.len(), 1);
+        assert_eq!(summary[0]["manifest_sha256"], row["manifest_sha256"]);
+        assert_eq!(summary[0]["row_sha256"].as_str().unwrap().len(), 64);
+        let mut recovered = plan.clone();
+        recovered.prior_recovery = summary;
+        recovered.validate_source().unwrap();
+
+        assert!(summarize_recovery_rows(&[row.clone(), row.clone()]).is_err());
+        assert!(summarize_recovery_rows(&[]).unwrap().is_empty());
+        let edits: Vec<(&str, Value)> = vec![
+            ("completed_at", Value::Null),
+            ("manifest_bytes", serde_json::json!("00ff")),
+            ("manifest_bytes", serde_json::json!("\\xzz")),
+            ("manifest_sha256", serde_json::json!("a".repeat(64))),
+            ("source_identity_bytes", serde_json::json!("\\x00")),
+            ("verified_plan_sha256", serde_json::json!("a".repeat(64))),
+            ("recovery_operation", serde_json::json!("nope")),
+        ];
+        for (key, value) in edits {
+            let mut changed = row.clone();
+            changed[key] = value.clone();
+            assert!(
+                summarize_recovery_rows(&[changed]).is_err(),
+                "{key} = {value}"
+            );
+        }
+        let garbage = b"{}".to_vec();
+        let mut unparsable = row.clone();
+        unparsable["manifest_bytes"] = serde_json::json!(format!("\\x{}", hex::encode(&garbage)));
+        unparsable["manifest_sha256"] = serde_json::json!(hex::encode(Sha256::digest(&garbage)));
+        assert!(summarize_recovery_rows(&[unparsable]).is_err());
+    }
+
     #[tokio::test]
     async fn routine_contracts_detect_bodies_overloads_additions_removals_and_refuse_aggregates() {
         crate::test_support::with_postgres(async {

@@ -89,3 +89,147 @@ async fn answer_map(
         })
         .collect())
 }
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use std::sync::Arc;
+
+    use super::super::PageLens;
+    use super::load;
+
+    async fn notation_with(
+        db: &store::application_store::ApplicationStore,
+        storage: &Arc<dyn cloud::StorageService>,
+        project_id: uuid::Uuid,
+        person: uuid::Uuid,
+        code: &str,
+        kind: Option<&str>,
+        text: &str,
+    ) -> uuid::Uuid {
+        let asset_id = store::assets::ingest_content(db, storage, text.as_bytes(), "text/markdown")
+            .await
+            .unwrap();
+        let template = store::templates::save_version(
+            db,
+            Some(project_id),
+            code,
+            store::templates::Version {
+                title: format!("Synthetic {code}"),
+                respondent_type: "person".into(),
+                asset_id: Some(asset_id),
+                form_code: None,
+                kind: kind.map(Into::into),
+                source_commit_sha: Some(store::test_support::SYNTHETIC_COMMIT_SHA.into()),
+            },
+        )
+        .await
+        .unwrap()
+        .into_model()
+        .id;
+        store::notations::create(
+            db,
+            &store::notations::NewNotation::new(template, person, project_id, "BEGIN"),
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    /// Conditions contribute their operands and result; a trial-prep Notation stays out of the client lens, and
+    /// Notations without conditions or without a readable body contribute nothing.
+    #[tokio::test]
+    async fn rows_follow_declared_conditions_and_the_lens() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let storage: Arc<dyn cloud::StorageService> =
+                Arc::new(store::test_support::MemoryStorage::default());
+            let project = store::test_support::seed_project(&db, "Synthetic eligibility").await;
+            let person = store::test_support::dri_person(&db).await;
+            assert!(load(&db, &storage, project.id, PageLens::Client)
+                .await
+                .unwrap()
+                .is_empty());
+
+            let eligible = notation_with(
+                &db,
+                &storage,
+                project.id,
+                person,
+                "synthetic-eligibility",
+                None,
+                "---\nconditions:\n  eligible:\n    all_of: [custom_yes_no__resident, custom_yes_no__adult]\n---\n\nBody.\n",
+            )
+            .await;
+            for (code, kind, text) in [
+                (
+                    "synthetic-trial-prep",
+                    Some("trial_prep"),
+                    "---\nkind: trial_prep\nconditions:\n  ready: custom_yes_no__witness\n---\n\nCards.\n",
+                ),
+                (
+                    "synthetic-plain",
+                    None,
+                    "---\ntitle: Plain\n---\n\nNo conditions.\n",
+                ),
+                ("synthetic-bare", None, "No frontmatter at all.\n"),
+            ] {
+                notation_with(&db, &storage, project.id, person, code, kind, text).await;
+            }
+            let unread = store::test_support::seed_unpinned_project_template(
+                &db,
+                project.id,
+                "synthetic-unread",
+                "Unread",
+                "person",
+                None,
+            )
+            .await;
+            store::notations::create(
+                &db,
+                &store::notations::NewNotation::new(unread.id, person, project.id, "BEGIN"),
+            )
+            .await
+            .unwrap();
+
+            for (state, value, named) in [
+                ("custom_yes_no__resident", "yes", true),
+                ("custom_yes_no__adult", "yes", false),
+            ] {
+                let question = store::questions::find_or_create(
+                    &db,
+                    &store::questions::NewQuestion::new(state, "Synthetic", "yes_no"),
+                )
+                .await
+                .unwrap();
+                let mut answer = store::answers::NewAnswer::new(
+                    question.id,
+                    person,
+                    store::answers::primitive(value),
+                )
+                .in_notation(eligible, state);
+                if !named {
+                    answer.state_name = None;
+                }
+                store::answers::record(&db, &answer).await.unwrap();
+            }
+
+            let client = load(&db, &storage, project.id, PageLens::Client)
+                .await
+                .unwrap();
+            let labels: Vec<&str> = client.iter().map(|row| row.label.as_str()).collect();
+            assert_eq!(
+                labels,
+                ["custom_yes_no__resident", "custom_yes_no__adult", "eligible"]
+            );
+            assert!(client.iter().all(|row| !row.detail.is_empty()), "{client:?}");
+
+            let lawyer = load(&db, &storage, project.id, PageLens::Lawyer)
+                .await
+                .unwrap();
+            assert!(lawyer.iter().any(|row| row.label == "ready"), "{lawyer:?}");
+            assert!(lawyer
+                .iter()
+                .any(|row| row.label == "custom_yes_no__witness" && row.detail.is_empty()));
+        })
+        .await;
+    }
+}

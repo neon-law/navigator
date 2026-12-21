@@ -337,3 +337,35 @@ mod tests {
         assert!(html(ViewerRole::Owner).contains("/app/owner/keys"));
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::admin_landing_view;
+    use crate::people::ViewerRole;
+    use crate::workspace_agenda::server_harness::serve;
+    use store::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn the_hub_resolves_for_the_admin_tier_and_refuses_everyone_else() {
+        let view = serve(
+            ViewerRole::Owner,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            admin_landing_view(),
+        )
+        .await
+        .expect("an owner opens the hub");
+        assert_eq!(view.role, ViewerRole::Owner);
+        assert!(!view.firm_name.is_empty());
+        assert!(serve(
+            ViewerRole::Lawyer,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            admin_landing_view(),
+        )
+        .await
+        .is_err());
+    }
+}

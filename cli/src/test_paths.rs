@@ -54,3 +54,22 @@ pub(crate) fn run_in_subprocess(name: &str) -> bool {
     );
     true
 }
+
+/// Store a current lawyer login for `base` that only this test thread reads.
+/// Keep both values alive for as long as the test resolves the session.
+pub(crate) fn stored_login(base: &str) -> (Override, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("navigator.json");
+    let mut creds = crate::credentials::Credentials::default();
+    creds.set(
+        base,
+        crate::credentials::HostCredential {
+            token: "synthetic-token".into(),
+            person_email: Some("lawyer@example.com".into()),
+            role: Some("lawyer".into()),
+            expires_at: 4_000_000_000,
+        },
+    );
+    crate::credentials::save(&path, &creds).unwrap();
+    (Override::new(&CREDENTIALS, path), dir)
+}

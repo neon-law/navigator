@@ -219,3 +219,55 @@ mod tests {
         assert!(html.contains("Private calculation is unavailable"));
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::{get_personal_chart, BirthDetailsPerson, ChartBirthSource, VESTA_CHART_PATH};
+    use crate::people::ViewerRole;
+    use crate::workspace_agenda::server_harness::serve_at;
+    use store::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn the_chart_page_uses_the_form_and_the_vesta_page_reads_the_profile() {
+        let form = serve_at(
+            super::PERSONAL_CHART_PATH,
+            (),
+            ViewerRole::Client,
+            None,
+            ApplicationStore::uninitialized(),
+            get_personal_chart(),
+        )
+        .await
+        .unwrap();
+        assert!(form.birth_source == ChartBirthSource::Form);
+        assert_eq!(form.csrf_token, "synthetic-csrf");
+        assert_eq!(form.role, ViewerRole::Client);
+
+        let unlinked = serve_at(
+            VESTA_CHART_PATH,
+            BirthDetailsPerson(None),
+            ViewerRole::Client,
+            None,
+            ApplicationStore::uninitialized(),
+            get_personal_chart(),
+        )
+        .await
+        .unwrap();
+        assert!(unlinked.birth_source == ChartBirthSource::ProfileUnavailable);
+
+        let offline = serve_at(
+            VESTA_CHART_PATH,
+            BirthDetailsPerson(Some(uuid::Uuid::nil())),
+            ViewerRole::Client,
+            None,
+            ApplicationStore::uninitialized(),
+            get_personal_chart(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            offline.birth_source,
+            ChartBirthSource::ProfileMissing | ChartBirthSource::ProfileUnavailable
+        ));
+    }
+}

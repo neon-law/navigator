@@ -591,4 +591,31 @@ mod tests {
             PathBuf::from("/proj/.navigator/scraper")
         );
     }
+
+    #[test]
+    fn non_mapping_sites_entries_and_options_and_blank_option_text_are_rejected() {
+        let cases = [
+            ("sites: [one]", ConfigError::SitesNotAMapping.to_string()),
+            ("sites:\n  1: {}", ConfigError::SitesNotAMapping.to_string()),
+            (
+                "sites:\n  la-superior: just-a-string",
+                "scrapers.sites.la-superior: unknown key `(not a mapping)`".to_owned(),
+            ),
+            (
+                "sites: {}\noptions: [daily]",
+                "scrapers.options: unknown key `(not a mapping)`".to_owned(),
+            ),
+            (
+                "sites: {}\noptions:\n  schedule_hint: '  '",
+                "scrapers.options.schedule_hint: `schedule_hint` must be a non-empty string"
+                    .to_owned(),
+            ),
+        ];
+        for (text, expected) in cases {
+            let value = serde_yaml::from_str::<serde_yaml::Value>(text).expect("valid yaml");
+            let error = parse_section(Some(&value)).expect_err(text);
+            assert!(error.to_string().starts_with(&expected), "{text}: {error}");
+        }
+        assert_eq!(site().as_str(), "la-superior");
+    }
 }

@@ -795,6 +795,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn personal_verbs_post_the_signed_in_attorneys_window() {
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let uri = server.uri();
+        Mock::given(method("POST"))
+            .and(path("/app/api/calendars/freebusy"))
+            .and(body_partial_json(json!({"personal": true})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"busy": [], "unreadable": []})),
+            )
+            .mount(&server)
+            .await;
+        reply(
+            &server,
+            "/app/api/calendars/check",
+            200,
+            json!({"clear": "maybe"}),
+        )
+        .await;
+        reply(
+            &server,
+            "/app/api/calendars/access",
+            200,
+            json!({"personal": {"readable": true}}),
+        )
+        .await;
+        reply(
+            &server,
+            "/app/api/calendars/participant-access",
+            200,
+            json!({"projects": []}),
+        )
+        .await;
+        let window = [
+            "--start",
+            "2026-12-01T09:00:00Z",
+            "--end",
+            "2026-12-02T09:00:00Z",
+        ];
+        let run = |verb: &str, extra: &[&str]| {
+            let args: Vec<String> = ["--host", uri.as_str(), verb]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .map(str::to_owned)
+                .collect();
+            async move {
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                personal(&refs).await
+            }
+        };
+        assert_eq!(run("freebusy", &window).await, ExitCode::SUCCESS);
+        assert_eq!(run("check", &window).await, ExitCode::FAILURE);
+        assert_eq!(run("access", &[]).await, ExitCode::SUCCESS);
+        let (firm, person) = (
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        );
+        assert_eq!(
+            run(
+                "participant-access",
+                &["--firm", &firm, "--person", &person]
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+        // A window longer than 31 days is refused before any read.
+        let wide = [
+            "--start",
+            "2026-01-01T00:00:00Z",
+            "--end",
+            "2026-03-01T00:00:00Z",
+        ];
+        assert_eq!(run("search", &wide).await, ExitCode::FAILURE);
+        let error = search_window(
+            Some(&uri),
+            None,
+            "2026-01-02T00:00:00Z".parse().unwrap(),
+            "2026-01-01T00:00:00Z".parse().unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("positive window"));
+    }
+
+    #[tokio::test]
     async fn shared_events_fall_back_to_the_older_inspection_route() {
         let server = MockServer::start().await;
         let _login = crate::projects::test_login::signed_in(&server.uri()).await;

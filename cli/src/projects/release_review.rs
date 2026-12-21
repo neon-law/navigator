@@ -10,7 +10,7 @@ use super::{
     lifecycle::{git, git_text},
     manifest, push, workspace, workspace_root, workspace_sessions, workspace_skills,
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use ledger::{Ledger, Progress};
 use serde::Deserialize;
@@ -91,16 +91,11 @@ pub(super) trait ReleaseForge: Forge {
         saved_url: Option<&str>,
     ) -> Result<Option<DeploymentRun>>;
 
-    async fn pending_hold(&self, _review: &ReviewRef, _tag: &str) -> Option<Value> {
-        None
-    }
+    async fn pending_hold(&self, review: &ReviewRef, tag: &str) -> Option<Value>;
 
     /// ENG-1492: standing-runner readiness, read from the queue the standing
-    /// controller polls. The default is for forges that host no standing
-    /// runner to verify.
-    async fn standing_runner_queue(&self) -> Result<Value> {
-        bail!("this forge reports no standing runner queue")
-    }
+    /// controller polls.
+    async fn standing_runner_queue(&self) -> Result<Value>;
 }
 
 /// The Project's recorded Forgejo repository, which carries the review.
@@ -3267,6 +3262,82 @@ mod tests {
         );
         assert_eq!(progress.receipt.review.unwrap().head_sha, head);
         server.verify().await;
+        Ok(())
+    }
+
+    /// With the recorded origin configured and a Git credential for its forge,
+    /// a review reads the forge's repository: an archived source takes no
+    /// release, a read-only one is refused, and a writable one reports the
+    /// review's own outcome as a row.
+    #[tokio::test]
+    async fn a_review_reads_the_recorded_forge_repository_before_any_change() -> Result<()> {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_review_reads_the_recorded_forge_repository_before_any_change"
+        )) {
+            return Ok(());
+        }
+        let home = tempfile::tempdir()?;
+        let config = home.path().join("gitconfig");
+        std::fs::write(
+            &config,
+            "[credential]\n\thelper = \"!f() { echo username=synthetic; echo password=fixture-only; }; f\"\n",
+        )?;
+        std::env::set_var("GIT_CONFIG_GLOBAL", &config);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
+        let forgejo = MockServer::start().await;
+        let id = uuid::Uuid::new_v4();
+        let (site, _login) =
+            crate::projects::test_login::site(json!([{ "id": id, "code": "matter" }])).await;
+        let primary = format!("{}/firm/matter.git", forgejo.uri());
+        crate::projects::test_login::answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            json!({
+                "code": "matter", "status": "open", "firm_id": null, "brand": "neon",
+                "repository_remotes": { "origin": primary,
+                    "forgejo_status": "not_configured" },
+            }),
+        )
+        .await;
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?.join("matter");
+        std::fs::create_dir(&dir)?;
+        git_identity_free_repo(&dir)?;
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            format!("project:\n  host: {}\n  name: matter\n", site.uri()),
+        )?;
+        git_text(&dir, &["remote", "add", "origin", &primary])?;
+        let ledger = Ledger::open(temp.path(), "2.0.0")?;
+        let repository = |archived: bool, push: bool| {
+            json!({"full_name": "firm/matter", "archived": archived, "private": true,
+                   "default_branch": "main", "permissions": {"push": push}})
+        };
+        for (archived, push) in [(true, true), (false, false), (false, true)] {
+            forgejo.reset().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/firm/matter"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(repository(archived, push)))
+                .mount(&forgejo)
+                .await;
+            let outcome =
+                review_checkout(&dir, "2.0.0", Mode::Prepared { land: false }, &ledger).await;
+            match (archived, push) {
+                (true, _) => assert_eq!(outcome?, json!({"status": "archived"})),
+                (false, false) => assert!(
+                    outcome.unwrap_err().to_string().contains("write access"),
+                    "a read-only source is refused"
+                ),
+                _ => {
+                    let row = outcome?;
+                    assert!(row.get("status").is_some(), "{row}");
+                }
+            }
+        }
         Ok(())
     }
 }

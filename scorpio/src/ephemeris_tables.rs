@@ -521,6 +521,30 @@ pub(crate) async fn publish(
         anyhow::bail!("{operation} requires an existing complete bundle");
     }
     let table = calculate_table(source_dir, manifest, from, to)?;
+    publish_table(
+        dir,
+        &table,
+        source,
+        saved,
+        location,
+        duckdb.as_ref(),
+        &operation,
+    )
+    .await
+}
+
+/// Encodes, verifies against an existing bundle, or publishes an already calculated table.
+async fn publish_table(
+    dir: &Path,
+    table: &EphemerisReferenceTable,
+    source: Vec<u8>,
+    saved: Option<(DerivedManifest, String)>,
+    location: Option<String>,
+    duckdb: Option<&Tool>,
+    operation: &TableOperation<'_>,
+) -> Result<TableResult> {
+    let (from, to) = (table.from, table.to_exclusive);
+    let iceberg = location.is_some();
     let batch = batch(&table.rows)?;
     let files = [
         (SOURCE, source),
@@ -531,7 +555,7 @@ pub(crate) async fn publish(
         files.iter().all(|(_, bytes)| bytes.len() <= MAX_FILE_BYTES),
         "reference artifact exceeds byte bound"
     );
-    let content = describe_content(&table, &files, batch.num_rows(), from, to)?;
+    let content = describe_content(table, &files, batch.num_rows(), from, to)?;
     if let Some((saved, derived_sha256)) = saved {
         ensure!(
             saved.content == content,
@@ -582,15 +606,7 @@ pub(crate) async fn publish(
             TableResult::Ready
         });
     }
-    publish_new(
-        dir,
-        &files,
-        content,
-        &batch,
-        location.as_deref(),
-        duckdb.as_ref(),
-    )
-    .await?;
+    publish_new(dir, &files, content, &batch, location.as_deref(), duckdb).await?;
     Ok(TableResult::Ready)
 }
 
@@ -1616,5 +1632,278 @@ mod artifact_tests {
                 .contains("only the pinned DE440 source is eligible"),
             "{error}"
         );
+    }
+
+    fn table() -> EphemerisReferenceTable {
+        EphemerisReferenceTable {
+            schema_version: 1,
+            from: NaiveDate::from_ymd_opt(1900, 1, 1).unwrap(),
+            to_exclusive: NaiveDate::from_ymd_opt(1900, 1, 2).unwrap(),
+            metadata: ephemeris::ReferenceMetadata {
+                algorithm: "synthetic-encoding-fixture",
+                provider_version: env!("CARGO_PKG_VERSION"),
+                source_manifest: crate::ephemeris_download::expected_manifest().unwrap(),
+                delta_t_model: "synthetic",
+                delta_t_sources: ephemeris::delta_t_sources(),
+                node_model: "synthetic",
+                zodiac: ephemeris::Zodiac::Tropical,
+                origin: ephemeris::ObserverOrigin::Geocentric,
+                frame: ephemeris::CoordinateFrame::TrueOfDate,
+                frame_model: "synthetic",
+                north_node: ephemeris::NorthNode::Mean,
+                spk_corrections: &[],
+                gravitational_deflection: false,
+                atmospheric_refraction: false,
+                angular_unit: "degree",
+                distance_unit: "kilometer",
+                rate_time_unit: "day",
+                rate_time_scale: "TDB",
+                rate_window_seconds: 60.0,
+                tt_nanoseconds_origin: "TT",
+                tdb_nanoseconds_origin: "TDB",
+                spk_argument: "synthetic",
+                interpolation_supported: false,
+            },
+            rows: rows(),
+        }
+    }
+
+    fn source() -> Vec<u8> {
+        serde_json::to_vec_pretty(&crate::ephemeris_download::expected_manifest().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn described_content_drops_the_source_manifest_and_names_every_file() {
+        let table = table();
+        let batch = batch(&table.rows).unwrap();
+        let files = files(&batch);
+        let content = describe_content(
+            &table,
+            &files,
+            batch.num_rows(),
+            table.from,
+            table.to_exclusive,
+        )
+        .unwrap();
+        assert_eq!(content.format, FORMAT);
+        assert_eq!(content.row_count, 2);
+        assert!(content.metadata.get("source_manifest").is_none());
+        assert_eq!(content.metadata["algorithm"], "synthetic-encoding-fixture");
+        assert_eq!(content.source_manifest_sha256, digest(&files[0].1));
+        assert_eq!(
+            content
+                .files
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            [SOURCE, PARQUET, CSV]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_calculated_table_publishes_then_reverifies_and_refuses_drift() {
+        let table = table();
+        let (from, to) = (table.from, table.to_exclusive);
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("reference");
+        let reload = || {
+            existing_manifest(&dir, from, to, &source(), false, false)
+                .unwrap()
+                .unwrap()
+        };
+        let ready = publish_table(
+            &dir,
+            &table,
+            source(),
+            None,
+            None,
+            None,
+            &TableOperation::Generate(None),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(ready, TableResult::Ready));
+        for name in [MANIFEST, SOURCE, PARQUET, CSV] {
+            assert!(dir.join(name).is_file(), "{name} missing");
+        }
+
+        let saved = reload();
+        let snapshot = saved.0.snapshot_id.clone();
+        let derived = saved.1.clone();
+        let TableResult::Verified(verified) = publish_table(
+            &dir,
+            &table,
+            source(),
+            Some(saved),
+            None,
+            None,
+            &TableOperation::Verify(None),
+        )
+        .await
+        .unwrap() else {
+            panic!("verification returns a receipt");
+        };
+        assert_eq!(verified.snapshot_id, snapshot);
+        assert_eq!(verified.derived_sha256, derived);
+        assert_eq!((verified.from, verified.to_exclusive), (from, to));
+        assert_eq!(verified.source_sha256, digest(&source()));
+        assert!(verified.iceberg_sha256.is_none() && verified.duckdb_sha256.is_none());
+
+        let saved = reload();
+        assert!(matches!(
+            publish_table(
+                &dir,
+                &table,
+                source(),
+                Some(saved),
+                None,
+                None,
+                &TableOperation::Generate(None),
+            )
+            .await
+            .unwrap(),
+            TableResult::Ready
+        ));
+
+        let mut changed = table.clone();
+        changed.rows[0].position.declination_deg = -23.0;
+        let saved = reload();
+        let error = publish_table(
+            &dir,
+            &changed,
+            source(),
+            Some(saved),
+            None,
+            None,
+            &TableOperation::Verify(None),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("settings or file identities differ"),
+            "{error}"
+        );
+
+        std::fs::write(dir.join(CSV), b"tampered").unwrap();
+        let saved = reload();
+        let error = publish_table(
+            &dir,
+            &table,
+            source(),
+            Some(saved),
+            None,
+            None,
+            &TableOperation::Verify(None),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            error.to_string().contains("differs from its checksum"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_iceberg_table_publishes_and_reverifies_its_snapshot() {
+        let table = table();
+        let (from, to) = (table.from, table.to_exclusive);
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("reference");
+        let location = crate::ephemeris_iceberg::location(&dir).unwrap();
+        publish_table(
+            &dir,
+            &table,
+            source(),
+            None,
+            Some(location.clone()),
+            None,
+            &TableOperation::Generate(None),
+        )
+        .await
+        .unwrap();
+        let saved = existing_manifest(&dir, from, to, &source(), true, false)
+            .unwrap()
+            .unwrap();
+        let TableResult::Verified(verified) = publish_table(
+            &dir,
+            &table,
+            source(),
+            Some(saved),
+            Some(location),
+            None,
+            &TableOperation::Verify(None),
+        )
+        .await
+        .unwrap() else {
+            panic!("verification returns a receipt");
+        };
+        assert!(verified.iceberg_sha256.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_observation_counts_days_rows_bodies_and_storage() {
+        let table = table();
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("reference");
+        publish_table(
+            &dir,
+            &table,
+            source(),
+            None,
+            None,
+            None,
+            &TableOperation::Generate(None),
+        )
+        .await
+        .unwrap();
+        for name in [
+            crate::ephemeris_duckdb::RECEIPT,
+            crate::ephemeris_duckdb::QUERY,
+            crate::ephemeris_duckdb::DATABASE,
+        ] {
+            std::fs::write(dir.join(name), b"synthetic").unwrap();
+        }
+        let bytes = read_bounded(&dir.join(MANIFEST), MAX_MANIFEST_BYTES).unwrap();
+        let saved: DerivedManifest = serde_json::from_slice(&bytes).unwrap();
+        let batch = batch(&table.rows).unwrap();
+        let parquet = std::fs::read(dir.join(PARQUET)).unwrap();
+        let observed = observation(
+            &dir,
+            &saved,
+            &batch,
+            &parquet,
+            false,
+            crate::ephemeris_duckdb::QueryObservations::default(),
+        )
+        .unwrap();
+        let value = serde_json::to_value(&observed).unwrap();
+        assert_eq!(value["coverage_days"], 1);
+        assert_eq!(value["row_count"], 2);
+        assert_eq!(value["body_count"], 2);
+        assert_eq!(value["reference_snapshot_id"], saved.snapshot_id.as_str());
+        assert_eq!(value["storage"]["files"], 7);
+        assert_eq!(value["storage"]["duckdb_bytes"], 9);
+        assert_eq!(value["context"]["os"], std::env::consts::OS);
+
+        let wrong = RecordBatch::try_from_iter([(
+            "body",
+            Arc::new(Int64Array::from(vec![1_i64])) as ArrayRef,
+        )])
+        .unwrap();
+        let error = observation(
+            &dir,
+            &saved,
+            &wrong,
+            &parquet,
+            false,
+            crate::ephemeris_duckdb::QueryObservations::default(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("reference body type"));
     }
 }

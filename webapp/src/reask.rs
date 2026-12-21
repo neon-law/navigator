@@ -249,3 +249,54 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::{get_reask, InjectedReask, ReaskData};
+    use crate::people::ViewerRole;
+    use crate::workspace_agenda::server_harness::{serve, serve_with};
+    use store::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn the_loader_assembles_the_injected_screen_for_lawyers_only() {
+        let data = ReaskData {
+            notation_id: "00000000-0000-0000-0000-00000000002a".into(),
+            flagged: Vec::new(),
+            note: Some("Confirm the spelling".into()),
+        };
+        let view = serve_with(
+            InjectedReask(data.clone()),
+            ViewerRole::Lawyer,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            get_reask(),
+        )
+        .await
+        .expect("a lawyer opens the re-ask screen");
+        assert!(view.data == data);
+        assert_eq!(view.csrf_token, "synthetic-csrf");
+        assert_eq!(view.role, ViewerRole::Lawyer);
+        assert!(!view.firm_name.is_empty());
+
+        let empty = serve(
+            ViewerRole::Owner,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            get_reask(),
+        )
+        .await
+        .unwrap();
+        assert!(empty.data == ReaskData::default());
+        assert!(serve(
+            ViewerRole::Client,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            get_reask(),
+        )
+        .await
+        .is_err());
+    }
+}

@@ -30,10 +30,6 @@ impl Rule for M057RelativeLinkResolves {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        crate::description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let dir = file.path.parent().unwrap_or_else(|| Path::new("."));
         let mut violations = Vec::new();

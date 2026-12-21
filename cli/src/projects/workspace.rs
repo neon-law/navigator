@@ -840,4 +840,78 @@ mod tests {
         assert!(error.to_string().contains("git fetch"), "{error:#}");
         Ok(())
     }
+
+    /// A configured Jujutsu checkout reports whether it trails fetched main.
+    #[tokio::test]
+    async fn inspection_reports_a_configured_checkout_against_fetched_main() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::inspection_reports_a_configured_checkout_against_fetched_main"
+        )) {
+            return;
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        std::env::set_var(
+            super::super::workspace_root::WORKSPACE_ROOT_ENV,
+            workspace.path(),
+        );
+        let checkout = workspace.path().join("sample-matter");
+        std::fs::create_dir_all(checkout.join(".jj")).unwrap();
+        std::fs::write(checkout.join("navigator.yaml"), "project: sample-matter\n").unwrap();
+        let _jj = super::super::test_login::jj_stand_in();
+        let status = serde_json::json!({
+            "code": "sample-matter",
+            "repository_remotes": {"origin": "ftp://forge.example.test/firm/sample-matter"},
+        });
+        let unread = inspect(&status).await;
+        assert_eq!(
+            unread["checkout"],
+            "Jujutsu checkout is current with fetched main"
+        );
+        assert_eq!(
+            unread["forgejo_local_access"],
+            "Forgejo remote is missing; run project setup"
+        );
+        git(&checkout, &["init", "--quiet"]).await.unwrap();
+        git(
+            &checkout,
+            &["config", "user.email", "synthetic@example.test"],
+        )
+        .await
+        .unwrap();
+        git(&checkout, &["config", "user.name", "Synthetic"])
+            .await
+            .unwrap();
+        git(&checkout, &["config", "commit.gpgsign", "false"])
+            .await
+            .unwrap();
+        git(
+            &checkout,
+            &["commit", "--quiet", "--allow-empty", "-m", "base"],
+        )
+        .await
+        .unwrap();
+        let behind = inspect(&status).await;
+        assert_eq!(
+            behind["checkout"],
+            "Jujutsu checkout is behind by 1 from fetched main"
+        );
+        // Run from the checkout itself, its own remote is the one probed.
+        std::env::set_current_dir(&checkout).unwrap();
+        git(
+            &checkout,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://forge.example.test/other",
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            inspect(&status).await["forgejo_local_access"],
+            "Forgejo repository has an unsupported transport"
+        );
+    }
 }

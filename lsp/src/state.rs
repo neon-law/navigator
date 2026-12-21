@@ -802,6 +802,35 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
 
     const GITHUB_URI: &str = "file:///templates/github/create_issue.md";
 
+    #[test]
+    fn change_surface_scoping_follows_the_yaml_nesting() {
+        use super::{in_frontmatter_block, under_change_surface_choices};
+        let at = |text: &str, needle: &str| text.find(needle).unwrap();
+        // A choice nested under another question's choices is not a surface.
+        let other = "---\nchoices:\n  delivery:\n    web: By web form\n---\n";
+        assert!(in_frontmatter_block(other, at(other, "web"), "choices:"));
+        assert!(!under_change_surface_choices(other, at(other, "web")));
+        // The role key must hang directly off the top-level `choices:` map.
+        let nested = "---\nprompts:\n  change_surface:\n    web: Web\n---\n";
+        assert!(!under_change_surface_choices(nested, at(nested, "web")));
+        // A key at the top level has no parent at all.
+        assert!(!under_change_surface_choices("web: x\n", 0));
+        let spaced = "---\nchoices:\n  change_surface:\n\n    web: Web\n---\n";
+        assert!(under_change_surface_choices(spaced, at(spaced, "web")));
+        // Outside a frontmatter fence nothing is in a block.
+        assert!(!in_frontmatter_block(
+            "choices:\n  web: x\n",
+            12,
+            "choices:"
+        ));
+        assert!(!in_frontmatter_block(
+            "---\nchoices:\n  web: x\n",
+            18,
+            "choices:"
+        ));
+        assert!(!in_frontmatter_block(other, 1, "choices:"));
+    }
+
     fn github_hover(line: u32, character: u32) -> Option<String> {
         let mut server = Server::new();
         open(&mut server, GITHUB_URI, GITHUB_NOTATION);
@@ -1232,5 +1261,33 @@ kind: filing\n\
         let uri = Uri::from_str("file:///wf.md").unwrap();
         // Line 3 `  BEGIN:` — a marker, not a catalog step, no violation.
         assert!(hover_markup(&server, &uri, 3, 3).is_none());
+    }
+
+    #[test]
+    fn unknown_documents_and_encoded_uris_degrade_quietly() {
+        let server = Server::new();
+        let missing = Uri::from_str("file:///missing.md").unwrap();
+        let origin = Position::new(0, 0);
+        assert!(server.completion(&missing, origin).is_empty());
+        assert!(server
+            .code_actions(&missing, Range::new(origin, origin))
+            .is_empty());
+        assert_eq!(
+            super::uri_to_path(&Uri::from_str("file:///a%20b.md").unwrap()),
+            std::path::PathBuf::from("/a b.md")
+        );
+        assert_eq!(super::percent_decode("%zz%4"), "%zz%4");
+        assert_eq!(
+            super::uri_to_path(&Uri::from_str("untitled:note").unwrap()),
+            std::path::PathBuf::from("untitled:note")
+        );
+        assert!(!super::in_frontmatter_block("# body", 0, "questionnaire:"));
+        assert!(!super::in_frontmatter_block(
+            "---\nno closer",
+            5,
+            "questionnaire:"
+        ));
+        assert!(!super::on_top_level_key_line("---\nkind: x", 5, "kind"));
+        assert!(!super::on_top_level_key_line("# body", 0, "kind"));
     }
 }

@@ -134,4 +134,98 @@ mod tests {
         assert_eq!(details.country, "US");
         assert!(form("Atlantis Synthetic").validate().is_none());
     }
+
+    fn form() -> BirthDetailsForm {
+        BirthDetailsForm {
+            birth_date: "1990-06-15".parse().unwrap(),
+            birth_time: "10:30".parse().unwrap(),
+            city: "New York City".into(),
+            country: "US".into(),
+        }
+    }
+
+    fn location(response: &Response) -> &str {
+        response.headers()[axum::http::header::LOCATION]
+            .to_str()
+            .unwrap()
+    }
+
+    /// Only Vesta's browser session reaches the store; each outcome returns to the matching profile.
+    #[tokio::test]
+    async fn the_doors_save_and_remove_only_on_vesta_for_the_signed_person() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let person = store::test_support::ensure_person(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic Chart Client",
+                    "synthetic-chart-client@example.com",
+                    store::persons::Role::Client,
+                ),
+            )
+            .await;
+            let state = crate::expense_forms::tests::admin_state(db).await;
+            let session = |person_id: Option<Uuid>, role: store::persons::Role| {
+                let mut session = SessionData::fresh("synthetic-chart", role);
+                session.person_id = person_id;
+                session.source = SessionSource::Browser;
+                AuthedSession(session)
+            };
+            let refused = save(
+                State(state.clone()),
+                session(Some(person.id), store::persons::Role::Client),
+                Ok(Form(form())),
+            )
+            .await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+            let refused = remove(
+                State(state.clone()),
+                session(Some(person.id), store::persons::Role::Client),
+            )
+            .await;
+            assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+            views::brand::scope(&views::brand::VESTA_BRANDING, async {
+                let saved = save(
+                    State(state.clone()),
+                    session(Some(person.id), store::persons::Role::Client),
+                    Ok(Form(form())),
+                )
+                .await;
+                assert_eq!(location(&saved), VESTA_CHART_PATH);
+                let mut invalid = form();
+                invalid.city = "  ".into();
+                let rejected = save(
+                    State(state.clone()),
+                    session(Some(person.id), store::persons::Role::Lawyer),
+                    Ok(Form(invalid)),
+                )
+                .await;
+                assert_eq!(
+                    location(&rejected),
+                    format!("{PROFILE_PATH}?birth_details=invalid#birth-details")
+                );
+                let removed = remove(
+                    State(state.clone()),
+                    session(Some(person.id), store::persons::Role::Client),
+                )
+                .await;
+                assert_eq!(
+                    location(&removed),
+                    "/portal/profile?birth_details=removed#birth-details"
+                );
+                let unknown = save(
+                    State(state.clone()),
+                    session(Some(Uuid::now_v7()), store::persons::Role::Client),
+                    Ok(Form(form())),
+                )
+                .await;
+                assert_eq!(
+                    location(&unknown),
+                    "/portal/profile?birth_details=unavailable#birth-details"
+                );
+            })
+            .await;
+        })
+        .await;
+    }
 }

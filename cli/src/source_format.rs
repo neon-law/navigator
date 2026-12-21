@@ -479,4 +479,82 @@ mod tests {
         let body = "# No header\n\nMarkdown stays as written.\n";
         assert_eq!(format_source(body, Source::Draft).unwrap(), body);
     }
+
+    #[test]
+    fn run_maps_a_clean_tree_a_pending_rewrite_and_a_bad_target_to_exit_codes() {
+        use std::process::ExitCode;
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(super::run(root.path(), true), ExitCode::SUCCESS);
+        let manifest = root.path().join("navigator.yaml");
+        std::fs::write(&manifest, "project: { name: example }\n").unwrap();
+        assert_eq!(super::run(root.path(), true), ExitCode::FAILURE);
+        let gated = super::gate(root.path(), |_| true);
+        assert_eq!(gated.len(), 1);
+        assert_eq!(gated[0].location, "navigator.yaml");
+        assert!(gated[0].message.contains("run navigator format"));
+        assert_eq!(super::run(root.path(), false), ExitCode::SUCCESS);
+        assert_eq!(
+            std::fs::read_to_string(&manifest).unwrap(),
+            "project:\n  name: example\n"
+        );
+        assert_eq!(
+            super::run(&root.path().join("missing"), true),
+            ExitCode::from(2)
+        );
+        assert_eq!(super::run(&manifest, true), ExitCode::from(2));
+    }
+
+    #[test]
+    fn sequence_bodies_empty_headers_and_keep_and_strip_chomping_round_trip() {
+        let library = "clauses:\n- id: one\n  body: \"Kept with two breaks.\\n\\n\"\n- id: two\n  body: \"No trailing break\"\n- id: three\n  body: \"\"\n";
+        let formatted = format_source(library, Source::Library).unwrap();
+        assert!(formatted.contains("body: |+"), "{formatted}");
+        assert!(formatted.contains("body: |-"), "{formatted}");
+        let before: serde_yaml::Value = serde_yaml::from_str(library).unwrap();
+        let after: serde_yaml::Value = serde_yaml::from_str(&formatted).unwrap();
+        assert_eq!(before, after);
+
+        // A marker-like word in the text pushes the body marker longer.
+        let collides = "note: NAVIGATOR_FORMAT_BODY_ appears here\nitem:\n  body: \"text\\n\"\n";
+        let formatted = format_source(collides, Source::Library).unwrap();
+        assert!(formatted.contains("NAVIGATOR_FORMAT_BODY_ appears here"));
+        assert!(formatted.contains("body: |\n    text\n"), "{formatted}");
+
+        assert_eq!(format_source("", Source::Library).unwrap(), "");
+        let empty_header = "---\n\n---\nbody\n";
+        assert_eq!(
+            format_source(empty_header, Source::Draft).unwrap(),
+            empty_header
+        );
+    }
+
+    #[test]
+    fn attached_comments_survive_only_when_formatting_keeps_their_fields() {
+        let commented = "kind: letter # the frame\ntitle: 'A # not a comment'\n";
+        assert_eq!(
+            format_source(commented, Source::Library).unwrap(),
+            commented
+        );
+        let moved = "---\nitems: [one, two] # inline\n---\nbody\n";
+        let error = format_source(moved, Source::Draft).unwrap_err();
+        assert!(format!("{error:#}").contains("YAML comment"), "{error:#}");
+        let leading = "# A leading note\nexample@1:\n  body: |\n    Text.\n";
+        let formatted = format_source(leading, Source::Library).unwrap();
+        assert!(formatted.starts_with("# A leading note\n"), "{formatted}");
+        assert!(format_source("key: [unterminated", Source::Manifest).is_err());
+    }
+
+    #[test]
+    fn comment_start_ignores_hashes_inside_quotes_and_words() {
+        assert_eq!(super::comment_start("key: value # note"), Some(11));
+        assert_eq!(super::comment_start("key: \"a # b\""), None);
+        assert_eq!(super::comment_start("key: a#b"), None);
+        assert_eq!(
+            super::comment_start("key: \"esc \\\" # in\" # out"),
+            Some(19)
+        );
+        assert_eq!(super::fence_marker("    ```"), None);
+        assert_eq!(super::fence_marker("~~~~ rust"), Some(('~', 4, false)));
+        assert_eq!(super::fence_marker("``"), None);
+    }
 }

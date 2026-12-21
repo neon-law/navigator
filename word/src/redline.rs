@@ -800,4 +800,47 @@ mod tests {
         let error = against(&render(V2), b"not a package", AUTHOR).unwrap_err();
         assert!(matches!(error, RedlineError::PreviousWithoutProvenance));
     }
+
+    #[test]
+    fn a_previous_package_carrying_comments_is_refused() {
+        let previous = render(V1);
+        let document = document_xml(&previous).replace(
+            "<w:r><w:t xml:space=\"preserve\">Keep receipts",
+            "<w:r><w:commentReference w:id=\"1\"/></w:r><w:r><w:t xml:space=\"preserve\">Keep receipts",
+        );
+        let error = against(&render(V2), &rebuild(&previous, &document), AUTHOR).unwrap_err();
+        assert!(matches!(error, RedlineError::PreviousCommented));
+    }
+
+    #[test]
+    fn tables_ride_verbatim_and_consecutive_deletions_are_each_struck() {
+        let previous = concat!(
+            "# Title\n\n",
+            "| Party | Role |\n| --- | --- |\n| Ada | Client |\n\n",
+            "First removed paragraph about deposits.\n\n",
+            "Second removed paragraph about refunds.\n\n",
+            "Kept closing paragraph.\n",
+        );
+        let current = concat!(
+            "# Title\n\n",
+            "| Party | Role |\n| --- | --- |\n| Ada | Client |\n\n",
+            "Kept closing paragraph.\n\n",
+            "Z\n",
+        );
+        let redline = against(&render(current), &render(previous), AUTHOR).unwrap();
+        assert_eq!(redline.counts.deletions, 2);
+        assert_eq!(redline.counts.insertions, 1);
+        let document = document_xml(&redline.bytes);
+        assert!(document.contains("<w:tbl>"));
+        assert!(paragraph_containing(&document, "about deposits").contains("<w:delText"));
+        assert!(paragraph_containing(&document, "about refunds").contains("<w:delText"));
+    }
+
+    #[test]
+    fn similarity_scores_short_and_disjoint_text() {
+        assert_eq!(super::similarity("a", "a"), 100);
+        assert_eq!(super::similarity("a", "b"), 0);
+        assert_eq!(super::similarity("abcd", "wxyz"), 0);
+        assert!(super::similarity("night", "nacht") < 100);
+    }
 }

@@ -253,6 +253,13 @@ mod tests {
         assert_eq!(outcome(&bound, named).await, Ok(1));
     }
 
+    #[tokio::test]
+    async fn the_command_exits_two_when_the_draft_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = super::run(Some(dir.path().join("missing.md")), None, None).await;
+        assert_eq!(code, std::process::ExitCode::from(2));
+    }
+
     fn pin(jurisdiction: &str, practice_area: &str, version: &str) -> SkillPin {
         SkillPin {
             jurisdiction: jurisdiction.to_string(),

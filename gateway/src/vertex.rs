@@ -669,6 +669,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_empty_reply_is_refused_and_names_no_provider_content() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "content": [{"type": "text", "text": ""}],
+                "usage": {"input_tokens": 1, "output_tokens": 0}
+            })))
+            .mount(&server)
+            .await;
+        let provider = a_provider(server.uri());
+        assert_eq!(provider.model_id(), crate::rates::SONNET_5_5);
+        let error = provider.complete(a_request()).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("no text content and no tool calls"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
     async fn a_mixed_text_and_tool_use_reply_carries_both() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))

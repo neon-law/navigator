@@ -78,11 +78,6 @@ impl Rule for F125OutlineSubsectionIsQuoted {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "A subsection under a numbered section must be a lettered block quote, not a \
-         flush-left bold-led paragraph"
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let Some(fm) = frontmatter::extract(&file.contents) else {
             return Vec::new();

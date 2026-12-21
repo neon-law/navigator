@@ -1712,3 +1712,772 @@ fn summarize(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::tests::{claim, date};
+    use super::*;
+
+    fn fixed_fee(service: Service, cents: i32) -> Work {
+        claim(
+            service,
+            Some(Authorization::FixedFee {
+                reference: "sample-fixed-fee".into(),
+                cents,
+            }),
+        )
+    }
+
+    fn capped(covered_minutes: i32, pending_minutes: i32) -> Work {
+        claim(
+            Service::LegalEasePaymentAuthorization,
+            Some(Authorization::CappedHours {
+                reference: "sample-authorization".into(),
+                rate_cents_per_hour: 6_000,
+                covered_minutes,
+                pending_minutes,
+            }),
+        )
+    }
+
+    fn invalid(result: Result<(), ClaimError>) -> String {
+        match result {
+            Err(ClaimError::Invalid(message)) => message.to_owned(),
+            other => panic!("expected an invalid claim, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn labels_reject_blank_padded_long_or_control_text() {
+        assert!(label("sample-reference"));
+        assert!(!label(""));
+        assert!(!label(" padded"));
+        assert!(!label(&"x".repeat(129)));
+        assert!(label(&"x".repeat(128)));
+        assert!(!label("line\u{7}bell"));
+    }
+
+    #[test]
+    fn estimates_refuse_malformed_authorizations_and_wait_for_confirmed_time() {
+        for authorization in [
+            Authorization::FixedFee {
+                reference: String::new(),
+                cents: 100,
+            },
+            Authorization::FixedFee {
+                reference: "sample".into(),
+                cents: 0,
+            },
+            Authorization::CappedHours {
+                reference: "sample".into(),
+                rate_cents_per_hour: 0,
+                covered_minutes: 60,
+                pending_minutes: 0,
+            },
+            Authorization::CappedHours {
+                reference: "sample".into(),
+                rate_cents_per_hour: 100,
+                covered_minutes: 0,
+                pending_minutes: 0,
+            },
+            Authorization::CappedHours {
+                reference: "sample".into(),
+                rate_cents_per_hour: 100,
+                covered_minutes: 60,
+                pending_minutes: -1,
+            },
+        ] {
+            let work = claim(Service::LegalEaseLegalGuard, Some(authorization));
+            assert!(matches!(work.estimate(), Err(ClaimError::Invalid(_))));
+            assert!(work
+                .validate("LegalEASE", date("2026-11-21"), false)
+                .is_err());
+        }
+        let mut advice = fixed_fee(Service::AragAdviceOnly, 5_000);
+        advice.attorney_minutes = None;
+        assert_eq!(advice.estimate().unwrap(), None, "advice needs its time");
+        let mut representation = fixed_fee(Service::AragRepresentation, 5_000);
+        representation.attorney_minutes = None;
+        assert_eq!(representation.estimate().unwrap(), Some(5_000));
+        let mut hours = capped(60, 0);
+        hours.attorney_minutes = None;
+        assert_eq!(hours.estimate().unwrap(), None);
+        assert_eq!(hours.covered_time(), None);
+        hours.attorney_minutes = Some(30);
+        assert_eq!(hours.covered_time(), Some((30, 30)));
+        hours.attorney_minutes = Some(600);
+        assert_eq!(hours.covered_time(), Some((60, 0)));
+        assert_eq!(hours.estimate().unwrap(), Some(6_000));
+        assert_eq!(fixed_fee(Service::Manual, 100).covered_time(), None);
+    }
+
+    #[test]
+    fn validation_refuses_future_service_blank_benefits_and_nonpositive_minutes() {
+        let today = date("2026-11-21");
+        let mut work = fixed_fee(Service::LegalEaseLegalGuard, 9_000);
+        work.performed_on = date("2026-11-22");
+        assert!(invalid(work.validate("LegalEASE", today, false)).contains("service date"));
+        work.performed_on = date("2026-11-01");
+        work.benefit = " padded".into();
+        assert!(work.validate("LegalEASE", today, false).is_err());
+        work.benefit = "SYNTHETIC".into();
+        work.attorney_minutes = Some(0);
+        assert!(work.validate("LegalEASE", today, false).is_err());
+        work.attorney_minutes = None;
+        assert!(work.validate("LegalEASE", today, false).is_ok());
+    }
+
+    #[test]
+    fn an_unconfigured_benefit_is_ready_only_with_a_verified_carrier_fee() {
+        let as_of = date("2026-11-21");
+        let ready = fixed_fee(Service::LegalEaseLegalGuard, 9_000)
+            .filing(None, None, as_of)
+            .unwrap();
+        assert_eq!(ready.status, FilingStatus::Ready);
+        assert_eq!(ready.due_on, None);
+        assert_eq!(ready.fileable_on, None);
+        for work in [
+            fixed_fee(Service::Manual, 9_000),
+            claim(Service::LegalEaseLegalGuard, None),
+        ] {
+            assert_eq!(
+                work.filing(None, None, as_of).unwrap().status,
+                FilingStatus::VerifyTerms
+            );
+        }
+    }
+
+    #[test]
+    fn filing_triggers_follow_service_hours_and_closure() {
+        let mut rule = FilingRule {
+            benefit_code: "SYNTHETIC".into(),
+            effective_on: date("2026-10-01"),
+            trigger: FilingTrigger::ServiceCompleted,
+            filing_window_days: None,
+            filing_destination: "https://plan.example/claims".into(),
+            filer: "Handling lawyer".into(),
+        };
+        let work = capped(60, 0);
+        let as_of = date("2026-11-21");
+        let filing = work.filing(Some(&rule), None, as_of).unwrap();
+        assert_eq!(filing.status, FilingStatus::Ready);
+        assert_eq!(filing.due_on, None, "no window, no due date");
+        assert_eq!(filing.fileable_on, Some(date("2026-11-01")));
+        rule.trigger = FilingTrigger::HoursExhausted;
+        assert_eq!(
+            work.filing(Some(&rule), None, as_of).unwrap().fileable_on,
+            Some(date("2026-11-01")),
+            "90 minutes exhaust a 60-minute cap"
+        );
+        assert_eq!(
+            capped(120, 0)
+                .filing(Some(&rule), None, as_of)
+                .unwrap()
+                .status,
+            FilingStatus::Accruing
+        );
+        rule.trigger = FilingTrigger::MatterClosed;
+        let closed = work
+            .filing(Some(&rule), Some(date("2026-10-15")), as_of)
+            .unwrap();
+        assert_eq!(
+            closed.fileable_on,
+            Some(date("2026-11-01")),
+            "closure before service counts from the service date"
+        );
+        assert_eq!(
+            work.filing(Some(&rule), Some(date("2026-11-30")), as_of)
+                .unwrap()
+                .status,
+            FilingStatus::Accruing,
+            "a future closure has not occurred"
+        );
+        rule.filing_window_days = Some(u32::MAX);
+        let far = Work {
+            performed_on: NaiveDate::MAX - Days::new(1),
+            ..work.clone()
+        };
+        rule.trigger = FilingTrigger::ServiceCompleted;
+        assert!(far.filing(Some(&rule), None, NaiveDate::MAX).is_err());
+    }
+
+    #[test]
+    fn a_recorded_due_date_and_interim_authorization_govern_the_stored_claim() {
+        let rule = FilingRule {
+            benefit_code: "SYNTHETIC".into(),
+            effective_on: date("2026-10-01"),
+            trigger: FilingTrigger::MatterClosed,
+            filing_window_days: Some(10),
+            filing_destination: "https://plan.example/claims".into(),
+            filer: "Handling lawyer".into(),
+        };
+        let mut state = ClaimState::new(fixed_fee(Service::LegalEaseLegalGuard, 9_000));
+        state.filing_due_on = Some(date("2026-11-20"));
+        let due = state.filing(Some(&rule), None, date("2026-11-19")).unwrap();
+        assert_eq!(due.status, FilingStatus::Ready);
+        assert_eq!(due.fileable_on, Some(date("2026-11-10")));
+        assert_eq!(
+            state
+                .filing(Some(&rule), None, date("2026-11-21"))
+                .unwrap()
+                .status,
+            FilingStatus::Expired
+        );
+        let unpriced = ClaimState {
+            filing_due_on: Some(date("2026-11-20")),
+            ..ClaimState::new(claim(Service::LegalEaseLegalGuard, None))
+        };
+        let verify = unpriced
+            .filing(Some(&rule), None, date("2026-11-19"))
+            .unwrap();
+        assert_eq!(verify.status, FilingStatus::VerifyTerms);
+        assert_eq!(verify.fileable_on, None);
+
+        let mut interim = ClaimState::new(fixed_fee(Service::LegalEaseLegalGuard, 9_000));
+        let as_of = date("2026-11-21");
+        assert_eq!(
+            interim.filing(Some(&rule), None, as_of).unwrap().status,
+            FilingStatus::Accruing
+        );
+        interim
+            .apply(
+                date("2026-11-05"),
+                &Event::PreparedWithInterimAuthorization {
+                    authorization_reference: "sample-interim".into(),
+                },
+            )
+            .unwrap();
+        let filing = interim.filing(Some(&rule), None, as_of).unwrap();
+        assert_eq!(filing.status, FilingStatus::Ready);
+        assert_eq!(filing.fileable_on, Some(date("2026-11-05")));
+        assert_eq!(
+            interim
+                .filing(Some(&rule), None, date("2026-11-04"))
+                .unwrap()
+                .status,
+            FilingStatus::Accruing,
+            "the interim authorization is not yet in effect"
+        );
+    }
+
+    #[test]
+    fn event_references_are_normalized_and_blank_evidence_is_refused() {
+        let line = RemittanceLine {
+            claim_reference: " CLAIM-7 ".into(),
+            explanation_asset_id: Uuid::nil(),
+            notice_message_id: None,
+        };
+        let cases = [
+            (
+                Event::ProviderReference {
+                    provider_reference: "SAMPLE-Claim".into(),
+                },
+                Some(("claim", "sample-claim")),
+            ),
+            (
+                Event::Correction {
+                    provider_reference: "Sample-Corrected".into(),
+                    claimed_cents: None,
+                },
+                Some(("claim", "sample-corrected")),
+            ),
+            (
+                Event::Payment {
+                    reference: "PAY-1".into(),
+                    cents: 100,
+                    remittance: Some(line.clone()),
+                },
+                Some(("payment", "pay-1 claim-7")),
+            ),
+            (
+                Event::PaymentReferenced {
+                    reference: "hand-entered".into(),
+                    cents: 100,
+                    payment_number: "PAY-2".into(),
+                    remittance: line,
+                },
+                Some(("payment", "pay-2 claim-7")),
+            ),
+            (
+                Event::Reversal {
+                    reference: "Reversal-1".into(),
+                    cents: 100,
+                },
+                Some(("payment", "reversal-1")),
+            ),
+            (Event::Prepared, None),
+            (
+                Event::Approval {
+                    reference: "approval".into(),
+                    cents: 100,
+                },
+                None,
+            ),
+            (
+                Event::PreparedWithInterimAuthorization {
+                    authorization_reference: "interim".into(),
+                },
+                None,
+            ),
+        ];
+        for (event, expected) in cases {
+            assert_eq!(
+                event.reference().unwrap(),
+                expected.map(|(kind, value)| (kind, value.to_owned())),
+                "{event:?}"
+            );
+        }
+        for event in [
+            Event::Denial {
+                reference: String::new(),
+            },
+            Event::Approval {
+                reference: " padded".into(),
+                cents: 100,
+            },
+            Event::PreparedWithInterimAuthorization {
+                authorization_reference: String::new(),
+            },
+            Event::Submission {
+                provider_reference: None,
+                sent_message_id: Some(" padded".into()),
+                claimed_cents: None,
+            },
+            Event::Payment {
+                reference: String::new(),
+                cents: 100,
+                remittance: None,
+            },
+        ] {
+            assert!(
+                matches!(event.reference(), Err(ClaimError::Invalid(_))),
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn claim_transitions_refuse_out_of_order_dates_stages_and_amounts() {
+        let on = date("2026-11-21");
+        let mut state = ClaimState::new(fixed_fee(Service::LegalEaseLegalGuard, 9_000));
+        assert!(invalid(state.apply(date("2026-10-01"), &Event::Prepared)).contains("precedes"));
+        let mut revised = fixed_fee(Service::LegalEaseLegalGuard, 8_000);
+        revised.benefit = "REVISED".into();
+        state
+            .apply(
+                on,
+                &Event::WorkRecorded {
+                    work: revised.clone(),
+                },
+            )
+            .unwrap();
+        assert_eq!(state.work.benefit, "REVISED");
+        state
+            .apply(
+                on,
+                &Event::AuthorizationConfirmed {
+                    authorization: Authorization::FixedFee {
+                        reference: "sample-confirmed".into(),
+                        cents: 9_000,
+                    },
+                },
+            )
+            .unwrap();
+        assert!(state
+            .apply(
+                on,
+                &Event::AuthorizationConfirmed {
+                    authorization: Authorization::FixedFee {
+                        reference: "sample-confirmed".into(),
+                        cents: -1,
+                    },
+                },
+            )
+            .is_err());
+        state.work.authorization = Some(Authorization::FixedFee {
+            reference: "sample-confirmed".into(),
+            cents: 9_000,
+        });
+        assert!(
+            state
+                .apply(
+                    on,
+                    &Event::Approval {
+                        reference: "early".into(),
+                        cents: 100
+                    }
+                )
+                .is_err(),
+            "no approval before submission"
+        );
+        assert!(state
+            .apply(
+                on,
+                &Event::Payment {
+                    reference: "early".into(),
+                    cents: 100,
+                    remittance: None
+                }
+            )
+            .is_err());
+        state.apply(on, &Event::Prepared).unwrap();
+        assert!(
+            state
+                .apply(on, &Event::WorkRecorded { work: revised })
+                .is_err(),
+            "work is fixed once prepared"
+        );
+        assert!(invalid(state.apply(
+            on,
+            &Event::Submission {
+                provider_reference: Some("sample-claim".into()),
+                sent_message_id: None,
+                claimed_cents: Some(9_001),
+            },
+        ))
+        .contains("exceeds"));
+        assert!(state
+            .apply(
+                on,
+                &Event::Submission {
+                    provider_reference: Some("sample-claim".into()),
+                    sent_message_id: None,
+                    claimed_cents: Some(0),
+                },
+            )
+            .is_err());
+        state
+            .apply(
+                on,
+                &Event::Submission {
+                    provider_reference: Some("sample-claim".into()),
+                    sent_message_id: None,
+                    claimed_cents: Some(9_000),
+                },
+            )
+            .unwrap();
+        assert_eq!(state.stage, Stage::Submitted);
+    }
+
+    #[test]
+    fn a_submitted_claim_takes_receipts_corrections_approval_and_cash_in_order() {
+        let on = date("2026-11-21");
+        let mut state = ClaimState::new(fixed_fee(Service::LegalEaseLegalGuard, 9_000));
+        state
+            .apply(
+                on,
+                &Event::Submission {
+                    provider_reference: Some("sample-claim".into()),
+                    sent_message_id: None,
+                    claimed_cents: None,
+                },
+            )
+            .unwrap();
+        assert!(state
+            .apply(
+                date("2026-11-20"),
+                &Event::Approval {
+                    reference: "late".into(),
+                    cents: 100
+                }
+            )
+            .is_err());
+        let receipt = |reference: &str| Event::ReceiptFiled {
+            asset_id: Uuid::nil(),
+            sha256: "0".repeat(64),
+            provider_reference: reference.into(),
+            message_id: None,
+        };
+        assert!(state.apply(on, &receipt("other-claim")).is_err());
+        state.apply(on, &receipt("SAMPLE-CLAIM")).unwrap();
+        assert_eq!(state.receipt_asset_id, Some(Uuid::nil()));
+        state
+            .apply(
+                date("2026-11-22"),
+                &Event::Correction {
+                    provider_reference: "sample-corrected".into(),
+                    claimed_cents: Some(8_500),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            state.submitted_on,
+            Some(on),
+            "a correction keeps the filing date"
+        );
+        assert_eq!(state.claimed_cents, Some(8_500));
+        assert!(state
+            .apply(
+                on,
+                &Event::Approval {
+                    reference: "zero".into(),
+                    cents: 0
+                }
+            )
+            .is_err());
+        state
+            .apply(
+                on,
+                &Event::Approval {
+                    reference: "approval".into(),
+                    cents: 8_500,
+                },
+            )
+            .unwrap();
+        assert_eq!(state.stage, Stage::Approved);
+        assert_eq!(state.outstanding(), Some(8_500));
+        state
+            .apply(
+                on,
+                &Event::Payment {
+                    reference: "pay".into(),
+                    cents: 9_000,
+                    remittance: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(state.outstanding(), Some(0), "overpayment floors at zero");
+    }
+
+    #[test]
+    fn a_matched_payment_number_and_reversals_never_exceed_the_cash_received() {
+        let on = date("2026-11-21");
+        let mut state = ClaimState::new(fixed_fee(Service::LegalEaseLegalGuard, 9_000));
+        state.submitted_on = Some(on);
+        state.stage = Stage::Submitted;
+        state.net_cents = 9_000;
+        let referenced = |cents| Event::PaymentReferenced {
+            reference: "pay".into(),
+            cents,
+            payment_number: "PAY-9".into(),
+            remittance: RemittanceLine {
+                claim_reference: "sample-corrected".into(),
+                explanation_asset_id: Uuid::nil(),
+                notice_message_id: None,
+            },
+        };
+        state.apply(on, &referenced(9_000)).unwrap();
+        assert_eq!(state.net_cents, 9_000, "a referenced payment moves no cash");
+        assert!(state.apply(on, &referenced(9_001)).is_err());
+        assert!(state
+            .apply(
+                on,
+                &Event::Reversal {
+                    reference: "rev".into(),
+                    cents: 9_001
+                }
+            )
+            .is_err());
+        state.net_cents = i64::MAX;
+        assert!(invalid(state.apply(
+            on,
+            &Event::Payment {
+                reference: "pay".into(),
+                cents: 1,
+                remittance: None
+            }
+        ))
+        .contains("too large"));
+    }
+
+    #[test]
+    fn billing_names_the_next_action_for_each_stage() {
+        let next = |state: &ClaimState| {
+            state
+                .billing(Uuid::nil(), "sample-matter")
+                .unwrap()
+                .next_action
+        };
+        let mut state = ClaimState::new(fixed_fee(Service::LegalEaseLegalGuard, 9_000));
+        assert_eq!(next(&state).as_deref(), Some("Prepare claim"));
+        state.stage = Stage::Prepared;
+        assert_eq!(
+            next(&state).as_deref(),
+            Some("File claim and record submission")
+        );
+        state.stage = Stage::Approved;
+        state.approved_cents = Some(9_000);
+        assert_eq!(next(&state).as_deref(), Some("Check payment"));
+        state.net_cents = 9_000;
+        assert_eq!(next(&state), None, "paid in full");
+        let billing = state.billing(Uuid::nil(), "sample-matter").unwrap();
+        assert_eq!(billing.status, "approved");
+        assert_eq!(billing.approved_outstanding_cents, Some(0));
+        state.stage = Stage::Denied;
+        assert_eq!(next(&state).as_deref(), Some("Review denial"));
+        assert_eq!(state.billing(Uuid::nil(), "x").unwrap().status, "denied");
+        let unpriced = ClaimState::new(claim(Service::LegalEaseLegalGuard, None));
+        assert_eq!(
+            next(&unpriced).as_deref(),
+            Some("Verify fee terms and completed work")
+        );
+        let mut approved = ClaimState::new(claim(Service::LegalEaseLegalGuard, None));
+        approved.stage = Stage::Approved;
+        approved.approved_cents = Some(100);
+        assert_eq!(next(&approved).as_deref(), Some("Check payment"));
+        let broken = ClaimState::new(claim(
+            Service::LegalEaseLegalGuard,
+            Some(Authorization::FixedFee {
+                reference: String::new(),
+                cents: 1,
+            }),
+        ));
+        assert!(broken.billing(Uuid::nil(), "x").is_err());
+    }
+
+    #[test]
+    fn only_an_unlinked_completed_claim_offers_a_time_annotation_rate() {
+        let mut fixed = ClaimState::new(fixed_fee(Service::LegalEaseLegalGuard, 9_000));
+        assert_eq!(fixed.annotation_rate(), Some(0));
+        let hours = ClaimState::new(capped(60, 0));
+        assert_eq!(hours.annotation_rate(), Some(6_000));
+        assert_eq!(
+            ClaimState::new(claim(Service::LegalEaseLegalGuard, None)).annotation_rate(),
+            None
+        );
+        fixed.work.time_entry_ids.push(Uuid::nil());
+        assert_eq!(fixed.annotation_rate(), None);
+        fixed.work.time_entry_ids.clear();
+        fixed.stage = Stage::Prepared;
+        assert_eq!(fixed.annotation_rate(), None);
+    }
+
+    #[test]
+    fn a_closed_plan_case_counts_only_for_the_claims_own_case() {
+        let state = ClaimState::new(fixed_fee(Service::LegalEaseLegalGuard, 9_000));
+        let plan = Uuid::new_v4();
+        let claim = Claim::from((
+            Uuid::nil(),
+            Uuid::nil(),
+            plan,
+            "CASE-1".to_owned(),
+            Json(state),
+        ));
+        assert_eq!(claim.id(), Uuid::nil());
+        assert_eq!(claim.stage(), Stage::Completed);
+        assert_eq!(claim.provider_reference(), None);
+        assert_eq!(claim.net_cents(), 0);
+        let closed = Some(date("2026-11-30"));
+        assert_eq!(
+            plan_case_closed(&(Some(plan), Some("CASE-1".into()), closed), &claim),
+            closed
+        );
+        assert_eq!(
+            plan_case_closed(&(Some(plan), Some("CASE-2".into()), closed), &claim),
+            None
+        );
+        assert_eq!(
+            plan_case_closed(
+                &(Some(Uuid::new_v4()), Some("CASE-1".into()), closed),
+                &claim
+            ),
+            None
+        );
+        assert_eq!(
+            plan_case_closed(&(Some(plan), Some("CASE-1".into()), None), &claim),
+            None
+        );
+    }
+
+    #[test]
+    fn the_worklist_lists_follow_ups_and_counts_each_stage() {
+        let today = date("2026-11-21");
+        let rule = FilingRule {
+            benefit_code: "SYNTHETIC".into(),
+            effective_on: date("2026-10-01"),
+            trigger: FilingTrigger::MatterClosed,
+            filing_window_days: Some(5),
+            filing_destination: "https://plan.example/claims".into(),
+            filer: "Handling lawyer".into(),
+        };
+        let row =
+            |plan: &str, state: ClaimState, closed_on, filing_rule: Option<FilingRule>| ReviewRow {
+                id: Uuid::new_v4(),
+                code: "sample-matter".into(),
+                plan: plan.into(),
+                state: Json(state),
+                recorded_this_week: false,
+                net_collected_this_week_cents: 0,
+                closed_on,
+                filing_rule,
+            };
+        let fee = || fixed_fee(Service::Manual, 4_000);
+        let mut denied = ClaimState::new(fee());
+        denied.stage = Stage::Denied;
+        let mut approved = ClaimState::new(fee());
+        approved.stage = Stage::Approved;
+        approved.submitted_on = Some(date("2026-11-11"));
+        approved.approved_cents = Some(4_000);
+        approved.net_cents = 1_000;
+        let mut submitted = ClaimState::new(fee());
+        submitted.stage = Stage::Submitted;
+        submitted.claimed_cents = Some(4_000);
+        submitted.net_cents = 1_000;
+        let mut paid = ClaimState::new(fee());
+        paid.stage = Stage::Submitted;
+        paid.claimed_cents = Some(4_000);
+        paid.net_cents = 4_000;
+        paid.approved_cents = None;
+        let report = summarize(
+            today,
+            vec![
+                row("Example Plan", ClaimState::new(fee()), None, None),
+                row(
+                    "Example Plan",
+                    ClaimState::new(fee()),
+                    None,
+                    Some(rule.clone()),
+                ),
+                row(
+                    "Example Plan",
+                    ClaimState::new(fee()),
+                    Some(date("2026-11-02")),
+                    Some(rule.clone()),
+                ),
+                row(
+                    "Example Plan",
+                    ClaimState::new(fee()),
+                    Some(date("2026-11-20")),
+                    Some(rule),
+                ),
+                row("Example Plan", denied, None, None),
+                row("Example Plan", approved, None, None),
+                row("Example Plan", submitted, None, None),
+                row("Example Plan", paid, None, None),
+                row("LegalEASE", ClaimState::new(capped(60, 45)), None, None),
+            ],
+            true,
+        )
+        .unwrap();
+        let json = serde_json::to_value(&report).unwrap();
+        let plan = &json["plans"]["Example Plan"];
+        assert_eq!(plan["work_count"], 8);
+        assert_eq!(plan["needs_verification_count"], 1);
+        assert_eq!(plan["accruing_count"], 1);
+        assert_eq!(plan["expired_count"], 1);
+        assert_eq!(plan["eligible_unsubmitted_count"], 1);
+        assert_eq!(plan["denied_count"], 1);
+        assert_eq!(plan["submitted_unpaid_count"], 1);
+        assert_eq!(plan["approved_outstanding_cents"], 3_000);
+        assert_eq!(
+            json["filing_review"]["Example Plan"]["eligible_unsubmitted_cents"],
+            4_000
+        );
+        let items = plan["items"].as_array().unwrap();
+        let approved_item = items
+            .iter()
+            .find(|item| item["status"] == "approved")
+            .unwrap();
+        assert_eq!(approved_item["days_since_submission"], 10);
+        assert_eq!(approved_item["approved_outstanding_cents"], 3_000);
+        let expired = items
+            .iter()
+            .find(|item| item["filing_status"] == "expired")
+            .unwrap();
+        assert_eq!(expired["filing_due_on"], "2026-11-07");
+        assert_eq!(expired["filer"], "Handling lawyer");
+        let legal_ease = &json["plans"]["LegalEASE"];
+        assert_eq!(legal_ease["pending_attorney_minutes"], 45);
+        assert_eq!(legal_ease["items"][0]["pending_minutes"], 45);
+    }
+}

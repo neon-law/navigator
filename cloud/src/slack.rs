@@ -1235,6 +1235,82 @@ mod tests {
     use wiremock::matchers::{body_partial_json, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[tokio::test]
+    async fn http_refusals_and_unacknowledged_uploads_surface_as_errors() {
+        let refusing = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&refusing)
+            .await;
+        let client = SlackClient::with_base_url("xoxb-synthetic", refusing.uri());
+        assert!(matches!(
+            client.verify_private_file_channel("C1").await,
+            Err(SlackError::HttpStatus(500))
+        ));
+        assert!(matches!(
+            client.post_blocks("C1", &[]).await,
+            Err(SlackError::HttpStatus(500))
+        ));
+
+        let slack = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/files.getUploadURLExternal"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true,
+                "upload_url": format!("{}/upload", slack.uri()),
+                "file_id": "F1"
+            })))
+            .mount(&slack)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/upload"))
+            .respond_with(ResponseTemplate::new(200))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&slack)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/upload"))
+            .respond_with(ResponseTemplate::new(413))
+            .mount(&slack)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/files.completeUploadExternal"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": false})),
+            )
+            .mount(&slack)
+            .await;
+        let client = SlackClient::with_base_url("xoxb-synthetic", slack.uri());
+        assert!(matches!(
+            client.upload_file("chart.png", b"png").await,
+            Err(SlackError::Api)
+        ));
+        assert!(matches!(
+            client.stage_file("chart.png", b"png".to_vec()).await,
+            Err(SlackError::HttpStatus(413))
+        ));
+        let debug = format!("{:?}", SlackClient::new("xoxb-synthetic"));
+        assert!(
+            debug.contains("slack.com") && !debug.contains("xoxb"),
+            "{debug}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_fake_refuses_a_taken_name_and_has_no_note_credential() {
+        let slack = FakeSlack::default();
+        slack.simulate_name_taken("sample-project");
+        assert!(matches!(
+            ensure_private_channel(&slack, "sample-project", &[]).await,
+            Err(SlackError::NameTaken)
+        ));
+        assert!(matches!(
+            slack.post_private_note("C1", "key", "text").await,
+            Err(SlackError::MissingCredential)
+        ));
+    }
+
     /// Slack's read methods are `GET` with query parameters. This asserts the
     /// transport and the cursor: the channel lives on the second page, so a
     /// client that read one page and stopped would report it missing — and

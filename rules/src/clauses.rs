@@ -1430,4 +1430,56 @@ mod tests {
             "the refusal names the caption and both codes: {error}"
         );
     }
+
+    #[test]
+    fn composition_refuses_bodies_it_cannot_expand_safely() {
+        assert_eq!(compile("Plain prose.\n").unwrap(), "Plain prose.\n");
+        assert_eq!(
+            compile("Body {{> example}}\n").unwrap_err(),
+            "Clause references require frontmatter"
+        );
+        let invalid = "---\nkind: letter\nquestionnaire:\n  BEGIN: {_ : END}\nclauses:\n  Bad-Name: {source: firm_example@1}\n---\n{{> Bad-Name}}\n";
+        assert_eq!(
+            compile(invalid).unwrap_err(),
+            "invalid Clause name `Bad-Name`; use lowercase snake_case"
+        );
+        let library = super::parse_library(
+            "firm_example@1:\n  kind: letter\n  body: Wording with {{> inner}} inside.\n",
+        )
+        .unwrap();
+        let nested = "---\nkind: letter\nquestionnaire:\n  BEGIN: {_ : END}\nclauses:\n  example: {source: firm_example@1}\n---\n{{> example}}\n";
+        assert_eq!(
+            super::compile_for_firm(nested, &library).unwrap_err(),
+            "nested Clause references are not supported"
+        );
+    }
+
+    #[test]
+    fn a_firm_library_reserving_an_empty_heading_fails_the_rule() {
+        use crate::Rule;
+        let blank = super::LibraryClause {
+            retired_at: None,
+            code: "firm_example".into(),
+            version: 1,
+            kind: "agreement".into(),
+            inputs: BTreeMap::new(),
+            body: "Body.".into(),
+            heading: Some(" : ".into()),
+            aliases: Vec::new(),
+            retainer: None,
+        };
+        let violations = super::ClauseReferences::default()
+            .with_firm_library(vec![blank])
+            .lint(&crate::SourceFile {
+                path: "dpa.md".into(),
+                contents:
+                    "---\nkind: agreement\nquestionnaire: [entity__company]\n---\n## I. Term\n"
+                        .into(),
+            });
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(
+            violations[0].message,
+            "Clause `firm_example` reserves an empty heading"
+        );
+    }
 }

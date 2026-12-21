@@ -1508,4 +1508,106 @@ mod tests {
         let cell_paragraph = &manifest[2];
         assert!(cell_paragraph.editable);
     }
+
+    #[test]
+    fn section_breaks_inline_structure_and_root_ambiguity_are_canonicalized() {
+        let mut rich = paragraph("rich", None, "Kept");
+        if let Block::Paragraph(paragraph) = &mut rich {
+            paragraph.style_id = Some("SignatureBlock".into());
+            paragraph.nodes.extend([
+                Inline::Tab { style_id: None },
+                Inline::Break {
+                    break_kind: crate::BreakKind::Line,
+                },
+                Inline::BookmarkEnd { id: "b".into() },
+                Inline::Revision {
+                    revision: crate::RevisionNode {
+                        kind: crate::RevisionKind::Insertion,
+                        id: Some("1".into()),
+                        anchor: "rev-1".into(),
+                    },
+                    children: vec![Inline::Text {
+                        text: " added".into(),
+                        style_id: None,
+                        revision: None,
+                    }],
+                },
+                Inline::Revision {
+                    revision: crate::RevisionNode {
+                        kind: crate::RevisionKind::Deletion,
+                        id: None,
+                        anchor: "rev-2".into(),
+                    },
+                    children: vec![Inline::Text {
+                        text: "struck".into(),
+                        style_id: None,
+                        revision: None,
+                    }],
+                },
+                Inline::CommentRangeStart { id: "c".into() },
+            ]);
+        }
+        let mut unleveled = paragraph("unleveled", Some(0), "no level");
+        if let Block::Paragraph(paragraph) = &mut unleveled {
+            paragraph.numbering.as_mut().unwrap().level = None;
+        }
+        let mut foreign = paragraph("foreign", Some(0), "other list");
+        if let Block::Paragraph(paragraph) = &mut foreign {
+            paragraph.numbering.as_mut().unwrap().numbering_id = "missing".into();
+        }
+        let mut arabic_root = paragraph("arabic-root", Some(0), "arabic root");
+        if let Block::Paragraph(paragraph) = &mut arabic_root {
+            paragraph.numbering.as_mut().unwrap().numbering_id = "arabic".into();
+        }
+        let mut document = model(
+            vec![
+                rich,
+                Block::SectionBreak {
+                    break_kind: crate::BreakKind::Page,
+                    anchor: String::new(),
+                },
+                Block::SectionBreak {
+                    break_kind: crate::BreakKind::Column,
+                    anchor: "kept-anchor".into(),
+                },
+                unleveled,
+                foreign,
+                paragraph("roman-root", Some(0), "roman root"),
+                arabic_root,
+            ],
+            vec![level(0, "upperRoman", "%1.")],
+        );
+        document.numbering.push(NumberingDefinition {
+            numbering_id: "arabic".into(),
+            abstract_numbering_id: None,
+            levels: Vec::new(),
+            level_definitions: vec![level(0, "decimal", "%1.")],
+        });
+        let canonical = document.canonical_outline();
+        let blocks = &canonical.stories[0].blocks;
+        assert_eq!(blocks[0].kind, CanonicalBlockKind::Signature);
+        assert!(blocks[0].text.starts_with("Kept\t"));
+        assert!(blocks[0].text.contains("added"));
+        assert!(!blocks[0].text.contains("struck"));
+        assert!(blocks[0].inlines.iter().any(|inline| matches!(
+            inline,
+            super::CanonicalInline::Revision { anchor, .. } if anchor == "rev-1"
+        )));
+        assert_eq!(blocks[1].kind, CanonicalBlockKind::SectionBreak);
+        assert!(!blocks[1].anchor.is_empty());
+        assert_eq!(blocks[2].anchor, "kept-anchor");
+        assert!(blocks[3].outline.is_none() && blocks[4].outline.is_none());
+        assert!(blocks[5].outline.is_some());
+        assert!(blocks[6].outline.is_none());
+        let count = |code: crate::DiagnosticCode| {
+            canonical
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.code == code)
+                .count()
+        };
+        assert_eq!(count(crate::DiagnosticCode::UnsupportedNumbering), 2);
+        assert_eq!(count(crate::DiagnosticCode::AmbiguousOutline), 1);
+        assert!(count(crate::DiagnosticCode::MissingSourceAnchor) >= 1);
+    }
 }

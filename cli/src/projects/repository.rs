@@ -5084,6 +5084,45 @@ mod tests {
     }
 
     #[test]
+    fn a_signature_heading_opens_a_section_that_a_peer_heading_closes() {
+        let mut section = None;
+        assert!(!signature_line("## Terms", &mut section));
+        assert!(signature_line("## Signatures", &mut section));
+        assert_eq!(section, Some(2));
+        assert!(signature_line("Client name and date", &mut section));
+        assert!(signature_line("### Execution details", &mut section));
+        assert_eq!(section, Some(3));
+        assert!(!signature_line("## Exhibits", &mut section));
+        assert_eq!(section, None);
+        assert!(signature_line("**By:** Sample Signer", &mut section));
+        assert!(signature_line(
+            "IN WITNESS WHEREOF the parties sign",
+            &mut section
+        ));
+        assert_eq!(section, Some(usize::MAX));
+    }
+
+    #[test]
+    fn a_project_repository_is_a_manifest_that_names_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!super::is_project_repository(dir.path()));
+        std::fs::write(dir.path().join(super::PROJECT_MANIFEST), "host: example\n").unwrap();
+        assert!(!super::is_project_repository(dir.path()));
+        std::fs::write(
+            dir.path().join(super::PROJECT_MANIFEST),
+            "project: [unclosed\n",
+        )
+        .unwrap();
+        assert!(!super::is_project_repository(dir.path()));
+        std::fs::write(
+            dir.path().join(super::PROJECT_MANIFEST),
+            "project: sample-matter\n",
+        )
+        .unwrap();
+        assert!(super::is_project_repository(dir.path()));
+    }
+
+    #[test]
     fn letter_family_prose_keeps_its_name_and_the_signature_takes_the_placeholder() {
         let names = compiled_firm_legal_names();
         let name = names

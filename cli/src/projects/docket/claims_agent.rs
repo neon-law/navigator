@@ -537,4 +537,49 @@ mod tests {
         );
         assert_eq!(parse(eml.as_bytes()), None);
     }
+
+    #[test]
+    fn district_case_numbers_need_an_office_year_kind_and_four_digits() {
+        assert_eq!(
+            case_number("transferred from 9:26-cv-00042-ABC (D. Example)"),
+            Some("9:26-cv-00042-abc".into())
+        );
+        assert_eq!(
+            case_number("adversary 12:26-adv-1234 opened"),
+            Some("12:26-adv-1234".into())
+        );
+        for not_a_case in [
+            "at 9:30 today",
+            "room 123:26-cv-00042",
+            "x:26-cv-00042",
+            "9:2026-cv-00042",
+            "9:26cv00042",
+            "9:26-mj-00042",
+            "9:26-cv-042",
+            "9:26-cv",
+        ] {
+            assert_eq!(case_number(not_a_case), None, "{not_a_case}");
+        }
+        assert_eq!(case_number("26-1004a only"), None);
+        assert_eq!(case_number("26-10042- trailing"), None);
+    }
+
+    #[test]
+    fn anchors_keep_their_labels_and_skip_lookalike_tags() {
+        let links = labeled_links(
+            "<abbr>x</abbr><a href='https://agent.example.test/doc?id=1&amp;v=2'>Docket \n 12</a>\
+             <a name=top>no link</a><a\thref=https://agent.example.test/two>Two",
+        );
+        assert_eq!(
+            links.len(),
+            2,
+            "{:?}",
+            links.iter().map(|l| &l.url).collect::<Vec<_>>()
+        );
+        assert_eq!(links[0].url, "https://agent.example.test/doc?id=1&v=2");
+        assert_eq!(links[0].label, "Docket 12");
+        assert_eq!(links[1].url, "https://agent.example.test/two");
+        assert_eq!(links[1].label, "Two");
+        assert!(labeled_links("<a href=x").is_empty());
+    }
 }

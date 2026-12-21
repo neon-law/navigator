@@ -423,6 +423,18 @@ mod tests {
     use billing::gcp_cost::{CostRow, ProjectCost};
     use chrono::{DateTime, Utc};
 
+    #[test]
+    fn long_service_names_are_cut_to_the_table_width_with_an_ellipsis() {
+        use super::truncate;
+        assert_eq!(truncate("Cloud Run", 30), "Cloud Run");
+        let exact = "x".repeat(30);
+        assert_eq!(truncate(&exact, 30), exact);
+        let cut = truncate("Vertex AI Gemini Pro Long Context Tokens", 12);
+        assert_eq!(cut, "Vertex AI G…");
+        assert_eq!(cut.chars().count(), 12);
+        assert_eq!(truncate("éé", 1), "…");
+    }
+
     /// The firm's real billing account — the one with the configured export.
     const FIRM_ACCOUNT: &str = "000000-AAAAAA-000000";
     /// A second account, to prove the digest is not structurally single-account.

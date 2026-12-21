@@ -688,6 +688,19 @@ mod ready_tests {
     }
 
     #[tokio::test]
+    async fn the_public_wait_and_the_trait_defaults_answer_without_a_bucket() {
+        let s = store(0);
+        assert!(super::wait_until_ready(&s, Duration::from_secs(5))
+            .await
+            .is_ok());
+        assert!(!s.retention_locked().await.unwrap());
+        assert!(matches!(
+            s.list("application/").await,
+            Err(StorageError::Unsupported("list"))
+        ));
+    }
+
+    #[tokio::test]
     async fn ready_on_first_probe_returns_immediately() {
         let s = store(0);
         assert!(

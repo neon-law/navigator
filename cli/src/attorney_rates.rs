@@ -473,4 +473,52 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("relative URL"), "{error:#}");
     }
+
+    #[tokio::test]
+    async fn the_project_and_firm_commands_list_rates_for_a_signed_in_session() {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let project_id = Uuid::from_u128(81);
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!([{"id": project_id, "code": "acme"}])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/attorney-rates"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rates": []})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/attorney-rates"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("forbidden"))
+            .mount(&server)
+            .await;
+        let list = || RateAction::List { attorney: None };
+        assert_eq!(
+            project(Some(&base), Some("acme"), list()).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            project(Some(&base), Some("beta"), list()).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(firm(Some(&base), list()).await, ExitCode::SUCCESS);
+        let set = RateAction::Set {
+            attorney: Some(Uuid::from_u128(82).to_string()),
+            cents_per_hour: 30_000,
+            effective_on: NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+        };
+        let error = operate(&base, "synthetic-token", Scope::Firm, set)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("only the firm’s principals"),
+            "{error}"
+        );
+    }
 }

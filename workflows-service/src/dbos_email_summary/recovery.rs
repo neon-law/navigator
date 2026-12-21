@@ -591,3 +591,369 @@ async fn start(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    use uuid::Uuid;
+
+    const SOURCE_VERSION: &str = "summary-recovery-test";
+
+    fn status(value: serde_json::Value) -> WorkflowStatus {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn step(step_id: i32, name: &str, output: Option<&str>, error: Option<&str>) -> StepRecord {
+        serde_json::from_value(serde_json::json!({
+            "workflow_id": "synthetic",
+            "step_id": step_id,
+            "step_name": name,
+            "output": output,
+            "error": error,
+        }))
+        .unwrap()
+    }
+
+    fn synthetic_request(receipt_id: Uuid) -> workflows::EmailSummaryRequest {
+        workflows::EmailSummaryRequest {
+            receipt_id,
+            matter_project_id: None,
+            project_id: "synthetic-cloud-project".into(),
+            channel_id: "synthetic-channel".into(),
+            gemini: workflows::EmailSummaryRunConfig::new(
+                workflows::SummaryProvider::Gemini,
+                "synthetic-model",
+                "synthetic-location",
+                "synthetic-prompt",
+                "a".repeat(64),
+            )
+            .unwrap(),
+        }
+    }
+
+    fn synthetic_command(receipt_id: Uuid) -> EmailSummaryRecoveryRequest {
+        EmailSummaryRecoveryRequest {
+            operation_id: Uuid::new_v4(),
+            from_recovery: None,
+            after_failed_result: None,
+            request: synthetic_request(receipt_id),
+        }
+    }
+
+    fn state_of(record: &WorkflowStatus, steps: &[StepRecord]) -> Result<Action, &'static str> {
+        action(record, steps).map_err(|error| match error {
+            RecoveryError::Stage => "stage",
+            RecoveryError::Admission => "admission",
+            _ => "other",
+        })
+    }
+
+    #[test]
+    fn recovery_actions_follow_the_recorded_terminal_state_and_failed_stage() {
+        let of = |state: &str| status(serde_json::json!({"workflow_id": "w", "status": state}));
+        assert_eq!(state_of(&of("CANCELLED"), &[]), Ok(Action::Resume));
+        assert_eq!(
+            state_of(&of("MAX_RECOVERY_ATTEMPTS_EXCEEDED"), &[]),
+            Ok(Action::Resume)
+        );
+        assert_eq!(state_of(&of("PENDING"), &[]), Err("admission"));
+        let error = of("ERROR");
+        assert_eq!(state_of(&error, &[]), Err("stage"));
+        assert_eq!(
+            state_of(
+                &error,
+                &[
+                    step(0, "load-receipt", Some("null"), None),
+                    step(1, "check-sender", None, Some("refused")),
+                ],
+            ),
+            Ok(Action::Fork(1))
+        );
+        assert_eq!(
+            state_of(&error, &[step(3, "unexpected-step", None, Some("boom"))]),
+            Err("stage")
+        );
+    }
+
+    #[test]
+    fn a_successful_summary_recovers_only_a_failed_provider_or_uncertain_delivery() {
+        let success = status(serde_json::json!({"workflow_id": "w", "status": "SUCCESS"}));
+        let succeeded = serde_json::to_string(&ProviderDelivery::Succeeded {
+            model: "synthetic-model".into(),
+            result: workflows::EmailSummary {
+                summary: "A synthetic summary.".into(),
+                requested_actions: Vec::new(),
+                sender_stated_dates: Vec::new(),
+                missing_information: Vec::new(),
+            },
+        })
+        .unwrap();
+        let failed = serde_json::to_string(&ProviderDelivery::Failed {
+            model: "synthetic-model".into(),
+            status: "503".into(),
+        })
+        .unwrap();
+        let skipped = serde_json::to_string(&ProviderDelivery::Skipped {
+            reason: "sender".into(),
+        })
+        .unwrap();
+        let provider = |output: &str| step(2, "summarize-gemini", Some(output), None);
+        let delivery = |state: &str| step(3, "deliver-slack", Some(state), None);
+        assert_eq!(state_of(&success, &[]), Err("stage"));
+        assert_eq!(
+            state_of(&success, &[step(2, "summarize-gemini", None, None)]),
+            Err("stage")
+        );
+        assert_eq!(state_of(&success, &[provider("not json")]), Err("stage"));
+        assert_eq!(
+            state_of(&success, &[provider(&failed)]),
+            Ok(Action::RetryProvider(2))
+        );
+        assert_eq!(state_of(&success, &[provider(&succeeded)]), Err("stage"));
+        assert_eq!(
+            state_of(
+                &success,
+                &[provider(&succeeded), step(3, "deliver-slack", None, None)]
+            ),
+            Err("stage")
+        );
+        assert_eq!(
+            state_of(&success, &[provider(&succeeded), delivery("7")]),
+            Err("stage")
+        );
+        for uncertain in ["\"unknown\"", "\"sending\""] {
+            assert_eq!(
+                state_of(&success, &[provider(&succeeded), delivery(uncertain)]),
+                Ok(Action::ReconciledDelivery(3))
+            );
+        }
+        let failed_delivery = format!("\"{}\"", store::email_deliveries::FAILED);
+        assert_eq!(
+            state_of(
+                &success,
+                &[provider(&succeeded), delivery(&failed_delivery)]
+            ),
+            Ok(Action::Fork(3))
+        );
+        assert_eq!(
+            state_of(&success, &[provider(&succeeded), delivery("\"sent\"")]),
+            Err("stage")
+        );
+        assert_eq!(
+            state_of(&success, &[provider(&skipped), delivery(&failed_delivery)]),
+            Err("stage")
+        );
+    }
+
+    #[test]
+    fn recovery_targets_and_delivery_rules_follow_the_action() {
+        let command = synthetic_command(Uuid::new_v4());
+        let child = email_summary_recovery_child(command.request.receipt_id, command.operation_id);
+        assert_eq!(Action::Resume.target("source", &command), "source");
+        for action in [
+            Action::Fork(1),
+            Action::RetryProvider(2),
+            Action::ReconciledDelivery(3),
+        ] {
+            assert_eq!(action.target("source", &command), child);
+        }
+        assert!(matches!(
+            Action::RetryProvider(1).delivery_rule(Some("operator")),
+            ownership::DeliveryRule::RetryFailureNotice(Some("operator"))
+        ));
+        assert!(matches!(
+            Action::ReconciledDelivery(1).delivery_rule(None),
+            ownership::DeliveryRule::Reconciled
+        ));
+        for action in [Action::Resume, Action::Fork(1)] {
+            assert!(matches!(
+                action.delivery_rule(None),
+                ownership::DeliveryRule::PreserveConfirmed
+            ));
+        }
+    }
+
+    #[test]
+    fn a_bound_recovery_must_name_its_own_target_and_previous_owner() {
+        let receipt = Uuid::new_v4();
+        let command = synthetic_command(receipt);
+        let bound = RecoveryInput {
+            source_workflow_id: "source".into(),
+            action: Action::Fork(1),
+            target_workflow_id: Action::Fork(1).target("source", &command),
+            command: command.clone(),
+        };
+        assert!(verified_bound_target(&bound).is_ok());
+        let mut wrong = bound.clone();
+        wrong.target_workflow_id = "elsewhere".into();
+        assert!(matches!(
+            verified_bound_target(&wrong),
+            Err(RecoveryError::Conflict)
+        ));
+        let mut looping = bound.clone();
+        looping.command.from_recovery = Some(looping.command.operation_id);
+        assert!(verified_bound_target(&looping).is_err());
+
+        let owner = command.operation_id;
+        let report = |target: &str| {
+            serde_json::to_string(&RecoveryReport {
+                source_workflow_id: "source".into(),
+                target_workflow_id: target.into(),
+                action: Action::Fork(1),
+            })
+            .unwrap()
+        };
+        let previous = |name: &str, state: &str, output: Option<String>| {
+            status(serde_json::json!({
+                "workflow_id": "previous", "status": state, "name": name, "output": output,
+            }))
+        };
+        let admitted = |record: &WorkflowStatus, owner, receipt| {
+            verify_previous(record, &bound, owner, receipt).map_err(|error| error.to_string())
+        };
+        let target = bound.target_workflow_id.clone();
+        assert!(admitted(
+            &previous(WORKFLOW, "SUCCESS", Some(report(&target))),
+            owner,
+            receipt
+        )
+        .is_ok());
+        assert!(admitted(&previous(WORKFLOW, "ERROR", None), owner, receipt).is_ok());
+        let admission = RecoveryError::Admission.to_string();
+        let conflict = RecoveryError::Conflict.to_string();
+        for (record, owner, receipt, expected) in [
+            (
+                previous("EmailSummary", "SUCCESS", None),
+                owner,
+                receipt,
+                &admission,
+            ),
+            (
+                previous(WORKFLOW, "PENDING", None),
+                owner,
+                receipt,
+                &admission,
+            ),
+            (
+                previous(WORKFLOW, "CANCELLED", None),
+                Uuid::new_v4(),
+                receipt,
+                &admission,
+            ),
+            (
+                previous(WORKFLOW, "CANCELLED", None),
+                owner,
+                Uuid::new_v4(),
+                &admission,
+            ),
+            (
+                previous(WORKFLOW, "SUCCESS", Some("not json".into())),
+                owner,
+                receipt,
+                &conflict,
+            ),
+            (
+                previous(WORKFLOW, "SUCCESS", Some(report("other"))),
+                owner,
+                receipt,
+                &conflict,
+            ),
+        ] {
+            assert_eq!(admitted(&record, owner, receipt).unwrap_err(), *expected);
+        }
+    }
+
+    #[test]
+    fn recorded_inputs_decode_from_either_serialization_and_refuse_the_rest() {
+        let receipt = Uuid::new_v4();
+        let request = synthetic_request(receipt);
+        let raw = serde_json::to_string(&request).unwrap();
+        let record = |serialization: Option<&str>, input: Option<String>| {
+            status(serde_json::json!({
+                "workflow_id": super::super::workflow_id(receipt),
+                "status": "ERROR",
+                "name": super::super::WORKFLOW,
+                "application_version": SOURCE_VERSION,
+                "serialization": serialization,
+                "input": input,
+            }))
+        };
+        let decoded = |record: &WorkflowStatus| {
+            decode_input::<workflows::EmailSummaryRequest>(record).map(|request| request.receipt_id)
+        };
+        assert_eq!(decoded(&record(None, Some(raw.clone()))).unwrap(), receipt);
+        assert_eq!(
+            decoded(&record(Some("rust_serde"), Some(raw.clone()))).unwrap(),
+            receipt
+        );
+        let portable = |positional: serde_json::Value, named: serde_json::Value| {
+            serde_json::json!({"positionalArgs": positional, "namedArgs": named}).to_string()
+        };
+        let value = serde_json::to_value(&request).unwrap();
+        let portable_one = portable(serde_json::json!([value]), serde_json::json!({}));
+        assert_eq!(
+            decoded(&record(Some("portable_json"), Some(portable_one.clone()))).unwrap(),
+            receipt
+        );
+        for refused in [
+            record(None, None),
+            record(None, Some("not json".into())),
+            record(Some("pickle"), Some(raw.clone())),
+            record(Some("portable_json"), Some("not json".into())),
+            record(
+                Some("portable_json"),
+                Some(portable(
+                    serde_json::json!([value, value]),
+                    serde_json::json!({}),
+                )),
+            ),
+            record(
+                Some("portable_json"),
+                Some(portable(
+                    serde_json::json!([value]),
+                    serde_json::json!({"extra": 1}),
+                )),
+            ),
+            record(
+                Some("portable_json"),
+                Some(portable(serde_json::json!([1]), serde_json::json!({}))),
+            ),
+        ] {
+            assert!(decoded(&refused).is_err());
+        }
+        assert!(decode_recovery_input(&record(None, Some(raw.clone()))).is_err());
+
+        assert!(
+            validate_source(&record(None, Some(raw.clone())), &request, SOURCE_VERSION).is_ok()
+        );
+        let mut child = record(None, Some(raw.clone()));
+        child.workflow_id = email_summary_recovery_child(receipt, Uuid::new_v4());
+        assert!(validate_source(&child, &request, SOURCE_VERSION).is_ok());
+        child.workflow_id = format!("{}:recovery:not-a-uuid", super::super::workflow_id(receipt));
+        assert!(matches!(
+            validate_source(&child, &request, SOURCE_VERSION),
+            Err(RecoveryError::Conflict)
+        ));
+        let mut renamed = record(None, Some(raw.clone()));
+        renamed.name = Some(WORKFLOW.into());
+        assert!(matches!(
+            validate_source(&renamed, &request, SOURCE_VERSION),
+            Err(RecoveryError::Conflict)
+        ));
+        assert!(matches!(
+            validate_source(
+                &record(None, Some(raw.clone())),
+                &request,
+                "another-version"
+            ),
+            Err(RecoveryError::Version)
+        ));
+        let other = synthetic_request(Uuid::new_v4());
+        let mut moved = record(None, Some(serde_json::to_string(&other).unwrap()));
+        moved.workflow_id = super::super::workflow_id(receipt);
+        assert!(matches!(
+            validate_source(&moved, &request, SOURCE_VERSION),
+            Err(RecoveryError::Conflict)
+        ));
+    }
+}

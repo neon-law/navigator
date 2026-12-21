@@ -492,4 +492,21 @@ mod tests {
             "the refusal must name the version it refused: {error:#}"
         );
     }
+
+    #[test]
+    fn the_command_exit_code_follows_each_standing_and_every_failure() {
+        let repo = repo_with_tags(&["26.8.20", "26.8.22"]);
+        let manifest = manifest_at(repo.path(), "26.8.23");
+        assert_eq!(run(&manifest, repo.path(), false, false), ExitCode::SUCCESS);
+        let manifest = manifest_at(repo.path(), "26.8.22");
+        assert_eq!(run(&manifest, repo.path(), false, false), ExitCode::SUCCESS);
+        let manifest = manifest_at(repo.path(), "26.8.21");
+        assert_eq!(run(&manifest, repo.path(), false, false), ExitCode::from(2));
+        let missing = repo.path().join("absent.toml");
+        assert_eq!(run(&missing, repo.path(), false, false), ExitCode::from(2));
+        // The fixture has no `origin`, so the default tag fetch fails loudly.
+        let manifest = manifest_at(repo.path(), "26.8.23");
+        let error = check(&manifest, repo.path(), true).unwrap_err().to_string();
+        assert!(error.contains("--no-fetch"), "{error}");
+    }
 }

@@ -1083,6 +1083,20 @@ mod tests {
     use super::{declared, Category, Kind, Lane};
 
     #[test]
+    fn every_kind_has_its_own_description() {
+        let mut seen = std::collections::BTreeSet::new();
+        for kind in Kind::ALL {
+            let description = kind.describe();
+            assert!(!description.trim().is_empty(), "{}", kind.as_str());
+            assert!(
+                seen.insert(description),
+                "{} repeats a description",
+                kind.as_str()
+            );
+        }
+    }
+
+    #[test]
     fn parse_round_trips_every_kind() {
         for kind in Kind::ALL {
             assert_eq!(Kind::parse(kind.as_str()), Some(*kind));

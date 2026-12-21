@@ -216,4 +216,96 @@ mod tests {
             assert_eq!(full.at_risk[&task.deadline].len(), 2);
         }
     }
+
+    fn at(text: &str) -> DateTime<Utc> {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn work_windows_open_a_lead_before_the_target() {
+        let target = at("2028-07-14T17:00:00Z");
+        let now = at("2028-07-01T00:00:00Z");
+        let work = Work::new(Uuid::nil(), target, now, Some(2), 60, 5);
+        assert_eq!(work.window.start, at("2028-07-12T17:00:00Z"));
+        assert_eq!(work.window.end, target);
+        assert_eq!(
+            Work::new(Uuid::nil(), target, now, None, 60, 5)
+                .window
+                .start,
+            at("2028-07-07T17:00:00Z")
+        );
+        assert_eq!(
+            Work::new(Uuid::nil(), target, now, Some(i64::MAX), 60, 5)
+                .window
+                .start,
+            now
+        );
+    }
+
+    #[test]
+    fn working_hours_skip_weekends_and_clip_to_the_horizon() {
+        let horizon = Window {
+            start: at("2028-07-14T18:00:00Z"),
+            end: at("2028-07-18T00:00:00Z"),
+        };
+        let close = NaiveTime::from_hms_opt(17, 0, 0).unwrap();
+        let hours = working_hours(chrono_tz::America::Los_Angeles, horizon, close);
+        // Friday is clipped at the horizon start; Saturday and Sunday are skipped;
+        // Monday runs its full 09:00 to 17:00 PDT inside the horizon.
+        assert_eq!(
+            hours,
+            vec![
+                Window {
+                    start: at("2028-07-14T18:00:00Z"),
+                    end: at("2028-07-15T00:00:00Z"),
+                },
+                Window {
+                    start: at("2028-07-17T16:00:00Z"),
+                    end: at("2028-07-18T00:00:00Z"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn capacity_counts_busy_working_time_once() {
+        let day = Window {
+            start: at("2028-07-12T09:00:00Z"),
+            end: at("2028-07-12T17:00:00Z"),
+        };
+        let busy = [
+            Window {
+                start: at("2028-07-12T08:00:00Z"),
+                end: at("2028-07-12T10:00:00Z"),
+            },
+            Window {
+                start: at("2028-07-12T09:30:00Z"),
+                end: at("2028-07-12T11:00:00Z"),
+            },
+            Window {
+                start: at("2028-07-12T12:00:00Z"),
+                end: at("2028-07-12T12:30:00Z"),
+            },
+            Window {
+                start: at("2028-07-13T12:00:00Z"),
+                end: at("2028-07-13T12:30:00Z"),
+            },
+        ];
+        assert_eq!(capacity(&[day], &busy), (150, 480));
+        let schedule = allocate(
+            vec![Work {
+                deadline: Uuid::from_u128(1),
+                window: day,
+                minutes: 90,
+                buffer_minutes: 0,
+            }],
+            &[day],
+            &busy,
+        );
+        let blocks = &schedule.blocks[&Uuid::from_u128(1)];
+        assert_eq!(blocks[0].start, at("2028-07-12T11:00:00Z"));
+        assert_eq!(blocks[0].end, at("2028-07-12T12:00:00Z"));
+        assert_eq!(blocks[1].start, at("2028-07-12T12:30:00Z"));
+        assert_eq!(blocks[1].end, at("2028-07-12T13:00:00Z"));
+    }
 }

@@ -4645,6 +4645,52 @@ pub async fn seed_no_charge_fee_clause(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sample_matter_lookups_agree_with_one_another() {
+        let codes = super::sample_matter_codes();
+        assert_eq!(codes.len(), super::sample_matter_names().len());
+        assert_eq!(codes.len(), super::sample_matter_clients().len());
+        assert!(codes.contains(&super::SAMPLE_DIVORCE_CODE));
+        for code in &codes {
+            let repository =
+                super::sample_matter_repository(code).expect("each sample mounts a repository");
+            assert!(
+                repository.ends_with(code),
+                "{repository} is named for {code}"
+            );
+        }
+        assert_eq!(super::sample_matter_repository("no-such-sample"), None);
+    }
+
+    #[test]
+    fn public_seeded_templates_are_sorted_bundled_templates_without_bodies() {
+        let public = super::public_seeded_templates().unwrap();
+        assert!(
+            !public.is_empty(),
+            "the shared catalog marks some Templates public"
+        );
+        assert!(public
+            .windows(2)
+            .all(|pair| (&pair[0].title, &pair[0].code) <= (&pair[1].title, &pair[1].code)));
+        let codes = super::seeded_template_codes().unwrap();
+        for template in &public {
+            assert!(codes.contains(&template.code));
+            let markdown = super::seeded_template_markdown(&template.code).unwrap();
+            assert!(
+                markdown.starts_with("---"),
+                "the bundled source keeps its frontmatter"
+            );
+        }
+        assert_eq!(super::seeded_template_markdown("no-such-template"), None);
+    }
+
+    #[test]
+    fn seeded_post_markdown_reads_every_brand_post_body() {
+        let bodies = super::seeded_post_markdown().unwrap();
+        assert!(!bodies.is_empty());
+        assert!(bodies.iter().all(|body| !body.trim().is_empty()));
+    }
+
     #[tokio::test]
     async fn e2e_bot_seed_is_an_admitted_lawyer_with_one_membership_and_intake_access() {
         crate::test_support::with_postgres(async {

@@ -628,6 +628,18 @@ mod tests {
     use ephemeris::lines::{Angle, AngularLine, LineBody, Point};
 
     #[test]
+    fn every_line_body_has_a_reflection_question() {
+        for body in ephemeris::lines::LINE_BODIES
+            .into_iter()
+            .chain([LineBody::MeanNode, LineBody::TrueSouthNode])
+        {
+            let prompt = body_reflection(body);
+            assert!(prompt.ends_with('?'), "{body:?}: {prompt}");
+            assert!(prompt.contains(". "), "{body:?}: {prompt}");
+        }
+    }
+
+    #[test]
     fn longitude_wraps_and_preserves_seam_endpoints() {
         fn assert_wrap(input: f64, expected: f64) {
             let wrapped = wrap_longitude(input);

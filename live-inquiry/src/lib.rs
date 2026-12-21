@@ -639,4 +639,181 @@ END: {}
         assert_eq!(findings[2].status, CoverageStatus::NeedsFollowUp);
         assert!(findings[2].follow_up_prompt.is_some());
     }
+
+    const SITTING: &str = "---\nquestionnaire:\n  BEGIN:\n    _: custom_yes_no__recording_consent\n  custom_yes_no__recording_consent:\n    _: person__testator\n  person__testator:\n    _: END\n  END: {}\n---\nBody prose.\n";
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("live-inquiry-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn file_entry_points_name_the_template_by_its_file_stem() {
+        let dir = scratch("files");
+        let template = dir.join("sitting__transcript.md");
+        std::fs::write(&template, SITTING).unwrap();
+        let transcript = dir.join("sitting.txt");
+        std::fs::write(&transcript, "I consent.\nMy name is Ada Example.\n").unwrap();
+
+        let output = cover_transcript_file(&template, &transcript).unwrap();
+        assert_eq!(output.template_code, "sitting__transcript");
+        assert_eq!(output.findings[0].status, CoverageStatus::LikelyAnswered);
+        assert!(output.findings[1].proposed_answer.is_none());
+        assert!(matches!(
+            output.transcript_source,
+            TranscriptSource::TranscriptFile { .. }
+        ));
+
+        let output = cover_transcript_text(
+            &template,
+            "no answers here",
+            TranscriptSource::Audio {
+                path: "clip.flac".into(),
+                provider: "fake".into(),
+            },
+        )
+        .unwrap();
+        assert!(output
+            .findings
+            .iter()
+            .all(|f| f.status == CoverageStatus::NeedsFollowUp));
+
+        let segments = vec![
+            TranscriptSegment {
+                id: "a".into(),
+                provider_sequence: 1,
+                text: "Recording consent given".into(),
+            },
+            TranscriptSegment {
+                id: "b".into(),
+                provider_sequence: 2,
+                text: "Testator: Ada Example".into(),
+            },
+        ];
+        let output = cover_transcript_segments(
+            &template,
+            TranscriptSource::Audio {
+                path: "clip.flac".into(),
+                provider: "fake".into(),
+            },
+            segments,
+        )
+        .unwrap();
+        assert_eq!(
+            output.transcript_text,
+            "Recording consent given\nTestator: Ada Example"
+        );
+        assert_eq!(output.findings[0].evidence_segment_ids, vec!["a"]);
+        assert_eq!(output.findings[1].status, CoverageStatus::NeedsFollowUp);
+
+        let missing = cover_transcript_file(&template, &dir.join("absent.txt"))
+            .err()
+            .unwrap();
+        assert!(missing.to_string().contains("read transcript"));
+        let missing = load_template(&dir.join("absent.md")).err().unwrap();
+        assert!(missing.to_string().contains("read template"));
+        std::fs::write(dir.join("bare.md"), "no frontmatter").unwrap();
+        let bare = load_template(&dir.join("bare.md")).err().unwrap();
+        assert!(format!("{bare:#}").contains("template has no frontmatter"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn malformed_questionnaires_are_refused() {
+        let questions = load_question_registry().unwrap();
+        let normalize = |yaml: &str| {
+            normalize_inquiries(
+                &LoadedTemplate {
+                    code: "t".into(),
+                    questionnaire: serde_yaml::from_str(yaml).unwrap(),
+                },
+                &questions,
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        assert!(
+            normalize("BEGIN:\n  _: person__a\nperson__a:\n  _: person__a\n")
+                .contains("questionnaire cycle at `person__a`")
+        );
+        assert!(normalize("BEGIN:\n  _: person__a\n").contains("has no transitions"));
+        assert!(normalize("BEGIN: {}\n").contains("has no next state"));
+        assert!(normalize("BEGIN:\n  _: nonexistent_kind_zz\n")
+            .contains("unknown question `nonexistent_kind_zz`"));
+        let template =
+            load_template_from_str("---\nquestionnaire:\n  BEGIN:\n    _: END\n---\n", "t")
+                .unwrap();
+        assert!(normalize_inquiries(&template, &questions)
+            .unwrap()
+            .is_empty());
+        assert!(load_template_from_str("---\nquestionnaire: [1\n---\n", "t").is_err());
+    }
+
+    #[test]
+    fn sentences_split_on_terminators_and_keep_an_unterminated_tail() {
+        let texts = |t: &str| {
+            segment_transcript(t)
+                .into_iter()
+                .map(|s| s.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts("One? Two! three"), ["One?", "Two!", "three"]);
+        assert_eq!(texts("!?"), ["!", "?"]);
+        assert!(texts("   ").is_empty());
+        assert_eq!(texts("line one\nline two"), ["line one", "line two"]);
+    }
+
+    #[test]
+    fn labels_take_the_value_after_each_connective() {
+        let answer = |code: &str, text: &str| {
+            let segments = segment_transcript(text);
+            proposed_answer(code, text, &segments).0
+        };
+        assert_eq!(
+            answer(
+                "person__executor_name",
+                "The executor is going to be Bo Example."
+            ),
+            Some("Bo Example".into())
+        );
+        assert_eq!(
+            answer(
+                "person__guardian_for_minors",
+                "Guardian - Cy Example; later"
+            ),
+            Some("Cy Example".into())
+        );
+        assert_eq!(
+            answer(
+                "person__successor_trustee",
+                "Successor trustee should be \"Di Example\"."
+            ),
+            Some("Di Example".into())
+        );
+        assert_eq!(
+            answer(
+                "person__residuary_beneficiary",
+                "Beneficiary would be Ed Example"
+            ),
+            Some("Ed Example".into())
+        );
+        assert_eq!(
+            answer(
+                "person__healthcare_agent",
+                "Health care agent: Agent Placeholder."
+            ),
+            Some("Agent Placeholder".into())
+        );
+        assert_eq!(
+            answer(
+                "person__financial_agent",
+                "Financial agent is Fiduciary Placeholder."
+            ),
+            Some("Fiduciary Placeholder".into())
+        );
+        assert_eq!(answer("person__financial_agent", "Financial agent."), None);
+        assert_eq!(answer("person__unknown_key", "anything: here"), None);
+        assert_eq!(answer("recording_consent", "no record"), None);
+    }
 }

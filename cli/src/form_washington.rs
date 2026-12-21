@@ -178,4 +178,109 @@ mod tests {
         );
         assert!(output["local_filing"]["fee_cents"].is_null());
     }
+
+    /// Answers that satisfy every review question the form asks on a new case.
+    fn reviewed_answers(dir: &Path, code: &str) -> std::path::PathBuf {
+        let missing = forms::washington::review_opening_questions(
+            code,
+            &std::collections::BTreeMap::default(),
+        )
+        .unwrap();
+        let yaml = missing.iter().fold(String::new(), |mut yaml, field| {
+            use std::fmt::Write as _;
+            writeln!(yaml, "{field:?}: Example").unwrap();
+            yaml
+        });
+        let path = dir.join(format!("{code}.yaml"));
+        std::fs::write(&path, if yaml.is_empty() { "{}\n".into() } else { yaml }).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_review_pdf_is_checked_against_answers_pages_and_the_field_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.yaml");
+        std::fs::write(&empty, "{}\n").unwrap();
+        let pdf_path = dir.path().join("review.pdf");
+        let code = "wa__fl_all_family_185";
+        let names = forms::manifest(code).unwrap();
+        std::fs::write(&pdf_path, pdf::blank_acroform(&names)).unwrap();
+
+        let error = check("ca__mc_050", &empty, &pdf_path, true).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "supply a Washington family-law form code"
+        );
+        if !forms::washington::review_opening_questions(
+            code,
+            &std::collections::BTreeMap::default(),
+        )
+        .unwrap()
+        .is_empty()
+        {
+            let error = check(code, &empty, &pdf_path, true).unwrap_err();
+            assert!(error.to_string().starts_with("confirm these form answers"));
+        }
+        let answers = reviewed_answers(dir.path(), code);
+        assert!(check(code, &answers, &dir.path().join("absent.pdf"), true).is_err());
+        let error = check(code, &answers, &pdf_path, true)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("confirm these form answers"), "{error}");
+
+        let two_page = "wa__fl_divorce_200";
+        let answers = reviewed_answers(dir.path(), two_page);
+        let error = check(two_page, &answers, &pdf_path, true)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("confirm these form answers"), "{error}");
+    }
+
+    #[test]
+    fn each_verified_pattern_form_must_arrive_with_its_official_page_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf_path = dir.path().join("one-page.pdf");
+        std::fs::write(
+            &pdf_path,
+            pdf::blank_acroform(&forms::manifest("wa__fl_all_family_185").unwrap()),
+        )
+        .unwrap();
+        for (code, pages) in [
+            ("wa__domestic_case_cover_sheet", 4),
+            ("wa__fl_divorce_222", 5),
+            ("wa__po_003", 6),
+            ("wa__fl_divorce_223", 8),
+            ("wa__fl_divorce_221", 9),
+            ("wa__fl_divorce_201", 11),
+            ("wa__fl_all_family_140", 28),
+        ] {
+            let answers = reviewed_answers(dir.path(), code);
+            let error = check(code, &answers, &pdf_path, true)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!("review PDF has 1 pages; expected {pages}"),
+                "{code}"
+            );
+        }
+        // An existing case asks the ordinary review questions, not the opening ones.
+        let empty = dir.path().join("empty.yaml");
+        std::fs::write(&empty, "{}\n").unwrap();
+        let code = "wa__fl_divorce_222";
+        let missing =
+            forms::washington::review_questions(code, &std::collections::BTreeMap::default())
+                .unwrap();
+        let outcome = check(code, &empty, &pdf_path, false)
+            .unwrap_err()
+            .to_string();
+        if missing.is_empty() {
+            assert_eq!(outcome, "review PDF has 1 pages; expected 5");
+        } else {
+            assert!(
+                outcome.starts_with("confirm these form answers"),
+                "{outcome}"
+            );
+        }
+    }
 }

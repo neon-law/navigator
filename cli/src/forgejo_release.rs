@@ -151,6 +151,59 @@ mod tests {
         assert_eq!(result, Mirrored::Uploaded);
     }
 
+    #[tokio::test]
+    async fn a_named_host_publishes_through_its_stored_owner_session() {
+        let site = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/forgejo/releases/mirror"))
+            .and(header("authorization", "Bearer synthetic-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "uploaded": false,
+            })))
+            .expect(1)
+            .mount(&site)
+            .await;
+        let _login = crate::test_paths::stored_login(&site.uri());
+        run_mirror("https://forge.example.test", VERSION, Some(&site.uri()))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_site_must_answer_with_a_publication_receipt() {
+        let site = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/forgejo/releases/mirror"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .up_to_n_times(1)
+            .mount(&site)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/forgejo/releases/mirror"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_json(serde_json::json!({"error": "owner required"})),
+            )
+            .mount(&site)
+            .await;
+        let forge = "https://forge.example.test";
+        let error = publish_to_site(&site.uri(), "session", forge, VERSION)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("publication receipt"), "{error}");
+        let error = publish_to_site(&site.uri(), "session", forge, VERSION)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("403"), "{error}");
+        assert!(
+            publish_to_site(&site.uri(), "session", forge, "not a version")
+                .await
+                .is_err()
+        );
+    }
+
     /// `CodeQL` treats every value parsed from the command line as a secret
     /// (`rust/cleartext-logging`); the verb's report must not print one.
     #[test]

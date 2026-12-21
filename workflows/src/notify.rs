@@ -3146,4 +3146,45 @@ mod tests {
             super::ARCHIVE_UNSUPPORTED
         );
     }
+
+    #[tokio::test]
+    async fn a_slack_refusal_without_an_error_code_is_reported_as_unknown() {
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": false})),
+            )
+            .mount(&server)
+            .await;
+        let bot = super::SlackBotClient::with_base_url("xoxb-synthetic", server.uri());
+        let unknown = |result: Result<(), SlackBotError>| matches!(result, Err(SlackBotError::Api(code)) if code == "unknown_error");
+        assert!(unknown(
+            bot.create_private_channel("matter").await.map(|_| ())
+        ));
+        assert!(unknown(
+            bot.find_private_channel_by_name("matter").await.map(|_| ())
+        ));
+        assert!(unknown(bot.post_message("C1", "hello").await));
+        assert!(unknown(bot.update_message("C1", "1.0", "hello").await));
+        assert!(unknown(
+            bot.user_id_by_email("someone@example.com")
+                .await
+                .map(|_| ())
+        ));
+        assert!(unknown(bot.channel_member_ids("C1").await.map(|_| ())));
+        assert!(unknown(
+            bot.invite_to_channel("C1", &["U1".to_owned()]).await
+        ));
+        assert!(unknown(
+            bot.remove_from_channel("C1", "U1").await.map(|_| ())
+        ));
+        assert!(unknown(bot.archive_channel("C1").await.map(|_| ())));
+        assert!(unknown(bot.unarchive_channel("C1").await.map(|_| ())));
+        assert!(unknown(
+            bot.post_message_with_receipt("C1", "hello", Some("corr"))
+                .await
+                .map(|_| ())
+        ));
+    }
 }

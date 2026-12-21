@@ -413,6 +413,31 @@ mod tests {
     }
 
     #[test]
+    fn each_open_refusal_maps_to_a_correctable_or_terminal_tool_error() {
+        use store::projects::OpenMatterError as E;
+        for (error, kind) in [
+            (E::AttestationRequired, "invalid_arguments"),
+            (
+                E::BlockingConflict(vec!["Synthetic adverse party".into()]),
+                "forbidden",
+            ),
+            (E::ClientNotAllowed, "invalid_arguments"),
+            (E::AttesterNotAllowed, "forbidden"),
+            (E::NotFound("entity"), "not_found"),
+            (E::CodeConflict, "conflict"),
+            (E::Invalid("synthetic"), "invalid_arguments"),
+            (E::Db("synthetic".into()), "database"),
+        ] {
+            let mapped = super::open_matter_tool_error(error);
+            assert_eq!(mapped.kind(), kind, "{mapped}");
+        }
+        let blocked = super::open_matter_tool_error(E::BlockingConflict(vec![
+            "Synthetic adverse party".into(),
+        ]));
+        assert!(blocked.to_string().contains("Synthetic adverse party"));
+    }
+
+    #[test]
     fn descriptor_names_the_tool_and_requires_name_code_and_entity() {
         let d = descriptor();
         assert_eq!(d["name"], "create_project");

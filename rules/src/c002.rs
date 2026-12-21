@@ -20,10 +20,6 @@ impl Rule for C002ContentDescription {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Content pages must declare a non-empty `description`."
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let report = |message: &str| -> Vec<Violation> {
             vec![Violation {

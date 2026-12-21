@@ -366,6 +366,51 @@ mod tests {
     }
 
     #[test]
+    fn malformed_values_are_refused_by_the_key_that_carries_them() {
+        let with = |key: &'static str, value: &'static str| {
+            let mut values = enabled();
+            values.retain(|(existing, _)| *existing != key);
+            values.push((key, value));
+            EmailSummaryConfig::from_lookup(lookup(&values))
+        };
+        assert_eq!(
+            with(ENABLED_ENV, "yes"),
+            Err(EmailSummaryConfigError::InvalidBoolean(ENABLED_ENV))
+        );
+        assert_eq!(with(ENABLED_ENV, "0"), Ok(None));
+        assert_eq!(
+            with(RECIPIENTS_ENV, " , ,"),
+            Err(EmailSummaryConfigError::InvalidRecipients(RECIPIENTS_ENV))
+        );
+        assert_eq!(
+            with(MATTER_PROJECT_ID_ENV, "not-a-uuid"),
+            Err(EmailSummaryConfigError::InvalidMatterProjectId)
+        );
+        for key in [MAX_INPUT_CHARS_ENV, MAX_OUTPUT_TOKENS_ENV] {
+            for value in ["0", "-1", "many"] {
+                assert_eq!(
+                    with(key, value),
+                    Err(EmailSummaryConfigError::InvalidInteger(key))
+                );
+            }
+        }
+        let bounded = with(MAX_INPUT_CHARS_ENV, "1200").unwrap().unwrap();
+        assert_eq!(bounded.max_input_chars, 1_200);
+        let tokens = with(MAX_OUTPUT_TOKENS_ENV, "256").unwrap().unwrap();
+        assert_eq!(tokens.max_output_tokens, 256);
+        for key in [CHANNEL_ENV, GEMINI_MODEL_ENV, PROVIDER_ACCOUNT_ENV] {
+            assert_eq!(
+                with(key, "two words"),
+                Err(EmailSummaryConfigError::InvalidToken(key))
+            );
+        }
+        assert!(with(DBOS_INGRESS_URL_ENV, "https://workflow.example.test")
+            .unwrap()
+            .is_some());
+        assert!(with(DBOS_INGRESS_URL_ENV, "ftp://workflow.example.test").is_err());
+    }
+
+    #[test]
     fn disabled_by_default() {
         assert_eq!(EmailSummaryConfig::from_lookup(lookup(&[])), Ok(None));
     }

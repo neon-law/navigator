@@ -519,4 +519,48 @@ mod direction_tests {
             None
         );
     }
+
+    #[test]
+    fn legacy_sent_markers_count_and_unreadable_or_invalid_receipts_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.eml");
+        let bytes = b"synthetic original";
+        let digest = model::documents::sha256_hex(bytes);
+        let legacy = path.with_file_name(format!(".{digest}.gmail-sent"));
+        std::fs::write(&legacy, b"sent").unwrap();
+        assert_eq!(saved_gmail_evidence(&path, bytes).unwrap().sent, Some(true));
+        std::fs::write(&legacy, b"maybe").unwrap();
+        let invalid = |path: &Path| {
+            saved_gmail_evidence(path, bytes)
+                .err()
+                .map(|error| format!("{error:#}"))
+                .unwrap_or_default()
+        };
+        assert!(invalid(&path).contains("direction receipt is invalid"));
+        std::fs::remove_file(&legacy).unwrap();
+        std::fs::create_dir(&legacy).unwrap();
+        assert!(invalid(&path).contains("read the saved Gmail direction"));
+
+        let direction = direction_receipt(&path, &digest);
+        std::fs::write(&direction, b"sideways").unwrap();
+        assert!(invalid(&path).contains("direction receipt is invalid"));
+        std::fs::remove_file(&direction).unwrap();
+        std::fs::create_dir(&direction).unwrap();
+        assert!(invalid(&path).contains("read the saved Gmail direction"));
+
+        let identity = identity_receipt(&path, &digest);
+        std::fs::write(&identity, b"{not json").unwrap();
+        assert!(invalid(&path).contains("saved Gmail receipt is invalid"));
+        let receipt = GmailReceipt {
+            mailbox: "no-at-sign".into(),
+            message_id: "message-01".into(),
+            sent: true,
+            draft: false,
+        };
+        std::fs::write(&identity, serde_json::to_vec(&receipt).unwrap()).unwrap();
+        assert!(invalid(&path).contains("invalid identity"));
+        std::fs::remove_file(&identity).unwrap();
+        std::fs::create_dir(&identity).unwrap();
+        assert!(invalid(&path).contains("read the saved Gmail identity"));
+    }
 }

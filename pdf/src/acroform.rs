@@ -2270,6 +2270,58 @@ fn merge_text_fields(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_page_inheriting_indirect_resources_gets_its_own_merged_copy() {
+        use lopdf::{dictionary, Document, Object};
+        let mut doc = Document::with_version("1.7");
+        let shared = doc.add_object(dictionary! { "Font" => dictionary! {} });
+        let pages_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Resources" => dictionary! { "ProcSet" => vec![Object::Name(b"PDF".to_vec())] },
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+                "Resources" => shared,
+            }),
+        );
+        let own = super::ensure_own_resources(&mut doc, page_id).unwrap();
+        assert_ne!(own, shared);
+        let merged = doc.get_dictionary(own).unwrap();
+        assert!(merged.has(b"ProcSet") && merged.has(b"Font"));
+        // A page that already points at its own resources keeps them.
+        assert_eq!(super::ensure_own_resources(&mut doc, page_id).unwrap(), own);
+    }
+
+    #[test]
+    fn overlay_geometry_helpers_refuse_short_arrays_and_degenerate_boxes() {
+        use lopdf::Object;
+        assert_eq!(super::winansi_encode("a\nb\tc\r").unwrap(), b"a b c ");
+        let short = Object::Array(vec![0.into(), 1.into(), 2.into()]);
+        assert_eq!(super::four_floats(Some(&short)), None);
+        assert_eq!(super::six_floats(Some(&short)), None);
+        assert_eq!(super::rect_of(&lopdf::Dictionary::new()), None);
+        // A zero-area appearance box is stamped unscaled at the rect origin.
+        let ops = super::stamp_ops(
+            [10.0, 20.0, 30.0, 40.0],
+            [5.0, 5.0, 5.0, 5.0],
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            b"Check",
+        );
+        let cm: Vec<f32> = ops[1]
+            .operands
+            .iter()
+            .map(|operand| operand.as_float().unwrap())
+            .collect();
+        assert_eq!(cm, [1.0, 0.0, 0.0, 1.0, 5.0, 15.0]);
+        assert_eq!(ops[2].operator, "Do");
+    }
+
+    #[test]
     fn inspection_refuses_fields_that_require_inherited_types() {
         use lopdf::dictionary;
         let blank = super::blank_acroform(&["billing_name", "plain_text"]);

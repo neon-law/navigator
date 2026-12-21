@@ -54,10 +54,6 @@ impl Rule for F112WorkflowStepNotBuilt {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Workflow step is allowed but its automation is not built yet"
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let Some(fm) = frontmatter::extract(&file.contents) else {
             return Vec::new();

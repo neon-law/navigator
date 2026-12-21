@@ -1398,4 +1398,105 @@ new_case:
             .count();
         assert_eq!(posts, 1, "a repeated read-back reuses the recorded row");
     }
+
+    /// Completed service lists each recipient's delivery of each approved
+    /// paper, dated from the matching Service record or still pending.
+    #[tokio::test]
+    async fn status_reports_completed_service_from_the_matching_service_records() {
+        use crate::projects::test_login::{answer, site};
+        use model::project_service::ServiceMethod;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::status_reports_completed_service_from_the_matching_service_records"
+        )) {
+            return;
+        }
+        let project = Uuid::now_v7();
+        let (server, _login) = site(json!([{"id": project, "code": "sample-matter"}])).await;
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path().canonicalize().unwrap();
+        std::fs::write(
+            root.join("navigator.yaml"),
+            format!(
+                "project:\n  host: {}\n  name: sample-matter\n",
+                server.uri()
+            ),
+        )
+        .unwrap();
+        let folder = root.join("packet");
+        std::fs::create_dir(&folder).unwrap();
+        let mut manifest = manifest();
+        manifest.recipients.push(super::super::Recipient {
+            name: "Synthetic Recipient".into(),
+            role: None,
+            counsel_for: None,
+            method: ServiceMethod::Personal,
+            address: "Synthetic Delivery Address".into(),
+            papers: vec![],
+        });
+        std::fs::write(
+            folder.join(super::super::MANIFEST),
+            serde_yaml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let mut assets = Vec::new();
+        for title in ["petition", "summons"] {
+            let submitted = format!("{title}.pdf");
+            paper("Submitted").write(&folder.join(&submitted));
+            let (id, saved) = receipt(
+                &folder,
+                &manifest,
+                title,
+                &submitted,
+                Some((&format!("returned-{title}.pdf"), &paper("Court returned"))),
+            );
+            let Disposition::Accepted { sha256, .. } = saved.disposition else {
+                panic!("expected an accepted receipt");
+            };
+            let args = ReviewArgs {
+                receipt: id.clone(),
+                page: 1,
+                counsel: Some("Synthetic Reviewer".into()),
+                reviewed_sha256: Some(sha256),
+                signed: true,
+                unsigned: false,
+                hearing: None,
+            };
+            assert_eq!(run_review(&folder, &args), ExitCode::SUCCESS);
+            assets.push(
+                transaction(&folder, &id)
+                    .unwrap()
+                    .conformed_document_id
+                    .unwrap(),
+            );
+        }
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/service"),
+            200,
+            json!([{
+                "document_id": assets[0], "recipient": "Synthetic Recipient",
+                "counsel_for": "", "method": "personal",
+                "address": "Synthetic Delivery Address", "served_on": "2027-02-12",
+            }]),
+        )
+        .await;
+        std::env::set_current_dir(&root).unwrap();
+        assert_eq!(
+            status(&folder, Some(&server.uri())).await,
+            ExitCode::SUCCESS
+        );
+
+        manifest.recipients.clear();
+        std::fs::write(
+            folder.join(super::super::MANIFEST),
+            serde_yaml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            status(&folder, Some(&server.uri())).await,
+            ExitCode::SUCCESS
+        );
+    }
 }

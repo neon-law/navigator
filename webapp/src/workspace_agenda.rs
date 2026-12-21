@@ -2487,8 +2487,20 @@ pub(crate) mod server_harness {
         db: store::application_store::ApplicationStore,
         future: impl Future<Output = T>,
     ) -> T {
+        serve_at(&format!("/?{query}"), extension, role, person, db, future).await
+    }
+
+    /// [`serve_with`], at an explicit request path and query.
+    pub(crate) async fn serve_at<E: Clone + Send + Sync + 'static, T>(
+        uri: &str,
+        extension: E,
+        role: crate::people::ViewerRole,
+        person: Option<Uuid>,
+        db: store::application_store::ApplicationStore,
+        future: impl Future<Output = T>,
+    ) -> T {
         let (mut parts, ()) = axum::http::Request::builder()
-            .uri(format!("/?{query}"))
+            .uri(uri)
             .body(())
             .unwrap()
             .into_parts();

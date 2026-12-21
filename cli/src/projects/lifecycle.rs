@@ -1532,6 +1532,57 @@ By: {{client.signature}}
     }
 
     #[test]
+    fn migration_and_onboarding_name_each_letter_they_cannot_take() {
+        let root = tempfile::tempdir().unwrap();
+        let drafts = root.path().join("drafts");
+        std::fs::create_dir(&drafts).unwrap();
+        let error = super::migrate_letter(root.path()).unwrap_err();
+        assert!(error.to_string().contains("no legacy letter"), "{error:#}");
+
+        std::fs::write(drafts.join("first.md"), legacy_letter()).unwrap();
+        let error = template_relative(root.path(), ONBOARDING).unwrap_err();
+        assert!(error.to_string().contains("migrate-letter"), "{error:#}");
+        std::fs::write(drafts.join("second.md"), legacy_letter()).unwrap();
+        let error = super::migrate_letter(root.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("multiple legacy letters"),
+            "{error:#}"
+        );
+        std::fs::remove_file(drafts.join("second.md")).unwrap();
+        std::fs::create_dir(drafts.join("onboarding__letter.md")).unwrap();
+        assert!(super::migrate_letter(root.path()).is_err());
+        assert!(drafts.join("first.md").is_file());
+    }
+
+    #[test]
+    fn a_declared_draft_must_be_an_onboarding_letter_or_a_legacy_one() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("templates")).unwrap();
+        std::fs::write(
+            root.path().join("templates/engagement.md"),
+            "---\nkind: letter\n---\nAuthored.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("navigator.yaml"),
+            declared_letter_manifest("templates/engagement.md"),
+        )
+        .unwrap();
+        let error = template_relative(root.path(), ONBOARDING).unwrap_err();
+        assert!(
+            error.to_string().contains("must have kind: onboarding"),
+            "{error:#}"
+        );
+        let error = super::migrate_letter(root.path()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("not an onboarding-derived agreement"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
     fn migration_replaces_an_unedited_canonical_stub() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("drafts")).unwrap();
@@ -1925,6 +1976,29 @@ By: {{client.signature}}
         let letter = std::fs::read_to_string(&template).unwrap();
         assert!(letter.contains("CaseAssist number 4900000-001"), "{letter}");
         // An undelivered letter that is not yet on main cannot be opened.
+        assert_eq!(
+            offboard(super::Disengagement::default()).await,
+            ExitCode::FAILURE
+        );
+        let status = || super::Disengagement {
+            status: true,
+            ..super::Disengagement::default()
+        };
+        write_template_stub(&template, OFFBOARDING).unwrap();
+        assert_eq!(offboard(status()).await, ExitCode::SUCCESS);
+        std::fs::remove_file(&template).unwrap();
+        assert_eq!(offboard(status()).await, ExitCode::SUCCESS);
+        // A signed letter that was never delivered cannot close the matter.
+        let folder = root.path().join("blobs/offboarding");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("letter_signed.pdf.yaml"),
+            format!(
+                "kind: offboarding\nvisibility: internal\ndocusign_envelope_id: 0199b9e4-14b7-7ad0-87a5-71ef24a46d41\ncurrent_version:\n  version: 1\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n  asset_id: 00000000-0000-0000-0000-000000000001\n",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
         assert_eq!(
             offboard(super::Disengagement::default()).await,
             ExitCode::FAILURE

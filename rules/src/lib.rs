@@ -348,14 +348,6 @@ pub trait Rule: Send + Sync {
     fn code(&self) -> &'static str;
     fn lint(&self, file: &SourceFile) -> Vec<Violation>;
 
-    /// One-line human-readable description of what this rule checks.
-    /// Default returns a generic blurb; rules with a concise, useful
-    /// summary should override this so editor tooltips and other
-    /// surfaces can show why a violation matters at a glance.
-    fn description(&self) -> &'static str {
-        "Neon Law Navigator rule violation"
-    }
-
     /// Produce a single source edit that resolves `violation`, if the
     /// rule is safe to autofix. Returns `None` by default — rules
     /// that flag prose / structural concerns (N-family, M024 dup
@@ -367,7 +359,7 @@ pub trait Rule: Send + Sync {
 }
 
 /// Look up the one-line description for the given Neon Law Navigator rule
-/// code. Returns the rule's `description()` if the code matches one
+/// code. Returns the catalogue entry if the code matches one
 /// of the rules in [`navigator_default_rules`] (or `S102`, which is
 /// markdown-only); falls back to a generic blurb otherwise.
 ///
@@ -589,10 +581,6 @@ impl Rule for S101LineLength {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let max = self.max;
         // Skip fenced code blocks (triple-backtick / triple-tilde) —
@@ -640,10 +628,6 @@ impl Rule for F101FrontmatterTitle {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        description_for_code(Self::CODE)
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let report = |message: &str| -> Vec<Violation> {
             vec![Violation {
@@ -679,10 +663,6 @@ impl F102RespondentType {
 impl Rule for F102RespondentType {
     fn code(&self) -> &'static str {
         Self::CODE
-    }
-
-    fn description(&self) -> &'static str {
-        description_for_code(Self::CODE)
     }
 
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
@@ -743,7 +723,7 @@ mod tests {
     #[test]
     fn s101_description_is_a_one_line_summary() {
         let s101 = S101LineLength::default();
-        let description = s101.description();
+        let description = description_for_code(s101.code());
         assert!(
             !description.is_empty() && description != s101.code(),
             "description should be a human summary, not the code"
@@ -931,24 +911,6 @@ mod tests {
             message: String::new(),
         };
         assert!(Diagnostic.fix(&file, &v).is_none());
-    }
-
-    #[test]
-    fn rule_trait_default_description_is_non_empty() {
-        // Sanity: rules that don't override description still return a
-        // non-empty string — so editor tooltips never render a blank
-        // bubble even for rules we haven't customized yet.
-        struct Dummy;
-        impl Rule for Dummy {
-            fn code(&self) -> &'static str {
-                "DUMMY"
-            }
-            fn lint(&self, _file: &SourceFile) -> Vec<super::Violation> {
-                Vec::new()
-            }
-        }
-        let d = Dummy;
-        assert!(!d.description().is_empty());
     }
 
     #[test]

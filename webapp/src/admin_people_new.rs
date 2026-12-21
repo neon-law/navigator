@@ -205,3 +205,52 @@ mod tests {
         assert!(alert < html.find("<form").expect("the form"), "{html}");
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod server_tests {
+    use super::get_admin_people_new_form;
+    use crate::people::ViewerRole;
+    use crate::workspace_agenda::server_harness::serve;
+    use store::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn the_form_carries_the_session_token_and_flash_for_admins_only() {
+        let view = serve(
+            ViewerRole::Admin,
+            None,
+            "error=Email+already+exists",
+            ApplicationStore::uninitialized(),
+            get_admin_people_new_form(),
+        )
+        .await
+        .expect("an admin opens the form");
+        assert_eq!(view.csrf_token, "synthetic-csrf");
+        assert_eq!(view.error.as_deref(), Some("Email already exists"));
+        assert_eq!(view.role, ViewerRole::Admin);
+        assert!(!view.firm_name.is_empty());
+        assert!(!view.tokens_href.is_empty());
+
+        let quiet = serve(
+            ViewerRole::Owner,
+            None,
+            "",
+            ApplicationStore::uninitialized(),
+            get_admin_people_new_form(),
+        )
+        .await
+        .expect("an owner opens the form");
+        assert!(quiet.error.is_none());
+
+        for role in [ViewerRole::Lawyer, ViewerRole::Client] {
+            assert!(serve(
+                role,
+                None,
+                "",
+                ApplicationStore::uninitialized(),
+                get_admin_people_new_form(),
+            )
+            .await
+            .is_err());
+        }
+    }
+}

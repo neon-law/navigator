@@ -206,3 +206,199 @@ async fn request(
     }
     Ok(body)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{execute, state_code, CounselCmd};
+    use serde_json::json;
+    use wiremock::matchers::{body_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const PERSON: &str = "0192f0a0-0000-7000-8000-0000000000c1";
+
+    fn identity(booking: Option<&str>) -> serde_json::Value {
+        json!({
+            "person_id": PERSON, "name": "Example Counsel", "email": "counsel@example.com",
+            "attorney_email": null, "firm": "Example Practice", "brand": "example",
+            "booking_url": booking,
+        })
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn block(admission: serde_json::Value, office: serde_json::Value) -> serde_json::Value {
+        json!({
+            "identity": identity(None), "jurisdiction": "Nevada",
+            "admission": admission, "office": office,
+        })
+    }
+
+    async fn serve_block(body: serde_json::Value) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/counsel/NV"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[test]
+    fn state_codes_are_two_letters_and_not_the_country() {
+        assert_eq!(state_code(" nv ").unwrap(), "NV");
+        assert_eq!(state_code("dc").unwrap(), "DC");
+        for refused in ["US", "N", "NEV", "N1"] {
+            assert!(state_code(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn block_prints_the_admission_office_and_counsel_email() {
+        let server = serve_block(block(
+            json!({ "number": "12345", "status": "unknown", "license_url": null }),
+            json!({ "state": "NV", "address": ["1 Example Way", "Example City, NV"],
+                    "phone": "555-0100", "fallback": true }),
+        ))
+        .await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let text = execute(CounselCmd::Block {
+            state: "nv".into(),
+            host: Some(base),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            text,
+            "Example Counsel\nNevada Bar No. 12345\nExample Practice\n1 Example Way\n\
+             Example City, NV\n555-0100\ncounsel@example.com"
+        );
+    }
+
+    #[tokio::test]
+    async fn block_refuses_an_inactive_admission_and_a_missing_office() {
+        let server = serve_block(block(
+            json!({ "number": "12345", "status": "inactive", "license_url": null }),
+            json!(null),
+        ))
+        .await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let error = execute(CounselCmd::Block {
+            state: "NV".into(),
+            host: Some(base.clone()),
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "no usable bar admission in Nevada");
+
+        let server = serve_block(block(
+            json!({ "number": "12345", "status": "active", "license_url": null }),
+            json!(null),
+        ))
+        .await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let error = execute(CounselCmd::Block {
+            state: "NV".into(),
+            host: Some(base),
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the Firm publishes no office for this Brand"
+        );
+    }
+
+    #[tokio::test]
+    async fn booking_link_is_saved_then_confirmed_from_the_identity() {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let link = "https://booking.example.com/counsel";
+        Mock::given(method("PUT"))
+            .and(path("/app/api/counsel/booking-link"))
+            .and(body_json(json!({ "url": link })))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/counsel"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(identity(Some(link))))
+            .mount(&server)
+            .await;
+        let saved = execute(CounselCmd::SetBooking {
+            url: format!(" {link} "),
+            host: Some(base.clone()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(saved, link);
+
+        Mock::given(method("PUT"))
+            .and(path("/app/api/counsel/booking-link"))
+            .and(body_json(json!({ "url": "" })))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let error = execute(CounselCmd::SetBooking {
+            url: String::new(),
+            host: Some(base),
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the site did not confirm the saved Booking Link"
+        );
+    }
+
+    #[tokio::test]
+    async fn credential_defaults_to_the_signed_in_person_and_surfaces_refusals() {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        Mock::given(method("GET"))
+            .and(path("/app/api/counsel"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(identity(None)))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/people/{PERSON}/credentials/NV")))
+            .and(body_json(json!({
+                "number": "12345", "status": "active", "license_url": null
+            })))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let saved = execute(CounselCmd::Credential {
+            state: "nv".into(),
+            number: "12345".into(),
+            status: "active".into(),
+            license_url: None,
+            person: None,
+            host: Some(base.clone()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(saved, "Saved the bar admission.");
+
+        let other = uuid::Uuid::now_v7();
+        Mock::given(method("PATCH"))
+            .and(path(format!("/app/api/people/{other}/credentials/CA")))
+            .respond_with(ResponseTemplate::new(403).set_body_string("not your Person"))
+            .mount(&server)
+            .await;
+        let refused = super::run(CounselCmd::Credential {
+            state: "CA".into(),
+            number: "1".into(),
+            status: "unknown".into(),
+            license_url: Some("https://bar.example.org/1".into()),
+            person: Some(other),
+            host: Some(base),
+        })
+        .await;
+        assert_eq!(refused, std::process::ExitCode::FAILURE);
+    }
+}

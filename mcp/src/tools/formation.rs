@@ -344,3 +344,74 @@ fn validate_answer(
 fn payload(value: &Value) -> Value {
     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptors_mark_only_resume_as_read_only_and_close_their_schemas() {
+        let [start, step, answer] = descriptors();
+        assert_eq!(start["name"], START);
+        assert_eq!(step["name"], STEP);
+        assert_eq!(answer["name"], ANSWER);
+        assert_eq!(step["annotations"]["readOnlyHint"], true);
+        assert_eq!(start["annotations"]["readOnlyHint"], false);
+        assert_eq!(answer["annotations"]["readOnlyHint"], false);
+        for descriptor in [&start, &step, &answer] {
+            assert_eq!(descriptor["inputSchema"]["additionalProperties"], false);
+            assert_eq!(descriptor["annotations"]["destructiveHint"], false);
+        }
+        assert_eq!(
+            answer["inputSchema"]["required"],
+            json!(["notation_id", "question_code", "value"])
+        );
+    }
+
+    #[test]
+    fn start_accepts_no_arguments_or_a_project() {
+        let empty = formation_arguments(START, &Value::Null).expect("no arguments");
+        assert!(empty.requested.is_none() && empty.selected.is_none() && empty.answer.is_none());
+        let project = Uuid::now_v7();
+        let chosen =
+            formation_arguments(START, &json!({"project_id": project})).expect("a project");
+        assert_eq!(chosen.requested, Some(project));
+        assert!(matches!(
+            formation_arguments(START, &json!({"project": project})),
+            Err(ToolError::InvalidArguments(_))
+        ));
+    }
+
+    #[test]
+    fn resume_and_answer_select_the_named_draft() {
+        let notation = Uuid::now_v7();
+        let resumed = formation_arguments(STEP, &json!({"notation_id": notation})).unwrap();
+        assert_eq!(resumed.selected, Some(notation));
+        assert!(resumed.requested.is_none() && resumed.answer.is_none());
+        let answered = formation_arguments(
+            ANSWER,
+            &json!({"notation_id": notation, "question_code": "company_name", "value": "Sample Works LLC"}),
+        )
+        .unwrap();
+        assert_eq!(answered.selected, Some(notation));
+        let answer = answered.answer.expect("the answer travels with the call");
+        assert_eq!(answer.question_code, "company_name");
+        assert_eq!(answer.value, "Sample Works LLC");
+        assert!(matches!(
+            formation_arguments(ANSWER, &json!({"notation_id": notation})),
+            Err(ToolError::InvalidArguments(_))
+        ));
+        assert!(matches!(
+            formation_arguments("delete_formation", &json!({})),
+            Err(ToolError::Unknown(name)) if name == "delete_formation"
+        ));
+    }
+
+    #[test]
+    fn storage_failures_read_as_one_internal_message() {
+        assert!(matches!(
+            unavailable("connection reset"),
+            ToolError::Internal(message) if message == "The formation could not be loaded or saved."
+        ));
+    }
+}

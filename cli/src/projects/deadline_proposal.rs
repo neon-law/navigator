@@ -662,4 +662,130 @@ mod tests {
             .iter()
             .all(|request| request.method == "GET"));
     }
+
+    #[tokio::test]
+    async fn the_command_reads_its_rule_file_and_confirms_only_for_a_named_project() {
+        use crate::projects::test_login::{answer, site};
+        let project = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": project, "code": "sample-matter"}])).await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/authorities/00000000-0000-4000-8000-000000000001",
+            200,
+            json!({"id":"00000000-0000-4000-8000-000000000001", "citation":"Synthetic Rule 1"}),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/deadlines"),
+            200,
+            json!([]),
+        )
+        .await;
+        answer(
+            &server,
+            "POST",
+            &format!("/app/api/projects/{project}/deadlines"),
+            200,
+            json!({"id": uuid::Uuid::new_v4()}),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let rule_path = dir.path().join("rule.json");
+        std::fs::write(
+            &rule_path,
+            json!({"trigger":"synthetic event", "offset_days":2, "basis":"calendar_days",
+                "authority_kind":"court_rule", "category":"court",
+                "authority_id":"00000000-0000-4000-8000-000000000001"})
+            .to_string(),
+        )
+        .unwrap();
+        let host = server.uri();
+        let mut proposal = args();
+        proposal.rule = rule_path.clone();
+        assert_eq!(
+            propose(Some(&host), None, proposal).await,
+            std::process::ExitCode::SUCCESS
+        );
+        let mut confirmed = args();
+        confirmed.rule = rule_path;
+        confirmed.confirm = true;
+        confirmed.due_on = Some("2028-03-01".parse().unwrap());
+        assert_eq!(
+            propose(Some(&host), Some("sample-matter"), confirmed).await,
+            std::process::ExitCode::SUCCESS
+        );
+        let posts = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.method == "POST")
+            .collect::<Vec<_>>();
+        assert_eq!(posts.len(), 1);
+        let body: Value = serde_json::from_slice(&posts[0].body).unwrap();
+        assert_eq!(body["category"], "court");
+        assert_eq!(body["replay_key"], "synthetic-rule-1");
+
+        let mut unreadable = args();
+        unreadable.rule = dir.path().join("missing.json");
+        assert_eq!(
+            propose(Some(&host), None, unreadable).await,
+            std::process::ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_rule_or_mismatched_authority_is_refused() {
+        let server = server().await;
+        let base = server.uri();
+        let mut blank = args();
+        blank.title = " ".into();
+        let error = execute(&base, "synthetic-token", None, &blank, &rule())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("must be nonempty"), "{error}");
+        let mut unknown = rule();
+        unknown.authority_kind = "folklore".into();
+        let error = execute(&base, "synthetic-token", None, &args(), &unknown)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("authority_kind"), "{error}");
+        let mut other = rule();
+        other.authority_id = uuid::Uuid::from_u128(2);
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/authorities/{}", other.authority_id)))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": uuid::Uuid::from_u128(3), "citation": "Other"})),
+            )
+            .mount(&server)
+            .await;
+        let error = execute(&base, "synthetic-token", None, &args(), &other)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("does not match"), "{error}");
+        let mut overriding = args();
+        overriding.confirm = true;
+        overriding.due_on = Some("2028-03-05".parse().unwrap());
+        let error = execute(&base, "synthetic-token", None, &overriding, &rule())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot override"), "{error}");
+        let mut projectless = args();
+        projectless.confirm = true;
+        projectless.due_on = Some("2028-03-01".parse().unwrap());
+        let error = execute(&base, "synthetic-token", None, &projectless, &rule())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("requires a Project"), "{error}");
+        let mut unreviewed = args();
+        unreviewed.confirm = true;
+        let error = execute(&base, "synthetic-token", None, &unreviewed, &rule())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("reviewed --due-on"), "{error}");
+    }
 }

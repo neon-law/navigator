@@ -217,4 +217,34 @@ mod tests {
         })
         .await;
     }
+
+    /// A notification without channel headers, or naming a channel no matter registered, is not acted on.
+    #[tokio::test]
+    async fn an_unverified_notification_is_refused() {
+        store::test_support::with_postgres(async {
+            let state = crate::test_support::app_state(
+                store::application_store::ApplicationStore::uninitialized(),
+            )
+            .await;
+            assert_eq!(
+                webhook(State(state.clone()), HeaderMap::new()).await,
+                StatusCode::NOT_FOUND
+            );
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-goog-channel-id",
+                Uuid::now_v7().to_string().parse().unwrap(),
+            );
+            headers.insert("x-goog-channel-token", "synthetic-token".parse().unwrap());
+            let unknown = webhook(State(state), headers).await;
+            assert!(
+                matches!(
+                    unknown,
+                    StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
+                ),
+                "{unknown}"
+            );
+        })
+        .await;
+    }
 }

@@ -939,4 +939,59 @@ mod tests {
         );
         assert_eq!(canonical_target("nonexistent", &states), None);
     }
+
+    #[test]
+    fn plan_refuses_derived_rules_unknown_questions_and_half_checkboxes() {
+        let names = vec!["f".to_string()];
+        let derived = one_rule_map(
+            "name = \"f\"\nquestion = \"management_structure\"\npresent_in = \"managers\"\n",
+        );
+        assert!(matches!(
+            plan(&derived, &names, &llc_states()).unwrap_err(),
+            ReauthorPlanError::UnsupportedRule { ref field, .. } if field == "f"
+        ));
+        let unknown = one_rule_map("name = \"f\"\nquestion = \"nowhere_zz\"\n");
+        assert!(matches!(
+            plan(&unknown, &names, &llc_states()).unwrap_err(),
+            ReauthorPlanError::UnresolvedQuestion { ref question, .. } if question == "nowhere_zz"
+        ));
+        let half = one_rule_map(
+            "name = \"f\"\nquestion = \"management_structure\"\nchecked_when = \"managers\"\n",
+        );
+        let error = plan(&half, &names, &llc_states()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("`checked_when` without `on_state`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn row_indexed_names_refuse_a_malformed_people_list_and_skip_blanks() {
+        let names = vec![
+            "person__members.0.name".to_string(),
+            "person__members.x.name".to_string(),
+            "person__empty.0.name".to_string(),
+        ];
+        let answers = BTreeMap::from([
+            ("person__members".to_string(), "not json".to_string()),
+            ("person__empty".to_string(), String::new()),
+        ]);
+        assert!(matches!(
+            resolve_reauthored(&names, &answers).unwrap_err(),
+            crate::FieldMapError::MalformedPeopleList { ref question, .. } if question == "person__members"
+        ));
+        assert!(resolve_reauthored(&names[1..], &answers)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn only_the_substitution_form_prints_first_page_signing_lines() {
+        let lines = super::first_page_signing_lines("ca__substitution_of_attorney");
+        assert_eq!(lines.len(), 6);
+        assert!(lines.iter().all(|(name, _, _)| name.starts_with("nlsig-")));
+        assert!(super::first_page_signing_lines("nv__llc_formation").is_empty());
+    }
 }

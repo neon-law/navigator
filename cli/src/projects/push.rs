@@ -1955,4 +1955,317 @@ mod tests {
             "{branch}"
         );
     }
+
+    /// A selected Jujutsu change that has not merged yet is checked against
+    /// the live documents, pushed, opened for review, landed, and the working
+    /// copy rests on the merged main.
+    #[tokio::test]
+    async fn a_new_jujutsu_change_opens_its_review_lands_and_rests_on_main() {
+        let id = uuid::Uuid::new_v4();
+        let (site, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "sample"}]))
+                .await;
+        let checkout = TempCheckout::new().with_signing();
+        let dir = checkout.path();
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            format!(
+                "version: \"{}\"\nproject:\n  host: {}\n  name: sample\n",
+                env!("CARGO_PKG_VERSION"),
+                site.uri()
+            ),
+        )
+        .unwrap();
+        git_sh(Some(dir), &["commit", "--quiet", "-am", "bind the host"]);
+        git_sh(Some(dir), &["push", "--quiet", "-u", "origin", "main"]);
+        std::fs::write(dir.join("letter.md"), "# A change\n").unwrap();
+        git_sh(Some(dir), &["add", "letter.md"]);
+        git_sh(Some(dir), &["commit", "--quiet", "-m", "File the letter"]);
+        let head = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
+        // The stand-in push is a no-op; publish the topic and the merge the
+        // forge reports so origin advertises both.
+        git_sh(
+            Some(dir),
+            &[
+                "push",
+                "--quiet",
+                "origin",
+                &format!("{head}:refs/heads/push/new-change"),
+                &format!("{head}:refs/heads/main"),
+            ],
+        );
+        std::fs::create_dir(dir.join(".jj")).unwrap();
+        let change = serde_json::json!({
+            "commit_id": head, "change_id": "new-change",
+            "description": "File the letter\n\nBilling-Time: 1",
+            "signed": true, "conflict": false, "divergent": false,
+        });
+        std::fs::write(dir.join(".jj/log"), format!("{change}\n")).unwrap();
+        let _jj = super::super::test_login::jj_stand_in();
+        let mut forge = MockForge::green_after(1);
+        forge.review.head_sha.clone_from(&head);
+        forge.merge_sha.clone_from(&head);
+        let selected = serde_json::from_value(change).unwrap();
+        let report = super::run_jj(dir, selected, &forge, false).await.unwrap();
+        assert_eq!(report.merge_commit, head);
+        let opened = forge.opened.lock().unwrap();
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].head_branch, "push/new-change");
+        assert_eq!(opened[0].title, "File the letter");
+        assert_eq!(super::git_text(dir, &["rev-parse", "HEAD"]).unwrap(), head);
+    }
+
+    /// A selected change that is already on main, or that carries an unsigned
+    /// outgoing change, is refused before anything is pushed.
+    #[tokio::test]
+    async fn an_unsigned_or_already_merged_jujutsu_change_is_refused() {
+        let id = uuid::Uuid::new_v4();
+        let (site, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "sample"}]))
+                .await;
+        let checkout = TempCheckout::new().with_signing();
+        let dir = checkout.path();
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            format!(
+                "version: \"{}\"\nproject:\n  host: {}\n  name: sample\n",
+                env!("CARGO_PKG_VERSION"),
+                site.uri()
+            ),
+        )
+        .unwrap();
+        git_sh(Some(dir), &["commit", "--quiet", "-am", "bind the host"]);
+        git_sh(Some(dir), &["push", "--quiet", "-u", "origin", "main"]);
+        let head = super::git_text(dir, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::create_dir(dir.join(".jj")).unwrap();
+        let _jj = super::super::test_login::jj_stand_in();
+        let change = |signed: bool| {
+            serde_json::json!({
+                "commit_id": head, "change_id": "old-change", "description": "",
+                "signed": signed, "conflict": false, "divergent": false,
+            })
+        };
+        let forge = MockForge::green_after(1);
+        let error = super::run_jj(
+            dir,
+            serde_json::from_value(change(true)).unwrap(),
+            &forge,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("already on main"), "{error:#}");
+        std::fs::write(dir.join(".jj/log"), format!("{}\n", change(false))).unwrap();
+        let error = super::run_jj(
+            dir,
+            serde_json::from_value(change(true)).unwrap(),
+            &forge,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("sign and resolve"), "{error:#}");
+        std::fs::write(dir.join(".jj/diff"), "M letter.md\n").unwrap();
+        let error = super::run_jj(
+            dir,
+            serde_json::from_value(change(true)).unwrap(),
+            &forge,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("differs from the checkout"),
+            "{error:#}"
+        );
+        assert!(forge.opened.lock().unwrap().is_empty());
+    }
+
+    /// The checkout-facing verbs bind their forge from origin with the Git
+    /// credential for it: a dry run with named documents lists what it would
+    /// file, a plain dry run stops after the live document preflight, and a
+    /// conflicted Jujutsu selection is refused before any forge call.
+    #[tokio::test]
+    async fn the_verbs_bind_the_checkout_forge_and_stop_before_publishing() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_verbs_bind_the_checkout_forge_and_stop_before_publishing"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::new_v4();
+        let (site, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "sample"}]))
+                .await;
+        crate::projects::test_login::answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}/documents/integrity"),
+            200,
+            serde_json::json!({"assets": []}),
+        )
+        .await;
+        let checkout = TempCheckout::new();
+        let dir = checkout.path().canonicalize().unwrap();
+        let config = dir.parent().unwrap().join("gitconfig");
+        std::fs::write(
+            &config,
+            "[credential]\n\thelper = \"!f() { echo username=synthetic; echo password=fixture-only; }; f\"\n",
+        )
+        .unwrap();
+        std::env::set_var("GIT_CONFIG_GLOBAL", &config);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            format!(
+                "version: \"{}\"\nproject:\n  host: {}\n  name: sample\n",
+                env!("CARGO_PKG_VERSION"),
+                site.uri()
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join(".gitignore"), "documents/\n").unwrap();
+        git_sh(Some(&dir), &["add", "-A"]);
+        git_sh(Some(&dir), &["commit", "--quiet", "-m", "bind the host"]);
+        git_sh(
+            Some(&dir),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "http://127.0.0.1:9/firm/sample.git",
+            ],
+        );
+        std::fs::create_dir_all(dir.join("documents")).unwrap();
+        std::fs::write(dir.join("documents/letter.txt"), "synthetic").unwrap();
+        let documents = [PathBuf::from("documents/letter.txt")];
+        super::dispatch_with_documents(&dir, "main", None, "File", None, true, &documents)
+            .await
+            .unwrap();
+        let error =
+            super::dispatch_with_documents(&dir, "main", None, "File", None, false, &documents)
+                .await
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("commit signing is off"),
+            "{error:#}"
+        );
+        let error = super::dispatch_with_documents(
+            &dir,
+            "main",
+            None,
+            "File",
+            None,
+            true,
+            &[PathBuf::from("/absolute")],
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("relative"), "{error:#}");
+        let error = super::dispatch_with_documents(&dir, "main", None, "File", None, true, &[])
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("authentication"), "{error:#}");
+
+        std::fs::create_dir(dir.join(".jj")).unwrap();
+        let head = super::git_text(&dir, &["rev-parse", "HEAD"]).unwrap();
+        let conflicted = serde_json::json!({
+            "commit_id": head, "change_id": "conflicted", "description": "",
+            "signed": true, "conflict": true, "divergent": false,
+        });
+        std::fs::write(dir.join(".jj/log"), format!("{conflicted}\n")).unwrap();
+        let _jj = super::super::test_login::jj_stand_in();
+        let error = super::dispatch_jj(&dir, "@", &[], false).await.unwrap_err();
+        assert!(
+            error.to_string().contains("resolve the selected change"),
+            "{error:#}"
+        );
+        let error = super::dispatch_jj(&dir, "@", &documents, false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("non-conflicted"), "{error:#}");
+    }
+
+    /// With signing on and a forge credential that can push, named documents
+    /// reach the filing step, where a document the site does not take stops
+    /// the push before any branch or review exists.
+    #[tokio::test]
+    async fn named_documents_are_filed_before_the_review_lane() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::named_documents_are_filed_before_the_review_lane"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::new_v4();
+        let (site, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "sample"}]))
+                .await;
+        let forge = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/firm/sample/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "full_name": "firm/sample", "permissions": {"push": true}
+            })))
+            .mount(&forge)
+            .await;
+        let checkout = TempCheckout::new().with_signing();
+        let dir = checkout.path().canonicalize().unwrap();
+        let config = dir.parent().unwrap().join("gitconfig");
+        std::fs::write(
+            &config,
+            "[credential]\n\thelper = \"!f() { echo username=synthetic; echo password=fixture-only; }; f\"\n",
+        )
+        .unwrap();
+        std::env::set_var("GIT_CONFIG_GLOBAL", &config);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            format!(
+                "version: \"{}\"\nproject:\n  host: {}\n  name: sample\n",
+                env!("CARGO_PKG_VERSION"),
+                site.uri()
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join(".gitignore"), "documents/\n").unwrap();
+        git_sh(Some(&dir), &["add", "-A"]);
+        git_sh(Some(&dir), &["commit", "--quiet", "-m", "bind the host"]);
+        git_sh(
+            Some(&dir),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                &format!("{}/firm/sample.git", forge.uri()),
+            ],
+        );
+        std::fs::create_dir_all(dir.join("documents")).unwrap();
+        std::fs::write(dir.join("documents/letter.txt"), "synthetic").unwrap();
+        let documents = [PathBuf::from("documents/letter.txt")];
+        assert!(super::dispatch_with_documents(
+            &dir, "main", None, "File", None, false, &documents
+        )
+        .await
+        .is_err());
+        std::fs::create_dir(dir.join(".jj")).unwrap();
+        let head = super::git_text(&dir, &["rev-parse", "HEAD"]).unwrap();
+        let change = serde_json::json!({
+            "commit_id": head, "change_id": "filing", "description": "File",
+            "signed": true, "conflict": false, "divergent": false,
+        });
+        std::fs::write(dir.join(".jj/log"), format!("{change}\n")).unwrap();
+        let _jj = super::super::test_login::jj_stand_in();
+        assert!(super::dispatch_jj(&dir, "@", &documents, false)
+            .await
+            .is_err());
+        assert_eq!(
+            super::git_text(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+            "main"
+        );
+    }
 }

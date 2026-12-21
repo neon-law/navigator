@@ -80,6 +80,66 @@ mod tests {
         assert_eq!(Mode::from_hearing(Some(&hearing)), Mode::RemoteApproved);
     }
 
+    #[test]
+    fn readiness_coverage_and_filters_read_the_row() {
+        let lawyer = Uuid::from_u128(1);
+        let substitute = Uuid::from_u128(2);
+        let mut hearing = row("2030-05-01T08:00:00-07:00", lawyer);
+        hearing.state = Some("NV".into());
+        assert_eq!(
+            hearing.readiness(),
+            [
+                ("Objectives", "Pending"),
+                ("Papers File-Ready", "Unverified"),
+                ("Client confirmed", "Unverified"),
+                ("Remote request on time", "Unverified"),
+            ]
+        );
+        hearing.objectives_missing = true;
+        hearing.papers_ready = Some(true);
+        hearing.client_confirmed = Some(false);
+        hearing.mode = Mode::InPerson;
+        assert_eq!(hearing.readiness()[0].1, "Missing");
+        assert_eq!(hearing.readiness()[1].1, "Yes");
+        assert_eq!(hearing.readiness()[2].1, "No");
+        assert_eq!(hearing.readiness()[3].1, "Not applicable");
+        hearing.objectives_written = true;
+        assert_eq!(hearing.readiness()[0].1, "Written");
+        assert!(hearing.attendance().is_none());
+        assert_eq!(
+            hearing.href().unwrap(),
+            hearing_href(hearing.deadline_id.unwrap())
+        );
+
+        assert_eq!(hearing.coverage_status(), "None needed");
+        hearing.flags = vec![Flag::Uncovered];
+        assert_eq!(hearing.coverage_status(), "Needed");
+        hearing.covering = Some(substitute);
+        assert_eq!(hearing.coverage_status(), "Proposed");
+        hearing.coverage_accepted = true;
+        assert_eq!(hearing.coverage_status(), "Accepted");
+
+        let filter = Filter {
+            lawyer: Some(substitute),
+            state: Some("nv".into()),
+            mode: Some(Mode::InPerson),
+            needs_coverage: true,
+            ..Filter::default()
+        };
+        assert!(filter.includes(&hearing));
+        assert!(!Filter {
+            state: Some("CA".into()),
+            ..Filter::default()
+        }
+        .includes(&hearing));
+        assert!(!Filter {
+            lawyer: Some(Uuid::from_u128(3)),
+            ..Filter::default()
+        }
+        .includes(&hearing));
+        assert_eq!(Mode::from_hearing(None), Mode::Unknown);
+    }
+
     fn row(start: &str, lawyer: Uuid) -> Row {
         Row {
             deadline_id: Some(Uuid::new_v4()),

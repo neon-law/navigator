@@ -494,4 +494,73 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("401"), "{error}");
     }
+
+    #[tokio::test]
+    async fn a_run_without_a_forgejo_token_names_no_review() {
+        assert_eq!(forgejo_review(env(&[])).await.unwrap(), None);
+        assert!(
+            forgejo_review(env(&[("NAVIGATOR_FORGEJO_ACTIONS_TOKEN", "token")]))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_site_is_retried_then_reported() {
+        let error = post("http://127.0.0.1:9", "token", &json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("list the Project this run is bound to"),
+            "{error:#}"
+        );
+    }
+
+    /// A checkout without a host refuses before reading the run, and a notice
+    /// whose CI session cannot be minted is warned about and returned.
+    #[tokio::test]
+    async fn a_notice_needs_a_host_and_warns_when_it_cannot_be_sent() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_notice_needs_a_host_and_warns_when_it_cannot_be_sent"
+        )) {
+            return;
+        }
+        for name in [
+            "ACTIONS_ID_TOKEN_REQUEST_URL",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+            "NAVIGATOR_FORGEJO_ACTIONS_TOKEN",
+            "GITHUB_SHA",
+            "GITHUB_SERVER_URL",
+            "GITHUB_REPOSITORY",
+            "GITHUB_RUN_NUMBER",
+            "GITHUB_ACTOR",
+        ] {
+            std::env::remove_var(name);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(notify(dir.path(), Outcome::Pass).await.is_err());
+        std::fs::write(dir.path().join("navigator.yaml"), "project: sample\n").unwrap();
+        let error = notify(dir.path(), Outcome::Pass).await.unwrap_err();
+        assert!(error.to_string().contains("no host"), "{error:#}");
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  host: http://127.0.0.1:9\n  name: sample\n",
+        )
+        .unwrap();
+        let error = notify(dir.path(), Outcome::Fail).await.unwrap_err();
+        assert!(error.to_string().contains("commit SHA"), "{error:#}");
+        for (name, value) in [
+            ("FORGEJO_SHA", "abcdef0123456789abcdef0123456789abcdef01"),
+            ("FORGEJO_SERVER_URL", "http://127.0.0.1:9"),
+            ("FORGEJO_REPOSITORY", "firm/sample"),
+            ("FORGEJO_RUN_NUMBER", "4"),
+            ("FORGEJO_ACTOR", "synthetic"),
+        ] {
+            std::env::set_var(name, value);
+        }
+        assert!(notify(dir.path(), Outcome::Fail).await.is_err());
+        std::env::set_var("NAVIGATOR_FORGEJO_ACTIONS_TOKEN", "token");
+        assert!(notify(dir.path(), Outcome::Pass).await.is_err());
+    }
 }

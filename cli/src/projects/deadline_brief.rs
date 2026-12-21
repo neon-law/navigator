@@ -1855,6 +1855,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agenda_lists_the_days_open_deadlines_and_the_upcoming_window() {
+        let project = Uuid::new_v4();
+        let row = |due_at: &str, status: &str| {
+            json!({"id": Uuid::new_v4(), "project_id": project, "due_at": due_at,
+                "status": status, "title": "Synthetic filing"})
+        };
+        let server = site(json!({"projects": [
+            {"id": project, "code": "synthetic-agenda", "name": "Agenda", "status": "open"},
+        ], "deadlines": [
+            row("2030-05-06T17:00:00Z", "open"),
+            row("2030-05-06T18:00:00Z", "complete"),
+            row("2030-05-09T17:00:00Z", "open"),
+            row("2030-07-01T17:00:00Z", "open"),
+        ]}))
+        .await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let day = NaiveDate::from_ymd_opt(2030, 5, 6).unwrap();
+        let now = "2030-05-06T08:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let report = agenda_rows(
+            &server.uri(),
+            "test-token",
+            day,
+            now,
+            chrono_tz::America::Los_Angeles,
+            7,
+        )
+        .await
+        .unwrap();
+        let text = report.to_string();
+        assert!(text.contains("synthetic-agenda"), "{text}");
+        assert!(report["appearances"].is_array(), "{text}");
+        assert!(!text.contains("2030-07-01T17:00:00Z"), "{text}");
+    }
+
+    #[tokio::test]
     async fn a_failed_batch_cannot_report_an_all_clear() {
         use wiremock::matchers::{method, path};
         let server = wiremock::MockServer::start().await;

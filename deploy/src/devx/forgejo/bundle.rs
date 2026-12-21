@@ -28,7 +28,9 @@ use cloud::git_bundle::{git, verify_object_permissions};
 
 pub(in crate::devx) fn run(mirror: &Path, output: &Path) -> Result<()> {
     create(mirror, output)?;
-    println!("Git bundle verified: Git history restored and all ref hashes match. LFS, document objects and forge metadata require separate backups.");
+    println!(
+        "Git bundle verified: Git history restored and all ref hashes match. LFS, document objects and forge metadata require separate backups."
+    );
     Ok(())
 }
 
@@ -275,6 +277,19 @@ async fn backfill_one(
     let Some(commit) = commits.first().filter(|_| commits.len() == 1) else {
         return "missing-or-ambiguous-close-commit";
     };
+    export_closed_source(url, commit, project.id, receipts, writer, reader).await
+}
+
+/// Mirror `url`, confirm its HEAD is the filed close commit, and archive it once: a matching receipt is restored
+/// from storage instead of archived again.
+async fn export_closed_source(
+    url: &str,
+    commit: &str,
+    project_id: uuid::Uuid,
+    receipts: &Path,
+    writer: &dyn cloud::StorageService,
+    reader: &dyn cloud::StorageService,
+) -> &'static str {
     let Ok(scratch) = tempfile::tempdir() else {
         return "workspace-unavailable";
     };
@@ -306,9 +321,9 @@ async fn backfill_one(
         return "refs-unavailable";
     };
     let fingerprint = sha256_hex(&[head.as_slice(), refs.as_slice()].concat());
-    let object_prefix = format!("closed/{}/{fingerprint}/", project.id);
+    let object_prefix = format!("closed/{project_id}/{fingerprint}/");
     let key = format!("{object_prefix}{}.bundle", uuid::Uuid::new_v4());
-    let receipt = receipts.join(format!("{}-{fingerprint}.json", project.id));
+    let receipt = receipts.join(format!("{project_id}-{fingerprint}.json"));
     let result = if receipt.exists() {
         if !receipt_matches_source(&receipt, &object_prefix, &head, &refs) {
             return "receipt-does-not-match-source";
@@ -1530,6 +1545,83 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[tokio::test]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    async fn a_closed_source_is_exported_once_at_its_filed_head_and_later_restored_from_its_receipt(
+    ) -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let mirror = synthetic_mirror(work.path())?;
+        let url = mirror.to_str().context("utf-8 fixture path")?;
+        let head = String::from_utf8(text(&mirror, &["rev-parse", "HEAD"])?)?;
+        let head = head.trim();
+        let receipts = work.path().join("receipts");
+        std::fs::create_dir(&receipts)?;
+        let storage = MemoryStorage::default();
+        let project = uuid::Uuid::now_v7();
+
+        let missing = work.path().join("absent.git");
+        assert_eq!(
+            export_closed_source(
+                missing.to_str().context("utf-8")?,
+                head,
+                project,
+                &receipts,
+                &storage,
+                &storage
+            )
+            .await,
+            "clone-failed"
+        );
+        assert_eq!(
+            export_closed_source(url, &"0".repeat(40), project, &receipts, &storage, &storage)
+                .await,
+            "close-commit-mismatch"
+        );
+        assert_eq!(std::fs::read_dir(&receipts)?.count(), 0, "nothing archived");
+
+        assert_eq!(
+            export_closed_source(url, head, project, &receipts, &storage, &storage).await,
+            "verified"
+        );
+        let written: Vec<_> = std::fs::read_dir(&receipts)?.collect::<std::io::Result<_>>()?;
+        assert_eq!(written.len(), 1);
+        let receipt = written[0].path();
+        let name = receipt
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("receipt name")?;
+        assert!(name.starts_with(&format!("{project}-")), "{name}");
+        let stored = storage
+            .bytes
+            .lock()
+            .map_err(|_| anyhow::anyhow!("lock"))?
+            .len();
+
+        assert_eq!(
+            export_closed_source(url, head, project, &receipts, &storage, &storage).await,
+            "verified",
+            "a rerun restores the existing receipt"
+        );
+        assert_eq!(
+            storage
+                .bytes
+                .lock()
+                .map_err(|_| anyhow::anyhow!("lock"))?
+                .len(),
+            stored,
+            "a rerun uploads nothing new"
+        );
+
+        let mut tampered: serde_json::Value = serde_json::from_slice(&std::fs::read(&receipt)?)?;
+        tampered["object"] = serde_json::Value::String("elsewhere/object.bundle".into());
+        std::fs::write(&receipt, serde_json::to_vec(&tampered)?)?;
+        assert_eq!(
+            export_closed_source(url, head, project, &receipts, &storage, &storage).await,
+            "receipt-does-not-match-source"
+        );
+        Ok(())
     }
 }
 

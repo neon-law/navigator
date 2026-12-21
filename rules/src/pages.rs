@@ -737,6 +737,44 @@ lenses:\n      lawyer: [whatsapp_timeline, boundary_note, provenance_statement]\
     }
 
     #[test]
+    fn malformed_entries_name_each_problem() {
+        let messages =
+            |yaml: &str| -> Vec<String> { shape_problems(yaml).into_iter().map(|p| p.1).collect() };
+        assert!(messages("pages:\n  - just a string\n")[0].contains("must be a map"));
+        let odd = messages(
+            "pages:\n  - colour: teal\n    1: x\n    kind: docket_deadline_board\n    title: T\n",
+        );
+        assert!(odd
+            .iter()
+            .any(|m| m.contains("unknown `pages:` key `colour`")));
+        assert!(odd.iter().any(|m| m.contains("keys must be strings")));
+        assert!(odd.iter().any(|m| m.contains("non-empty `slug`")));
+        let bad_slug = messages("pages:\n  - slug: Bad_Slug\n    title: T\n");
+        assert!(bad_slug.iter().any(|m| m.contains("lowercase letters")));
+        assert!(bad_slug.iter().any(|m| m.contains("must carry a `kind`")));
+        let stray = VALID.replace(
+            "draft: drafts/engagement.md",
+            "draft: drafts/engagement.md\n    media: []",
+        );
+        assert!(messages(&stray)
+            .iter()
+            .any(|m| m == "media is for a WhatsApp timeline"));
+        let timeline = "pages:\n  - slug: whatsapp-timeline\n    kind: whatsapp_timeline\n    \
+title: WhatsApp timeline\n    document_revision: 00000000-0000-4000-8000-000000000001\n    \
+draft: drafts/x.md\n    media:\n      - document_revision: nope\n    \
+lenses:\n      lawyer: [whatsapp_timeline, boundary_note, provenance_statement]\n";
+        let problems = messages(timeline);
+        assert!(problems
+            .iter()
+            .any(|m| m.contains("cannot declare a draft")));
+        assert!(problems
+            .iter()
+            .any(|m| m.contains("timeline media requires a filed document revision UUID")));
+        assert!(shape_problems("not: [valid").is_empty());
+        assert!(shape_problems("version: 1\n").is_empty());
+    }
+
+    #[test]
     fn a_non_list_and_an_escaping_draft_are_refused() {
         assert_eq!(shape_problems("pages: nope\n").len(), 1);
         let yaml = VALID.replace("drafts/engagement.md", "../secret.md");

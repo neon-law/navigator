@@ -2330,6 +2330,18 @@ mod tests {
         assert!(half.contains("manifest firm none, brand vesta"), "{half}");
     }
 
+    #[test]
+    fn a_non_string_top_level_key_is_named_with_the_accepted_keys() {
+        let findings = lint_contents(Path::new(FILE), "1: one\nproject:\n  name: sample\n");
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.code == UNKNOWN_KEY_CODE
+                    && finding.message.contains("top-level keys must be strings")),
+            "{findings:?}"
+        );
+    }
+
     fn handles(extra: &str) -> String {
         let lawyer = format!("{}@{}", "lawyer", "example.test");
         let client = format!("{}@{}", "client", "example.test");

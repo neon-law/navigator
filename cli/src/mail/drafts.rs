@@ -684,4 +684,60 @@ mod listing_tests {
         assert!(error.to_string().contains("403"), "{error}");
         delete(&gmail(&server), "draft-a", true).await.unwrap();
     }
+
+    fn request(to: &[&str], subject: Option<&str>) -> DraftRequest {
+        DraftRequest {
+            to: to.iter().map(|value| (*value).to_owned()).collect(),
+            cc: vec!["  ".into(), "copy@example.com".into()],
+            bcc: Vec::new(),
+            subject: subject.map(str::to_owned),
+            body_file: None,
+            html: false,
+            thread: None,
+            draft_id: None,
+            attach: Vec::new(),
+            host: None,
+            signature: ResolvedSignature::Omit,
+        }
+    }
+
+    #[test]
+    fn replacement_headers_join_recipients_and_encode_a_non_ascii_subject() {
+        let headers = replacement_headers(&request(
+            &["client@example.com", " counsel@example.org "],
+            Some(" Retainer — questions "),
+        ))
+        .unwrap();
+        assert_eq!(
+            headers,
+            vec![
+                ("To", "client@example.com, counsel@example.org".to_owned()),
+                ("Cc", "copy@example.com".to_owned()),
+                ("Subject", encoded_word("Retainer — questions")),
+            ]
+        );
+        let plain = replacement_headers(&request(&[], Some("Plain subject"))).unwrap();
+        assert_eq!(
+            plain.last().unwrap(),
+            &("Subject", "Plain subject".to_owned())
+        );
+        assert_eq!(replacement_headers(&request(&[], None)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn replacement_headers_refuse_blank_or_broken_values() {
+        for (to, subject, expected) in [
+            (vec![" "], None, "To requires an address"),
+            (
+                vec!["client@example.com"],
+                Some("   "),
+                "subject is required",
+            ),
+            (vec!["client@example.com\r\nBcc: x"], None, "line break"),
+            (vec!["client@example.com"], Some("a\nb"), "line break"),
+        ] {
+            let error = replacement_headers(&request(&to, subject)).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error:#}");
+        }
+    }
 }

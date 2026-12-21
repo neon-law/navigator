@@ -955,3 +955,73 @@ fn fixture_verification(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        activate_fixture, active_for_table, require_runtime_scopes, require_scope,
+        require_supported_scopes, Family, FamilyError,
+    };
+    use crate::postgres::fixtures::{connect, fresh_schema};
+
+    #[tokio::test]
+    async fn captured_history_owns_a_table_only_after_one_exact_completed_receipt() {
+        let Some((options, database)) = fresh_schema().await else {
+            return;
+        };
+        let pg = connect(&options, &database).await;
+        assert!(!active_for_table(&pg, "testimonial").await.unwrap());
+        assert!(matches!(
+            require_scope(&pg, Family::Satellites).await,
+            Err(FamilyError::NotActive)
+        ));
+        assert!(matches!(
+            require_runtime_scopes(&pg).await,
+            Err(FamilyError::NotActive)
+        ));
+        require_supported_scopes(&pg).await.unwrap();
+
+        activate_fixture(&pg, Family::Satellites).await;
+        activate_fixture(&pg, Family::Satellites).await;
+        assert!(active_for_table(&pg, "testimonial").await.unwrap());
+        assert!(!active_for_table(&pg, "person").await.unwrap());
+        require_scope(&pg, Family::Satellites).await.unwrap();
+        require_supported_scopes(&pg).await.unwrap();
+        assert!(
+            matches!(
+                require_runtime_scopes(&pg).await,
+                Err(FamilyError::NotActive)
+            ),
+            "every registered family is required before runtime traffic"
+        );
+
+        sqlx::query("DELETE FROM mirror_backfill_checkpoint WHERE mirror = 'table:testimonial'")
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            require_scope(&pg, Family::Satellites).await,
+            Err(FamilyError::Receipt)
+        ));
+        assert!(matches!(
+            require_supported_scopes(&pg).await,
+            Err(FamilyError::Receipt)
+        ));
+        sqlx::query(
+            "INSERT INTO mirror_backfill_run (id, batch_size, status, scope, source_receipt, completed_at)
+             SELECT gen_random_uuid(), 1, 'completed', scope, source_receipt, now()
+             FROM mirror_backfill_run WHERE scope = $1",
+        )
+        .bind(Family::Satellites.scope())
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                require_scope(&pg, Family::Satellites).await,
+                Err(FamilyError::Receipt)
+            ),
+            "two completed receipts for one family are ambiguous"
+        );
+    }
+}

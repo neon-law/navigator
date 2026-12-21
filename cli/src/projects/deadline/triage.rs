@@ -338,4 +338,316 @@ mod tests {
         assert!("+0d".parse::<DeferTarget>().is_err());
         assert!("-2d".parse::<DeferTarget>().is_err());
     }
+
+    fn row(project: Uuid, due_at: &str, status: &str, authority_kind: &str) -> Value {
+        json!({"id": Uuid::new_v4(), "project_id": project, "due_at": due_at,
+            "status": status, "title": "Synthetic deadline", "authority_kind": authority_kind})
+    }
+
+    async fn inventory(
+        rows: &[Value],
+    ) -> (
+        wiremock::MockServer,
+        crate::projects::test_login::Login,
+        Uuid,
+    ) {
+        let project = rows[0]["project_id"]
+            .as_str()
+            .unwrap()
+            .parse::<Uuid>()
+            .unwrap();
+        let server = wiremock::MockServer::start().await;
+        let body = json!({
+            "scope": "participating",
+            "projects": [{"id": project, "code": "synthetic-matter", "name": "Synthetic", "status": "open"}],
+            "project_scheduling_policies": {project.to_string(): model::project_deadlines::SchedulingPolicy::default()},
+            "deadlines": rows,
+        });
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path(deadline_brief::INVENTORY_PATH))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let login = crate::projects::test_login::signed_in(&server.uri()).await;
+        (server, login, project)
+    }
+
+    async fn on_triage(
+        server: &wiremock::MockServer,
+        project: Uuid,
+        row: &Value,
+        matcher: Value,
+        reply: Value,
+    ) {
+        use wiremock::matchers::{body_partial_json, method, path};
+        let route = format!(
+            "/app/api/projects/{project}/deadlines/{}/triage",
+            row["id"].as_str().unwrap()
+        );
+        wiremock::Mock::given(method("POST"))
+            .and(path(route))
+            .and(body_partial_json(matcher))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(reply))
+            .mount(server)
+            .await;
+    }
+
+    fn id_of(row: &Value) -> String {
+        row["id"].as_str().unwrap().to_owned()
+    }
+
+    fn short_of(row: &Value) -> String {
+        short_id(id_of(row).parse().unwrap())
+    }
+
+    #[tokio::test]
+    async fn completing_overdue_deadlines_applies_once_and_verifies_the_saved_row() {
+        let project = Uuid::new_v4();
+        let past = "2020-01-02T17:00:00Z";
+        let statute = row(project, past, "open", "statute");
+        let order = row(project, past, "open", "court_order");
+        let done = row(project, past, "complete", "statute");
+        let rows = [statute.clone(), order.clone(), done.clone()];
+        let (server, _login, project) = inventory(&rows).await;
+        let host = server.uri();
+        on_triage(
+            &server,
+            project,
+            &statute,
+            json!({"action": "complete"}),
+            json!({"id": statute["id"], "status": "complete"}),
+        )
+        .await;
+        on_triage(
+            &server,
+            project,
+            &order,
+            json!({"action": "complete"}),
+            json!({"id": order["id"], "status": "open"}),
+        )
+        .await;
+
+        // A short ID and the full UUID of the same row apply it once.
+        let ids = [short_of(&statute), id_of(&statute), id_of(&done)];
+        let report = apply(
+            Some(&host),
+            None,
+            &ids,
+            false,
+            false,
+            Action::Complete(None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report["complete"], true);
+        let results = report["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["outcome"], "applied");
+        assert_eq!(results[0]["deadline"]["status"], "complete");
+        assert_eq!(results[1]["outcome"], "already_applied");
+
+        // A court order needs --confirm, a dry run plans it, and an
+        // unverified response fails the batch.
+        let order_id = [id_of(&order)];
+        let error = apply(
+            Some(&host),
+            None,
+            &order_id,
+            false,
+            false,
+            Action::Complete(None),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("requires --confirm"));
+        let planned = apply(
+            Some(&host),
+            None,
+            &order_id,
+            true,
+            false,
+            Action::Complete(None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(planned["results"][0]["outcome"], "planned");
+        assert_eq!(planned["results"][0]["confirmation_needed"], true);
+        let failed = apply(
+            Some(&host),
+            None,
+            &order_id,
+            false,
+            true,
+            Action::Complete(None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(failed["complete"], false);
+        assert_eq!(failed["results"][0]["outcome"], "failed");
+        assert!(failed["results"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("did not verify"));
+    }
+
+    #[tokio::test]
+    async fn a_deadline_not_yet_due_completes_only_with_a_filing() {
+        let project = Uuid::new_v4();
+        let future = row(project, "2999-01-02T17:00:00Z", "open", "statute");
+        let done = row(project, "2020-01-02T17:00:00Z", "complete", "statute");
+        let (server, _login, _) = inventory(&[future.clone(), done.clone()]).await;
+        let host = server.uri();
+        // No triage route answers, so the filing completion is a failed row.
+        let future_id = [id_of(&future)];
+        let error = apply(
+            Some(&host),
+            None,
+            &future_id,
+            false,
+            false,
+            Action::Complete(None),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("is not open and overdue"));
+        let refused = apply(
+            Some(&host),
+            None,
+            &future_id,
+            false,
+            false,
+            Action::Complete(Some("TX-1")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(refused["results"][0]["outcome"], "failed");
+        assert_eq!(
+            run(
+                Some(&host),
+                None,
+                &future_id,
+                false,
+                false,
+                Action::Complete(Some("TX-1"))
+            )
+            .await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            run(
+                Some(&host),
+                None,
+                &[id_of(&done)],
+                true,
+                false,
+                Action::Complete(None)
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deferral_previews_then_moves_the_deadline_to_the_planned_time() {
+        let project = Uuid::new_v4();
+        let overdue = row(project, "2020-01-02T17:00:00Z", "open", "statute");
+        let (server, _login, project) = inventory(std::slice::from_ref(&overdue)).await;
+        let host = server.uri();
+        let target_at = "2020-01-05T17:00:00+00:00";
+        on_triage(&server, project, &overdue, json!({"preview": true}), json!({
+            "target_due_on": "2020-01-05", "target_due_at": target_at,
+            "already_applied": false, "requires_court_review": false, "confirmation_needed": false,
+        })).await;
+        on_triage(
+            &server,
+            project,
+            &overdue,
+            json!({"action": "defer", "target_due_on": "2020-01-05"}),
+            json!({"id": overdue["id"], "status": "open", "due_at": target_at}),
+        )
+        .await;
+        let target = "+3d".parse::<DeferTarget>().unwrap();
+        let report = apply(
+            Some(&host),
+            Some("synthetic-matter"),
+            &[id_of(&overdue)],
+            false,
+            false,
+            Action::Defer(target),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report["results"][0]["outcome"], "applied");
+        assert_eq!(report["results"][0]["target_due_on"], "2020-01-05");
+        assert_eq!(report["results"][0]["requires_court_review"], false);
+        assert_eq!(report["results"][0]["target_status"], "open");
+    }
+
+    #[tokio::test]
+    async fn an_id_must_be_a_uuid_or_short_id_that_matches_one_visible_deadline() {
+        let project = Uuid::new_v4();
+        let overdue = row(project, "2020-01-02T17:00:00Z", "open", "statute");
+        let (server, _login, _) = inventory(std::slice::from_ref(&overdue)).await;
+        let host = server.uri();
+        for (input, message) in [
+            ("not-an-id", "use a full Deadline UUID"),
+            ("abcdefabcdef", "no visible Deadline matches"),
+        ] {
+            let error = apply(
+                Some(&host),
+                None,
+                &[input.to_owned()],
+                true,
+                false,
+                Action::Cancel,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+        let error = apply(
+            Some(&host),
+            Some("another-matter"),
+            &[id_of(&overdue)],
+            true,
+            false,
+            Action::Cancel,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("no visible Deadline matches"));
+        let planned = apply(
+            Some(&host),
+            None,
+            &[id_of(&overdue)],
+            true,
+            false,
+            Action::Cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(planned["results"][0]["target_status"], "cancelled");
+    }
+
+    #[test]
+    fn ambiguous_short_ids_are_refused() {
+        let project = Project {
+            id: Uuid::new_v4(),
+            code: "synthetic-matter".into(),
+            name: "Synthetic".into(),
+            status: "open".into(),
+        };
+        let project_id = project.id;
+        let deadline = |id: Uuid| -> Deadline {
+            serde_json::from_value(json!({"id": id, "project_id": project_id,
+                "due_at": "2020-01-02T17:00:00Z", "due_on": null, "status": "open",
+                "hearing": null, "replay_key": null, "effort_source": null}))
+            .unwrap()
+        };
+        let first = Uuid::parse_str("00000000-0000-4000-8000-0000000000aa").unwrap();
+        let second = Uuid::parse_str("11111111-1111-4111-8111-0000000000aa").unwrap();
+        let groups = vec![(project, vec![deadline(first), deadline(second)])];
+        let error = resolve(&groups, None, "0000000000aa").unwrap_err();
+        assert!(error.to_string().contains("ambiguous Deadline ID"));
+    }
 }

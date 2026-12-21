@@ -1139,4 +1139,58 @@ mod tests {
         assert_eq!(slot(at(12, 23)), at(12, 3));
         assert_eq!(slot(at(13, 0)), at(12, 3));
     }
+
+    #[tokio::test]
+    async fn a_firm_without_a_forgejo_identity_is_unavailable_and_a_rebound_project_is_never_prepared(
+    ) {
+        store::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "backup").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Backup inventory")
+                    .await;
+            let context = Context {
+                postgres: PostgresDb::application().await.unwrap(),
+                slack: Arc::new(crate::CapturingSlackBot::new()),
+                channel: "C-OPS".into(),
+            };
+
+            let inventory = inventory(&context).await.unwrap();
+            assert!(
+                inventory.unavailable >= 1,
+                "the seeded Firm has no Forgejo identity"
+            );
+            assert!(inventory.eligible.is_empty());
+
+            let rebound = prepare(
+                &context,
+                Source {
+                    firm: Uuid::now_v7(),
+                    project: project.id,
+                    repository: 1,
+                },
+            )
+            .await
+            .err()
+            .expect("a Project bound to another Firm is refused");
+            assert_eq!(
+                rebound.to_string(),
+                "Forgejo backup Project binding changed"
+            );
+            assert!(
+                prepare(
+                    &context,
+                    Source {
+                        firm,
+                        project: project.id,
+                        repository: 1,
+                    },
+                )
+                .await
+                .is_err(),
+                "a Firm without a Forgejo identity has no forge to read"
+            );
+        })
+        .await;
+    }
 }

@@ -858,6 +858,67 @@ mod tests {
     }
 
     #[test]
+    fn colliding_slugs_take_a_numbered_suffix_and_a_draft_gets_one_workbench() {
+        let mut pages = vec![ProposedPage {
+            slug: "status".into(),
+            kind: Kind::DiscoveryCockpit,
+            title: "Taken".into(),
+            draft: None,
+            sections: vec![],
+            lawyer_only: false,
+        }];
+        let drafts = [
+            pleading("drafts/a_b.md"),
+            pleading("drafts/a-b.md"),
+            pleading("drafts/a-b.md"),
+        ];
+        super::push_matter_pages(&mut pages, &drafts);
+        let slugs: Vec<_> = pages.iter().map(|page| page.slug.as_str()).collect();
+        assert_eq!(
+            slugs,
+            ["status", "status-2", "docket", "draft-a-b", "draft-a-b-2"]
+        );
+    }
+
+    #[test]
+    fn a_block_that_breaks_the_page_rules_names_each_finding() {
+        let error = validate("pages:\n  - slug: Not A Slug\n    kind: nonsense\n").unwrap_err();
+        assert!(
+            error.starts_with("the proposed block fails the page rules:"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_sections_need_a_stored_session_for_the_manifest_host() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "acme"}]))
+                .await;
+        let bound = manifest::parse(&format!("project: acme\nhost: {}\n", server.uri())).unwrap();
+        assert!(super::live_sections(&bound).await.is_empty());
+        let unknown =
+            manifest::parse(&format!("project: absent\nhost: {}\n", server.uri())).unwrap();
+        assert!(super::live_sections(&unknown).await.is_empty());
+        let elsewhere =
+            manifest::parse("project: acme\nhost: https://other.example.test\n").unwrap();
+        assert!(super::live_sections(&elsewhere).await.is_empty());
+    }
+
+    #[test]
+    fn every_seeded_page_kind_takes_its_own_slug_and_title() {
+        let mut slugs = std::collections::BTreeSet::new();
+        for kind in Kind::ALL {
+            if let Some((slug, title)) = super::default_seed(*kind) {
+                assert!(rules::dashboard::skeleton(*kind).is_some());
+                assert!(slugs.insert(slug), "{slug} repeated");
+                assert!(!title.is_empty());
+            }
+        }
+        assert!(slugs.len() >= 12, "{slugs:?}");
+    }
+
+    #[test]
     fn kinds_lists_every_page_kind_with_its_sections() {
         let text = super::render_kinds();
         for kind in Kind::ALL {

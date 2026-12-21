@@ -581,4 +581,39 @@ mod tests {
             .unwrap();
         assert!(client.recorded_calls().is_empty());
     }
+
+    #[tokio::test]
+    async fn an_applied_shell_out_pipes_stdin_and_reports_the_exit_and_stderr() {
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())));
+        let piped = client
+            .shell_out_with_stdin(
+                "sh",
+                &["-c", "cat >&2; exit 3"],
+                Some("already exists here"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(piped.exit, 3);
+        assert_eq!(piped.stderr, "already exists here");
+        assert_eq!(piped.command_line, r#"sh -c "cat >&2; exit 3""#);
+        assert!(!piped.succeeded());
+        assert!(piped.is_already_exists());
+        assert!(
+            client.recorded_calls().is_empty(),
+            "an applied call is not recorded"
+        );
+
+        let quiet = client.shell_out("true", &[]).await.unwrap();
+        assert!(quiet.succeeded());
+        assert!(!quiet.is_already_exists());
+
+        let missing = client
+            .shell_out("navigator-absent-program-for-test", &["--version"])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&missing, ClientError::Shell { command, .. } if command == "navigator-absent-program-for-test --version"),
+            "{missing}"
+        );
+    }
 }

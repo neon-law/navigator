@@ -488,4 +488,64 @@ mod tests {
     fn the_marker_is_the_one_the_renders_draw() {
         assert_eq!(SIGNER_BOX, word::paper::SIGNER_BOX);
     }
+
+    #[test]
+    fn frontmatter_splits_across_line_endings_and_empty_blocks() {
+        use super::split_frontmatter;
+        assert_eq!(split_frontmatter("---\n---\nbody"), Some(("", "body")));
+        assert_eq!(split_frontmatter("---\n---"), Some(("", "")));
+        assert_eq!(split_frontmatter("---\r\n---\r"), Some(("", "")));
+        assert_eq!(split_frontmatter("---\na: 1\n---"), Some(("a: 1", "")));
+        assert_eq!(split_frontmatter("---\r\na: 1\r\n---"), Some(("a: 1", "")));
+        assert_eq!(
+            split_frontmatter("---\r\na: 1\r\n---\r\nbody\n---\nmore"),
+            Some(("a: 1", "body\n---\nmore"))
+        );
+        assert_eq!(
+            split_frontmatter("---\na: 1\n---\nbody\r\n---\r\n"),
+            Some(("a: 1", "body\r\n---\r\n"))
+        );
+        assert_eq!(split_frontmatter("---\na: 1\nno closer"), None);
+        assert_eq!(split_frontmatter("plain"), None);
+    }
+
+    #[test]
+    fn loops_nest_print_scalars_and_tolerate_unclosed_tags() {
+        let rows = r#"[{"name":"Ada","age":30,"active":true,"note":null,"tags":["x"]}]"#;
+        let context = ctx(&[("list__people", rows)]);
+        assert_eq!(
+            fill(
+                "{{#for p in list__people}}{{p.name}} {{p.age}} {{p.active}} [{{p.note}}] {{p.tags}}{{#for q in list__people}}/{{q.name}}{{/for}}{{/for}}",
+                &context,
+            ),
+            "Ada 30 true [] [\"x\"]/Ada"
+        );
+        assert_eq!(fill("{{#for p in missing}}x{{/for}}!", &context), "!");
+        assert_eq!(fill("{{#for p list__people}}x{{/for}}!", &context), "!");
+        assert_eq!(
+            fill("a {{#for p in list__people", &context),
+            "a {{#for p in list__people"
+        );
+        assert_eq!(
+            fill("a {{#for p in list__people}}never closed", &context),
+            "a {{#for p in list__people}}never closed"
+        );
+        assert_eq!(fill("a {{#if x", &context), "a {{#if x");
+        assert_eq!(fill("a {{#if x}}open", &context), "a {{#if x}}open");
+    }
+
+    #[test]
+    fn frontmatter_conditions_feed_the_body() {
+        let body = "---\nconditions:\n  adult:\n    all_of:\n      - custom_yes_no__grown\n---\n{{#if adult=true}}grown{{else}}minor{{/if}}";
+        assert_eq!(
+            fill(body, &ctx(&[("custom_yes_no__grown", "yes")])),
+            "grown"
+        );
+        assert_eq!(fill(body, &ctx(&[("custom_yes_no__grown", "no")])), "minor");
+        let plain = "---\ntitle: x\n---\nhello {{custom_text__age}}";
+        assert_eq!(
+            fill(plain, &ctx(&[("custom_text__age", "adult")])),
+            "hello adult"
+        );
+    }
 }

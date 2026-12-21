@@ -474,6 +474,20 @@ mod tests {
             assert_eq!(thread[0].direction, direction::INBOUND);
             assert_eq!(thread[0].body, "Should this be my full legal name?");
             assert_eq!(thread[0].author_person_id, Some(person_id));
+
+            // The retention sweep clears the link before deleting the spine row.
+            super::clear_communication_links(&application_store, &[])
+                .await
+                .unwrap();
+            super::clear_communication_links(&application_store, &[created.communication_id])
+                .await
+                .unwrap();
+            let comment = super::find_by_id(&application_store, created.comment_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(comment.communication_id, None);
+            assert_eq!(comment.body, "Should this be my full legal name?");
         })
         .await;
     }

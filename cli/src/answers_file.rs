@@ -431,4 +431,46 @@ mod tests {
         let error = saved_scalar(rows).unwrap_err().to_string();
         assert!(error.contains("list"));
     }
+
+    fn saved(yaml: &str) -> super::SavedAnswers {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("answers.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        super::load_answers_file(&path).unwrap()
+    }
+
+    #[test]
+    fn pdf_fields_flatten_records_rows_and_picker_properties() {
+        let fields = super::pdf_fields(saved(
+            "petitioner:\n  value:\n    name: Alex Example\n    age: 41\n\
+             children:\n  - name: Sam Example\n    minor: true\n\
+             county:\n  value: King\n  id: county-7\n  name: King County\n",
+        ))
+        .unwrap();
+        assert_eq!(fields["petitioner.name"], "Alex Example");
+        assert_eq!(fields["petitioner.age"], "41");
+        assert_eq!(
+            fields["children"],
+            r#"[{"minor":"true","name":"Sam Example"}]"#
+        );
+        assert_eq!(fields["county"], "King");
+        assert_eq!(fields["county.id"], "county-7");
+        assert_eq!(fields["county.name"], "King County");
+
+        for (yaml, expected) in [
+            ("rows:\n  - plain\n", "needs a map of scalar properties"),
+            (
+                "record:\n  value:\n    7: seven\n",
+                "needs text property names",
+            ),
+            (
+                "record:\n  value:\n    nested: [a]\n",
+                "read PDF answer `record.nested`",
+            ),
+            ("blank: null\n", "read saved Answer for `blank`"),
+        ] {
+            let error = super::pdf_fields(saved(yaml)).unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+    }
 }

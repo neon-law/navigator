@@ -280,6 +280,230 @@ mod tests {
         );
     }
 
+    use clap::Parser;
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: Command,
+    }
+
+    const FIRM: &str = "0192f0a0-0000-7000-8000-0000000000aa";
+
+    async fn firm_directory() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/firms"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                { "id": FIRM, "name": "Example Practice", "slug": "example", "brands": [] }
+            ])))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn command(base: &str, args: &[&str]) -> Command {
+        let command_line = ["secret"]
+            .into_iter()
+            .chain(args.iter().copied())
+            .chain(["--firm", "example", "--host", base]);
+        Cli::try_parse_from(command_line).unwrap().command
+    }
+
+    #[tokio::test]
+    async fn stripe_list_reads_the_firm_directory_and_delete_revokes_one_key() {
+        let server = firm_directory().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let secrets = format!("/app/api/firms/{FIRM}/secrets");
+        Mock::given(method("GET"))
+            .and(path(secrets.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "mode": "sandbox",
+                "keys": [
+                    { "account": "operating", "kind": "secret", "mode": "sandbox",
+                      "updated_at": "2026-12-01T00:00:00Z" },
+                    { "account": "nevada", "kind": "publishable", "mode": null,
+                      "updated_at": "2026-12-02T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path(format!("{secrets}/stripe/nevada/secret/sandbox")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert_eq!(command(&base, &["list"]).run().await, ExitCode::SUCCESS);
+        let delete = [
+            "delete",
+            "--provider",
+            "stripe",
+            "--account",
+            "nevada",
+            "--kind",
+            "secret",
+            "--mode",
+            "sandbox",
+        ];
+        assert_eq!(command(&base, &delete).run().await, ExitCode::SUCCESS);
+
+        let live = [
+            "delete",
+            "--provider",
+            "stripe",
+            "--account",
+            "operating",
+            "--kind",
+            "secret",
+            "--mode",
+            "live",
+        ];
+        let error = command(&base, &live).execute().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "this deployment accepts only sandbox Stripe keys"
+        );
+    }
+
+    #[tokio::test]
+    async fn stripe_refusals_name_the_failed_operation() {
+        let server = firm_directory().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let secrets = format!("/app/api/firms/{FIRM}/secrets");
+        Mock::given(method("GET"))
+            .and(path(secrets.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "mode": "live", "keys": []
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let delete = [
+            "delete",
+            "--provider",
+            "stripe",
+            "--account",
+            "operating",
+            "--kind",
+            "webhook",
+            "--mode",
+            "live",
+        ];
+        let error = command(&base, &delete).execute().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Firm secret operation refused (403 Forbidden)"
+        );
+        assert_eq!(command(&base, &delete).run().await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn stripe_metadata_refusal_stops_before_any_write() {
+        let server = firm_directory().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/firms/{FIRM}/secrets")))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let error = command(&base, &["list"]).execute().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "read Firm secret metadata refused (500 Internal Server Error)"
+        );
+    }
+
+    #[tokio::test]
+    async fn token_providers_list_status_and_delete_through_their_own_route() {
+        let server = firm_directory().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let notion = format!("/app/api/firms/{FIRM}/secrets/notion");
+        Mock::given(method("GET"))
+            .and(path(notion.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "runtime_kms_configured": false,
+                "active": { "version": 2, "updated_at": "2026-12-01T00:00:00Z" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path(notion.as_str()))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let list = ["list", "--provider", "notion"];
+        assert_eq!(command(&base, &list).run().await, ExitCode::SUCCESS);
+        let delete = ["delete", "--provider", "notion"];
+        assert_eq!(command(&base, &delete).run().await, ExitCode::SUCCESS);
+        let set = ["set", "--provider", "notion"];
+        assert_eq!(
+            command(&base, &set)
+                .execute()
+                .await
+                .unwrap_err()
+                .to_string(),
+            "configure the deployment runtime encryption key before setting a Notion token"
+        );
+    }
+
+    #[tokio::test]
+    async fn token_provider_refusals_name_the_provider() {
+        let server = firm_directory().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let slack = format!("/app/api/firms/{FIRM}/secrets/slack");
+        Mock::given(method("GET"))
+            .and(path(slack.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "runtime_kms_configured": true, "active": null
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path(slack.as_str()))
+            .respond_with(ResponseTemplate::new(409))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(slack.as_str()))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+
+        let delete = ["delete", "--provider", "slack"];
+        assert_eq!(
+            command(&base, &delete)
+                .execute()
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Firm Slack credential operation refused (409 Conflict)"
+        );
+        assert_eq!(
+            command(&base, &delete)
+                .execute()
+                .await
+                .unwrap_err()
+                .to_string(),
+            "read Firm Slack credential metadata refused (404 Not Found)"
+        );
+    }
+
     #[test]
     fn stdin_accepts_a_clipboard_newline_and_refusals_omit_the_input() {
         assert_eq!(

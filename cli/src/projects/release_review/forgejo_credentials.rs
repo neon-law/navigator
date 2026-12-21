@@ -205,4 +205,30 @@ mod tests {
         assert!(fix.contains("navigator-release") && fix.contains("git credential approve"));
         assert!(fix.contains("write:repository, read:organization, read:user, read:package"));
     }
+
+    #[tokio::test]
+    async fn an_unexpected_answer_or_a_silent_forge_is_unreachable() {
+        let orgs = BTreeSet::from(["example-firm".to_owned()]);
+        for (user, member, status, fix) in [
+            (500, 204, "unreachable", "GET /api/v1/user answered 500"),
+            (200, 401, "revoked", "git credential reject"),
+            (200, 500, "unreachable", "membership read answered 500"),
+        ] {
+            let server = forge(user, member).await;
+            let row = check(&server.uri(), &orgs, 1, Some(TOKEN.into())).await;
+            assert_eq!(row["status"], status, "{row}");
+            assert!(row["fix"].as_str().unwrap().contains(fix), "{row}");
+        }
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/user"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        let row = check(&server.uri(), &orgs, 1, Some(TOKEN.into())).await;
+        assert!(row["fix"].as_str().unwrap().contains("no login"), "{row}");
+        let row = check("http://127.0.0.1:9", &orgs, 1, Some(TOKEN.into())).await;
+        assert_eq!(row["status"], "unreachable", "{row}");
+        assert!(!row.to_string().contains(TOKEN));
+    }
 }

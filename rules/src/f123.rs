@@ -901,11 +901,6 @@ impl Rule for F123HarvardOutlineRequired {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Agreement, will, pleading, and engagement-letter bodies must carry a Harvard \
-         outline, titled to match the frame they render in"
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let Some(fm) = frontmatter::extract(&file.contents) else {
             return Vec::new();
@@ -1023,6 +1018,30 @@ mod tests {
             path: PathBuf::from("test.md"),
             contents: contents.to_string(),
         }
+    }
+
+    #[test]
+    fn heading_marker_parsers_refuse_what_is_not_a_marker() {
+        use super::{
+            decimal_pair, depth_two_marker, heading_is_numbered, parenthetical_marker, roman_value,
+            split_heading_token, AgreementScheme,
+        };
+        assert_eq!(roman_value(""), None);
+        assert_eq!(roman_value("MCD"), Some(1400));
+        assert_eq!(roman_value("IIZ"), None);
+        assert_eq!(depth_two_marker("B. Remedies"), Some((2, "Remedies")));
+        assert_eq!(depth_two_marker("A.B"), None);
+        assert_eq!(depth_two_marker("AB. Remedies"), None);
+        assert_eq!(split_heading_token("   "), None);
+        assert_eq!(split_heading_token("1.2"), Some(("1.2", "")));
+        assert_eq!(decimal_pair("1.2"), Some((1, 2)));
+        assert_eq!(decimal_pair("1.2.3"), None);
+        assert_eq!(decimal_pair("a.2"), None);
+        assert_eq!(parenthetical_marker("(b) Notice"), Some((2, "Notice")));
+        assert_eq!(parenthetical_marker("(bb) Notice"), None);
+        assert!(!heading_is_numbered("agreement", &(0, 3, "1.1 Term")));
+        assert!(heading_is_numbered("agreement", &(0, 2, "1.1 Term")));
+        assert!(!AgreementScheme::Roman.parenthetical());
     }
 
     fn tmpl(kind: &str, body: &str) -> String {

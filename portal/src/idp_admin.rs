@@ -558,4 +558,103 @@ mod tests {
             "status must NOT be a string (the bug was \"400 Bad Request\"): {line}"
         );
     }
+
+    /// A closed loopback port: the request fails before any HTTP exchange.
+    const UNREACHABLE: &str = "http://127.0.0.1:9";
+
+    #[tokio::test]
+    async fn an_unreachable_or_garbled_metadata_server_is_a_token_error() {
+        let idp = MockServer::start().await;
+        let err = cfg(idp.uri(), UNREACHABLE.into())
+            .set_email_verified("uid-123")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, super::IdentityAdminError::Token));
+
+        let meta = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/computeMetadata/v1/instance/service-accounts/default/token",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&meta)
+            .await;
+        let err = cfg(idp.uri(), meta.uri())
+            .lookup_by_email("x@example.com")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, super::IdentityAdminError::Token));
+    }
+
+    #[tokio::test]
+    async fn email_verification_posts_an_update_and_a_refusal_is_upstream() {
+        use wiremock::matchers::body_json;
+        let meta = MockServer::start().await;
+        let idp = MockServer::start().await;
+        mock_metadata(&meta).await;
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/demo-project/accounts:update"))
+            .and(body_json(
+                serde_json::json!({"localId": "uid-123", "emailVerified": true}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&idp)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/demo-project/accounts:update"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&idp)
+            .await;
+        let admin = cfg(idp.uri(), meta.uri());
+        admin
+            .set_email_verified("uid-123")
+            .await
+            .expect("verification succeeds");
+        let err = admin.set_email_verified("uid-456").await.unwrap_err();
+        assert!(matches!(err, super::IdentityAdminError::Upstream));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_or_refusing_admin_api_is_upstream() {
+        let meta = MockServer::start().await;
+        mock_metadata(&meta).await;
+        let offline = cfg(UNREACHABLE.into(), meta.uri());
+        for result in [
+            offline.lookup_by_email("x@example.com").await.map(|_| ()),
+            offline.set_password("uid-123", &synthetic_password()).await,
+            offline
+                .create_password_account("x@example.com", &synthetic_password())
+                .await,
+        ] {
+            assert!(matches!(
+                result.unwrap_err(),
+                super::IdentityAdminError::Upstream
+            ));
+        }
+
+        let idp = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/demo-project/accounts:lookup"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&idp)
+            .await;
+        let err = cfg(idp.uri(), meta.uri())
+            .lookup_by_email("x@example.com")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, super::IdentityAdminError::Upstream));
+
+        let garbled = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/demo-project/accounts:lookup"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&garbled)
+            .await;
+        let err = cfg(garbled.uri(), meta.uri())
+            .lookup_by_email("x@example.com")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, super::IdentityAdminError::Upstream));
+    }
 }

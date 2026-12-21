@@ -1046,4 +1046,203 @@ mod tests {
         let notion = FakeNotion::new();
         assert_eq!(notion.get_page("never-created").await.unwrap(), None);
     }
+
+    fn page_body(id: &str, parent: &str, title: &str) -> serde_json::Value {
+        json!({
+            "id": id,
+            "url": format!("https://notion.example/{id}"),
+            "parent": { "database_id": parent },
+            "properties": { PROJECT_CODE_PROPERTY: { "title": [{ "plain_text": title }] } }
+        })
+    }
+
+    #[tokio::test]
+    async fn the_rest_client_creates_finds_and_reads_pages_under_its_database() {
+        use super::NotionClient;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/pages"))
+            .and(header("notion-version", "2022-06-28"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(page_body("new", "db-1", "sample")),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [page_body("found", "db-1", "sample")],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/pages/found"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(page_body("found", "db-1", "renamed")),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/pages/gone"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/pages/broken"))
+            .respond_with(ResponseTemplate::new(502))
+            .mount(&server)
+            .await;
+
+        let client =
+            NotionClient::with_base_url("test-token", "db-1", format!("{}/", server.uri()));
+        let debug = format!("{client:?}");
+        assert!(
+            debug.contains("db-1") && !debug.contains("test-token"),
+            "{debug}"
+        );
+        let created = client.create_private_page("sample").await.unwrap();
+        assert_eq!(created.id, "new");
+        assert!(client.is_expected_parent(&created));
+        let found = client.find_private_page("sample").await.unwrap().unwrap();
+        assert_eq!(found.id, "found");
+        let read = client.get_page("found").await.unwrap().unwrap();
+        assert_eq!(read.project_code, "renamed");
+        assert_eq!(client.get_page("gone").await.unwrap(), None);
+        assert!(matches!(
+            client.get_page("broken").await,
+            Err(NotionError::HttpStatus(502))
+        ));
+
+        let elsewhere = NotionClient::with_base_url("test-token", "db-2", server.uri());
+        assert!(matches!(
+            elsewhere.create_private_page("sample").await,
+            Err(NotionError::WrongParent)
+        ));
+        assert!(matches!(
+            ensure_private_page(&elsewhere, "sample").await,
+            Err(NotionError::WrongParent)
+        ));
+        let production = NotionClient::new("test-token", "db-1");
+        assert!(format!("{production:?}").contains("api.notion.com"));
+    }
+
+    #[tokio::test]
+    async fn meetings_follow_the_query_cursor_and_refuse_a_missing_one() {
+        use super::NotionClient;
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let database = uuid::Uuid::now_v7();
+        let project_page = uuid::Uuid::now_v7();
+        let row = |title: &str| {
+            json!({"id": uuid::Uuid::now_v7(), "parent": {"database_id": database},
+            "created_time": "2026-01-01T00:00:00Z", "last_edited_time": "2026-01-02T00:00:00Z",
+            "properties": {
+                PROJECT_CODE_PROPERTY: {"rich_text": [{"plain_text": "sample"}]},
+                "Meeting name": {"title": [{"plain_text": title}]},
+                "Project": {"relation": [{"id": project_page}]}
+            }})
+        };
+        let server = MockServer::start().await;
+        let query = format!("/databases/{database}/query");
+        Mock::given(method("POST"))
+            .and(path(query.clone()))
+            .and(body_string_contains("cursor-2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [row("Second")], "has_more": false
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(query))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [row("First")], "has_more": true, "next_cursor": "cursor-2"
+            })))
+            .mount(&server)
+            .await;
+        let client = NotionClient::with_base_url("test-token", "db-1", server.uri());
+        let meetings = client
+            .project_meetings(database, "sample", project_page)
+            .await
+            .unwrap();
+        assert_eq!(
+            meetings
+                .iter()
+                .map(|m| m.title.as_str())
+                .collect::<Vec<_>>(),
+            ["First", "Second"]
+        );
+
+        let stalled = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [], "has_more": true
+            })))
+            .mount(&stalled)
+            .await;
+        let client = NotionClient::with_base_url("test-token", "db-1", stalled.uri());
+        assert!(matches!(
+            client
+                .project_meetings(database, "sample", project_page)
+                .await,
+            Err(NotionError::IncompleteResponse)
+        ));
+    }
+
+    #[tokio::test]
+    async fn trait_defaults_refuse_meetings_and_list_the_single_lookup() {
+        use super::NotionPage;
+        use async_trait::async_trait;
+
+        struct OnePage;
+        #[async_trait]
+        impl NotionService for OnePage {
+            async fn find_private_page(
+                &self,
+                project_code: &str,
+            ) -> Result<Option<NotionPage>, NotionError> {
+                Ok(Some(NotionPage {
+                    id: "only".into(),
+                    url: "https://notion.example/only".into(),
+                    project_code: project_code.into(),
+                    archived: false,
+                    parent_database_id: None,
+                }))
+            }
+            async fn create_private_page(&self, _: &str) -> Result<NotionPage, NotionError> {
+                Err(NotionError::Api)
+            }
+            async fn update_private_page(
+                &self,
+                _: &str,
+                _: &str,
+            ) -> Result<NotionPage, NotionError> {
+                Err(NotionError::Api)
+            }
+            async fn get_page(&self, _: &str) -> Result<Option<NotionPage>, NotionError> {
+                Ok(None)
+            }
+        }
+
+        let pages = OnePage.list_private_pages("sample").await.unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(OnePage.is_expected_parent(&pages[0]));
+        assert!(matches!(
+            OnePage
+                .project_meetings(uuid::Uuid::nil(), "sample", uuid::Uuid::nil())
+                .await,
+            Err(NotionError::Api)
+        ));
+        let (page, created) = ensure_private_page(&OnePage, "sample").await.unwrap();
+        assert_eq!((page.id.as_str(), created), ("only", false));
+
+        let notion = FakeNotion::new();
+        let (page, _) = ensure_private_page(&notion, "sample").await.unwrap();
+        notion.remove(&page.id);
+        assert_eq!(notion.get_page(&page.id).await.unwrap(), None);
+    }
 }

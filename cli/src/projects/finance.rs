@@ -120,3 +120,94 @@ fn print_report(report: &serde_json::Value) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::projects::test_login::{answer, site};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_run_is_queued_and_its_report_read_through_the_matter_scoped_api() {
+        let id = uuid::Uuid::from_u128(41);
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let host = server.uri();
+        let project = Some("sample-matter");
+
+        // Nothing stored yet: the read reports absence, not an error.
+        assert_eq!(read(Some(&host), project).await.unwrap(), None);
+        assert_eq!(show(Some(&host), project, false).await, ExitCode::FAILURE);
+
+        let runs = format!("/app/api/projects/{id}/finance/run");
+        answer(&server, "POST", &runs, 202, json!({"run_id": "run-1"})).await;
+        assert_eq!(start(Some(&host), project).await.unwrap(), "run-1");
+        assert_eq!(run(Some(&host), project).await, ExitCode::SUCCESS);
+
+        let report = format!("/app/api/projects/{id}/finance");
+        let stored = json!({
+            "source": "finance/sample-matter/input.json",
+            "run_id": "run-1",
+            "totals": {"billed": 1200, "collected": 900},
+        });
+        answer(&server, "GET", &report, 200, stored.clone()).await;
+        assert_eq!(read(Some(&host), project).await.unwrap(), Some(stored));
+        assert_eq!(show(Some(&host), project, false).await, ExitCode::SUCCESS);
+        assert_eq!(show(Some(&host), project, true).await, ExitCode::SUCCESS);
+    }
+
+    #[tokio::test]
+    async fn failed_or_incomplete_answers_are_errors() {
+        let id = uuid::Uuid::from_u128(42);
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let host = server.uri();
+        let project = Some("sample-matter");
+        answer(
+            &server,
+            "POST",
+            &format!("/app/api/projects/{id}/finance/run"),
+            200,
+            json!({"queued": true}),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}/finance"),
+            500,
+            json!({}),
+        )
+        .await;
+        let error = start(Some(&host), project).await.unwrap_err().to_string();
+        assert!(error.contains("without a run_id"), "{error}");
+        let error = read(Some(&host), project).await.unwrap_err().to_string();
+        assert!(error.contains("finance read failed: 500"), "{error}");
+        assert_eq!(show(Some(&host), project, true).await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn a_refused_run_and_a_missing_project_fail_the_command() {
+        let id = uuid::Uuid::from_u128(43);
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let host = server.uri();
+        answer(
+            &server,
+            "POST",
+            &format!("/app/api/projects/{id}/finance/run"),
+            403,
+            json!({}),
+        )
+        .await;
+        let error = start(Some(&host), Some("sample-matter"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("finance run failed: 403"), "{error}");
+        assert_eq!(
+            run(Some(&host), Some("sample-matter")).await,
+            ExitCode::FAILURE
+        );
+        // Outside a checkout, the Project code is required.
+        let error = resolve(Some(&host), None).await.unwrap_err().to_string();
+        assert!(error.contains("pass a Project code"), "{error}");
+    }
+}

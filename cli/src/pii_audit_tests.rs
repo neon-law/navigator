@@ -63,7 +63,8 @@ async fn analyzer(body: serde_json::Value) -> MockServer {
             "US_SSN",
             "US_ITIN",
             "CREDIT_CARD",
-            "IBAN_CODE"
+            "IBAN_CODE",
+            "ORGANIZATION"
         ])))
         .with_priority(5)
         .mount(&server)
@@ -410,6 +411,7 @@ fn reviewed_exceptions_cover_paths_values_and_names() {
         "[[values]]\nreason = 'Reviewed'\nvalues = ['fixture-value']\n",
         "[[name_tokens]]\nreason = 'Synthetic'\nvalues = ['sample', 'client']\n",
         "[[non_name_words]]\nreason = 'A typeface'\nvalues = ['serif']\n",
+        "[[phones]]\nreason = 'Synthetic'\nvalues = ['+1 (000) 000-0101']\n",
     ))
     .unwrap();
     for (path, skipped) in [
@@ -428,6 +430,8 @@ fn reviewed_exceptions_cover_paths_values_and_names() {
         ("PERSON", "Sample Quillstone", false), // pii-scan: allow — synthetic fixture
         ("PERSON", "Quillstone Serif", true),
         ("PHONE_NUMBER", "(702) 555-0100", true),
+        ("PHONE_NUMBER", "000.000.0101", true), // pii-scan: allow — synthetic fixture
+        ("PHONE_NUMBER", "000.000.0102", false), // pii-scan: allow — synthetic fixture
     ] {
         assert_eq!(allow.allows(entity, value, &patterns), allowed, "{value}");
     }
@@ -485,4 +489,48 @@ fn the_public_aster_introduction_does_not_allow_unrelated_names() {
     assert!(allow.allows("PERSON", "Meet Aster", &patterns));
     assert!(!allow.allows("PERSON", "Meet Zelda", &patterns)); // pii-scan: allow — synthetic negative-test name
     assert!(!allow.allows("PERSON", "Aster Quillstone", &patterns)); // pii-scan: allow — synthetic negative-test name
+}
+
+#[tokio::test]
+async fn a_skill_audit_reports_strong_name_detections_by_line_only() {
+    let server = analyzer(serde_json::json!([
+        {"entity_type":"PERSON", "start":0, "end":5, "score":0.9},
+        {"entity_type":"ORGANIZATION", "start":0, "end":5, "score":0.2}
+    ]))
+    .await;
+    let found = audit_skill("Quill wrote this.\n\n   \nAnother line.", &server.uri())
+        .await
+        .unwrap();
+    assert_eq!(
+        found,
+        vec![
+            Finding {
+                path: "SKILL.md".into(),
+                line: 1,
+                entity: "PERSON".into()
+            },
+            Finding {
+                path: "SKILL.md".into(),
+                line: 4,
+                entity: "PERSON".into()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_skill_audit_fails_closed_on_invalid_detections_and_oversized_lines() {
+    let server = analyzer(serde_json::json!([
+        {"entity_type":"EMAIL_ADDRESS", "start":0, "end":3, "score":0.9}
+    ]))
+    .await;
+    let error = audit_skill("short line", &server.uri()).await.unwrap_err();
+    assert!(error.to_string().contains("invalid detection"));
+    let server = analyzer(serde_json::json!([])).await;
+    let long = "x".repeat(MAX_LINE_CHARS + 1);
+    let error = audit_skill(&long, &server.uri()).await.unwrap_err();
+    assert!(error.to_string().contains("exceeds the analyzer limit"));
+    assert!(audit_skill("text", "https://scanner.example")
+        .await
+        .is_err());
 }

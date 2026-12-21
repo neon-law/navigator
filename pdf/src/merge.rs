@@ -127,3 +127,66 @@ fn copy_page(
     new_page.set("Parent", Object::Reference(parent_pages));
     Ok(out.add_object(Object::Dictionary(new_page)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::append_document;
+    use lopdf::{dictionary, Document, Object};
+
+    /// A document whose pages inherit `extra` from the page-tree root.
+    fn document(page_count: usize, extra: &lopdf::Dictionary) -> Vec<u8> {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let kids: Vec<Object> = (0..page_count)
+            .map(|_| {
+                Object::Reference(doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                }))
+            })
+            .collect();
+        let mut pages = dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => i64::try_from(page_count).unwrap(),
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        };
+        pages.extend(extra);
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn inherited_resources_and_rotation_travel_with_the_appended_page() {
+        let base = document(1, &lopdf::Dictionary::new());
+        let addendum = document(
+            1,
+            &dictionary! {
+                "Rotate" => 90,
+                "Resources" => dictionary! { "ProcSet" => vec![Object::Name(b"PDF".to_vec())] },
+            },
+        );
+        let combined = Document::load_mem(&append_document(&base, &addendum).unwrap()).unwrap();
+        let pages = combined.get_pages();
+        assert_eq!(pages.len(), 2);
+        let appended = combined.get_dictionary(pages[&2]).unwrap();
+        assert_eq!(appended.get(b"Rotate").unwrap().as_i64().unwrap(), 90);
+        assert!(appended.get(b"Resources").is_ok());
+        assert_eq!(
+            appended.get(b"MediaBox").unwrap().as_array().unwrap().len(),
+            4
+        );
+    }
+
+    #[test]
+    fn a_pageless_addendum_returns_the_base_bytes() {
+        let base = document(1, &lopdf::Dictionary::new());
+        let empty = document(0, &lopdf::Dictionary::new());
+        assert_eq!(append_document(&base, &empty).unwrap(), base);
+        assert!(append_document(b"not a pdf", &base).is_err());
+    }
+}

@@ -174,3 +174,74 @@ async fn current_onboarding_asset(base: &str, token: &str, id: uuid::Uuid) -> Re
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::current_onboarding_asset;
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn status_door(status: u16, body: serde_json::Value) -> (MockServer, uuid::Uuid) {
+        let server = MockServer::start().await;
+        let id = uuid::Uuid::new_v4();
+        Mock::given(method("GET"))
+            .and(path(format!("/app/api/projects/{id}/status")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(&server)
+            .await;
+        (server, id)
+    }
+
+    #[tokio::test]
+    async fn the_one_filed_onboarding_revision_is_the_one_attested() {
+        let asset = uuid::Uuid::new_v4();
+        let (server, id) =
+            status_door(200, json!({"onboarding": {"documents": [{"id": asset}]}})).await;
+        assert_eq!(
+            current_onboarding_asset(&server.uri(), "test-token", id)
+                .await
+                .unwrap(),
+            asset
+        );
+    }
+
+    #[tokio::test]
+    async fn no_single_onboarding_revision_refuses_with_the_next_step() {
+        let one = json!({"id": uuid::Uuid::new_v4()});
+        for (status, body, message) in [
+            (
+                403,
+                json!({"message": "not a participant"}),
+                "403 Forbidden: not a participant",
+            ),
+            (500, json!({}), "status refused"),
+            (
+                200,
+                json!({"onboarding": {}}),
+                "did not list onboarding documents",
+            ),
+            (
+                200,
+                json!({"onboarding": {"documents": []}}),
+                "upload the signed PDF first",
+            ),
+            (
+                200,
+                json!({"onboarding": {"documents": [one.clone(), one]}}),
+                "pass --asset",
+            ),
+            (
+                200,
+                json!({"onboarding": {"documents": [{"name": "letter.pdf"}]}}),
+                "has no id",
+            ),
+        ] {
+            let (server, id) = status_door(status, body).await;
+            let error = current_onboarding_asset(&server.uri(), "test-token", id)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+}

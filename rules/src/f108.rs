@@ -15,10 +15,6 @@ impl Rule for F108TemplateCodeRequired {
         Self::CODE
     }
 
-    fn description(&self) -> &'static str {
-        "Notation template code is derived from its filename"
-    }
-
     fn lint(&self, file: &SourceFile) -> Vec<Violation> {
         let Some(fm) = frontmatter::extract(&file.contents) else {
             return Vec::new();
