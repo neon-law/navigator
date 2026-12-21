@@ -69,6 +69,18 @@ enum Command {
         #[command(subcommand)]
         action: crate::conflict_check::Action,
     },
+    /// Create a chaptered audiobook on macOS.
+    Audiobook {
+        /// Reviewed Markdown script with one heading for each chapter.
+        #[arg(long)]
+        file: PathBuf,
+        /// Installed macOS narration voice.
+        #[arg(long)]
+        voice: String,
+        /// New AAC audiobook path ending in .m4b.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Inspect and file local Downloads through the site API.
     Downloads {
         #[command(subcommand)]
@@ -804,6 +816,9 @@ fn dispatch(cli: Cli) -> ExitCode {
         Command::Mail { action } => runtime().block_on(crate::mail::run(action)),
         Command::Inbox { action } => runtime().block_on(crate::inbox::run(action)),
         Command::Conflict { action } => runtime().block_on(crate::conflict_check::run(action)),
+        Command::Audiobook { file, voice, out } => {
+            runtime().block_on(crate::audiobook::run(file, voice, out))
+        }
         Command::Downloads { action } => runtime().block_on(crate::downloads::run(action)),
         Command::Journal { action } => runtime().block_on(mercury_receipts::run(action)),
         Command::Counsel { action } => runtime().block_on(crate::counsel::run(action)),
