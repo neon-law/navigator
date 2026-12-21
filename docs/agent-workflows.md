@@ -46,9 +46,10 @@ Before changing files:
 If the decision is architectural, legal-copy, or client-facing, use the relevant council in
 [`agent-decision-councils.md`](agent-decision-councils.md) after reading the facts.
 
-Run [the confidentiality check](public-contributor-safety.md#check-before-sharing) before committing, every push, and
-every PR text, comment, or attachment publication. Run the authenticated check and review the exact material before
-sharing it. Keep issue and PR drafts local until the check passes and reviewers resolve any findings.
+On a lawyer machine, run [the confidentiality check](public-contributor-safety.md#check-before-sharing) before
+committing, every push, and every PR text, comment, or attachment publication. Run the authenticated check and review
+the exact material before sharing it. Keep issue and PR drafts local until the check passes and reviewers resolve any
+findings.
 
 When a dirty tree is ready to land:
 
