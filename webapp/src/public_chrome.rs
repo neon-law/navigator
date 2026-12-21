@@ -684,10 +684,76 @@ where
         .map_or_else(|_| fallback(), |axum::Extension(value)| value)
 }
 
+/// Test seam: run a server function inside a request whose extensions hold an
+/// injected chrome plus whatever `extend` inserts. The star count is settled
+/// first, so the chrome read starts no GitHub refresh.
+#[cfg(all(test, feature = "server"))]
+pub(crate) async fn in_public_request<F: std::future::Future>(
+    extend: impl FnOnce(&mut axum::http::Extensions),
+    future: F,
+) -> F::Output {
+    crate::source_repository::settle_stars_for_test(7);
+    let (mut parts, ()) = axum::http::Request::builder()
+        .uri("/")
+        .body(())
+        .expect("a static request")
+        .into_parts();
+    parts.extensions.insert(PublicChrome {
+        brand_name: "Example Firm".to_owned(),
+        ..PublicChrome::default()
+    });
+    extend(&mut parts.extensions);
+    dioxus_fullstack_core::FullstackContext::new(parts)
+        .scope(future)
+        .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use views::brand::JTA_STANDING;
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_injected_chrome_wins_and_carries_the_settled_star_count() {
+        let chrome = in_public_request(|_| {}, firm_public_chrome_from_context()).await;
+        assert_eq!(chrome.brand_name, "Example Firm");
+        assert_eq!(chrome.github_stars, Some(7));
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn without_an_injected_chrome_the_firm_brand_builds_one_with_the_utility_links() {
+        crate::source_repository::settle_stars_for_test(3);
+        let (mut parts, ()) = axum::http::Request::builder()
+            .uri("/")
+            .body(())
+            .unwrap()
+            .into_parts();
+        parts.extensions.insert(PublicUtility(vec![ChromeNavLink {
+            label: "Sign in".to_owned(),
+            href: "/auth/login".to_owned(),
+        }]));
+        let chrome = dioxus_fullstack_core::FullstackContext::new(parts)
+            .scope(firm_public_chrome_from_context())
+            .await;
+        let expected = PublicChrome {
+            github_stars: Some(3),
+            ..firm_public_chrome(vec![ChromeNavLink {
+                label: "Sign in".to_owned(),
+                href: "/auth/login".to_owned(),
+            }])
+        };
+        assert!(chrome == expected);
+        let unscoped = firm_public_chrome_from_context().await;
+        assert!(
+            unscoped
+                == PublicChrome {
+                    github_stars: Some(3),
+                    ..firm_public_chrome(Vec::new())
+                }
+        );
+    }
 
     #[test]
     fn a_brand_without_a_raster_publishes_no_social_image() {

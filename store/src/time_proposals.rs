@@ -823,3 +823,31 @@ pub use backfill::{backfill, Backfill, Candidate, DefaultMinutes, DEFAULT_MINUTE
 #[cfg(test)]
 #[path = "time_proposals/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod source_and_approval {
+    use super::*;
+
+    #[test]
+    fn every_source_round_trips_and_an_unknown_one_is_refused() {
+        for source in [
+            SourceKind::Lawyer,
+            SourceKind::Communication,
+            SourceKind::Document,
+            SourceKind::Deadline,
+            SourceKind::Efiling,
+        ] {
+            assert_eq!(SourceKind::parse(source.as_str()).unwrap(), source);
+        }
+        assert!(matches!(
+            SourceKind::parse("voicemail"),
+            Err(ProposalError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn an_approval_without_a_decision_bills() {
+        let approval: Approval = serde_json::from_str("{}").unwrap();
+        assert!(matches!(approval.decision, Decision::Bill));
+    }
+}

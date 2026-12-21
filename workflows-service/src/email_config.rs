@@ -50,24 +50,8 @@ pub fn validate_for_deployment<F: Fn(&str) -> Option<String>>(
     Ok(())
 }
 
-/// Build the worker's `EmailService` from the process environment.
-pub fn from_env() -> Result<Arc<dyn EmailService>, EmailConfigError> {
-    from_lookup(|k| std::env::var(k).ok())
-}
-
-/// Testable seam: any `key -> Option<value>` lookup. Returns the
-/// constructed service alongside the resolved sender address so the
-/// caller can log what we picked.
-pub fn from_lookup<F: Fn(&str) -> Option<String>>(
-    get: F,
-) -> Result<Arc<dyn EmailService>, EmailConfigError> {
-    let (svc, _sender) = select_backend(get)?;
-    Ok(svc)
-}
-
-/// Pure inner step: pick the backend and resolve the default sender.
-/// Exposed so unit tests can assert which branch was taken without
-/// downcasting.
+/// Pick the worker's backend from any `key -> Option<value>` lookup and
+/// resolve the default sender, so the caller can log what was picked.
 pub fn select_backend<F: Fn(&str) -> Option<String>>(
     get: F,
 ) -> Result<(Arc<dyn EmailService>, String), EmailConfigError> {

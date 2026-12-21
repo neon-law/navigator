@@ -551,4 +551,34 @@ mod tests {
         draft.evidence[0].rects[0].width = 1.0;
         assert!(draft.validate().is_err());
     }
+    #[test]
+    fn only_published_law_names_an_authority_class() {
+        let calculation = |authority_kind| Calculation {
+            trigger: "service".into(),
+            trigger_on: NaiveDate::from_ymd_opt(2026, 1, 5).unwrap(),
+            offset_days: 21,
+            counting_basis: CountingBasis::CourtDays,
+            authority_kind,
+        };
+        assert_eq!(
+            calculation(AuthorityKind::CaseLaw).authority_class(),
+            Some("case_law")
+        );
+        assert_eq!(
+            calculation(AuthorityKind::CourtRule).authority_class(),
+            Some("regulation")
+        );
+        assert_eq!(
+            calculation(AuthorityKind::Statute).authority_class(),
+            Some("statute")
+        );
+        for other in [
+            AuthorityKind::CourtOrder,
+            AuthorityKind::CourtSetting,
+            AuthorityKind::Contract,
+            AuthorityKind::Internal,
+        ] {
+            assert_eq!(calculation(other).authority_class(), None);
+        }
+    }
 }

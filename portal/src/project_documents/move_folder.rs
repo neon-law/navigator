@@ -192,6 +192,22 @@ mod tests {
         use tower::ServiceExt as _;
 
         async fn post(app: &Router, code: &str, id: Uuid, token: &str, csrf: &str) -> StatusCode {
+            post_move(
+                app,
+                code,
+                id,
+                token,
+                &format!("_csrf={csrf}&from=Work+Product&folder=..%2FOutside"),
+            )
+            .await
+        }
+        async fn post_move(
+            app: &Router,
+            code: &str,
+            id: Uuid,
+            token: &str,
+            body: &str,
+        ) -> StatusCode {
             let request = Request::builder()
                 .method("POST")
                 .uri(format!("/app/projects/{code}/documents/{id}/move"))
@@ -200,9 +216,7 @@ mod tests {
                     format!("{}={token}", crate::session::SESSION_COOKIE_NAME),
                 )
                 .header("content-type", "application/x-www-form-urlencoded")
-                .body(Body::from(format!(
-                    "_csrf={csrf}&from=Work+Product&folder=..%2FOutside"
-                )))
+                .body(Body::from(body.to_owned()))
                 .unwrap();
             app.clone().oneshot(request).await.unwrap().status()
         }
@@ -222,6 +236,15 @@ mod tests {
             for _ in 0..2 {
                 assert!(propose().await.unwrap().contains("Move proposed"));
             }
+            forge.set_file("unregistered-move", "blobs/memo.pdf.yaml", &pointer);
+            assert_eq!(
+                propose_move(&forge, "unregistered-move", "memo.pdf", &document, &from, &to).await,
+                Err(UNAVAILABLE),
+                "a repository that refuses the proposal is a retryable failure"
+            );
+            let branch = forge.update_pulls(&project.code).into_keys().next().unwrap();
+            forge.close_update_pull(&project.code, &branch);
+            assert_eq!(propose().await.unwrap_err().0, StatusCode::CONFLICT);
             let pulls = forge.update_pulls(&project.code);
             assert_eq!(pulls.len(), 1);
             let proposed = pulls.values().next().unwrap();
@@ -249,6 +272,16 @@ mod tests {
                         .bind(person.id).bind(id).bind(participation).execute(pg.pool()).await.unwrap();
                 }
                 assert_eq!(post(&app, &project.code, asset, &token, &session.csrf_token).await, expected);
+                if expected == StatusCode::UNPROCESSABLE_ENTITY {
+                    let csrf = &session.csrf_token;
+                    let home = from.as_str().replace(' ', "+");
+                    for (body, status) in [
+                        (format!("_csrf={csrf}&from=Costs&folder=Engagement"), StatusCode::CONFLICT),
+                        (format!("_csrf={csrf}&from={home}&folder=Engagement"), StatusCode::SERVICE_UNAVAILABLE),
+                    ] {
+                        assert_eq!(post_move(&app, &project.code, asset, &token, &body).await, status, "{body}");
+                    }
+                }
                 assert_eq!(post(&app, &other.code, asset, &token, &session.csrf_token).await, StatusCode::NOT_FOUND);
                 assert_eq!(post(&app, &project.code, asset, &token, "invalid").await, StatusCode::FORBIDDEN);
             }

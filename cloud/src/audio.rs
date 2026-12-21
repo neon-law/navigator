@@ -197,6 +197,67 @@ mod tests {
         assert_eq!(decoded.samples.len(), frames as usize);
     }
 
+    /// A 16-bit PCM WAV with `channels` interleaved channels, each frame given by `frame(i)`.
+    fn pcm_wav(
+        channels: u16,
+        frames: u32,
+        frame: impl Fn(u32) -> Vec<i16>,
+    ) -> tempfile::NamedTempFile {
+        let sample_rate: u32 = 8000;
+        let block = u32::from(channels) * 2;
+        let data_len = frames * block;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * block).to_le_bytes());
+        wav.extend_from_slice(&u16::try_from(block).unwrap().to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        for i in 0..frames {
+            for sample in frame(i) {
+                wav.extend_from_slice(&sample.to_le_bytes());
+            }
+        }
+        let mut tmp = tempfile::Builder::new()
+            .suffix(".wav")
+            .tempfile()
+            .expect("tempfile");
+        tmp.write_all(&wav).expect("write wav");
+        tmp.flush().expect("flush");
+        tmp
+    }
+
+    #[test]
+    fn stereo_frames_are_averaged_to_one_mono_sample_each() {
+        let wav = pcm_wav(2, 800, |i| {
+            if i % 2 == 0 {
+                vec![1000, 3000]
+            } else {
+                vec![-4000, -2000]
+            }
+        });
+        let decoded = decode_to_mono_pcm16(wav.path()).expect("decode stereo wav");
+        assert_eq!(decoded.samples.len(), 800);
+        assert_eq!(&decoded.samples[..2], &[2000, -3000]);
+    }
+
+    #[test]
+    fn a_missing_file_and_a_silent_track_are_refused() {
+        let missing = std::path::Path::new("/nonexistent/navigator-audio-fixture.wav");
+        assert!(matches!(
+            decode_to_mono_pcm16(missing),
+            Err(AudioError::Io { .. })
+        ));
+        let silent = pcm_wav(1, 0, |_| Vec::new());
+        assert!(decode_to_mono_pcm16(silent.path()).is_err());
+    }
+
     #[test]
     fn rejects_a_non_audio_file() {
         let mut tmp = tempfile::Builder::new()

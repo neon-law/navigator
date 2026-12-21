@@ -295,3 +295,30 @@ fn missing_route(definition: &Definition, read: &str, predicates: &[(&str, bool)
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::findings;
+    use crate::SourceFile;
+    use std::path::PathBuf;
+
+    fn file(contents: &str) -> SourceFile {
+        SourceFile {
+            path: PathBuf::from("test.md"),
+            contents: contents.to_string(),
+        }
+    }
+
+    #[test]
+    fn documents_without_a_readable_questionnaire_have_no_route_findings() {
+        assert!(findings(&file("Plain prose with {{person__client}}.\n"), "N120").is_empty());
+        assert!(findings(&file("---\nquestionnaire: [unclosed\n---\nBody.\n"), "N120").is_empty());
+        assert!(findings(
+            &file("---\nquestionnaire:\n  BEGIN:\n    _: person__client\n---\nBody.\n"),
+            "N120"
+        )
+        .is_empty());
+        let routed = "---\nquestionnaire:\n  BEGIN:\n    _: person__client\n  person__client:\n    _: END\n  END: {}\n---\nDear {{person__client.name}} and {{unclosed\n";
+        assert!(findings(&file(routed), "N120").is_empty());
+    }
+}

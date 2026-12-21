@@ -922,4 +922,134 @@ mod tests {
         assert!(!root.path().join("documents").exists());
         assert!(!root.path().join("blobs").exists());
     }
+
+    fn checkout_with_pointer(slug: &str, folder: Option<&str>) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(root.path())
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(root.path().join("navigator.yaml"), "project: synthetic\n").unwrap();
+        std::fs::write(
+            root.path().join(".gitignore"),
+            crate::projects::repository::ROOT_GITIGNORE,
+        )
+        .unwrap();
+        let pointer = root.path().join("blobs").join(format!("{slug}.yaml"));
+        std::fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+        let mut yaml = migration_pointer();
+        if let Some(folder) = folder {
+            yaml = format!("{yaml}folder: {folder}\n");
+        }
+        std::fs::write(pointer, yaml).unwrap();
+        root
+    }
+
+    #[test]
+    fn relocation_moves_legacy_mail_and_keeps_an_occupied_destination() {
+        let root = checkout_with_pointer("evidence.pdf", None);
+        let documents = root.path().join("documents");
+        std::fs::create_dir_all(documents.join("mail/2026")).unwrap();
+        std::fs::create_dir_all(documents.join("Client Production")).unwrap();
+        std::fs::create_dir_all(root.path().join("mail/2026")).unwrap();
+        std::fs::write(documents.join("evidence.pdf"), b"legacy").unwrap();
+        std::fs::write(documents.join("Client Production/evidence.pdf"), b"placed").unwrap();
+        std::fs::write(documents.join("mail/2026/fresh.eml"), b"fresh").unwrap();
+        std::fs::write(documents.join("mail/2026/same.eml"), b"same").unwrap();
+        std::fs::write(documents.join("mail/2026/differs.eml"), b"old").unwrap();
+        std::fs::write(root.path().join("mail/2026/same.eml"), b"same").unwrap();
+        std::fs::write(root.path().join("mail/2026/differs.eml"), b"new").unwrap();
+
+        let preview = relocate_bytes(root.path(), true).unwrap();
+        preview.report(true);
+        assert!(documents.join("mail/2026/fresh.eml").is_file());
+        assert!(documents.join("mail/2026/same.eml").is_file());
+
+        let relocation = relocate_bytes(root.path(), false).unwrap();
+        relocation.report(false);
+        let moved: Vec<_> = relocation.moves.iter().map(|m| m.to.as_str()).collect();
+        assert_eq!(moved, ["mail/2026/fresh.eml", "mail/2026/same.eml"]);
+        assert_eq!(preview.moves, relocation.moves);
+        assert_eq!(relocation.skipped.len(), 2, "{:?}", relocation.skipped);
+        assert!(relocation.skipped[0].contains("Client Production/evidence.pdf already exists"));
+        assert!(relocation.skipped[1].contains("different bytes"));
+        assert_eq!(
+            std::fs::read(root.path().join("mail/2026/fresh.eml")).unwrap(),
+            b"fresh"
+        );
+        assert!(!documents.join("mail/2026/same.eml").exists());
+        assert_eq!(
+            std::fs::read(documents.join("mail/2026/differs.eml")).unwrap(),
+            b"old"
+        );
+        assert_eq!(
+            std::fs::read(root.path().join("mail/2026/differs.eml")).unwrap(),
+            b"new"
+        );
+        assert_eq!(
+            std::fs::read(documents.join("evidence.pdf")).unwrap(),
+            b"legacy"
+        );
+    }
+
+    #[test]
+    fn folder_tree_migration_refiles_bare_discovery_and_lists_unplaced_bytes() {
+        let root = checkout_with_pointer("requests.pdf", Some("Discovery"));
+        let documents = root.path().join("documents");
+        std::fs::create_dir_all(documents.join("Discovery")).unwrap();
+        std::fs::write(documents.join("Discovery/requests.pdf"), b"served").unwrap();
+        std::fs::write(documents.join("Discovery/stray.pdf"), b"stray").unwrap();
+        let pointer = root.path().join("blobs/requests.pdf.yaml");
+
+        migrate_folder_tree(root.path(), true).unwrap();
+        assert!(std::fs::read_to_string(&pointer)
+            .unwrap()
+            .contains("folder: Discovery\n"));
+        assert!(documents.join("Discovery/requests.pdf").is_file());
+
+        migrate_folder_tree(root.path(), false).unwrap();
+        assert!(std::fs::read_to_string(&pointer)
+            .unwrap()
+            .contains("folder: Discovery (Served)\n"));
+        assert_eq!(
+            std::fs::read(documents.join("Discovery (Served)/requests.pdf")).unwrap(),
+            b"served"
+        );
+        assert!(documents.join("Discovery/stray.pdf").is_file());
+        // A second pass finds the bytes already placed.
+        migrate_folder_tree(root.path(), false).unwrap();
+        assert!(documents.join("Discovery (Served)/requests.pdf").is_file());
+    }
+
+    #[test]
+    fn a_blob_path_that_is_a_file_cannot_hold_the_tree() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("blobs"), b"not a folder").unwrap();
+        let error = ensure_tree(root.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("must be a directory"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn folder_tree_migration_keeps_one_copy_of_flat_bytes_and_skips_pointers_without_bytes() {
+        let root = checkout_with_pointer("motion.pdf", None);
+        let documents = root.path().join("documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        std::fs::write(documents.join("motion.pdf"), b"flat").unwrap();
+        let missing = root.path().join("blobs/absent.pdf.yaml");
+        std::fs::write(&missing, migration_pointer()).unwrap();
+
+        migrate_folder_tree(root.path(), false).unwrap();
+        let placed: Vec<_> = walkdir::WalkDir::new(&documents)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name() == "motion.pdf")
+            .collect();
+        assert_eq!(placed.len(), 1);
+        assert_eq!(std::fs::read(placed[0].path()).unwrap(), b"flat");
+    }
 }

@@ -5341,6 +5341,56 @@ mod tests {
         }
     }
 
+    /// A refused Gmail call names which call failed and never the values it
+    /// carried, whatever the operation.
+    #[tokio::test]
+    async fn a_refused_gmail_call_names_the_operation_only() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let gmail =
+            GmailClient::with_base_url("fixture".into(), Url::parse(&server.uri()).unwrap());
+        for (operation, id, label) in [
+            (Operation::SearchThreads, None, "search threads"),
+            (Operation::ReadThread, Some("private-thread"), "read thread"),
+            (
+                Operation::ReadMessage,
+                Some("private-message"),
+                "read message",
+            ),
+            (Operation::ReadProfile, None, "read profile"),
+            (
+                Operation::ReadSendAs,
+                Some("owner@example.test"),
+                "read send-as settings",
+            ),
+            (Operation::SearchDrafts, None, "search drafts"),
+            (Operation::ReadDraft, Some("private-draft"), "read draft"),
+            (
+                Operation::DeleteDraft,
+                Some("private-draft"),
+                "delete draft",
+            ),
+            (Operation::CreateDraft, None, "create draft"),
+            (
+                Operation::UpdateDraft,
+                Some("private-draft"),
+                "update draft",
+            ),
+        ] {
+            let error = gmail
+                .call::<serde_json::Value>(operation, id, &[("q", "private-query")], None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(label), "{error}");
+            assert!(error.contains("403"), "{error}");
+            assert!(!error.contains("private"), "{error}");
+        }
+    }
+
     #[test]
     fn gmail_endpoints_expose_reads_and_draft_writes() {
         assert_eq!(endpoint(Operation::SearchThreads, None).0, "GET");
@@ -7225,6 +7275,53 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
             text.starts_with("Please review.\n\n-- \nExample Attorney\nConfidential notice"),
             "{text}"
         );
+    }
+
+    /// A Gmail draft saved for a Project records that Project as the draft's
+    /// local provenance; a malformed Project code is refused before Gmail.
+    #[tokio::test]
+    async fn a_project_draft_records_its_project_and_refuses_an_invalid_code() {
+        let server = signature_stub("Example Attorney").await;
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        let dir = tempfile::tempdir().unwrap();
+        let body_file = write_file(dir.path(), "body.txt", b"Please review.");
+        let draft = |project: &str| MailAction::Draft {
+            to: vec!["client@example.test".into()],
+            cc: vec![],
+            bcc: vec![],
+            subject: Some("Engagement letter".into()),
+            body_file: Some(body_file.clone()),
+            html_body_file: None,
+            thread: None,
+            draft_id: None,
+            attach: vec![],
+            delete: None,
+            dry_run: false,
+            attach_notation: vec![],
+            project: Some(project.into()),
+            eml: None,
+            in_reply_to: None,
+            signature: DraftSignatureOptions {
+                no_signature: true,
+                ..DraftSignatureOptions::default()
+            },
+        };
+        let base = Url::parse(&server.uri()).unwrap();
+        let connect = move || {
+            let gmail = GmailClient::with_base_url("gmail-token".into(), base.clone());
+            async move { Ok(gmail) }.boxed()
+        };
+
+        let error = run_inner(draft("Not A Code"), &connect).await.unwrap_err();
+        assert!(
+            error.to_string().contains("invalid Project code"),
+            "{error}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+
+        run_inner(draft("sample-matter"), &connect).await.unwrap();
+        let receipt = drafts::receipt("lawyer@example.test", "draft-1").unwrap();
+        assert_eq!(receipt.project.as_deref(), Some("sample-matter"));
     }
 
     #[tokio::test]

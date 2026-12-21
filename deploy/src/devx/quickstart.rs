@@ -446,6 +446,48 @@ mod tests {
     }
 
     #[test]
+    fn hand_off_clones_once_then_reuses_the_checkout_and_reports_each_failure() {
+        struct Restore(&'static str, Option<String>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match &self.1 {
+                    Some(value) => std::env::set_var(self.0, value),
+                    None => std::env::remove_var(self.0),
+                }
+            }
+        }
+        let _directory = Restore(DIRECTORY_ENV, std::env::var(DIRECTORY_ENV).ok());
+        let _repository = Restore(REPOSITORY_ENV, std::env::var(REPOSITORY_ENV).ok());
+        let dir = tempfile::tempdir().unwrap();
+
+        let destination = dir.path().join("fresh").join("checkout");
+        std::env::set_var(DIRECTORY_ENV, &destination);
+        std::env::set_var(REPOSITORY_ENV, dir.path().join("absent-source"));
+        assert!(
+            hand_off().is_err(),
+            "an unreachable source cannot be cloned"
+        );
+        assert!(
+            destination.parent().unwrap().is_dir(),
+            "the parent is made first"
+        );
+        assert!(!destination.join("Cargo.toml").exists());
+
+        let checkout = dir.path().join("existing");
+        std::fs::create_dir(&checkout).unwrap();
+        std::fs::write(checkout.join("Cargo.toml"), "not a manifest").unwrap();
+        std::env::set_var(DIRECTORY_ENV, &checkout);
+        assert!(
+            hand_off().is_err(),
+            "a broken checkout cannot build its CLI"
+        );
+        assert_eq!(
+            std::fs::read_to_string(checkout.join("Cargo.toml")).unwrap(),
+            "not a manifest"
+        );
+    }
+
+    #[test]
     fn hand_off_stops_when_the_checkout_parent_cannot_be_created() {
         struct Restore(Option<String>);
         impl Drop for Restore {

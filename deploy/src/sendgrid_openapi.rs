@@ -209,6 +209,82 @@ mod tests {
         );
     }
 
+    /// A private workspace holding the pinned contract, template, and checked-in adapter.
+    fn pinned_workspace() -> tempfile::TempDir {
+        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("cli is nested under the workspace")
+            .to_path_buf();
+        let temp = tempfile::tempdir().expect("create temporary workspace");
+        for path in [SPEC_PATH, TEMPLATE_PATH, ADAPTER_PATH] {
+            let target = temp.path().join(path);
+            std::fs::create_dir_all(target.parent().expect("parent")).expect("create directory");
+            std::fs::copy(workspace.join(path), target).expect("copy pinned input");
+        }
+        temp
+    }
+
+    #[test]
+    fn verify_names_each_kind_of_drift() {
+        let temp = pinned_workspace();
+        let root = temp.path();
+        std::fs::write(
+            root.join(TEMPLATE_PATH),
+            format!(
+                "{}\n// drift",
+                std::fs::read_to_string(root.join(TEMPLATE_PATH)).unwrap()
+            ),
+        )
+        .unwrap();
+        let message = verify(root).unwrap_err().to_string();
+        assert!(
+            message.contains("does not match the deterministic output"),
+            "{message}"
+        );
+
+        std::fs::write(root.join(TEMPLATE_PATH), "{{OPERATION_PATH}} {{UNKNOWN}}").unwrap();
+        assert!(render_adapter(root)
+            .unwrap_err()
+            .to_string()
+            .contains("unreplaced placeholder"));
+
+        std::fs::write(root.join(ADAPTER_PATH), b"hand edited").unwrap();
+        let message = verify(root).unwrap_err().to_string();
+        assert!(
+            message.starts_with("SendGrid generated adapter drift"),
+            "{message}"
+        );
+
+        let mut spec = std::fs::read(root.join(SPEC_PATH)).unwrap();
+        spec.push(b'\n');
+        std::fs::write(root.join(SPEC_PATH), spec).unwrap();
+        let message = verify(root).unwrap_err().to_string();
+        assert!(message.starts_with("SendGrid OpenAPI drift"), "{message}");
+    }
+
+    #[test]
+    fn a_contract_must_expose_exactly_one_send_mail_operation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("vendor/sendgrid")).unwrap();
+        let send_mail = serde_json::json!({"post": {"operationId": "SendMail"}});
+        let twice =
+            serde_json::json!({"paths": {"/v3/mail/send": send_mail, "/v3/mail/again": send_mail}});
+        std::fs::write(root.join(SPEC_PATH), twice.to_string()).unwrap();
+        assert!(read_contract(root)
+            .err()
+            .expect("two SendMail operations are refused")
+            .to_string()
+            .contains("more than once"));
+
+        let pinned_shape = serde_json::json!({"paths": {}, "pad": "x"});
+        std::fs::write(root.join(SPEC_PATH), pinned_shape.to_string()).unwrap();
+        assert!(verify(root)
+            .unwrap_err()
+            .to_string()
+            .contains("must expose a SendMail POST operation"));
+    }
+
     #[test]
     fn regenerate_reports_unpinned_hashes_without_writing_the_adapter() {
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

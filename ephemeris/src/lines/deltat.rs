@@ -225,6 +225,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn historical_model_pieces_meet_at_their_century_boundaries() {
+        for boundary in [1600.0, 1700.0, 1800.0, 1860.0, 1900.0, 1920.0, 1941.0] {
+            let below = espenak_meeus(boundary - 1e-9);
+            let at = espenak_meeus(boundary);
+            assert!((below - at).abs() < 0.5, "{boundary}: {below} vs {at}");
+        }
+        assert!((espenak_meeus(1600.0) - 120.0).abs() < 0.5);
+        assert!((espenak_meeus(1700.0) - 8.83).abs() < 0.5);
+        assert!((espenak_meeus(1800.0) - 13.72).abs() < 0.5);
+        assert!(espenak_meeus(1550.0) > espenak_meeus(1650.0));
+    }
+
+    #[test]
     fn estimates_distinguish_quoted_errors_from_unbounded_extrapolation() {
         let observed = delta_t_estimate(2_461_314.5).expect("pinned observation");
         assert_eq!(observed.kind, DeltaTKind::Observation);

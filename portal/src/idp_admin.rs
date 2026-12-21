@@ -48,16 +48,16 @@ impl IdentityAdminConfig {
     /// (`NAVIGATOR_IDENTITY_PLATFORM_ENDPOINT` / `NAVIGATOR_GCP_METADATA_ENDPOINT`).
     #[must_use]
     pub fn from_env() -> Option<Self> {
-        let project_id = std::env::var("NAVIGATOR_GCP_PROJECT_ID")
-            .ok()
-            .filter(|s| !s.trim().is_empty())?;
-        let endpoint = std::env::var("NAVIGATOR_IDENTITY_PLATFORM_ENDPOINT")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
+        Self::from_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// [`Self::from_env`] over `lookup`, so the defaults are read without the process environment.
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let set = |key: &str| lookup(key).filter(|s| !s.trim().is_empty());
+        let project_id = set("NAVIGATOR_GCP_PROJECT_ID")?;
+        let endpoint = set("NAVIGATOR_IDENTITY_PLATFORM_ENDPOINT")
             .unwrap_or_else(|| Self::DEFAULT_ENDPOINT.to_string());
-        let metadata_endpoint = std::env::var("NAVIGATOR_GCP_METADATA_ENDPOINT")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
+        let metadata_endpoint = set("NAVIGATOR_GCP_METADATA_ENDPOINT")
             .unwrap_or_else(|| Self::DEFAULT_METADATA_ENDPOINT.to_string());
         Some(Self {
             project_id,
@@ -309,6 +309,31 @@ mod tests {
     // Keeps cryptographic-looking password literals out of source (CodeQL rust/hard-coded-cryptographic-value).
     fn synthetic_password() -> String {
         std::env::var("PORTAL_TEST_IDP_PASSWORD").unwrap_or_default()
+    }
+
+    #[test]
+    fn the_admin_door_needs_a_project_and_defaults_its_hosts() {
+        assert!(IdentityAdminConfig::from_lookup(|_| None).is_none());
+        assert!(IdentityAdminConfig::from_lookup(|_| Some("  ".into())).is_none());
+        let defaults = IdentityAdminConfig::from_lookup(|key| {
+            (key == "NAVIGATOR_GCP_PROJECT_ID").then(|| "demo-project".into())
+        })
+        .unwrap();
+        assert_eq!(defaults.project_id, "demo-project");
+        assert_eq!(defaults.endpoint, IdentityAdminConfig::DEFAULT_ENDPOINT);
+        assert_eq!(
+            defaults.metadata_endpoint,
+            IdentityAdminConfig::DEFAULT_METADATA_ENDPOINT
+        );
+        let overridden = IdentityAdminConfig::from_lookup(|key| match key {
+            "NAVIGATOR_GCP_PROJECT_ID" => Some("demo-project".into()),
+            "NAVIGATOR_IDENTITY_PLATFORM_ENDPOINT" => Some("http://127.0.0.1:9099".into()),
+            "NAVIGATOR_GCP_METADATA_ENDPOINT" => Some("http://127.0.0.1:9100".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(overridden.endpoint, "http://127.0.0.1:9099");
+        assert_eq!(overridden.metadata_endpoint, "http://127.0.0.1:9100");
     }
 
     fn cfg(endpoint: String, metadata: String) -> IdentityAdminConfig {

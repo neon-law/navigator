@@ -782,4 +782,87 @@ mod tests {
             "{unreachable}"
         );
     }
+
+    /// A forbidden create names the signed-in identity, so the lawyer can see
+    /// which account the Project refused.
+    #[tokio::test]
+    async fn a_forbidden_create_names_the_signed_in_account() {
+        let project = uuid::Uuid::now_v7();
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": project, "code": "sample-matter"}
+        ]))
+        .await;
+        crate::projects::test_login::answer(
+            &server,
+            "POST",
+            &format!("/app/api/projects/{project}/communications"),
+            403,
+            serde_json::json!({"error": "forbidden"}),
+        )
+        .await;
+        crate::projects::test_login::answer(
+            &server,
+            "GET",
+            "/auth/cli/whoami",
+            200,
+            serde_json::json!({"email": "lawyer@example.test", "role": "lawyer", "exp": 0}),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let body_file = dir.path().join("note.md");
+        std::fs::write(&body_file, "Synthetic call summary.").unwrap();
+        let new = super::NewCommunication {
+            channel: "email".into(),
+            direction: "inbound".into(),
+            counterparty: "client@example.test".into(),
+            role: None,
+            at: "2026-12-01T12:00:00Z".into(),
+            duration: None,
+            body_file,
+            recorded: "no".into(),
+            meet_and_confer: None,
+            agreements: Vec::new(),
+            confirms: None,
+            acknowledges: None,
+            source_ref: None,
+            asset_id: None,
+            client_visible: false,
+            subject: None,
+        };
+        let error = super::create_row(Some(&server.uri()), Some("sample-matter"), &new)
+            .await
+            .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("signed in as lawyer@example.test (lawyer)"),
+            "{message}"
+        );
+        assert!(message.contains("403"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn a_note_previews_without_a_session_and_refuses_a_host_without_one() {
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        let dir = tempfile::tempdir().unwrap();
+        let body_file = dir.path().join("note.md");
+        std::fs::write(&body_file, "Called the court clerk.").unwrap();
+        let new = || super::NewNote {
+            body_file: body_file.clone(),
+            subject: Some("Clerk call".into()),
+        };
+        assert_eq!(
+            super::note(None, Some("sample-estate"), new(), true).await,
+            std::process::ExitCode::SUCCESS
+        );
+        assert_ne!(
+            super::note(
+                Some("http://127.0.0.1:9"),
+                Some("sample-estate"),
+                new(),
+                false
+            )
+            .await,
+            std::process::ExitCode::SUCCESS
+        );
+    }
 }

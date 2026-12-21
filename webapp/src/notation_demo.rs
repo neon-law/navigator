@@ -764,6 +764,40 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
+    /// After mounting, the demo restores from and saves to this page's
+    /// storage. A server render has no browser storage, so nothing is
+    /// restored and the progress note stays absent.
+    #[tokio::test]
+    async fn mounting_without_browser_storage_restores_and_saves_nothing() {
+        let mut dom = VirtualDom::new_with_props(
+            QuestionnaireDemo,
+            QuestionnaireDemoProps {
+                questions: vec![interactive(
+                    "custom_text",
+                    "Describe the matter.",
+                    Vec::new(),
+                )],
+                template_html: "<p>Sample</p>".to_string(),
+                embed_document: true,
+                firm_legal_name: None,
+                pdf_action: None,
+            },
+        );
+        dom.rebuild_in_place();
+        for _ in 0..4 {
+            if tokio::time::timeout(std::time::Duration::from_millis(50), dom.wait_for_work())
+                .await
+                .is_err()
+            {
+                break;
+            }
+            let _ = dom.render_immediate_to_vec();
+        }
+        let out = dioxus_ssr::render(&dom);
+        assert!(out.contains("Describe the matter."), "{out}");
+        assert!(out.contains("browser storage is unavailable"), "{out}");
+    }
+
     #[test]
     fn a_notation_with_no_questionnaire_renders_nothing() {
         let out = render(Vec::new());

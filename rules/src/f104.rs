@@ -870,4 +870,34 @@ workflow:
             );
         }
     }
+    #[test]
+    fn shape_failures_are_reported_and_an_empty_registry_checks_shape_only() {
+        let no_end = "---\nquestionnaire:\n  BEGIN:\n    created: trustee_name\n  trustee_name:\n    answered: trustee_name\nworkflow:\n  lawyer_review:\n    approved: END\n---\n";
+        let messages: Vec<String> = rule()
+            .lint(&file(no_end))
+            .into_iter()
+            .map(|v| v.message)
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m == "questionnaire is missing required END state"),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m == "workflow is missing required BEGIN state"),
+            "{messages:?}"
+        );
+        let unknown_codes = "---\nquestionnaire:\n  BEGIN:\n    created: anything_at_all\n  anything_at_all:\n    answered: END\n  END: {}\n---\n";
+        assert!(
+            F104FlowQuestionCodes::questionnaire_only(Vec::<String>::new())
+                .lint(&file(unknown_codes))
+                .is_empty()
+        );
+        assert!(rule()
+            .lint(&file("---\nquestionnaire: [unclosed\n---\n"))
+            .is_empty());
+    }
 }

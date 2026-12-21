@@ -461,6 +461,31 @@ mod tests {
     }
 
     #[test]
+    fn letterhead_marks_are_served_as_png() {
+        assert_eq!(super::firm_logo_png(), FIRM_LOGO);
+        assert!(super::guieb_shook_wordmark_png().starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    /// A creation date past the year Typst can represent is an export
+    /// refusal, never a silently clamped timestamp.
+    #[test]
+    fn an_unrepresentable_creation_year_is_refused() {
+        let options = RenderOptions {
+            creation_timestamp: chrono::Utc
+                .with_ymd_and_hms(10_000, 1, 1, 0, 0, 0)
+                .single()
+                .expect("chrono represents the year"),
+            ..RenderOptions::default()
+        };
+        match render_with_options("Hello, world.", &options) {
+            Err(PdfError::Export(message)) => {
+                assert!(message.contains("cannot be represented by Typst"));
+            }
+            other => panic!("expected an export refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn redaction_style_block_emits_a_filled_box() {
         let wrapped = RedactionStyle::Block.typst_wrapper("secret name");
         assert!(wrapped.contains("fill: black"));

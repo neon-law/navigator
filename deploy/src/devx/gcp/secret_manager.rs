@@ -306,6 +306,110 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_secret_manager_refusal_names_its_operation_and_status() {
+        let server = MockServer::start().await;
+        let base = "/v1/projects/example-test/secrets/SESSION_SECRET";
+        Mock::given(method("POST"))
+            .and(path("/v1/projects/example-test/secrets"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/versions")))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{base}/versions/latest")))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let client = client(&server);
+        let refusal = |error: SetupError| match error {
+            SetupError::BadStatus {
+                operation, status, ..
+            } => (operation, status),
+            other => panic!("expected a status refusal, got {other}"),
+        };
+        assert_eq!(
+            refusal(
+                ensure_secret(&client, "example-test", "SESSION_SECRET")
+                    .await
+                    .unwrap_err()
+            ),
+            (
+                "create secret SESSION_SECRET in example-test".to_owned(),
+                403
+            )
+        );
+        assert_eq!(
+            refusal(
+                prune_versions(&client, "example-test", "SESSION_SECRET")
+                    .await
+                    .unwrap_err()
+            ),
+            (
+                "list versions of SESSION_SECRET in example-test".to_owned(),
+                500
+            )
+        );
+        assert_eq!(
+            refusal(
+                version_state(&client, "example-test", "SESSION_SECRET", "latest")
+                    .await
+                    .unwrap_err()
+            )
+            .1,
+            503
+        );
+    }
+
+    #[tokio::test]
+    async fn pruning_follows_every_page_and_reports_a_refused_destroy() {
+        let server = MockServer::start().await;
+        let base = "/v1/projects/example-test/secrets/SESSION_SECRET/versions";
+        let versions = |names: &[&str]| {
+            serde_json::json!({
+                "versions": names
+                    .iter()
+                    .map(|n| serde_json::json!({ "name": format!("projects/1/secrets/SESSION_SECRET/versions/{n}") }))
+                    .collect::<Vec<_>>(),
+            })
+        };
+        let mut first = versions(&["5", "4"]);
+        first["nextPageToken"] = serde_json::json!("page-2");
+        Mock::given(method("GET"))
+            .and(path(base))
+            .and(query_param("pageToken", "page-2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(versions(&["3"])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(base))
+            .respond_with(ResponseTemplate::new(200).set_body_json(first))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("{base}/3:destroy")))
+            .respond_with(ResponseTemplate::new(412))
+            .expect(1)
+            .mount(&server)
+            .await;
+        match prune_versions(&client(&server), "example-test", "SESSION_SECRET").await {
+            Err(SetupError::BadStatus {
+                operation, status, ..
+            }) => {
+                assert_eq!(
+                    operation,
+                    "destroy SESSION_SECRET/versions/3 in example-test"
+                );
+                assert_eq!(status, 412);
+            }
+            other => panic!("expected a refused destroy, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn creating_an_existing_secret_is_not_an_error() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))

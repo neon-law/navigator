@@ -1317,6 +1317,19 @@ mod tests {
         let audit = serde_json::to_value(audit).unwrap();
         assert_eq!(audit["managed_grant"], false);
         assert_eq!(audit["provider_access"], "no_direct_acl");
+        let assignment =
+            participant_calendar_assignments(firm_id, person_id, Some("calendar-test"))
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+        let offline = participant_calendar_access(firm_id, person_id, assignment, None, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(offline).unwrap()["provider_access"],
+            "provider_unavailable"
+        );
         for _ in 0..2 {
             let assignment =
                 participant_calendar_assignments(firm_id, person_id, Some("calendar-test"))
@@ -1350,6 +1363,10 @@ mod tests {
         );
         assert_eq!(
             super::delivery_gap("clerk@placeholder.invalid", true, firm),
+            Some("missing_or_placeholder_address")
+        );
+        assert_eq!(
+            super::delivery_gap("nobody", true, firm),
             Some("missing_or_placeholder_address")
         );
     }
@@ -1555,6 +1572,71 @@ mod tests {
             let stored = projects::find_by_id(&db, project).await.unwrap().unwrap();
             assert_eq!(stored.booking_url, None);
             assert_eq!(stored.calendar_id.as_deref(), Some(id.as_str()));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_unrecorded_calendar_closes_and_backs_up_nothing_and_choices_are_checked() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (project, _) = seed_calendar_project().await;
+            let calendar = FakeCalendar::default();
+
+            let report = close(&db, project, &calendar).await.unwrap();
+            assert_eq!(report.outcome, CalendarOutcome::ReadOnly);
+            assert_eq!(report.calendar_id, None);
+            assert_eq!(report.changed, 0);
+            assert_eq!(
+                super::backup_events(&db, project, &calendar).await.unwrap(),
+                0
+            );
+
+            ensure(&db, project, &calendar).await.unwrap();
+            let row = super::find(&db, project).await.unwrap();
+            assert!(super::invitation_candidates(&pg, &row)
+                .await
+                .unwrap()
+                .is_empty());
+            assert!(
+                super::set_guest_override(&pg, &row, "event-1", Some(&[uuid::Uuid::new_v4()]))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                super::backup_events(&db, project, &calendar).await.unwrap(),
+                0
+            );
+
+            sqlx::query("UPDATE project SET status = 'closed' WHERE id = $1")
+                .bind(project)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let preview = super::preview_ensure(&db, project, &calendar)
+                .await
+                .unwrap();
+            assert_eq!(preview.outcome, CalendarOutcome::ReadOnly);
+            assert_eq!(preview.calendar_id, row.calendar_id);
+
+            let person = persons::create(
+                &db,
+                &NewPerson::new("Agent Placeholder", "hidden-demo@example.test"),
+            )
+            .await
+            .unwrap()
+            .id;
+            super::set_simulated_matters_hidden(&pg, person, true)
+                .await
+                .unwrap();
+            let hidden: bool =
+                sqlx::query_scalar("SELECT simulated_matters_hidden FROM person WHERE id = $1")
+                    .bind(person)
+                    .fetch_one(pg.pool())
+                    .await
+                    .unwrap();
+            assert!(hidden);
         })
         .await;
     }

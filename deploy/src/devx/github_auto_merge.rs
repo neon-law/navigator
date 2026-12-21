@@ -639,6 +639,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_direct_merge_is_reported_or_fails_with_its_status() {
+        for (status, body, expected) in [
+            (
+                403_u16,
+                "refusing to allow a GitHub App to create or update workflow without `workflows` permission",
+                Some(Outcome::WorkflowPermissionRefused),
+            ),
+            (405, "Base branch was modified", None),
+        ] {
+            let server = MockServer::start().await;
+            mount_pull(&server, pull(&serde_json::json!({}))).await;
+            mount_graphql(&server, &["Pull request Pull request is in clean status"]).await;
+            mount_rules(&server, &["ci"]).await;
+            mount_check(&server, "ci", "success").await;
+            Mock::given(method("PUT"))
+                .and(path(format!("/repos/{REPO}/pulls/7/merge")))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .mount(&server)
+                .await;
+            let client = GitHubClient::for_test(&server.uri(), REPO);
+            if let Some(outcome) = expected {
+                assert_eq!(auto_merge(&client, 7).await.unwrap(), outcome);
+            } else {
+                let error = auto_merge(&client, 7).await.unwrap_err().to_string();
+                assert!(error.contains("returned 405"), "{error}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn any_other_refusal_fails() {
         let server = MockServer::start().await;
         mount_pull(&server, pull(&serde_json::json!({}))).await;
@@ -784,5 +814,7 @@ mod tests {
             describe_automerge_run(Some(&run("completed", Some("failure"))))
                 .contains("concluded failure")
         );
+        assert!(describe_automerge_run(Some(&run("completed", None)))
+            .contains("completed without a conclusion"));
     }
 }

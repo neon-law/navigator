@@ -1312,6 +1312,7 @@ mod tests {
             "https://other.example.test/git/sample-firm/sample-matter",
             "https://forge.example.test/other/sample-firm/sample-matter",
             "https://forge.example.test/git/sample-firm/sample-matter?access=unexpected",
+            "not a repository url",
         ] {
             assert!(!forge.verify_repository_url("sample-matter", url));
         }
@@ -1813,6 +1814,24 @@ mod tests {
         }
     }
 
+    /// A token outside the Firm organization reads as unable to create
+    /// repositories, not as a provider failure.
+    #[tokio::test]
+    async fn a_token_outside_the_organization_cannot_create_repositories() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/user"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"login":"operator"})),
+            )
+            .mount(&server)
+            .await;
+        assert!(!forge(&server, "firm-a")
+            .can_create_repository()
+            .await
+            .unwrap());
+    }
+
     #[tokio::test]
     async fn a_rejected_credential_is_an_authentication_failure() {
         let server = MockServer::start().await;
@@ -2073,6 +2092,61 @@ mod tests {
             source.delete_repository("other-project").await,
             Err(ForgeError::Api { status: 404, .. })
         ));
+    }
+
+    #[cfg(feature = "git-bundle")]
+    #[tokio::test]
+    async fn a_projected_backup_reader_rechecks_one_repository_with_its_mounted_grant() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let server = MockServer::start().await;
+        let mount = tempfile::tempdir().unwrap();
+        let binding = json!({
+            "origin": server.uri(), "issuer": "https://issuer.example.test",
+            "subject": "test-backup", "audience": "backup-reader",
+        });
+        std::fs::write(mount.path().join("binding.json"), binding.to_string()).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let claims = json!({
+            "iss": binding["issuer"], "sub": binding["subject"],
+            "aud": [binding["audience"].clone()], "iat": now, "exp": now + 590,
+        });
+        let token = format!(
+            "fixture.{}.fixture",
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        std::fs::write(mount.path().join("token"), &token).unwrap();
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/firm-a/project"))
+            .and(header("authorization", format!("token {token}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": 42, "name": "project", "owner": {"login": "firm-a"},
+                "html_url": format!("{}/firm-a/project", server.uri()),
+                "private": true, "empty": false
+            })))
+            .mount(&server)
+            .await;
+        let forge = ForgejoForge::projected(&server.uri(), "firm-a", mount.path().to_path_buf())
+            .await
+            .unwrap();
+        assert_eq!(
+            forge.backup_repository("project").await.unwrap(),
+            super::BackupRepository {
+                id: 42,
+                empty: false
+            }
+        );
+        assert!(matches!(
+            forge.backup_repository("missing").await,
+            Err(ForgeError::Api { status: 404, .. })
+        ));
+
+        std::fs::write(mount.path().join("token"), "").unwrap();
+        assert!(
+            ForgejoForge::projected(&server.uri(), "firm-a", mount.path().to_path_buf())
+                .await
+                .is_err(),
+            "a blank mounted grant is refused before any request"
+        );
     }
 
     #[cfg(feature = "git-bundle")]

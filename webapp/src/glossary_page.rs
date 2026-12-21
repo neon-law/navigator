@@ -241,6 +241,30 @@ pub fn glossary_body(view: &GlossaryPageView) -> Element {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_glossary_view_reads_its_injected_entries() {
+        let content = GlossaryContent {
+            preamble_html: "<p>Terms.</p>".to_owned(),
+            ..GlossaryContent::default()
+        };
+        let injected = content.clone();
+        let view = crate::public_chrome::in_public_request(
+            move |extensions| {
+                extensions.insert(InjectedGlossary(injected));
+            },
+            glossary_page_view(),
+        )
+        .await
+        .expect("the injected view resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert!(view.content == content);
+        let bare = crate::public_chrome::in_public_request(|_| {}, glossary_page_view())
+            .await
+            .expect("a route without the extension still resolves");
+        assert!(bare.content == GlossaryContent::default());
+    }
+
     /// The firm chrome this page wears. Hand-built because
     /// `firm_public_chrome` is gated behind the `server` feature, which this
     /// unit build does not carry — so these tests cover the *rendering* half

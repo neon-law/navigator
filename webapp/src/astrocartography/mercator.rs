@@ -64,28 +64,44 @@ pub fn project_lines(
         if segments.is_empty() {
             continue;
         }
-        for &world_copy in world_copies {
-            output.push(MercatorLine {
-                body: line.body(),
-                source_id: line.source_id(),
-                angle: line.angle(),
-                line_index,
-                world_copy,
-                segments: segments
-                    .iter()
-                    .map(|segment| MercatorSegment {
-                        source_segment_index: segment.source_segment_index,
-                        points: segment
-                            .points
-                            .iter()
-                            .map(|p| [p[0] + f64::from(world_copy), p[1]])
-                            .collect(),
-                    })
-                    .collect(),
-            });
-        }
+        output.extend(world_copies_of(
+            (line.body(), line.source_id(), line.angle()),
+            line_index,
+            &segments,
+            world_copies,
+        ));
     }
     Ok(output)
+}
+
+/// One projected line repeated in each requested world, shifted by its integer x offset.
+fn world_copies_of(
+    (body, source_id, angle): (&'static str, Option<i32>, &'static str),
+    line_index: usize,
+    segments: &[MercatorSegment],
+    world_copies: &[i16],
+) -> Vec<MercatorLine> {
+    world_copies
+        .iter()
+        .map(|&world_copy| MercatorLine {
+            body,
+            source_id,
+            angle,
+            line_index,
+            world_copy,
+            segments: segments
+                .iter()
+                .map(|segment| MercatorSegment {
+                    source_segment_index: segment.source_segment_index,
+                    points: segment
+                        .points
+                        .iter()
+                        .map(|p| [p[0] + f64::from(world_copy), p[1]])
+                        .collect(),
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 fn project_segments(segments: &[Vec<[f64; 2]>]) -> Result<Vec<MercatorSegment>, ChartError> {
@@ -199,6 +215,27 @@ fn project(p: [f64; 2]) -> Result<[f64; 2], ChartError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_requested_world_carries_the_line_shifted_by_its_offset() {
+        let segments = project_segments(&[vec![[-90.0, 0.0], [0.0, 0.0]]]).unwrap();
+        let copies = world_copies_of(("Sun", Some(10), "MC"), 3, &segments, &[-1, 0, 2]);
+        let worlds: Vec<_> = copies.iter().map(|line| line.world_copy).collect();
+        assert_eq!(worlds, [-1, 0, 2]);
+        for line in &copies {
+            assert_eq!(
+                (line.body, line.source_id, line.angle, line.line_index),
+                ("Sun", Some(10), "MC", 3)
+            );
+            assert_eq!(line.segments.len(), 1);
+            assert_eq!(line.segments[0].source_segment_index, 0);
+            let offset = f64::from(line.world_copy);
+            assert_eq!(
+                line.segments[0].points,
+                [[0.25 + offset, 0.5], [0.5 + offset, 0.5]]
+            );
+        }
+    }
 
     #[test]
     fn opposite_polar_endpoints_keep_the_band_crossing() {

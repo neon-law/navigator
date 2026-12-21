@@ -277,7 +277,10 @@ fn heading_text(rest: &[Event]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{content, is_off_site, rewrite_link, schema, strip_md_label};
+    use super::{
+        content, is_off_site, off_site_open_tag, render_markdown, rewrite_link, schema,
+        strip_md_label,
+    };
 
     fn at_release(kind: &str, path: &str) -> String {
         format!(
@@ -379,6 +382,19 @@ mod tests {
         assert!(!is_off_site("/glossary"));
         assert!(!is_off_site("#council"));
         assert!(!is_off_site("mailto:support@neonlaw.com"));
+        assert!(!is_off_site("https://www.neonlaw.com:443/glossary"));
+        assert!(is_off_site("http://example.org:8080/path"));
+    }
+
+    #[test]
+    fn an_off_site_tag_escapes_its_href_and_title() {
+        assert_eq!(
+            off_site_open_tag("https://example.org/?a=1&b=\"2\"", "<Docket's>"),
+            "<a href=\"https://example.org/?a=1&amp;b=&quot;2&quot;\" title=\"&lt;Docket&#39;s&gt;\" \
+             target=\"_blank\" rel=\"noopener noreferrer\">"
+        );
+        let image = render_markdown("![Seal](../notation.md \"Seal\")");
+        assert!(image.contains("<img"), "{image}");
     }
 
     #[test]

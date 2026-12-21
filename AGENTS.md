@@ -108,7 +108,7 @@ the id that prints.
 ## Least code, coverage never lower
 
 Write the least amount of code the behavior needs: delete dead code instead of annotating it, consolidate duplicated
-helpers into the sanctioned seams, and name a test before the change that satisfies it. CI requires 96.50% line coverage
+helpers into the sanctioned seams, and name a test before the change that satisfies it. CI requires 97.00% line coverage
 on the required source scope and reports expanded workspace coverage. Re-verify coverage when subtracting tests. See
 [`docs/agent-workflows.md`](docs/agent-workflows.md).
 

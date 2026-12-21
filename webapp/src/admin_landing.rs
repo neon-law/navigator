@@ -290,6 +290,17 @@ mod tests {
     }
 
     #[test]
+    fn the_hub_page_wraps_the_tiles_in_the_admin_shell() {
+        let view = AdminLandingView {
+            role: ViewerRole::Admin,
+            ..AdminLandingView::default()
+        };
+        let page = dioxus_ssr::render_element(admin_landing_body(&view));
+        assert!(page.contains(&html(ViewerRole::Admin)), "{page}");
+        assert!(page.contains(crate::app_chrome::APP_ADMIN_HREF), "{page}");
+    }
+
+    #[test]
     fn the_hub_groups_every_admin_page() {
         let out = html(ViewerRole::Admin);
         for title in [

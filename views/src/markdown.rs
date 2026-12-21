@@ -527,4 +527,49 @@ mod tests {
         );
         assert!(!html.contains("../docs/x.md"), "{html}");
     }
+    #[test]
+    fn video_images_become_escaped_video_elements() {
+        use pulldown_cmark::{Event, Parser};
+        assert!(super::is_video_src("clips/demo.MP4?autoplay=1#t=2"));
+        assert!(!super::is_video_src("img/photo.jpg"));
+        assert!(!super::is_video_src("no-extension"));
+        let events: Vec<Event<'_>> =
+            Parser::new("![A \"quoted\" & it's `clip`](clips/demo.mp4) and ![photo](img/a.jpg)")
+                .collect();
+        let upgraded = super::upgrade_video_images(events);
+        let html: String = upgraded
+            .iter()
+            .filter_map(|event| match event {
+                Event::Html(html) => Some(html.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(html.contains("src=\"clips/demo.mp4\""), "{html}");
+        assert!(
+            html.contains("A &quot;quoted&quot; &amp; it&#39;s clip"),
+            "{html}"
+        );
+        assert!(upgraded
+            .iter()
+            .any(|event| matches!(event, Event::Start(pulldown_cmark::Tag::Image { .. }))));
+    }
+
+    #[test]
+    fn indented_code_highlights_as_plain_text_and_unsafe_links_are_neutralized() {
+        use pulldown_cmark::{Event, Parser};
+        let events: Vec<Event<'_>> = Parser::new("    let x = 1;\n").collect();
+        let html: String = super::highlight_code_blocks(events)
+            .iter()
+            .filter_map(|event| match event {
+                Event::Html(html) => Some(html.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(html.contains("nav-code"), "{html}");
+        assert!(html.contains("let x = 1;"), "{html}");
+        let document =
+            super::render_document("[run](javascript:alert(1)) and [mail](mailto:a@example.com)");
+        assert!(document.contains("href=\"#\""), "{document}");
+        assert!(document.contains("mailto:a@example.com"), "{document}");
+    }
 }

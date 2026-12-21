@@ -488,16 +488,10 @@ impl QuestionnaireSpec {
         Ok(())
     }
 
-    /// The condition name the walk out of `state` follows for `value` —
-    /// the answer's own choice edge when one matches, else `_`.
-    /// Mirrors [`QuestionnaireSpec::route_from`]; the runtime signal
-    /// carries the condition while the caller carries the destination.
-    #[must_use]
-    pub fn route_condition(&self, state: &StateName, value: Option<&str>) -> Option<String> {
-        self.route_condition_from_answers(state, &answer_map(state, value), &BTreeMap::new())
-    }
-
-    /// [`Self::route_condition`], also naming a true Derived Condition edge.
+    /// The condition name the walk out of `state` follows for `answers` —
+    /// the answer's own choice edge when one matches, a true Derived Condition
+    /// edge, else `_`. Mirrors [`QuestionnaireSpec::route_from`]; the runtime
+    /// signal carries the condition while the caller carries the destination.
     #[must_use]
     pub fn route_condition_from_answers(
         &self,

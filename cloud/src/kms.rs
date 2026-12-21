@@ -641,8 +641,32 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn runtime_configuration_requires_a_dedicated_key() {
+    /// An encrypt response that omits the version name records the configured
+    /// key, and the production constructor targets Google's KMS endpoint.
+    #[tokio::test]
+    async fn an_unnamed_encrypt_response_records_the_configured_key() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/{KEY}:encrypt")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ciphertext": BASE64.encode(b"wrapped") })),
+            )
+            .mount(&server)
+            .await;
+        let config = GoogleKmsConfig {
+            key_name: KEY.to_string(),
+        };
+        let kms = GoogleKms::with_endpoint(config.clone(), Arc::new(FakeToken), server.uri());
+        let context = KmsContext::new(Uuid::now_v7(), "notion", "notion_token");
+        let wrapped = kms.wrap_data_key(b"data-key", &context).await.unwrap();
+        assert_eq!(wrapped.key_version, KEY);
+        let production = GoogleKms::new(config, Arc::new(FakeToken));
+        assert!(format!("{production:?}").contains(KMS_ENDPOINT));
+    }
+
+    #[tokio::test]
+    async fn runtime_configuration_requires_a_dedicated_key() {
         let old = std::env::var(RUNTIME_KMS_KEY_ENV).ok();
         std::env::set_var(
             RUNTIME_KMS_KEY_ENV,
@@ -657,6 +681,7 @@ mod tests {
             GoogleKmsConfig::from_env(),
             Err(KmsError::MissingConfiguration)
         ));
+        assert!(!runtime_kms_from_env().await.is_configured());
         std::env::set_var(
             RUNTIME_KMS_KEY_ENV,
             " projects/p/locations/l/keyRings/r/cryptoKeys/runtime ",

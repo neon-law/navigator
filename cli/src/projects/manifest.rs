@@ -2196,6 +2196,34 @@ mod tests {
                 && f.message == "the manifest is navigator.yaml, rename it"));
     }
 
+    /// The flat form needs a hostname `host`, and the project map needs
+    /// string keys.
+    #[test]
+    fn a_non_string_host_or_project_key_is_a_manifest_finding() {
+        for (manifest, code, message) in [
+            (
+                "host: [www.neonlaw.com]\nproject: acme\n",
+                HOST_CODE,
+                "`host` must be a hostname",
+            ),
+            (
+                "version: 26.9.26\nproject:\n  1: acme\n",
+                UNKNOWN_KEY_CODE,
+                "project-map keys must be strings",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(FILE), manifest).unwrap();
+            let findings = lint(dir.path());
+            assert!(
+                findings
+                    .iter()
+                    .any(|finding| finding.code == code && finding.message.contains(message)),
+                "{manifest}: {findings:?}"
+            );
+        }
+    }
+
     #[test]
     fn skills_entries_parse_into_pins() {
         let yaml = concat!(

@@ -8974,6 +8974,135 @@ mod gate_helpers_tests {
 }
 
 #[cfg(test)]
+mod documents_check_tests {
+    use super::run_documents_check;
+    use std::process::ExitCode;
+
+    fn pointer_yaml(bytes: &[u8]) -> String {
+        format!(
+            "kind: filing\nvisibility: internal\ncurrent_version:\n  version: 1\n  \
+             asset_id: {}\n  created_at: \"2026-09-05T12:00:00Z\"\n  sha256: {}\n  \
+             size_bytes: {}\n",
+            uuid::Uuid::now_v7(),
+            model::documents::sha256_hex(bytes),
+            bytes.len()
+        )
+    }
+
+    #[test]
+    fn a_deep_check_fails_modified_bytes_and_reports_missing_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let documents = dir.path().join("documents");
+        let blobs = dir.path().join("blobs");
+        std::fs::create_dir_all(&documents).unwrap();
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project: sample-estate\nhost: navigator.example.com\n",
+        )
+        .unwrap();
+        std::fs::write(documents.join("memo.md"), "Edited after filing.\n").unwrap();
+        std::fs::write(blobs.join("memo.md.yaml"), pointer_yaml(b"Filed memo.\n")).unwrap();
+        std::fs::write(blobs.join("absent.md.yaml"), pointer_yaml(b"never here")).unwrap();
+        for json in [false, true] {
+            assert_eq!(
+                run_documents_check(dir.path(), None, false, true, json),
+                ExitCode::from(1)
+            );
+        }
+        let mut gate_errors = Vec::new();
+        super::append_local_byte_findings(dir.path(), &mut gate_errors).unwrap();
+        assert_eq!(gate_errors.len(), 1);
+        assert_eq!(gate_errors[0].location, "blobs/memo.md.yaml");
+        std::fs::write(documents.join("memo.md"), "Filed memo.\n").unwrap();
+        assert_eq!(
+            run_documents_check(dir.path(), None, false, true, false),
+            ExitCode::SUCCESS
+        );
+    }
+}
+
+#[cfg(test)]
+mod validate_fix_tests {
+    use std::process::ExitCode;
+
+    #[test]
+    fn validate_fix_reports_a_scanned_tree_and_refuses_a_missing_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.md"), "not a heading\n").unwrap();
+        let code = super::run_validate(dir.path(), true, false);
+        assert!(code == ExitCode::SUCCESS || code == ExitCode::from(1));
+        assert_eq!(
+            super::run_validate_fix(&dir.path().join("missing")),
+            ExitCode::from(2)
+        );
+    }
+}
+
+#[cfg(test)]
+mod trademark_pass_tests {
+    use std::collections::HashSet;
+
+    #[test]
+    fn an_unreadable_trademark_application_is_a_gate_error_at_its_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let ignored = HashSet::new();
+        std::fs::create_dir(dir.path().join("trademarks")).unwrap();
+        std::fs::write(
+            dir.path().join("trademarks/broken.yaml"),
+            "mark:\n  text: [\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("trademarks/notes.txt"),
+            "not an application",
+        )
+        .unwrap();
+        assert!(super::trademark_pass(dir.path(), &ignored)
+            .unwrap()
+            .is_empty());
+
+        std::fs::write(dir.path().join("navigator.yaml"), "project: sample-mark\n").unwrap();
+        let errors = super::trademark_pass(dir.path(), &ignored).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].code.as_deref(),
+            Some(model::trademark::UNREADABLE_CODE)
+        );
+        assert!(errors[0].location.starts_with("trademarks/broken.yaml:"));
+    }
+}
+
+#[cfg(test)]
+mod skill_pin_tests {
+    #[test]
+    fn a_stale_or_unknown_skill_pin_fails_the_gate_with_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut errors = Vec::new();
+        super::append_skill_pin_findings(dir.path(), &mut errors);
+        assert!(errors.is_empty());
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "host: www.neonlaw.com\nproject: acme\nskills:\n  - jurisdiction: NV\n    \
+             practice_area: estates\n    version: \"999\"\n  - jurisdiction: ZZ\n    \
+             practice_area: nowhere\n    version: \"1\"\n",
+        )
+        .unwrap();
+        super::append_skill_pin_findings(dir.path(), &mut errors);
+        assert_eq!(errors.len(), 2);
+        assert!(errors[0].message.contains("catalog now carries version"));
+        assert!(errors[1].message.contains("is not in the catalog"));
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project: acme\nskills: not-a-list\n",
+        )
+        .unwrap();
+        super::append_skill_pin_findings(dir.path(), &mut errors);
+        assert_eq!(errors.len(), 2);
+    }
+}
+
+#[cfg(test)]
 mod display_version_tests {
     #[test]
     fn a_build_without_a_published_release_names_itself_dev() {
@@ -9386,6 +9515,86 @@ mod signed_out_dispatch_tests {
         for (args, cli) in commands.iter().zip(parse_all(&commands)) {
             assert_ne!(dispatch(cli), ExitCode::SUCCESS, "{args:?}");
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::large_futures)]
+    async fn settings_calendar_and_proposal_verbs_refuse_a_host_without_a_login() {
+        let _login = signed_out().await;
+        let p = ["--project", "sample-estate", "--host", HOST];
+        let h = ["--host", HOST];
+        let commands: Vec<Vec<&str>> = vec![
+            with(
+                &[
+                    "project",
+                    "set",
+                    "sample-estate",
+                    "--lawyer-dri",
+                    "lawyer@example.test",
+                    "--calendar",
+                    "calendar-id",
+                    "--dry-run",
+                ],
+                &h,
+            ),
+            with(
+                &[
+                    "project",
+                    "create",
+                    "--name",
+                    "Sample Matter",
+                    "--code",
+                    "sample-new",
+                    "--client-email",
+                    "client@example.test",
+                    "--dir",
+                    "/nonexistent/sample-new",
+                ],
+                &h,
+            ),
+            with(&["project", "calendar"], &p),
+            with(&["project", "doctor"], &p),
+            with(&["project", "drift", "--dir", "/nonexistent/workspace"], &h),
+            with(
+                &[
+                    "project",
+                    "deadline",
+                    "propose",
+                    "--rule",
+                    "/nonexistent/rule.yaml",
+                    "--trigger-on",
+                    "2026-12-01",
+                    "--title",
+                    "Synthetic response",
+                    "--replay-key",
+                    "synthetic-key",
+                ],
+                &p,
+            ),
+        ];
+        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
+            let Some(Command::Projects { action }) = cli.command else {
+                panic!("{args:?} is not a project verb");
+            };
+            assert_ne!(run_projects(action).await, ExitCode::SUCCESS, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_form_without_a_project_fill_refuses_and_an_absent_seed_tree_imports_nothing() {
+        let _login = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(signed_out());
+        let commands: Vec<Vec<&str>> = vec![
+            vec!["form", "fill", "no-such-form", "--project", "sample-estate"],
+            vec!["site", "import", "--host", HOST],
+        ];
+        let mut parsed = parse_all(&commands).into_iter();
+        let form = parsed.next().unwrap();
+        assert_eq!(dispatch(form), ExitCode::FAILURE);
+        // A directory without `seeds/` has nothing to import.
+        let import = parsed.next().unwrap();
+        assert_eq!(dispatch(import), ExitCode::SUCCESS);
     }
 
     #[tokio::test]

@@ -1363,6 +1363,46 @@ pub fn run(action: RenderCmd) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A letter reads its Firm from the nearest manifest: a malformed one is
+    /// refused, a Guieb & Shook letter falls back to the compiled frame with
+    /// no session, and an answered Firm name that disagrees is refused. Any
+    /// other frame binds the name without a letterhead.
+    #[tokio::test]
+    async fn firm_identity_follows_the_manifest_and_refuses_a_disagreeing_name() {
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("letter.md");
+        std::fs::write(&file, "---\nkind: letter\n---\nBody.\n").unwrap();
+        let letter = pdf::OutputFormat::Letter(pdf::LetterBlocks::default());
+        let resolve = |answers: &[(String, String)], format: &pdf::OutputFormat| {
+            resolve_firm_identity(&file, "---\nkind: letter\n---\n", answers, format, false)
+        };
+
+        std::fs::write(dir.path().join("navigator.yaml"), "project: [unclosed\n").unwrap();
+        assert!(resolve(&[], &letter).is_err());
+        assert!(resolve(&[], &pdf::OutputFormat::Plain).is_ok());
+
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  name: sample-matter\n  host: www.guiebshook.com\n  brand: guieb-shook\n",
+        )
+        .unwrap();
+        let identity = resolve(&[], &letter).unwrap();
+        let legal_name = identity.legal_name.clone().expect("a compiled Firm name");
+        let agreeing = [("firm.legal_name".to_string(), legal_name.clone())];
+        assert!(resolve(&agreeing, &letter).is_ok());
+        let disagreeing = [(
+            "firm.legal_name".to_string(),
+            "Another Firm PLLC".to_string(),
+        )];
+        let refusal = resolve(&disagreeing, &letter).err().unwrap();
+        assert!(refusal.contains("disagrees"), "{refusal}");
+
+        let plain = resolve(&disagreeing, &pdf::OutputFormat::Plain).unwrap();
+        assert_eq!(plain.legal_name.as_deref(), Some(legal_name.as_str()));
+        assert!(plain.provenance.is_empty());
+    }
     #[test]
     fn notation_render_timestamp_uses_source_commit_or_fixed_fallback() {
         let repository = tempfile::tempdir().expect("temporary repository");
@@ -1553,5 +1593,130 @@ mod tests {
     fn a_final_body_refuses_unfinished_text() {
         assert!(final_body_is_finished("Every fact is answered."));
         assert!(!final_body_is_finished("Pay [CONFIRM: amount] today."));
+    }
+
+    fn washington_pleading(signed_on: bool) -> (tempfile::TempDir, std::path::PathBuf, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/synthetic_washington_matter/navigator.yaml");
+        let manifest = std::fs::read_to_string(fixture).unwrap();
+        let manifest = if signed_on {
+            manifest
+        } else {
+            manifest.replace("  signed_on: 2026-11-12\n", "")
+        };
+        std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+        let notice = dir.path().join("notice.md");
+        let contents = "---\nkind: pleading\njurisdiction: WA\ncaption_title: NOTICE\n\
+                        footer_title: NOTICE\n---\n\n# NOTICE\n\nCounsel appears.\n\n\
+                        <!-- counsel-signature -->\n"
+            .to_string();
+        std::fs::write(&notice, &contents).unwrap();
+        (dir, notice, contents)
+    }
+
+    #[test]
+    fn a_pleading_body_is_dated_from_the_matter_and_signed_only_when_final() {
+        let (_dir, notice, contents) = washington_pleading(true);
+        let answers = std::collections::BTreeMap::new();
+        let preview = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, true).unwrap();
+        assert!(preview.contains("Counsel appears."));
+        assert!(!preview.contains(UNSIGNED_DATE_PLACEHOLDER));
+        let signed = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, false).unwrap();
+        assert!(signed.contains("Pat Sample"));
+        let plain = pleading_body(&notice, &contents, "letter", &answers, false).unwrap();
+        assert!(!plain.contains("caption_title"));
+    }
+
+    #[test]
+    fn an_undated_pleading_previews_a_placeholder_and_refuses_a_final_render() {
+        let (_dir, notice, contents) = washington_pleading(false);
+        let answers = std::collections::BTreeMap::new();
+        let preview = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, true).unwrap();
+        assert!(preview.contains(UNSIGNED_DATE_PLACEHOLDER));
+        let refused =
+            pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, false).unwrap_err();
+        assert!(refused.contains("signed_on"));
+        assert_eq!(
+            pleading_signature_dates("no signature block", &notice, false).unwrap(),
+            "no signature block"
+        );
+    }
+
+    #[test]
+    fn firm_office_placeholders_fill_from_the_project_or_the_default_brand() {
+        let template = "---\njurisdiction: WA\n---\n{{firm.office.address}} {{firm.office.phone}}";
+        let mut untouched = std::collections::BTreeMap::new();
+        fill_firm_office(
+            Path::new("/nonexistent/x.md"),
+            "no office here",
+            &mut untouched,
+        );
+        assert!(untouched.is_empty());
+
+        let loose = tempfile::tempdir().unwrap();
+        let mut defaults = std::collections::BTreeMap::new();
+        defaults.insert(
+            "firm.office.email".to_string(),
+            "kept@example.com".to_string(),
+        );
+        fill_firm_office(&loose.path().join("x.md"), template, &mut defaults);
+        assert_eq!(defaults["firm.office.email"], "kept@example.com");
+        assert!(defaults.contains_key("firm.office.address"), "{defaults:?}");
+        assert!(defaults.contains_key("firm.office.phone"), "{defaults:?}");
+
+        let (_dir, notice, _) = washington_pleading(true);
+        let mut project = std::collections::BTreeMap::new();
+        fill_firm_office(&notice, template, &mut project);
+        let mut elsewhere = std::collections::BTreeMap::new();
+        fill_firm_office(
+            &notice,
+            "---\njurisdiction: ZZ\n---\n{{firm.office.address}}",
+            &mut elsewhere,
+        );
+        assert!(project.contains_key("firm.office.address"), "{project:?}");
+        assert!(
+            elsewhere.contains_key("firm.office.address"),
+            "{elsewhere:?}"
+        );
+    }
+
+    #[test]
+    fn the_pleading_profile_reads_its_frame_from_the_document_and_matter() {
+        let (dir, notice, contents) = washington_pleading(true);
+        let field = |key: &str| (key == "kind").then(|| "pleading".to_owned());
+        let (profile, format) = resolve_render_format(&notice, &contents, field).unwrap();
+        assert_eq!(profile, PLEADING_PROFILE);
+        assert!(matches!(format, pdf::OutputFormat::Pleading(_)));
+
+        let unframed = dir.path().join("unframed.md");
+        let bare = "---\noutput: pleading\npleading_frame: no-such-frame\n---\n\nBody.\n";
+        std::fs::write(&unframed, bare).unwrap();
+        let output = |key: &str| (key == "output").then(|| PLEADING_PROFILE.to_owned());
+        assert_eq!(
+            resolve_render_format(&unframed, bare, output).unwrap_err(),
+            ExitCode::from(2)
+        );
+        assert_eq!(frame(&unframed), ExitCode::from(2));
+    }
+
+    #[test]
+    fn a_drafting_marker_blocks_a_final_render_but_not_a_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = will(
+            dir.path(),
+            "will.md",
+            "I give [CONFIRM: amount] to my sister.",
+        );
+        let contents = &std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            render_validation_gate(&file, contents, None, false),
+            Some(ExitCode::from(1))
+        );
+        assert_eq!(render_validation_gate(&file, contents, None, true), None);
+        assert_eq!(
+            read_render_source(&file, false, Some(contents)).unwrap_err(),
+            ExitCode::from(1)
+        );
     }
 }

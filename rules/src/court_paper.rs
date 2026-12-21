@@ -601,4 +601,19 @@ mod tests {
         );
         assert!(slip_sheet_exhibits(&["no slip sheet".into()]).is_empty());
     }
+    #[test]
+    fn malformed_set_names_unclosed_brackets_and_embedded_openings_are_refused() {
+        for refused in [
+            "2026.12.01_exhibits-a--b-to-declaration-of-sample.pdf",
+            "2026.12.01_exhibits-aa-through-ac-to-declaration-of-sample.pdf",
+            "2026.12.01_exhibits-a-through-to-declaration-of-sample.pdf",
+        ] {
+            assert_eq!(exhibit_set_labels(refused), None, "{refused}");
+        }
+        assert!(placeholders("Filed on [date of hearing", false).is_empty());
+        assert!(exhibit_cites("Reflex. A shows nothing; NoExhibit B either.").is_empty());
+        let cites = exhibit_cites("See ReEx. Q then Ex. B at 4.");
+        assert_eq!(cites.len(), 1, "{cites:?}");
+        assert_eq!(cites[0].label, "B");
+    }
 }

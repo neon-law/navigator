@@ -295,6 +295,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one door walked through each refusal to its success
     async fn counsel_uses_only_the_actors_admission_and_scopes_firm_admin_edits() {
         with_required_postgres(async {
             let db = ApplicationStore::uninitialized();
@@ -357,6 +358,29 @@ mod tests {
                 .unwrap(),
                 StatusCode::NO_CONTENT
             );
+            for (number, license_url, accepted) in [
+                (" \t ", None, false),
+                ("00042", Some("http://bar.example.org/00042"), false),
+                ("00042", Some("not a url"), false),
+                ("00042", Some("https://bar.example.org/00042"), true),
+            ] {
+                let outcome = edit(
+                    State(db.clone()),
+                    lawyer_session(lawyer.id, Role::Lawyer),
+                    Path((lawyer.id, "WA".into())),
+                    Json(CredentialEdit {
+                        number: number.into(),
+                        status: CredentialStatus::Active,
+                        license_url: license_url.map(Into::into),
+                    }),
+                )
+                .await;
+                if accepted {
+                    assert_eq!(outcome.unwrap(), StatusCode::NO_CONTENT);
+                } else {
+                    assert!(matches!(outcome, Err(ApiError::MalformedBody(_))));
+                }
+            }
             let Json(result) = block(
                 State(db.clone()),
                 lawyer_session(lawyer.id, Role::Lawyer),

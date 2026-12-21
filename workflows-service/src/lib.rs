@@ -43,7 +43,7 @@ mod tiktok_business;
 pub mod workflow_step_error;
 pub mod youtube_comments;
 
-pub use email_config::{from_env as email_from_env, EmailConfigError};
+pub use email_config::EmailConfigError;
 
 pub use notation_transport::{
     CurrentStateResponse, QuestionnaireSignalBody, SignalResponse, StartBody, WorkflowSignalBody,

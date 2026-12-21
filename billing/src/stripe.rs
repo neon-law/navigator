@@ -2251,6 +2251,53 @@ mod one_off_tests {
         assert!(!invoice.paid(10_000));
     }
 
+    /// A customer or draft Stripe returns in the other mode is refused
+    /// before any line item is attached.
+    #[tokio::test]
+    async fn a_one_off_invoice_refuses_objects_from_the_other_mode() {
+        let server = MockServer::start().await;
+        for route in ["/v1/customers", "/v1/invoices"] {
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path(route))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"id": "in_live", "livemode": true})),
+                )
+                .mount(&server)
+                .await;
+        }
+        let key = Uuid::nil();
+        let invoice = |customer| OneOffInvoice {
+            key,
+            customer,
+            description: "Consultation",
+            amount_cents: 10_000,
+            days_until_due: 14,
+            metadata: ("navigator_purchase_id", key.to_string()),
+        };
+        let stripe = client(&server);
+        let refused = |result: Result<SentInvoice, BillingError>, reason: &str| matches!(result, Err(BillingError::Provider(message)) if message.contains(reason));
+        assert!(refused(
+            stripe
+                .send_one_off_invoice(&invoice(InvoiceCustomer::New {
+                    name: "Synthetic Client",
+                    email: "client@example.com",
+                }))
+                .await,
+            "invalid customer"
+        ));
+        assert!(refused(
+            stripe
+                .send_one_off_invoice(&invoice(InvoiceCustomer::Existing("cus_synthetic")))
+                .await,
+            "invalid invoice"
+        ));
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.url.path() != "/v1/invoiceitems"));
+    }
+
     #[tokio::test]
     async fn a_replacement_with_a_changed_stripe_total_is_never_sent() {
         let server = MockServer::start().await;
@@ -2629,6 +2676,98 @@ mod one_off_tests {
         assert!(stripe.charge_refunds("in_synthetic").await.is_err());
     }
 
+    /// A page that promises more but carries no row to anchor on is refused
+    /// on every paginated read, and a single final page is returned whole.
+    #[tokio::test]
+    async fn stalled_pages_are_refused_and_final_pages_are_returned() {
+        let server = MockServer::start().await;
+        let stalled = json!({"has_more": true, "data": []});
+        for endpoint in ["/v1/customers", "/v1/events", "/v1/invoice_payments"] {
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path(endpoint))
+                .respond_with(ResponseTemplate::new(200).set_body_json(stalled.clone()))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/charges"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"has_more": false,
+                "data": [{"id": "ch_one", "invoice": "in_synthetic", "livemode": false}]})),
+            )
+            .mount(&server)
+            .await;
+        let refund = |charge: &str| {
+            json!({"id": "re_one", "amount": 100, "created": 1_700_000_000,
+                "status": "succeeded", "charge": charge, "livemode": false})
+        };
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/refunds"))
+            .and(matchers::query_param("charge", "ch_one"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"has_more": false, "data": [refund("ch_one")]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/refunds"))
+            .and(matchers::query_param("charge", "ch_two"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"has_more": false, "data": [refund("ch_one")]})),
+            )
+            .mount(&server)
+            .await;
+        let stripe = client(&server);
+        let stalled = |result: Result<(), BillingError>| matches!(result, Err(BillingError::Provider(message)) if message.contains("did not advance"));
+        assert!(stalled(stripe.list_customers().await.map(drop)));
+        assert!(stalled(
+            stripe
+                .invoice_was_sent("acct_synthetic", "in_synthetic", 0)
+                .await
+                .map(drop)
+        ));
+        assert!(stalled(
+            stripe.invoice_payments("in_synthetic").await.map(drop)
+        ));
+        let charges = stripe.invoice_charges("in_synthetic").await.unwrap();
+        assert_eq!(charges.len(), 1);
+        assert_eq!(charges[0].id, "ch_one");
+        let refunds = stripe.charge_refunds("ch_one").await.unwrap();
+        assert_eq!(refunds.len(), 1);
+        assert!(matches!(
+            stripe.charge_refunds("ch_two").await,
+            Err(BillingError::Provider(message)) if message.contains("does not match")
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_or_non_pdf_invoice_document_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/invoice/missing/pdf"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/invoice/page/pdf"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html></html>"))
+            .mount(&server)
+            .await;
+        let stripe = client(&server);
+        for name in ["missing", "page"] {
+            let pdf = FinalizedInvoicePdf {
+                number: "INV-42",
+                url: Url::parse(&format!("{}/invoice/{name}/pdf", server.uri())).unwrap(),
+            };
+            assert!(matches!(
+                stripe.download_invoice_pdf(&pdf).await,
+                Err(BillingError::Provider(message)) if message.contains("PDF unavailable")
+            ));
+        }
+    }
+
     #[tokio::test]
     async fn a_composed_draft_applies_only_an_active_promotion_code_in_this_mode() {
         let server = MockServer::start().await;
@@ -2840,5 +2979,55 @@ mod one_off_tests {
             };
             assert_eq!(dispute.is_active(), active, "{status}");
         }
+    }
+
+    /// Recovery finds nothing for a malformed customer, an empty search, or
+    /// a match that belongs to another customer.
+    #[tokio::test]
+    async fn draft_recovery_finds_nothing_without_one_exact_match() {
+        let request = InvoiceRequest {
+            contact_id: None,
+            contact_name: "Example".into(),
+            contact_email: "test@example.invalid".into(),
+            reference: "example".into(),
+            issued_date: None,
+            due_date: None,
+            line_items: Vec::new(),
+        };
+        let found = |data: serde_json::Value| async move {
+            let server = MockServer::start().await;
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path("/v1/invoices/search"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"has_more": false, "data": data})),
+                )
+                .mount(&server)
+                .await;
+            let mut client = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
+            client.base = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
+            (client, server)
+        };
+        let (client, server) = found(json!([])).await;
+        assert!(client
+            .recover_draft(Uuid::nil(), &request, "not-a-customer")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert!(client
+            .recover_draft(Uuid::nil(), &request, "cus_Example")
+            .await
+            .unwrap()
+            .is_none());
+        let (client, _server) = found(json!([{"id":"in_Example","livemode":false,"status":"draft",
+            "auto_advance":false,"currency":"usd","total":250,"customer":"cus_Other",
+            "metadata":{"navigator_batch_id":Uuid::nil().to_string()}}]))
+        .await;
+        assert!(client
+            .recover_draft(Uuid::nil(), &request, "cus_Example")
+            .await
+            .unwrap()
+            .is_none());
     }
 }

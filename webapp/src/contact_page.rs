@@ -208,6 +208,24 @@ pub fn ContactSentPage(chrome: PublicChrome, firm_phone: String) -> Element {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_sent_page_names_the_injected_firm_phone() {
+        let view = crate::public_chrome::in_public_request(
+            |extensions| {
+                extensions.insert(InjectedContact(ContactContent {
+                    firm_phone: "555-0100".to_owned(),
+                    ..ContactContent::default()
+                }));
+            },
+            contact_sent_page_view(),
+        )
+        .await
+        .expect("the injected contact copy resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert_eq!(view.firm_phone, "555-0100");
+    }
+
     fn ssr(app: fn() -> Element) -> String {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();

@@ -252,4 +252,13 @@ mod tests {
         assert_eq!(side(REASON_EXPERT), ContactSide::Other);
         assert!(CONTACT_FORM_REASONS.iter().all(|r| is_reason(r)));
     }
+    #[test]
+    fn every_side_has_a_heading_and_a_distinct_class_key() {
+        let keys: std::collections::BTreeSet<_> =
+            ContactSide::ALL.iter().map(|side| side.key()).collect();
+        assert_eq!(keys.len(), ContactSide::ALL.len());
+        let labels: Vec<_> = ContactSide::ALL.iter().map(|side| side.label()).collect();
+        assert_eq!(labels, ["Client side", "Other side", "Court", "Other"]);
+        assert_eq!(label("something_new"), "something_new");
+    }
 }

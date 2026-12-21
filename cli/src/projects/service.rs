@@ -282,4 +282,80 @@ mod tests {
         assert!(body.get("letter_id").is_none());
         assert!(add_body(&NewService::default()).is_err());
     }
+
+    fn matter_tree(served: &str) -> (tempfile::TempDir, std::path::PathBuf, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/synthetic_washington_matter/navigator.yaml");
+        std::fs::copy(fixture, dir.path().join("navigator.yaml")).unwrap();
+        let notice = dir.path().join("notice.md");
+        let contents = format!(
+            "---\nkind: pleading\njurisdiction: WA\ncaption_title: NOTICE OF APPEARANCE\n\
+             served_document: {served}\n---\n\n# NOTICE\n"
+        );
+        std::fs::write(&notice, &contents).unwrap();
+        (dir, notice, contents)
+    }
+
+    fn write_pointer(root: &std::path::Path, service: &str) {
+        let pointer = root.join("blobs/pleadings/motion.pdf.yaml");
+        std::fs::create_dir_all(pointer.parent().unwrap()).unwrap();
+        std::fs::write(
+            pointer,
+            format!(
+                "kind: pleading\nvisibility: internal\ncurrent_version:\n  version: 1\n  \
+                 asset_id: 01990000-0000-7000-8000-000000000001\n  created_at: '2026-01-01T00:00:00Z'\n  \
+                 sha256: '{}'\n  size_bytes: 5\n{service}",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_pleading_without_a_served_document_carries_no_certificate() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notice.md");
+        assert_eq!(
+            super::certificate_for(&file, "---\nkind: pleading\n---\n", false),
+            Ok(None)
+        );
+        let orphan = super::certificate_for(
+            &file,
+            "---\nserved_document: documents/pleadings/motion.pdf\n---\n",
+            false,
+        )
+        .unwrap_err();
+        assert!(orphan.contains("no navigator.yaml found"), "{orphan}");
+    }
+
+    #[test]
+    fn the_certificate_needs_a_committed_pointer_with_service_records() {
+        let (dir, notice, contents) = matter_tree("blobs/pleadings/motion.pdf");
+        let missing = super::certificate_for(&notice, &contents, true).unwrap_err();
+        assert!(missing.contains("names no committed pointer"), "{missing}");
+
+        write_pointer(dir.path(), "service: not-a-list\n");
+        let malformed = super::certificate_for(&notice, &contents, true).unwrap_err();
+        assert!(malformed.contains("motion.pdf.yaml"), "{malformed}");
+
+        write_pointer(dir.path(), "");
+        assert_eq!(super::certificate_for(&notice, &contents, true), Ok(None));
+        let unrecorded = super::certificate_for(&notice, &contents, false).unwrap_err();
+        assert!(
+            unrecorded.contains("no service is recorded"),
+            "{unrecorded}"
+        );
+
+        write_pointer(
+            dir.path(),
+            "service:\n- recipient: Example Counsel\n  counsel_for: Petitioner\n  method: mail\n  \
+             served_on: 2026-03-05\n  address: 200 Sample Street, Sampleton\n  declarant: Pat Sample\n",
+        );
+        let certificate = super::certificate_for(&notice, &contents, false)
+            .unwrap()
+            .unwrap();
+        assert!(certificate.contains("Example Counsel"));
+        assert!(certificate.contains("200 Sample Street"));
+    }
 }

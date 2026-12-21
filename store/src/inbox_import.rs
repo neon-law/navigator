@@ -560,11 +560,6 @@ pub fn linkedin_date_to_rfc3339(value: &str) -> Option<String> {
                 );
             }
         }
-        if format.ends_with("%Z") {
-            if let Ok(with_tz) = chrono::DateTime::parse_from_str(value, format) {
-                return Some(with_tz.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
-            }
-        }
     }
     None
 }
@@ -842,6 +837,70 @@ mod tests {
             Some("2026-10-29T10:00:00Z")
         );
         assert_eq!(linkedin_date_to_rfc3339("yesterday"), None);
+    }
+
+    #[test]
+    fn linkedin_subjects_dates_and_empty_exports_read_as_documented() {
+        assert_eq!(Direction::Inbound.as_str(), "inbound");
+        assert_eq!(Direction::Outbound.as_str(), "outbound");
+        assert_eq!(EmailAdapter.channel(), inbox::channel::EMAIL);
+        assert_eq!(LinkedInAdapter.channel(), inbox::channel::LINKEDIN);
+        assert!(matches!(
+            LinkedInAdapter.parse("https://linkedin.com/in/me", b""),
+            Err(ImportError::EmptyPayload)
+        ));
+        assert_eq!(
+            linkedin_date_to_rfc3339("2026-10-29").as_deref(),
+            Some("2026-10-29T00:00:00Z")
+        );
+        let csv = format!(
+            "{LINKEDIN_HEADERS}\r\n\
+             conv-3,Sample Client,https://linkedin.com/in/sample,Me,2026-10-29,Retainer,\r\n\
+             conv-3,Sample Client,https://linkedin.com/in/sample,Me,2026-10-30,Retainer,Following up\r\n"
+        );
+        let parsed = LinkedInAdapter
+            .parse("https://linkedin.com/in/me", csv.as_bytes())
+            .expect("parses");
+        assert_eq!(parsed[0].body, "Retainer");
+        assert_eq!(parsed[1].body, "Retainer\n\nFollowing up");
+    }
+
+    #[test]
+    fn an_untyped_attachment_is_octet_stream_and_an_invalid_date_is_blank() {
+        let raw = b"From: clerk@court.example\r\n\
+                    To: nick@neonlaw.com\r\n\
+                    Date: Tue, 28 Oct 2026 14:03:00 +0000\r\n\
+                    Subject: exhibit\r\n\
+                    Content-Type: multipart/mixed; boundary=nav\r\n\
+                    \r\n\
+                    --nav\r\n\
+                    Content-Type: text/plain\r\n\
+                    \r\n\
+                    see attached\r\n\
+                    --nav\r\n\
+                    Content-Disposition: attachment; filename=\" \"\r\n\
+                    \r\n\
+                    raw\r\n\
+                    --nav--\r\n";
+        let message = mail_parser::MessageParser::default()
+            .parse(&raw[..])
+            .unwrap();
+        let attachments = email_attachments(&message);
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].filename, "attachment");
+        assert_eq!(attachments[0].content_type, "application/octet-stream");
+        let invalid = mail_parser::DateTime {
+            year: 2026,
+            month: 13,
+            day: 40,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            tz_before_gmt: false,
+            tz_hour: 0,
+            tz_minute: 0,
+        };
+        assert_eq!(rfc3339_from_mail_date(&invalid), "");
     }
 
     #[test]

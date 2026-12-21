@@ -506,7 +506,8 @@ fn is_thematic_break(line: &str) -> bool {
 mod tests {
     use super::{
         load_navigator, material_from_markdown, split_chapters, split_face_notes,
-        strip_frontmatter, strip_leading_h1, NAVIGATOR_MANIFEST,
+        strip_frontmatter, strip_leading_h1, ContentLoadError, NAVIGATOR_FOLDER,
+        NAVIGATOR_MANIFEST,
     };
     use std::fs;
     use tempfile::TempDir;
@@ -941,6 +942,20 @@ mod tests {
     fn load_navigator_returns_empty_when_directory_missing() {
         let materials = load_navigator(std::path::Path::new("/no/such/dir/12345")).unwrap();
         assert!(materials.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_material_fails_the_load_instead_of_being_skipped() {
+        let root = TempDir::new().unwrap();
+        let entry = root
+            .path()
+            .join(NAVIGATOR_FOLDER)
+            .join(NAVIGATOR_MANIFEST[0].filename);
+        fs::create_dir_all(&entry).unwrap();
+        assert!(matches!(
+            load_navigator(root.path()),
+            Err(ContentLoadError::Io { path, .. }) if path.ends_with(NAVIGATOR_MANIFEST[0].filename)
+        ));
     }
 
     /// Walk a deck's ``From `path/to/file`:`` attributions and check each

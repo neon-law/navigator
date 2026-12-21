@@ -267,3 +267,161 @@ async fn assert_removable_after_completion(pg: &PostgresDb, firm: Uuid) {
         0
     );
 }
+
+fn move_args(adopt_existing: bool) -> FirmNamespaceMove {
+    FirmNamespaceMove {
+        firm: Uuid::nil(),
+        from: "old-firm".into(),
+        forgejo_from: None,
+        to: "new-firm".into(),
+        organization_id: 21,
+        token_stdin: false,
+        adopt_existing,
+        apply: false,
+    }
+}
+
+async fn forge_answering(
+    path: &str,
+    response: wiremock::ResponseTemplate,
+) -> (wiremock::MockServer, Forge) {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path(path))
+        .respond_with(response)
+        .mount(&server)
+        .await;
+    let forge = Forge {
+        origin: server.uri(),
+        client: Client::builder().redirect(Policy::none()).build().unwrap(),
+        token: "synthetic".into(),
+    };
+    (server, forge)
+}
+
+fn redirect_to(location: &str) -> wiremock::ResponseTemplate {
+    wiremock::ResponseTemplate::new(301).insert_header("location", location)
+}
+
+#[tokio::test]
+async fn the_old_namespace_is_free_only_when_it_is_gone_or_already_points_at_the_destination() {
+    let args = move_args(false);
+    let old = "/api/v1/orgs/old-firm";
+    let refused = |result: Result<()>| result.unwrap_err().to_string();
+
+    let (_server, forge) = forge_answering(old, wiremock::ResponseTemplate::new(404)).await;
+    forge.verify_old_path(&args).await.unwrap();
+
+    let canonical = json!({"id": 21, "username": "new-firm"});
+    let (_server, forge) = forge_answering(
+        old,
+        wiremock::ResponseTemplate::new(200).set_body_json(canonical),
+    )
+    .await;
+    forge.verify_old_path(&args).await.unwrap();
+
+    let squatter = json!({"id": 99, "name": "old-firm"});
+    let (_server, forge) = forge_answering(
+        old,
+        wiremock::ResponseTemplate::new(200).set_body_json(squatter),
+    )
+    .await;
+    assert!(refused(forge.verify_old_path(&args).await).contains("occupied"));
+
+    let (_server, forge) = forge_answering(old, redirect_to("/api/v1/orgs/new-firm")).await;
+    forge.verify_old_path(&args).await.unwrap();
+
+    let (_server, forge) = forge_answering(old, redirect_to("/api/v1/orgs/elsewhere")).await;
+    assert!(refused(forge.verify_old_path(&args).await).contains("unexpected old namespace"));
+
+    let (_server, forge) = forge_answering(old, wiremock::ResponseTemplate::new(302)).await;
+    assert!(refused(forge.verify_old_path(&args).await).contains("missing redirect"));
+
+    let (_server, forge) = forge_answering(old, wiremock::ResponseTemplate::new(500)).await;
+    assert!(refused(forge.verify_old_path(&args).await).contains("returned 500"));
+}
+
+#[tokio::test]
+async fn an_adopted_repository_is_proved_by_its_redirect_or_its_identity() {
+    let args = move_args(true);
+    let binding = Binding {
+        suffix: "sample.git/".into(),
+        repository_id: 812,
+    };
+    let old = "/api/v1/repos/old-firm/sample";
+    let refused = |result: Result<()>| result.unwrap_err().to_string();
+
+    let (_server, forge) = forge_answering(old, redirect_to("/api/v1/repos/new-firm/sample")).await;
+    forge
+        .verify_adopted_repository(&args, &binding)
+        .await
+        .unwrap();
+
+    let (_server, forge) = forge_answering(old, redirect_to("/api/v1/repos/new-firm/other")).await;
+    assert!(
+        refused(forge.verify_adopted_repository(&args, &binding).await)
+            .contains("unexpected destination")
+    );
+
+    let (_server, forge) = forge_answering(old, wiremock::ResponseTemplate::new(307)).await;
+    assert!(
+        refused(forge.verify_adopted_repository(&args, &binding).await).contains("no destination")
+    );
+
+    let (_server, forge) = forge_answering(old, wiremock::ResponseTemplate::new(503)).await;
+    assert!(
+        refused(forge.verify_adopted_repository(&args, &binding).await)
+            .contains("could not be verified")
+    );
+
+    let other = json!({"id": 813, "owner": {"id": 21}});
+    let (_server, forge) = forge_answering(
+        old,
+        wiremock::ResponseTemplate::new(200).set_body_json(other),
+    )
+    .await;
+    assert!(
+        refused(forge.verify_adopted_repository(&args, &binding).await)
+            .contains("differs from destination")
+    );
+}
+
+#[tokio::test]
+async fn a_lookup_the_forge_refuses_is_an_error_and_a_rename_needs_no_content() {
+    let (_server, forge) = forge_answering(
+        "/api/v1/orgs/new-firm",
+        wiremock::ResponseTemplate::new(403),
+    )
+    .await;
+    let error = forge
+        .organization("new-firm")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("lookup returned 403"), "{error}");
+
+    let (_server, forge) = forge_answering(
+        "/api/v1/orgs/old-firm/rename",
+        wiremock::ResponseTemplate::new(200),
+    )
+    .await;
+    let error = forge
+        .rename(&move_args(false))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("rename returned 200"), "{error}");
+}
+
+#[test]
+fn a_move_with_an_invalid_or_identical_namespace_stops_before_reading_the_forge() {
+    let mut args = move_args(false);
+    args.to = "Not A Slug".into();
+    let refused = |args: &FirmNamespaceMove| run(args).unwrap_err().to_string();
+    assert_eq!(refused(&args), "invalid namespace coordinates");
+    let mut args = move_args(false);
+    args.to = args.from.clone();
+    assert_eq!(refused(&args), "invalid namespace coordinates");
+    let mut args = move_args(false);
+    args.organization_id = 0;
+    assert_eq!(refused(&args), "invalid namespace coordinates");
+}

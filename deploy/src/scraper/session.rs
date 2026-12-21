@@ -391,6 +391,44 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_or_unwritable_state_path_names_itself() {
+        let dir = temp_dir("state-io");
+        let blocker = dir.join("not-a-directory");
+        std::fs::write(&blocker, "x").expect("write blocker");
+        let path = blocker.join("session.json");
+        let error = save_state(&path, &SessionState::default()).unwrap_err();
+        assert!(error.to_string().contains("session.json"), "{error}");
+        let error = load_state(&path).unwrap_err();
+        assert!(error.to_string().contains("session.json"), "{error}");
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[tokio::test]
+    async fn shutdown_and_drop_stop_a_driver_without_a_client() {
+        let spawn = || {
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("spawn stand-in driver")
+        };
+        let dir = temp_dir("driver-stop");
+        let session = super::BrowserSession {
+            client: None,
+            driver: Some(spawn()),
+            state_path: dir.join("session.json"),
+        };
+        session.shutdown().await.expect("shutdown without a client");
+        let dropped = super::BrowserSession {
+            client: None,
+            driver: Some(spawn()),
+            state_path: dir.join("session.json"),
+        };
+        drop(dropped);
+        assert!(!dir.join("session.json").exists(), "nothing to persist");
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[test]
     fn a_missing_state_file_reads_as_empty() {
         let dir = temp_dir("state-missing");
         let state = load_state(&dir.join("session.json")).expect("load missing state");

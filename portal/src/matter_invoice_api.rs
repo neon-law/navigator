@@ -2324,6 +2324,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_sent_stripe_invoice_names_its_finalized_pdf_for_the_client() {
+        let _guard = STRIPE_ENV.lock().await;
+        store::test_support::with_postgres(async {
+            let server = wiremock::MockServer::start().await;
+            let _base = StripeBase::set(&server.uri());
+            mount(
+                &server,
+                "GET",
+                "/v1/account",
+                200,
+                serde_json::json!({"id": "acct_sample"}),
+            )
+            .await;
+            let (state, Extension(kms), project, firm, lawyer) = stripe_matter().await;
+            let mut finalized = stripe_invoice_body("in_pdf", "open", 2_500);
+            finalized["number"] = "INV-PDF-1".into();
+            finalized["invoice_pdf"] =
+                "https://pay.stripe.com/invoice/acct_sample/in_pdf/pdf".into();
+            mount(
+                &server,
+                "GET",
+                "/v1/invoices/in_pdf",
+                200,
+                finalized.clone(),
+            )
+            .await;
+            mount(&server, "POST", "/v1/invoices/in_pdf/send", 200, finalized).await;
+            let mut admin =
+                crate::expense_forms::tests::admin_state(state.application_store.clone()).await;
+            admin.runtime_kms = kms.clone();
+            let lookup = crate::client_invoice_pdf::lookup(admin);
+
+            let invoice = operating_draft(project, firm, lawyer, "in_pdf").await;
+            let draft = matter_invoices::find(project, invoice)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (lookup.0)(draft).await,
+                None,
+                "a draft is not the client's yet"
+            );
+            let sent = send_invoice(&state.application_store, kms.as_ref(), project, invoice)
+                .await
+                .unwrap();
+            assert!(sent.client_visible);
+            assert_eq!((lookup.0)(sent.clone()).await.as_deref(), Some("INV-PDF-1"));
+            let mut mismatched = sent;
+            mismatched.amount_cents += 1;
+            assert_eq!(
+                (lookup.0)(mismatched).await,
+                None,
+                "a Stripe total that differs from the ledger names no PDF"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn sending_reads_stripe_first_and_finishes_a_finalized_invoice() {
         let _guard = STRIPE_ENV.lock().await;

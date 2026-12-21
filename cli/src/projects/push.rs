@@ -1050,6 +1050,60 @@ mod tests {
         assert_eq!(ignored, vec![relative]);
     }
 
+    /// The selected bytes are filed through the Project's live document door
+    /// and come back as the Pointer the delivery verifies after merge.
+    #[tokio::test]
+    async fn selected_documents_file_and_return_their_exact_pointers() {
+        use super::git_text;
+        let project = uuid::Uuid::now_v7();
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": project, "code": "sample-matter"}
+        ]))
+        .await;
+        let documents = format!("/app/api/projects/{project}/documents");
+        crate::projects::test_login::answer(&server, "GET", &documents, 200, serde_json::json!([]))
+            .await;
+        let bytes = b"synthetic selected filing";
+        let receipt = serde_json::json!({
+            "kind": "filing", "visibility": "internal",
+            "current_version": {
+                "version": 1, "asset_id": uuid::Uuid::now_v7(),
+                "created_at": "2026-09-23T12:00:00Z",
+                "sha256": model::documents::sha256_hex(bytes), "size_bytes": bytes.len()
+            }
+        });
+        crate::projects::test_login::answer(&server, "POST", &documents, 201, receipt).await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git_text(root, &["init", "-q"]).unwrap();
+        std::fs::write(
+            root.join("navigator.yaml"),
+            format!(
+                "project:\n  name: sample-matter\n  host: {}\n",
+                server.uri()
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join(".gitignore"), "documents/\n").unwrap();
+        let selected = PathBuf::from("documents/Docket Filings/selected.pdf");
+        std::fs::create_dir_all(root.join(selected.parent().unwrap())).unwrap();
+        std::fs::write(root.join(&selected), bytes).unwrap();
+
+        let pointers = super::prepare_selected_pointers(root, std::slice::from_ref(&selected))
+            .await
+            .unwrap();
+        assert_eq!(pointers.len(), 1);
+        let (location, raw) = &pointers[0];
+        assert!(location.starts_with("blobs/"), "{location}");
+        assert_eq!(&std::fs::read(root.join(location)).unwrap(), raw);
+
+        // Bytes edited after filing no longer match the Pointer the door recorded.
+        std::fs::write(root.join(&selected), b"edited after filing").unwrap();
+        assert!(super::prepare_selected_pointers(root, &[selected])
+            .await
+            .is_err());
+    }
+
     /// A forge that answers from a script, so the watch loop and the verb
     /// run against a mocked backend and no network.
     struct MockForge {

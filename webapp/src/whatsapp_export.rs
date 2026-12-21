@@ -255,6 +255,16 @@ mod tests {
     }
 
     #[test]
+    fn text_before_the_first_timestamp_is_kept_as_an_unlabeled_entry() {
+        let rows = entries("\nExported chat\n[11/3/26, 9:00] System notice without a sender");
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].timestamp, rows[0].sender), ("", ""));
+        assert_eq!(rows[0].message, "Exported chat");
+        assert_eq!(rows[1].sender, "WhatsApp");
+        assert_eq!(rows[1].message, "System notice without a sender");
+    }
+
+    #[test]
     fn whatsapp_export_keeps_multiline_and_equal_time_messages_in_source_order() {
         let rows = entries(
             "\u{200e}[11/3/26, 9:00:00\u{202f}AM] Pat: Hello\nsecond line\n\

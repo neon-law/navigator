@@ -371,4 +371,50 @@ mod tests {
             assert!(!valid_release(bad), "{bad}");
         }
     }
+    #[test]
+    fn every_block_reads_as_an_operator_sentence_and_spellings_round_trip() {
+        let verified_without_record = receipt(Phase::Post, State::Verified, None);
+        let blocked = verified(Some(&verified_without_record), expected(Phase::Post)).unwrap_err();
+        assert_eq!(blocked, Blocked::Mismatched("verification record"));
+        let sentences = [
+            (Blocked::Missing, "no archive receipt was found"),
+            (
+                Blocked::Pending(State::Capturing),
+                "the archive receipt is capturing",
+            ),
+            (
+                Blocked::Failed("capture_failed".into()),
+                "archive verification failed (capture_failed)",
+            ),
+            (
+                blocked,
+                "the archive receipt names a different verification record",
+            ),
+            (Blocked::SameGeneration, "names the pre-rollout generation"),
+        ];
+        for (blocked, sentence) in sentences {
+            assert!(blocked.to_string().contains(sentence), "{blocked}");
+        }
+        for phase in [Phase::Pre, Phase::Post, Phase::Scheduled] {
+            assert_eq!(Phase::parse(phase.as_str()), Some(phase));
+        }
+        for state in [
+            State::Pending,
+            State::Capturing,
+            State::Verified,
+            State::Failed,
+        ] {
+            assert_eq!(State::parse(state.as_str()), Some(state));
+        }
+        for scope in [
+            VerificationScope::SealedLocal,
+            VerificationScope::SealedObjectStore,
+            VerificationScope::Offsite,
+        ] {
+            assert_eq!(VerificationScope::parse(scope.as_str()), Some(scope));
+        }
+        assert_eq!(Phase::parse("during"), None);
+        assert_eq!(State::parse("lost"), None);
+        assert_eq!(VerificationScope::parse("tape"), None);
+    }
 }

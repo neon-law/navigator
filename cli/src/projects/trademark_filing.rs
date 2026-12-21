@@ -869,4 +869,22 @@ classes:
             )
         );
     }
+
+    #[tokio::test]
+    async fn the_live_desk_refuses_without_a_key_or_a_session() {
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        std::env::remove_var(super::TSDR_KEY_ENV);
+        let desk = super::Desk::new(None, Some("http://127.0.0.1:9".into()));
+        let error = desk.tsdr("99000001").await.unwrap_err();
+        assert!(error.to_string().contains("--xml"), "{error}");
+        let due = chrono::NaiveDate::from_ymd_opt(2030, 3, 4).unwrap();
+        assert!(desk.open_task("Synthetic task", due, "Body").await.is_err());
+        assert!(desk.queue_deadlines(Vec::new()).await.is_err());
+        desk.enter_trademark_center(
+            std::path::Path::new("trademarks/mark.yaml"),
+            &[],
+            &["specimen.png".into()],
+        )
+        .unwrap();
+    }
 }

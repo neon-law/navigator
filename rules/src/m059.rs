@@ -134,4 +134,12 @@ mod tests {
         let v = M059DescriptiveLinkText.lint(&f("See [https://x.com](https://x.com).\n"));
         assert_eq!(v.len(), 1);
     }
+    #[test]
+    fn nested_and_escaped_link_text_is_read_whole_and_empty_text_is_skipped() {
+        let v = M059DescriptiveLinkText.lint(&f(
+            "[Read [the] \\] guide](x) [**](y) [here][ref] [open\n\n[ref]: https://example.com\n",
+        ));
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("here"), "{}", v[0].message);
+    }
 }

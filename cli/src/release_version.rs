@@ -557,4 +557,54 @@ rust-version = \"1.95\"
         git(branch.path(), &["commit", "--quiet", "-am", "reshape"]);
         assert_eq!(super::run(&manifest, "26.12.4", false), refused);
     }
+
+    #[test]
+    fn the_bump_refreshes_the_lock_and_stages_the_swept_pins() {
+        use std::process::ExitCode;
+        let pinned = ".github/workflows/gate.yml";
+        let write = |root: &std::path::Path, relative: &str, contents: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        };
+        let pin = "jobs:\n  gate:\n    uses: neon-law/navigator/.github/workflows/project-gate.yml@26.12.1\n";
+
+        // A lock the members cannot satisfy refuses after the sweep.
+        let empty = checkout("release/empty");
+        write(empty.path(), "Cargo.lock", "");
+        write(empty.path(), pinned, pin);
+        assert_eq!(
+            super::run(&empty.path().join("Cargo.toml"), "26.12.2", true),
+            ExitCode::from(2)
+        );
+
+        let branch = checkout("release/lock");
+        let root = branch.path();
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"26.12.1\"\n",
+        );
+        write(
+            root,
+            "member/Cargo.toml",
+            "[package]\nname = \"member\"\nversion.workspace = true\nedition = \"2021\"\n",
+        );
+        write(root, "member/src/lib.rs", "");
+        write(root, "Cargo.lock", "");
+        write(root, pinned, pin);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "--quiet", "-m", "member"]);
+        assert_eq!(
+            super::run(&root.join("Cargo.toml"), "26.12.2", false),
+            ExitCode::SUCCESS
+        );
+        let files = git(root, &["show", "--name-only", "--format=", "HEAD"]);
+        for file in ["Cargo.toml", "Cargo.lock", pinned] {
+            assert!(files.lines().any(|line| line == file), "{files}");
+        }
+        assert!(std::fs::read_to_string(root.join(pinned))
+            .unwrap()
+            .contains("@26.12.2"));
+    }
 }

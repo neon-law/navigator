@@ -103,6 +103,16 @@ mod cache {
         count
     }
 
+    /// Record a just-checked count, so a test's page read starts no refresh.
+    #[cfg(test)]
+    pub(super) fn settle(count: u64) {
+        CACHE
+            .get_or_init(|| tokio::sync::Mutex::new(StarCache::default()))
+            .try_lock()
+            .expect("an uncontended star cache")
+            .record(Some(count), Instant::now());
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -180,6 +190,12 @@ mod cache {
 #[cfg(feature = "server")]
 pub async fn stars() -> Option<u64> {
     cache::stars(cache::DEFAULT_MAX_AGE).await
+}
+
+/// Test seam: a freshly recorded count, so page reads under test never fetch.
+#[cfg(all(test, feature = "server"))]
+pub(crate) fn settle_stars_for_test(count: u64) {
+    cache::settle(count);
 }
 
 /// Allow the presentation to refresh the shared count during a talk.

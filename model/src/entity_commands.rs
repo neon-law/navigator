@@ -24,3 +24,34 @@ pub fn validate_metadata(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::validate_metadata;
+
+    fn metadata(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::Map::from_iter([("ein".to_string(), value)])
+    }
+
+    #[test]
+    fn only_a_formatted_ein_string_passes() {
+        assert_eq!(validate_metadata(None), Ok(()));
+        let empty = serde_json::Map::new();
+        assert_eq!(validate_metadata(Some(&empty)), Ok(()));
+        assert_eq!(
+            validate_metadata(Some(&metadata(serde_json::json!("12-3456789")))),
+            Ok(())
+        );
+        for bad in [
+            serde_json::json!("123456789"),
+            serde_json::json!("12-345678X"),
+            serde_json::json!("1-23456789"),
+            serde_json::json!(123_456_789),
+        ] {
+            assert_eq!(
+                validate_metadata(Some(&metadata(bad))),
+                Err("EIN must be a string formatted as NN-NNNNNNN.")
+            );
+        }
+    }
+}

@@ -872,6 +872,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deadline_slack_posts_nothing_without_a_channel_a_deadline_or_the_requested_stage() {
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Quiet deadline fixture").await;
+            let deadline = project_deadlines::create(
+                &db,
+                &project_deadlines::NewDeadline {
+                    project_id: project.id,
+                    title: Some("File reply".into()),
+                    description: None,
+                    due_at: (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
+                    due_on: None,
+                    hearing: None,
+                    effort_minutes: None,
+                    authority_kind: "court_order".into(),
+                    authority: "Scheduling order".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: Some(lawyer_id),
+                    calendar_role: "firm".into(),
+                    category: Some("court".into()),
+                    internal_lead_days: None,
+                    client_lead_days: None,
+                    replay_key: None,
+                    filing: None,
+                },
+            )
+            .await
+            .unwrap();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query("UPDATE project_deadlines SET calendar_review_pending=false WHERE id=$1")
+                .bind(deadline.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let slack = Arc::new(workflows::CapturingSlackBot::new());
+            let delivery = Delivery {
+                store: db,
+                bots: Arc::new(crate::firm_slack::SharedSlackBot(slack.clone())),
+                portal_origin: None,
+            };
+            let request = Reminder {
+                project_id: project.id,
+                deadline_id: deadline.id,
+                revision: deadline.calendar_sequence,
+                stage: Stage::Overdue,
+            };
+            delivery.send(&request).await.unwrap();
+
+            projects::set_internal_slack_channel_id(&delivery.store, project.id, "CQUIET")
+                .await
+                .unwrap();
+            delivery
+                .send(&Reminder {
+                    deadline_id: Uuid::now_v7(),
+                    ..request.clone()
+                })
+                .await
+                .unwrap();
+            delivery
+                .send(&Reminder {
+                    stage: Stage::Lead,
+                    ..request
+                })
+                .await
+                .unwrap();
+            assert!(slack.posted_messages().is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn deadline_mentions_link_the_lawyer_slack_resolves_by_email() {
         use crate::firm_slack::SharedSlackBot;
         use store::external_identities::{self, ExternalSystem};

@@ -229,6 +229,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_iap_refusal_names_the_call_that_failed() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v3/projects/refused-proj"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/v1/projects/1/iap_web/compute/services/{DEFAULT_SERVICE_NAME}:getIamPolicy"
+            )))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/v1/projects/2/iap_web/compute/services/{DEFAULT_SERVICE_NAME}:getIamPolicy"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"bindings": []})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/v1/projects/2/iap_web/compute/services/{DEFAULT_SERVICE_NAME}:setIamPolicy"
+            )))
+            .respond_with(ResponseTemplate::new(409))
+            .mount(&server)
+            .await;
+        let client = client_pointed_at(
+            &server,
+            &[GcpService::CloudResourceManager, GcpService::Iap],
+        );
+        let operation = |error: super::super::SetupError| match error {
+            super::super::SetupError::BadStatus { operation, .. } => operation,
+            other => panic!("expected a status refusal, got {other}"),
+        };
+        assert_eq!(
+            operation(
+                get_project_number(&client, "refused-proj")
+                    .await
+                    .unwrap_err()
+            ),
+            "get project refused-proj"
+        );
+        let member = "user:reviewer@example.test";
+        assert_eq!(
+            operation(
+                ensure_iap_iam_binding(&client, "1", DEFAULT_SERVICE_NAME, member)
+                    .await
+                    .unwrap_err()
+            ),
+            format!("getIamPolicy for {DEFAULT_SERVICE_NAME}")
+        );
+        assert_eq!(
+            operation(
+                ensure_iap_iam_binding(&client, "2", DEFAULT_SERVICE_NAME, member)
+                    .await
+                    .unwrap_err()
+            ),
+            format!("setIamPolicy for {DEFAULT_SERVICE_NAME}")
+        );
+    }
+
+    #[tokio::test]
     async fn get_project_number_extracts_numeric_segment_from_name() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))

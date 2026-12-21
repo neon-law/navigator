@@ -101,6 +101,25 @@ pub fn BlogIndex(chrome: PublicChrome, posts: Vec<BlogPostSummary>) -> Element {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_index_lists_the_injected_posts() {
+        let view = crate::public_chrome::in_public_request(
+            |extensions| {
+                extensions.insert(BlogPosts(vec![BlogPostSummary {
+                    slug: "sample-post".to_owned(),
+                    ..BlogPostSummary::default()
+                }]));
+            },
+            blog_index_view(),
+        )
+        .await
+        .expect("the injected posts resolve");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert_eq!(view.posts.len(), 1);
+        assert_eq!(view.posts[0].slug, "sample-post");
+    }
+
     fn ssr(app: fn() -> Element) -> String {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();

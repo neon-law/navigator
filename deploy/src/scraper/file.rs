@@ -423,6 +423,7 @@ mod tests {
     use super::{
         normalized_entry, pointer_for, resolve_filing, DktFilingIntake, FiledPaths, FilingError,
         FilingOutcome, FilingRequest, FilingStore, ProjectFilingStore, StorageError,
+        MAX_ESCALATIONS,
     };
     use crate::scraper::adapter::SiteKey;
     use crate::scraper::download::hex_digest;
@@ -695,6 +696,25 @@ mod tests {
     }
 
     #[test]
+    fn the_project_store_refuses_targets_it_cannot_manage() {
+        let (dir, store) = checkout();
+        let name = "DKT 0004 - Notice of Hearing.pdf";
+        std::fs::create_dir_all(dir.path().join("documents/Docket Filings").join(name))
+            .expect("a directory where the bytes belong");
+        assert!(matches!(
+            store.sha256_of(name),
+            Err(StorageError::Io { .. })
+        ));
+
+        let not_a_checkout = tempfile::NamedTempFile::new().expect("a plain file");
+        let store = ProjectFilingStore::new(not_a_checkout.path().to_path_buf());
+        assert!(matches!(
+            store.file(name, &request("4", "Notice of Hearing")),
+            Err(StorageError::Pointer { name: refused, .. }) if refused == name
+        ));
+    }
+
+    #[test]
     fn the_project_store_files_bytes_and_pointer_in_the_prescribed_layout() {
         let (dir, store) = checkout();
         let outcome = resolve_filing(&store, &request("4", "Notice of Hearing")).expect("filed");
@@ -875,6 +895,30 @@ mod tests {
             format!("{error:?}").contains("entry_number"),
             "the error names the naming failure: {error:?}"
         );
+    }
+
+    #[test]
+    fn a_document_that_collides_with_every_escalation_name_is_exhausted() {
+        struct CrowdedStore;
+        impl FilingStore for CrowdedStore {
+            fn sha256_of(&self, _name: &str) -> Result<Option<String>, StorageError> {
+                Ok(Some("0".repeat(64)))
+            }
+
+            fn file(
+                &self,
+                _name: &str,
+                _request: &FilingRequest,
+            ) -> Result<FiledPaths, StorageError> {
+                panic!("never reached: every name holds a different document");
+            }
+        }
+        assert!(matches!(
+            resolve_filing(&CrowdedStore, &request("4", "Notice of Hearing")),
+            Err(FilingError::Exhausted {
+                escalations: MAX_ESCALATIONS
+            })
+        ));
     }
 
     #[tokio::test]

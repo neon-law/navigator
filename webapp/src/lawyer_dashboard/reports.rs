@@ -837,6 +837,171 @@ mod tests {
         assert!(html.contains(r#"href="/app/admin/firms/sample/finances""#));
     }
 
+    fn report(range: &str, conflict_query: &str) -> Report {
+        Report {
+            shell: crate::inbox::InboxShell::default(),
+            role: crate::people::ViewerRole::default(),
+            logo: None,
+            firm: None,
+            today: NaiveDate::from_ymd_opt(2026, 12, 1).expect("date"),
+            range: range.into(),
+            measures: Measures::default(),
+            pipeline: crate::projected_cash::PipelineCardView::default(),
+            conflicts: Vec::new(),
+            conflict_query: conflict_query.into(),
+            conflict_hits: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_empty_report_says_what_is_missing_in_each_card() {
+        let html = dioxus_ssr::render_element(reports_body(&report("quarter", "")));
+        for text in [
+            "No time in this range.",
+            "No open contingent matters.",
+            "Searches the names on your matters.",
+            "No conflict findings across your matters.",
+            "Unbilled work",
+            "Receivables",
+            r#"href="/app/lawyer/reports?range=year""#,
+        ] {
+            assert!(html.contains(text), "{text} in {html}");
+        }
+        assert!(html.contains(r#"class="on" href="/app/lawyer/reports?range=quarter""#));
+        let html = dioxus_ssr::render_element(reports_body(&Report {
+            pipeline: crate::projected_cash::PipelineCardView {
+                unavailable: true,
+                ..Default::default()
+            },
+            ..report("quarter", "ex")
+        }));
+        assert!(html.contains("The pipeline could not be loaded."), "{html}");
+        assert!(
+            html.contains("No one by that name on your matters."),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_full_report_lists_attorneys_pipeline_hits_and_findings_within_the_firm() {
+        let firm = uuid::Uuid::from_u128(7);
+        let attorney = FinRow {
+            label: "Lawyer One".into(),
+            billable_minutes: 90,
+            worked: 30_000,
+            billed: 20_000,
+            ..FinRow::default()
+        };
+        let view = Report {
+            firm: Some(firm),
+            measures: Measures {
+                start: NaiveDate::from_ymd_opt(2026, 6, 1),
+                attorneys: vec![attorney],
+                ..Measures::default()
+            },
+            pipeline: crate::projected_cash::PipelineCardView {
+                expected_net: "$9,000".into(),
+                costs_at_risk: "$500".into(),
+                matters: vec![
+                    crate::projected_cash::PipelineRowView {
+                        code: "sample-litigation".into(),
+                        name: "Sample".into(),
+                        source: "Lawyer estimate".into(),
+                        expected_value: Some("$9,000".into()),
+                        range: Some("$1,000 to $12,000".into()),
+                        stale: true,
+                    },
+                    crate::projected_cash::PipelineRowView {
+                        code: "sample-estate".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            conflicts: vec![
+                crate::lawyer_dashboard::ConflictFindingView {
+                    severity: "Block".into(),
+                    counterparty: "Example Corp".into(),
+                    explanation: "Adverse to a current client.".into(),
+                    confidence_pct: 90,
+                },
+                crate::lawyer_dashboard::ConflictFindingView {
+                    severity: "Review".into(),
+                    counterparty: "Example LLC".into(),
+                    explanation: "Disclosure on file.".into(),
+                    confidence_pct: 40,
+                },
+            ],
+            conflict_hits: vec![ConflictHit {
+                name: "Example Contact".into(),
+                role: "Witness".into(),
+                side: "other-side".into(),
+                code: "sample-litigation".into(),
+            }],
+            ..report("year", "example")
+        };
+        let html = dioxus_ssr::render_element(reports_body(&view));
+        for text in [
+            "Since Jun 1, 2026",
+            "Lawyer One",
+            "Stale",
+            "No odds yet",
+            "$1,000 to $12,000",
+            "Total · costs at risk $500",
+            "Example Contact",
+            "tag red",
+            "Adverse to a current client.",
+            "40% confidence",
+            &format!(r#"name="firm" value="{firm}""#),
+            &format!(r#"href="/app/lawyer/reports?range=month&#38;firm={firm}""#),
+        ] {
+            assert!(html.contains(text), "{text} in {html}");
+        }
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn each_range_covers_its_weeks_and_rows_add_up() {
+        assert_eq!(
+            ["month", "quarter", "year", "other"].map(weeks),
+            [5, 13, 26, 13]
+        );
+        let one = FinRow {
+            billable_minutes: 60,
+            other_minutes: 30,
+            worked: 100,
+            billed: 90,
+            written_off: 10,
+            unbilled: 5,
+            invoiced: 80,
+            collected: 70,
+            cash: 60,
+            unbilled_costs: 4,
+            ..FinRow::default()
+        };
+        let mut total = one.clone();
+        total.add(&one);
+        assert_eq!(
+            (
+                total.billable_minutes,
+                total.other_minutes,
+                total.worked,
+                total.cash
+            ),
+            (120, 60, 200, 120)
+        );
+        assert_eq!(
+            (
+                total.billed,
+                total.written_off,
+                total.unbilled,
+                total.invoiced
+            ),
+            (180, 20, 10, 160)
+        );
+        assert_eq!((total.collected, total.unbilled_costs), (140, 8));
+    }
+
     #[test]
     fn aging_bars_scale_to_the_largest_bucket() {
         let html = dioxus_ssr::render_element(money_bars(&[40_000, 20_000, 0, 0]));

@@ -542,6 +542,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_subnetwork_creation_names_the_subnet() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        let refused = super::ensure_named_subnetwork(
+            &client_for(&server),
+            "example-test",
+            "us-west4",
+            "navigator",
+            "navigator-subnet",
+        )
+        .await;
+        assert!(
+            matches!(&refused, Err(SetupError::BadStatus { operation, status: 403, .. }) if operation == "create subnet navigator-subnet"),
+            "{refused:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn inserts_custom_mode_vpc_then_waits_for_lro() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))

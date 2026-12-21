@@ -259,6 +259,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chat_pricing_bounds_the_request_it_would_send() {
+        let server = MockServer::start().await;
+        let router = router(&server);
+        let history = [
+            Turn::User("What is a Matter?".into()),
+            Turn::Assistant("A Matter is an engagement.".into()),
+        ];
+        let plain = router.chat_pricing(&history, &[], "").unwrap();
+        let scoped = router
+            .chat_pricing(&history, &[], "Answer for one Project.")
+            .unwrap();
+        assert_eq!((plain.model, plain.location), ("claude-test", "global"));
+        assert_eq!(plain.max_output_tokens, u64::from(MAX_TOKENS));
+        assert!(scoped.input_bytes > plain.input_bytes);
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn ambiguous_work_in_progress_asks_before_calling_any_tool() {
         let server = MockServer::start().await;
         let outcome = run_tool_loop(

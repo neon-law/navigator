@@ -232,4 +232,55 @@ fee_schedule:
         config.fee_schedule[0].covered_benefit = " padded".into();
         assert_eq!(config.validate(), Err("covered_benefit"));
     }
+    type Mutation = fn(&mut PlanBillingConfiguration);
+
+    #[test]
+    fn metadata_and_rule_labels_are_checked_field_by_field() {
+        let valid: PlanBillingConfiguration = serde_yaml::from_str(
+            "name: Sample Plan\nfiling_rules:\n  - benefit_code: EXAMPLE\n    effective_on: 2026-01-01\n    trigger: hours_exhausted_or_matter_closed\n    filing_window_days: null\n    filing_destination: https://filing.example/\n    filer: responsible lawyer\nfee_schedule:\n  - matter_type: letter\n    state: ny\n    covered_benefit: Demand letter\n    effective_on: 2026-01-01\n    plan_fee_cents: 0\n",
+        )
+        .unwrap();
+        assert_eq!(valid.validate(), Ok(()));
+        assert_eq!(
+            valid.filing_rules[0].trigger.as_str(),
+            "hours_exhausted_or_matter_closed"
+        );
+        let cases: [(Mutation, &str); 9] = [
+            (|c| c.name = "  ".into(), "name"),
+            (|c| c.acceptance_sla_hours = Some(0), "acceptance_sla_hours"),
+            (|c| c.turnaround_sla_days = Some(-1), "turnaround_sla_days"),
+            (|c| c.portal = Some("a\0b".into()), "portal"),
+            (
+                |c| c.filing_rules[0].benefit_code = String::new(),
+                "benefit_code",
+            ),
+            (
+                |c| c.filing_rules[0].filing_destination = "line\nbreak".into(),
+                "filing_destination",
+            ),
+            (|c| c.filing_rules[0].filer = String::new(), "filer"),
+            (
+                |c| c.fee_schedule[0].matter_type = String::new(),
+                "matter_type",
+            ),
+            (
+                |c| c.fee_schedule[0].supplemental_flat_cents = Some(-1),
+                "supplemental_flat_cents",
+            ),
+        ];
+        for (break_it, field) in cases {
+            let mut config = valid.clone();
+            break_it(&mut config);
+            assert_eq!(config.validate(), Err(field));
+        }
+        for trigger in [
+            FilingTrigger::ServiceCompleted,
+            FilingTrigger::HoursExhausted,
+            FilingTrigger::MatterClosed,
+        ] {
+            let spelled: FilingTrigger =
+                serde_yaml::from_str(trigger.as_str()).expect("the stored spelling parses");
+            assert_eq!(spelled, trigger);
+        }
+    }
 }

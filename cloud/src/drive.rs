@@ -1966,6 +1966,23 @@ mod tests {
         assert_eq!(config(None).unwrap().projects_root_folder_id, "synthetic");
     }
 
+    /// A deployment still selected by project id must name its Projects
+    /// folder; it never falls back to the shared drive root.
+    #[test]
+    fn a_project_id_selected_deployment_requires_its_folder() {
+        let error = DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, |key| {
+            match key {
+                crate::workspace::NAVIGATOR_GCP_PROJECT_ID => Some("neon-law-stg"),
+                key if key.ends_with("ROOT_FOLDER_ID") => None,
+                key if key.starts_with("NAVIGATOR_DRIVE_NEON_LAW_") => Some("synthetic"),
+                _ => None,
+            }
+            .map(str::to_owned)
+        })
+        .unwrap_err();
+        assert!(matches!(error, DriveError::MissingConfig(_)));
+    }
+
     #[test]
     fn configuration_redacts_the_delegated_user() {
         let config = DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, |key| match key {
@@ -3249,6 +3266,64 @@ mod tests {
         assert!(matches!(
             drive.restrict_folder("folder").await.unwrap(),
             DriveIsolationOutcome::Blocked(super::DriveIsolationBlock::Unsupported)
+        ));
+    }
+
+    /// An unreadable provider body is a named response failure, never an
+    /// empty listing or a fabricated folder.
+    #[tokio::test]
+    async fn google_drive_names_each_unreadable_folder_response() {
+        let garbled = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&garbled)
+            .await;
+        let drive = google(&garbled);
+        assert!(matches!(
+            drive.find_folder_by_name("matter-42").await,
+            Err(DriveError::Response {
+                action: "finding folder by name",
+                ..
+            })
+        ));
+        assert!(matches!(
+            drive.list_folders().await,
+            Err(DriveError::Response {
+                action: "listing project folders",
+                ..
+            })
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/files"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"files": []})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/files/folder-42"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let drive = google(&server);
+        assert!(matches!(
+            drive.create_folder("matter-42").await,
+            Err(DriveError::Response {
+                action: "creating folder",
+                ..
+            })
+        ));
+        assert!(matches!(
+            drive.restore_from_archive("folder-42").await,
+            Err(DriveError::Api { status: 503, .. })
         ));
     }
 }

@@ -338,4 +338,25 @@ mod tests {
         form.revision.clear();
         assert!(form.validate(b"synthetic-form").is_err());
     }
+    #[test]
+    fn every_kind_has_its_own_label_and_a_docusign_tab_collection() {
+        let kinds = [
+            Kind::Text,
+            Kind::Number,
+            Kind::Date,
+            Kind::DateSigned,
+            Kind::Phone,
+            Kind::Checkbox,
+            Kind::Radio,
+        ];
+        let labels: std::collections::BTreeSet<_> = kinds.iter().map(|kind| kind.label()).collect();
+        assert_eq!(labels.len(), kinds.len());
+        assert!(kinds
+            .iter()
+            .all(|kind| kind.docusign_collection().ends_with("Tabs")));
+        assert_eq!(
+            Kind::Phone.docusign_collection(),
+            Kind::Text.docusign_collection()
+        );
+    }
 }

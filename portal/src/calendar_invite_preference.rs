@@ -188,6 +188,7 @@ mod tests {
     #[tokio::test]
     async fn a_personless_session_is_refused_and_a_missing_matter_is_skipped() {
         store::test_support::with_native_application_fixture(|db, _| async move {
+            let project = store::test_support::seed_project(&db, "invitation refresh").await;
             let state = crate::expense_forms::tests::api_state(db).await;
             let refused = super::save(
                 axum::extract::State(state.clone()),
@@ -199,7 +200,7 @@ mod tests {
             )
             .await;
             assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-            super::refresh(state, vec![Uuid::now_v7()]).await;
+            super::refresh(state, vec![Uuid::now_v7(), project.id]).await;
         })
         .await;
     }

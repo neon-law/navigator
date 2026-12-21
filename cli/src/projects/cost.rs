@@ -1642,4 +1642,32 @@ mod tests {
         // The site refuses an expense it does not hold.
         assert_eq!(run(resolve(Uuid::now_v7())).await, ExitCode::FAILURE);
     }
+
+    #[tokio::test]
+    async fn an_unreadable_amount_stops_create_and_describe_before_any_request() {
+        let details = || ReceiptDetails {
+            amount: Some("four hundred".into()),
+            payee: Some("Sample Payee".into()),
+            category: Some("copies".into()),
+            ..ReceiptDetails::default()
+        };
+        let receipt = Uuid::now_v7();
+        let create = CostCmd::Create {
+            host: HostOpt { host: None },
+            project: Some(PROJECT.into()),
+            receipt,
+            occurred_on: occurred_on(),
+            confirm: false,
+            transaction_id: None,
+            details: details(),
+        };
+        assert_eq!(run(create).await, ExitCode::FAILURE);
+        let describe = CostCmd::Describe {
+            host: HostOpt { host: None },
+            project: Some(PROJECT.into()),
+            receipt,
+            details: details(),
+        };
+        assert_eq!(run(describe).await, ExitCode::FAILURE);
+    }
 }

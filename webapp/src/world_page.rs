@@ -699,6 +699,29 @@ fn field_label(field: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_world_view_is_matched_only_on_the_world_route() {
+        let view = crate::public_chrome::in_public_request(
+            |extensions| {
+                extensions.insert(InjectedWorld(WorldContent {
+                    page_title: "World".to_owned(),
+                    ..WorldContent::default()
+                }));
+            },
+            world_page_view(),
+        )
+        .await
+        .expect("the injected content resolves");
+        assert!(view.matched);
+        assert_eq!(view.content.page_title, "World");
+        let other = crate::public_chrome::in_public_request(|_| {}, world_page_view())
+            .await
+            .expect("another route resolves unmatched");
+        assert!(!other.matched);
+        assert!(other.content == WorldContent::default());
+    }
+
     #[test]
     fn city_suggestions_require_confirmation_without_claiming_accuracy() {
         let message = format_unresolved_city("Londno", "United Kingdom");

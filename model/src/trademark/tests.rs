@@ -420,3 +420,17 @@ fn the_gate_applies_the_clock_independent_rules_and_leaves_dates_and_wording_to_
         ]
     );
 }
+
+#[test]
+fn a_filing_run_walks_its_steps_in_order_without_repeating_one() {
+    let mut run = super::FilingRun::default();
+    for step in super::FilingStep::ALL {
+        assert_eq!(run.next(), Some(step));
+        run.complete(step);
+        run.complete(step);
+    }
+    assert_eq!(run.next(), None);
+    assert_eq!(run.completed, super::FilingStep::ALL.to_vec());
+    assert_eq!(super::FilingBasis::UseInCommerce.section(), "1(a)");
+    assert_eq!(super::FilingBasis::IntentToUse.section(), "1(b)");
+}

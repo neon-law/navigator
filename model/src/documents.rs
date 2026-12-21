@@ -373,16 +373,6 @@ impl SigningMethod {
         }
     }
 
-    /// Whether a lawyer's attestation, not a provider workflow, verified the
-    /// execution (LAW-654).
-    #[must_use]
-    pub const fn is_lawyer_attested(self) -> bool {
-        matches!(
-            self,
-            Self::WetInk | Self::EmailedPdf | Self::DocusignCountersign
-        )
-    }
-
     /// Parse the stored and committed spelling.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {

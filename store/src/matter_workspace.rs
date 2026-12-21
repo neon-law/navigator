@@ -256,24 +256,6 @@ pub async fn statement(
     })
 }
 
-/// The cost of the Project's latest completion, in micros, if any.
-///
-/// # Errors
-///
-/// [`MatterWorkspaceError::Sql`] when the read fails.
-pub async fn last_cost_micros(
-    pg: &PostgresDb,
-    project_id: Uuid,
-) -> Result<Option<i64>, MatterWorkspaceError> {
-    Ok(sqlx::query_scalar(
-        "SELECT cost_micros FROM matter_workspace_usage WHERE project_id = $1 \
-         ORDER BY inserted_at DESC, id DESC LIMIT 1",
-    )
-    .bind(project_id)
-    .fetch_optional(&pg.0)
-    .await?)
-}
-
 /// How long a Matter Workspace turn is kept after it is written.
 pub const TRANSCRIPT_RETENTION: chrono::TimeDelta = chrono::TimeDelta::days(30);
 

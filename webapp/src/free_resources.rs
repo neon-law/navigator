@@ -351,6 +351,55 @@ pub fn FreeResourcesJurisdictionPage(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_index_view_reads_its_injected_content() {
+        let content = FreeResourcesIndexContent {
+            title: "Free court forms".to_owned(),
+            ..FreeResourcesIndexContent::default()
+        };
+        let injected = content.clone();
+        let view = crate::public_chrome::in_public_request(
+            move |extensions| {
+                extensions.insert(InjectedFreeResourcesIndex(injected));
+            },
+            free_resources_index_view(),
+        )
+        .await
+        .expect("the injected view resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert!(view.content == content);
+        let bare = crate::public_chrome::in_public_request(|_| {}, free_resources_index_view())
+            .await
+            .expect("a route without the extension still resolves");
+        assert!(bare.content == FreeResourcesIndexContent::default());
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_jurisdiction_view_reads_its_injected_content() {
+        let content = FreeResourcesJurisdictionContent {
+            jurisdiction_name: "Nevada".to_owned(),
+            ..FreeResourcesJurisdictionContent::default()
+        };
+        let injected = content.clone();
+        let view = crate::public_chrome::in_public_request(
+            move |extensions| {
+                extensions.insert(InjectedFreeResourcesJurisdiction(injected));
+            },
+            free_resources_jurisdiction_view(),
+        )
+        .await
+        .expect("the injected view resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert!(view.content == content);
+        let bare =
+            crate::public_chrome::in_public_request(|_| {}, free_resources_jurisdiction_view())
+                .await
+                .expect("a route without the extension still resolves");
+        assert!(bare.content == FreeResourcesJurisdictionContent::default());
+    }
+
     fn ssr(app: fn() -> Element) -> String {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();

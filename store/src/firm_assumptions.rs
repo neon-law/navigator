@@ -520,6 +520,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mcp_instructions_must_be_bounded_nonblank_text() {
+        assert_eq!(
+            validate(super::MCP_INSTRUCTIONS, &json!("Answer in plain English.")).unwrap(),
+            AssumptionType::Text
+        );
+        for value in [json!("   "), json!("x".repeat(16_385))] {
+            assert!(matches!(
+                validate(super::MCP_INSTRUCTIONS, &value),
+                Err(FirmAssumptionError::Invalid(_))
+            ));
+        }
+    }
+
     async fn firm(pg: &PostgresDb) -> Uuid {
         let id: Uuid = sqlx::query(
             "INSERT INTO firm (id,name,slug,status) VALUES ($1,'Synthetic Assumption Firm',$2,'active') RETURNING id",
@@ -617,6 +631,13 @@ mod tests {
         );
         assert_eq!(
             super::notion_projects_database(&pg, second_firm)
+                .await
+                .unwrap(),
+            None
+        );
+        // Meeting notes have their own destination, unset here.
+        assert_eq!(
+            super::notion_meetings_database(&pg, first_firm)
                 .await
                 .unwrap(),
             None

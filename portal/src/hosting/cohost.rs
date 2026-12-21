@@ -183,4 +183,74 @@ mod tests {
         assert!(app_drained.load(Ordering::SeqCst));
         assert!(worker_drained.load(Ordering::SeqCst));
     }
+
+    #[tokio::test]
+    async fn a_worker_that_returns_before_readiness_is_a_startup_failure() {
+        let early = serve(
+            CancellationToken::new(),
+            std::future::pending(),
+            |_| async { Ok(()) },
+            |_, _| async { Ok(()) },
+        )
+        .await;
+        assert!(early
+            .unwrap_err()
+            .to_string()
+            .contains("stopped before readiness"));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_readiness_channel_cancels_and_joins_the_worker() {
+        let dropped = serve(
+            CancellationToken::new(),
+            std::future::pending(),
+            |_| async { Ok(()) },
+            |stop, ready| async move {
+                drop(ready);
+                stop.cancelled().await;
+                Ok(())
+            },
+        )
+        .await;
+        assert!(dropped.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_signal_before_readiness_stops_only_the_worker() {
+        let result = serve(
+            CancellationToken::new(),
+            async {},
+            |_| async { anyhow::bail!("the application must not start") },
+            |stop, ready| async move {
+                let _held = ready;
+                stop.cancelled().await;
+                Ok(())
+            },
+        )
+        .await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_stops_after_readiness_drains_the_application() {
+        let stop = CancellationToken::new();
+        let app_stop = stop.clone();
+        let result = serve(
+            stop,
+            std::future::pending(),
+            |_| async move {
+                app_stop.cancelled().await;
+                Ok(())
+            },
+            |_, ready| async move {
+                assert!(ready.send(test_readiness()).is_ok());
+                Ok(())
+            },
+        )
+        .await;
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("workflow host stopped"));
+    }
 }

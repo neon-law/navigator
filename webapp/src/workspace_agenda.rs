@@ -1362,6 +1362,104 @@ pub(crate) fn deadline_title(
 
 #[cfg(test)]
 pub(super) mod tests {
+    /// A page whose server load fails outside a request says it could not load, and shows nothing else.
+    #[test]
+    fn each_page_says_so_when_its_load_fails_outside_a_request() {
+        use dioxus::prelude::*;
+        type Page = fn() -> Element;
+        let pages: Vec<(Page, &str)> = vec![
+            (super::WorkspaceHome, "<h1>Home</h1>"),
+            (super::WorkspaceCalendar, "<h1>Calendar</h1>"),
+            (super::WorkspaceDeadlines, "<h1>Deadlines</h1>"),
+            (super::WorkspaceTasks, "<h1>Tasks</h1>"),
+            (crate::billing_pages::BillingExpenses, "<h1>Expenses</h1>"),
+            (crate::billing_pages::BillingMatters, "<h1>Matters</h1>"),
+            (crate::billing_pages::BillingInvoices, "<h1>Invoices</h1>"),
+            (crate::billing_pages::BillingReports, "<h1>Reports</h1>"),
+            (crate::billing_pages::BillingSettings, "<h1>Settings</h1>"),
+            (crate::billing_pages::BillingRates, "<h1>Rates</h1>"),
+            (
+                crate::billing_dashboard::BillingDashboard,
+                "Billing is unavailable. Check the date range",
+            ),
+            (
+                crate::lawyer_dashboard::reports::Reports,
+                "Reports could not be loaded.",
+            ),
+            (
+                crate::hearing_coverage::HearingBoard,
+                "Hearings could not be loaded.",
+            ),
+            (
+                crate::hearing_coverage::HearingPage,
+                "Hearing could not be loaded",
+            ),
+            (crate::notation_run::NotationRun, "Failed to load this run."),
+            (
+                crate::client_workspace::ClientWorkspacePage,
+                "No page is available at this address.",
+            ),
+            (
+                crate::workspace_documents::Documents,
+                "Documents could not be loaded.",
+            ),
+            (
+                crate::workspace_contacts::Contacts,
+                "Contacts could not be loaded.",
+            ),
+            (
+                crate::admin_people_new::AdminPeopleNew,
+                "Failed to load the form.",
+            ),
+            (
+                crate::communication_dashboard::Communications,
+                "Communications are unavailable.",
+            ),
+        ];
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (page, refusal) in pages {
+            let mut dom = VirtualDom::new(page);
+            dom.provide_root_context(store::application_store::ApplicationStore::uninitialized());
+            dom.rebuild_in_place();
+            runtime.block_on(dom.wait_for_suspense());
+            let html = dioxus_ssr::render(&dom);
+            assert!(html.contains(refusal), "{refusal}: {html}");
+        }
+    }
+
+    /// Pages that resolve a viewer with no signed-in person render their signed-out fallback.
+    #[test]
+    fn pages_without_a_signed_in_person_render_their_fallback() {
+        use dioxus::prelude::*;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (page, fallback) in [
+            (
+                crate::assistant_chat::AssistantChat as fn() -> Element,
+                "<h1>Chat not found</h1>",
+            ),
+            (crate::notation_show::NotationShow, "Notation not found"),
+        ] {
+            let mut dom = VirtualDom::new(page);
+            dom.provide_root_context(store::application_store::ApplicationStore::uninitialized());
+            dom.rebuild_in_place();
+            runtime.block_on(dom.wait_for_suspense());
+            let html = dioxus_ssr::render(&dom);
+            assert!(html.contains(fallback), "{fallback}: {html}");
+        }
+    }
+
+    #[test]
+    fn a_page_outside_the_agenda_wears_the_same_due_tag() {
+        let today = chrono::NaiveDate::from_ymd_opt(2099, 3, 1).unwrap();
+        let tag = dioxus_ssr::render_element(super::due_tag_for(today, today.succ_opt().unwrap()));
+        assert!(tag.contains("Tomorrow"), "{tag}");
+    }
     /// A check-off returns only to a workspace page or a matter page on this site, filters kept.
     #[test]
     fn a_check_off_returns_only_to_a_workspace_or_matter_page() {
@@ -2231,7 +2329,7 @@ pub(super) mod tests {
                 Some(lawyer),
                 "mode=detailed",
                 db.clone(),
-                load_agenda_data(),
+                load_agenda(),
             )
             .await
             .unwrap();

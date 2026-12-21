@@ -122,4 +122,10 @@ mod tests {
         let v = M054LinkImageStyle.lint(&f("See [https://x](https://x).\n"));
         assert_eq!(v.len(), 1);
     }
+    #[test]
+    fn nested_brackets_escapes_and_parentheses_are_scanned_whole() {
+        let v = M054LinkImageStyle.lint(&f("[a [b] \\]](x) [u(1)](u(1)) [p](unclosed [open\n"));
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("`u(1)`"), "{}", v[0].message);
+    }
 }

@@ -551,4 +551,31 @@ pub fn open(name: &str) -> Result<Matter, Error> {
             "exactly one tabindex: {out}"
         );
     }
+    #[test]
+    fn framing_skips_framed_blocks_and_keeps_malformed_markup() {
+        use super::{frame_code_blocks, wrap_tokens_in_code};
+        assert_eq!(
+            frame_code_blocks("<p>a < b</p><pre>open"),
+            "<p>a < b</p><pre>open"
+        );
+        assert_eq!(frame_code_blocks("x <div class"), "x <div class");
+        let framed = "<div class=\"nav-code\"><pre tabindex=\"0\">x</pre></div>";
+        assert_eq!(frame_code_blocks(framed), framed);
+        assert_eq!(
+            frame_code_blocks("<div class='other'><pre>y</pre></div>"),
+            "<div class='other'><div class=\"nav-code\"><pre tabindex=\"0\">y</pre></div></div>"
+        );
+        assert_eq!(
+            frame_code_blocks("<div class=plain><pre>z</pre></div>"),
+            "<div class=plain><div class=\"nav-code\"><pre tabindex=\"0\">z</pre></div></div>"
+        );
+        assert_eq!(wrap_tokens_in_code("no tags"), "no tags");
+        assert_eq!(wrap_tokens_in_code("</pre>>"), "</pre>>");
+    }
+
+    #[test]
+    fn dark_channels_linearise_on_the_straight_segment() {
+        assert!(super::linearise(5) < 0.002);
+        assert!((super::linearise(255) - 1.0).abs() < f64::EPSILON);
+    }
 }

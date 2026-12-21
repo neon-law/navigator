@@ -179,6 +179,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_crypto_key_creation_names_the_key_and_location() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        match ensure_crypto_key(&client(&server), "example-test", "us-west4").await {
+            Err(SetupError::BadStatus {
+                operation, status, ..
+            }) => {
+                assert_eq!(status, 403);
+                assert!(
+                    operation.ends_with("in example-test/us-west4"),
+                    "{operation}"
+                );
+            }
+            other => panic!("expected a status refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
     async fn operator_grant_preserves_conditions_etag_and_other_members() {
         let server = MockServer::start().await;
         let resource = format!("/v1/{}", key_name("example-test", "us-west4"));

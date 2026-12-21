@@ -104,6 +104,25 @@ pub(super) async fn screen(
     brand: Option<Extension<views::brand::BrandKey>>,
     Json(request): Json<Request>,
 ) -> Result<(StatusCode, Json<Option<Response>>), ApiError> {
+    screen_at(
+        &state,
+        &session,
+        &headers,
+        brand,
+        request,
+        "https://api.github.com",
+    )
+    .await
+}
+
+async fn screen_at(
+    state: &ApiState,
+    session: &crate::session::SessionData,
+    headers: &HeaderMap,
+    brand: Option<Extension<views::brand::BrandKey>>,
+    request: Request,
+    github_api: &str,
+) -> Result<(StatusCode, Json<Option<Response>>), ApiError> {
     let person = session.person_id.ok_or(ApiError::Forbidden)?;
     if session.source != SessionSource::Cli
         || session.scope.is_some()
@@ -126,7 +145,7 @@ pub(super) async fn screen(
     if !BUDGET.consume(person, request.candidates.len().max(1024), Instant::now()) {
         return Ok((StatusCode::TOO_MANY_REQUESTS, Json(None)));
     }
-    verify_push_access(&headers, "https://api.github.com").await?;
+    verify_push_access(headers, github_api).await?;
     let mut visible = crate::client_portal::access()
         .visible_projects(&state.application_store, Some(person), current.role)
         .await
@@ -223,6 +242,25 @@ mod tests {
             "synthetic-source-token".parse().unwrap(),
         );
         assert!(verify_push_access(&headers, &github.uri()).await.is_ok());
+
+        let refused = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPOSITORY}")))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&refused)
+            .await;
+        assert!(verify_push_access(&headers, &refused.uri()).await.is_err());
+        let read_only = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPOSITORY}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "full_name": REPOSITORY, "archived": false, "permissions": {"push": false}
+            })))
+            .mount(&read_only)
+            .await;
+        assert!(verify_push_access(&headers, &read_only.uri())
+            .await
+            .is_err());
     }
 
     #[test]
@@ -235,5 +273,100 @@ mod tests {
         assert!(!budget.consume(first, 1, now));
         assert!(budget.consume(other, 1, now));
         assert!(budget.consume(first, 1, now + WINDOW));
+    }
+
+    #[tokio::test]
+    async fn screens_a_cli_batch_against_only_the_named_visible_projects() {
+        use base64::Engine as _;
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (project, mut session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "screening matter",
+                "screening-lawyer@example.com",
+            )
+            .await;
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let github = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path(format!("/repos/{REPOSITORY}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "full_name": REPOSITORY, "archived": false, "permissions": {"push": true}
+                })))
+                .mount(&github)
+                .await;
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "x-navigator-screening-github-token",
+                "synthetic-source-token".parse().unwrap(),
+            );
+            // The Ristretto255 base point is a valid blinded element.
+            let point = base64::engine::general_purpose::STANDARD.encode(
+                hex::decode("e2f2ae0a6abc4e71a884a961c500515f58e30b6aa582dd8db6a65945e08d2d76")
+                    .unwrap(),
+            );
+            let request = |projects: &[&str], candidates: &[&str]| Request {
+                projects: projects.iter().map(ToString::to_string).collect(),
+                candidates: candidates.iter().map(ToString::to_string).collect(),
+            };
+            let uri = github.uri();
+            let screen = |session: crate::session::SessionData, request: Request| {
+                let (state, headers, uri) = (&state, &headers, &uri);
+                async move { screen_at(state, &session, headers, None, request, uri).await }
+            };
+
+            let browser = screen(session.clone(), request(&[], &[&point])).await;
+            assert!(matches!(browser, Err(ApiError::Forbidden)));
+            let mounted = super::screen(
+                State(state.clone()),
+                AuthedSession(session.clone()),
+                headers.clone(),
+                None,
+                Json(request(&[], &[&point])),
+            )
+            .await;
+            assert!(matches!(mounted, Err(ApiError::Forbidden)));
+            session.source = SessionSource::Cli;
+            let mut elevated = session.clone();
+            elevated.role = store::persons::Role::Admin;
+            assert!(matches!(
+                screen(elevated, request(&[], &[&point])).await,
+                Err(ApiError::Forbidden)
+            ));
+            let (status, Json(body)) = screen(session.clone(), request(&[], &[])).await.unwrap();
+            assert_eq!((status, body.is_none()), (StatusCode::BAD_REQUEST, true));
+            assert!(matches!(
+                screen(session.clone(), request(&["no-such-matter"], &[&point])).await,
+                Err(ApiError::NotFound)
+            ));
+            let (status, Json(body)) = screen(session.clone(), request(&[], &["not-a-point"]))
+                .await
+                .unwrap();
+            assert_eq!((status, body.is_none()), (StatusCode::BAD_REQUEST, true));
+
+            let named = format!(" {} ", project.code);
+            let (status, Json(body)) = screen(session.clone(), request(&[&named], &[&point]))
+                .await
+                .unwrap();
+            assert_eq!(status, StatusCode::OK);
+            let body = body.expect("an evaluated batch");
+            assert_eq!(body.evaluations.len(), 1);
+            assert!(!body.term_outputs.is_empty() || body.unresolved_projects == 1);
+
+            let person = session.person_id.unwrap();
+            while BUDGET.consume(person, 1, Instant::now()) {}
+            let (status, Json(body)) = screen(session.clone(), request(&[], &[&point]))
+                .await
+                .unwrap();
+            assert_eq!(
+                (status, body.is_none()),
+                (StatusCode::TOO_MANY_REQUESTS, true)
+            );
+        })
+        .await;
     }
 }

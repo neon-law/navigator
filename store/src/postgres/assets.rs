@@ -92,15 +92,6 @@ pub(crate) async fn patch(
     id: Uuid,
     changes: Value,
 ) -> Result<Option<Asset>, AssetError> {
-    patch_with_json_clears(pg, id, changes, &[]).await
-}
-
-pub(crate) async fn patch_with_json_clears(
-    pg: &PostgresDb,
-    id: Uuid,
-    changes: Value,
-    clear: &[&str],
-) -> Result<Option<Asset>, AssetError> {
     let mut tx = pg.pool().begin().await?;
     let projection = matter::row_json("asset")?;
     let sql = format!("SELECT {projection} AS row FROM asset r WHERE id=$1");
@@ -141,18 +132,6 @@ pub(crate) async fn patch_with_json_clears(
             .into());
         }
         next[name] = value.clone();
-    }
-    for name in clear {
-        if !matter::json_column("asset", name)? {
-            return Err(matter::MatterAuthorityError::Unregistered {
-                table: "asset",
-                column: (*name).into(),
-            }
-            .into());
-        }
-        next.as_object_mut()
-            .ok_or(AssetError::WriteReturnedNothing)?
-            .remove(*name);
     }
     next["updated_at"] = json!(Utc::now());
 
@@ -590,4 +569,103 @@ async fn require_ready(pg: &PostgresDb) -> Result<(), AssetError> {
         .await
         .map_err(matter::MatterAuthorityError::from)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::assets::{ExpectedHead, Filed, RevisionError};
+    use crate::documents::{visibility, DocumentIdentity, IngestArgs};
+    use std::sync::Arc;
+    use uuid::Uuid;
+
+    fn args<'a>(project_id: Uuid, kind: &'a str, filename: &'a str) -> IngestArgs<'a> {
+        IngestArgs {
+            project_id,
+            source: "upload",
+            filename,
+            kind,
+            content_type: "application/pdf",
+            description: None,
+            visibility: visibility::INTERNAL,
+            secondary_storage_key: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_revision_refuses_foreign_kinds_missing_projects_and_a_stale_head() {
+        crate::test_support::with_native_application_fixture(|db, _pg| async move {
+            let project = crate::test_support::seed_project(&db, "Synthetic revision matter")
+                .await
+                .id;
+            let tmp = tempfile::tempdir().unwrap();
+            let storage: Arc<dyn cloud::StorageService> =
+                Arc::new(cloud::FsStorage::new(tmp.path().to_path_buf()).await.unwrap());
+            let slugged = DocumentIdentity {
+                slug: Some("engagement.pdf"),
+                ..DocumentIdentity::default()
+            };
+            let file = |args, identity, bytes: &'static [u8]| {
+                let db = db.clone();
+                let storage = storage.clone();
+                async move {
+                    crate::assets::file_revision(&db, &storage, &args, &identity, bytes).await
+                }
+            };
+
+            assert!(matches!(
+                file(args(project, "workshop", "notes.pdf"), DocumentIdentity::default(), b"%PDF-1").await,
+                Err(RevisionError::KindNotFilable(kind)) if kind == "workshop"
+            ));
+            assert!(matches!(
+                file(args(project, "unclassified", "loose.pdf"), DocumentIdentity::default(), b"%PDF-loose").await,
+                Ok(Filed::Revision(_))
+            ));
+            assert!(file(args(Uuid::now_v7(), "letter", "engagement.pdf"), slugged.clone(), b"%PDF-2")
+                .await
+                .is_err());
+
+            let Ok(Filed::Revision(first)) =
+                file(args(project, "letter", "engagement.pdf"), slugged.clone(), b"%PDF-3").await
+            else {
+                panic!("the first revision files");
+            };
+            assert!(matches!(
+                file(args(project, "memo", "engagement.pdf"), slugged.clone(), b"%PDF-4").await,
+                Err(RevisionError::KindChanged { existing, attempted, .. })
+                    if existing == "letter" && attempted == "memo"
+            ));
+            let stale = ExpectedHead {
+                asset_id: Uuid::now_v7(),
+                version: 1,
+                sha256: first.sha256_hex.clone(),
+            };
+            let conflict = crate::assets::file_revision_with_expected_head(
+                &db,
+                &storage,
+                &args(project, "letter", "engagement.pdf"),
+                &slugged,
+                Some(&stale),
+                b"%PDF-5",
+            )
+            .await;
+            let Err(RevisionError::HeadConflict { current: Some(current), .. }) = conflict else {
+                panic!("a stale head is refused with the live one");
+            };
+            assert_eq!(current.asset_id, first.asset_id);
+            assert_eq!(current.version, 1);
+            assert!(matches!(
+                crate::assets::file_revision_with_expected_head(
+                    &db,
+                    &storage,
+                    &args(project, "letter", "engagement.pdf"),
+                    &slugged,
+                    Some(&current),
+                    b"%PDF-5",
+                )
+                .await,
+                Ok(Filed::Revision(_))
+            ));
+        })
+        .await;
+    }
 }

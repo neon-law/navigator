@@ -455,6 +455,37 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[test]
+    fn only_a_ready_bundle_reports_success_and_a_bare_verification_does_not() {
+        use crate::ephemeris_tables::{TableResult, VerifiedBundle};
+        assert_eq!(
+            report_result(Ok(TableResult::Ready), true),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            report_result(Ok(TableResult::Ready), false),
+            ExitCode::SUCCESS
+        );
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let verified = VerifiedBundle {
+            snapshot_id: "snapshot".into(),
+            from: day,
+            to_exclusive: day.succ_opt().unwrap(),
+            derived_sha256: "0".repeat(64),
+            source_sha256: "1".repeat(64),
+            iceberg_sha256: None,
+            duckdb_sha256: None,
+        };
+        assert_eq!(
+            report_result(Ok(TableResult::Verified(verified)), false),
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            report_result(Err(anyhow::anyhow!("refused")), false),
+            ExitCode::FAILURE
+        );
+    }
+
     #[tokio::test]
     async fn server_refusal_precedes_transfer_or_local_publication() {
         let server = MockServer::start().await;

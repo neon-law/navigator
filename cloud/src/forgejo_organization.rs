@@ -853,6 +853,32 @@ mod tests {
         ));
     }
 
+    /// A malformed account login is refused before any team request.
+    #[tokio::test]
+    async fn team_membership_changes_refuse_a_malformed_login() {
+        let server = MockServer::start().await;
+        let client = ForgejoOrganizations::new(&server.uri(), "synthetic-token").unwrap();
+        let refused = |result: Result<(), OrganizationError>| {
+            matches!(
+                result,
+                Err(OrganizationError::Forge(ForgeError::InvalidConfig(
+                    "Forgejo account login"
+                )))
+            )
+        };
+        assert!(refused(
+            client.ensure_team_member(9, "../owners").await.map(drop)
+        ));
+        assert!(refused(client.remove_team_member(9, "-leading").await));
+        assert!(refused(
+            client
+                .ensure_repository_provisioner("sample-matter", "")
+                .await
+                .map(drop)
+        ));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn provisioner_reads_renewed_grant_and_refuses_lost_or_foreign_binding() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -896,6 +922,55 @@ mod tests {
 
     fn client(server: &MockServer) -> ForgejoOrganizations {
         ForgejoOrganizations::new(&server.uri(), "provisioner-token").unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_foreign_answer_or_a_refused_create_is_not_adopted() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/orgs/{ORG}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({ "id": 3, "username": "another-org", "visibility": "private" }),
+            ))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            client(&server).ensure(ORG).await,
+            Err(OrganizationError::Mismatch { expected, found })
+                if expected == ORG && found == "another-org"
+        ));
+
+        for (status, expected) in [(401_u16, "authentication"), (500, "500")] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(404))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&server)
+                .await;
+            let error = client(&server).ensure(ORG).await.unwrap_err();
+            assert!(
+                matches!(error, OrganizationError::Forge(_)),
+                "{status}: {error}"
+            );
+            assert!(
+                error.to_string().to_lowercase().contains(expected),
+                "{status}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relative_identity_directory_is_refused_before_it_is_read() {
+        let error = super::projected_credential(
+            std::path::Path::new("relative/identity"),
+            "https://forge.example.test",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, ForgeError::InvalidConfig(_)), "{error}");
     }
 
     #[test]

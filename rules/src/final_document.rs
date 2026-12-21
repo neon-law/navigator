@@ -542,4 +542,42 @@ mod tests {
             vec![Marker::Bracket("[INSERT FEE]".to_string())]
         );
     }
+    #[test]
+    fn every_finding_explains_how_to_resolve_it() {
+        let cases = [
+            (
+                Marker::Bracket("[FEE]".to_string()),
+                "`[FEE]` is a drafting marker",
+            ),
+            (Marker::Blank, "a fill-in blank outside a signature block"),
+            (
+                Marker::Note("TODO".to_string()),
+                "`TODO` is a drafting note",
+            ),
+            (
+                Marker::Instruction("Note to drafter".to_string()),
+                "`Note to drafter:` is an instruction",
+            ),
+            (
+                Marker::SignerBox,
+                "is written by the render, not the template",
+            ),
+        ];
+        for (marker, expected) in cases {
+            let rendered = Finding { line: 4, marker }.to_string();
+            assert!(rendered.starts_with("line 4: "), "{rendered}");
+            assert!(rendered.contains(expected), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn unterminated_spans_and_control_tokens_are_not_findings() {
+        // An unclosed comment cannot hide a Signer Box, an unclosed `{{`
+        // stays prose, an unclosed `[` ends the bracket scan, and a block
+        // helper names no questionnaire state.
+        assert!(drafting_markers("Shares: <!-- signer-box\n").is_empty());
+        assert!(scan("Dear {{person__client.name\n").is_empty());
+        assert!(scan("See section [2 of the agreement\n").is_empty());
+        assert!(scan("{{#if ready}}Ready{{/if}} {{}}\n").is_empty());
+    }
 }

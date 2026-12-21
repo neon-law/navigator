@@ -1012,3 +1012,37 @@ mod tests {
         assert_eq!(percent_encode("safe-._~"), "safe-._~");
     }
 }
+
+#[cfg(test)]
+mod transport_error_tests {
+    use super::{judge_status, map_fetch_error};
+    use crate::scraper::adapter::AdapterError;
+    use crate::scraper::fetcher::FetchError;
+
+    #[test]
+    fn a_redirect_is_drift_and_transport_failures_split_by_cause() {
+        assert!(matches!(
+            judge_status("search", 302),
+            Err(AdapterError::StructureDrift { step, detail })
+                if step == "search" && detail == "the portal answered 302"
+        ));
+        let oversized = FetchError::TooLarge {
+            url: "https://court.example.test/doc".to_owned(),
+            limit: 10,
+        };
+        assert!(matches!(
+            map_fetch_error("download", &oversized),
+            AdapterError::StructureDrift { step, detail }
+                if step == "download" && detail.contains("exceeded 10 bytes")
+        ));
+        let request = reqwest::Client::new()
+            .get("http://[")
+            .build()
+            .expect_err("an unparseable URL");
+        assert!(matches!(
+            map_fetch_error("download", &FetchError::Request(request)),
+            AdapterError::Transient { step, detail }
+                if step == "download" && detail == "the HTTP fetch failed"
+        ));
+    }
+}

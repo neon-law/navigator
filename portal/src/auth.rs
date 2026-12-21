@@ -176,17 +176,6 @@ impl AuthConfig {
         Self(Arc::new(AuthConfigInner { disabled, verifier }), None)
     }
 
-    #[must_use]
-    pub fn new_disabled() -> Self {
-        Self(
-            Arc::new(AuthConfigInner {
-                disabled: true,
-                verifier: None,
-            }),
-            None,
-        )
-    }
-
     /// Fetch a JWKS document from `url` and build an RS256 verifier
     /// from every RSA entry it contains. When `audience`/`issuer` are
     /// `Some`, the resulting verifier enforces them.

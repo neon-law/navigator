@@ -352,6 +352,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn project_team_ids_reach_the_web_container_and_must_be_positive() {
+        let rendered = super::super::render_manifests_with(&[]).unwrap();
+        let root = rendered.path().join(super::super::GKE_KUSTOMIZE_SUBPATH);
+        let project = "6e608601-5fd5-4486-8ef1-02484a475d34";
+        let teams = json!({ project: 42 }).to_string();
+        let coordinates = BTreeMap::from([(FORGEJO_PROJECT_TEAM_IDS.into(), teams.clone())]);
+        assert!(!runner_enabled(&coordinates));
+        render(&root, "navigator", &coordinates).unwrap();
+        let patch: Value = serde_yaml::from_str(
+            &fs::read_to_string(root.join("patches/forgejo-project-teams.yaml")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(patch["metadata"]["namespace"], "navigator");
+        assert_eq!(
+            patch["spec"]["template"]["spec"]["containers"][0]["env"],
+            json!([{ "name": FORGEJO_PROJECT_TEAM_IDS, "value": teams }])
+        );
+        let configuration = fs::read_to_string(root.join("kustomization.yaml")).unwrap();
+        assert!(configuration.contains("patches/forgejo-project-teams.yaml"));
+
+        for (invalid, message) in [
+            (json!({ project: 0 }).to_string(), "must be positive"),
+            (
+                "not json".to_owned(),
+                "invalid NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS",
+            ),
+        ] {
+            let coordinates = BTreeMap::from([(FORGEJO_PROJECT_TEAM_IDS.into(), invalid)]);
+            let error = render(&root, "navigator", &coordinates).unwrap_err();
+            assert!(format!("{error:#}").contains(message), "{error:#}");
+        }
+        assert!(runner_enabled(&BTreeMap::from([(
+            RUNNER.into(),
+            "sample-firm".into()
+        )])));
+        assert!(!runner_enabled(&BTreeMap::from([(
+            RUNNER.into(),
+            " ".into()
+        )])));
+    }
+
+    #[test]
     fn web_workload_projects_each_forgejo_duty_to_a_distinct_path() {
         let rendered = super::super::render_manifests_with(&[]).unwrap();
         let root = rendered.path().join(super::super::GKE_KUSTOMIZE_SUBPATH);

@@ -1776,6 +1776,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreachable_or_garbled_dnsimple_is_an_http_error_not_an_empty_zone() {
+        let record = DesiredRecord {
+            record_type: RecordType::Txt,
+            name: String::new(),
+            content: "v=spf1 -all".into(),
+            priority: None,
+            ttl: 3600,
+        };
+        let dead = DnsimpleProvider::new("T", "123").with_base_url("http://127.0.0.1:1");
+        assert!(matches!(
+            dead.list_records("example.test").await,
+            Err(DnsError::Http(_))
+        ));
+        assert!(matches!(
+            dead.create_record("example.test", &record).await,
+            Err(DnsError::Http(_))
+        ));
+        assert!(matches!(
+            dead.update_record("example.test", 7, &record).await,
+            Err(DnsError::Http(_))
+        ));
+        assert!(matches!(
+            dead.latest_certificate("example.test").await,
+            Err(DnsError::Http(_))
+        ));
+        assert!(matches!(
+            dead.order_letsencrypt("example.test", true).await,
+            Err(DnsError::Http(_))
+        ));
+        assert!(matches!(
+            dead.issue_letsencrypt("example.test", 9).await,
+            Err(DnsError::Http(_))
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(201).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let garbled = DnsimpleProvider::new("T", "123").with_base_url(server.uri());
+        let decode = |error: DnsError| match error {
+            DnsError::Http(message) => message,
+            other => panic!("expected a decode error, got {other}"),
+        };
+        assert!(
+            decode(garbled.list_records("example.test").await.unwrap_err())
+                .starts_with("decode list response")
+        );
+        assert!(decode(
+            garbled
+                .create_record("example.test", &record)
+                .await
+                .unwrap_err()
+        )
+        .starts_with("decode create response"));
+        assert!(decode(
+            garbled
+                .latest_certificate("example.test")
+                .await
+                .unwrap_err()
+        )
+        .starts_with("decode certificate list response"));
+    }
+
+    #[tokio::test]
     async fn dnsimple_list_records_decodes_v2_response_including_a_and_aaaa() {
         let server = MockServer::start().await;
         let body = serde_json::json!({

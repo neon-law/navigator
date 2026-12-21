@@ -48,16 +48,36 @@ pub(crate) async fn candidates(
     };
     let token = credential.expose_for_provider_call().map_err(|_| ())?;
     let client = cloud::mercury::Mercury::new(token).map_err(|_| ())?;
+    let client = &client;
+    matching_charges(receipt, occurred_on, |start, end, payee| async move {
+        client
+            .search_receipt_charges(start, end, &payee)
+            .await
+            .map_err(|_| ())
+    })
+    .await
+    .map(Some)
+}
+
+/// The charges within the window of `occurred_on` that match `receipt`, read
+/// through `search` (start, end, payee). A payee the feed does not name is
+/// retried as a blank search over every charge in the window.
+async fn matching_charges<F, Fut>(
+    receipt: &ReceiptMetadata,
+    occurred_on: NaiveDate,
+    search: F,
+) -> Result<Vec<Candidate>, ()>
+where
+    F: Fn(NaiveDate, NaiveDate, String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<Transaction>, ()>>,
+{
     let start = occurred_on
         .checked_sub_days(Days::new(WINDOW_DAYS))
         .ok_or(())?;
     let end = occurred_on
         .checked_add_days(Days::new(WINDOW_DAYS))
         .ok_or(())?;
-    let mut charges = client
-        .search_receipt_charges(start, end, receipt.payee.trim())
-        .await
-        .map_err(|_| ())?;
+    let mut charges = search(start, end, receipt.payee.trim().to_owned()).await?;
     let mut payee = Some(receipt.payee.as_str());
     let named = |charges: &[Transaction], payee: Option<&str>| {
         charges.iter().any(|transaction| {
@@ -68,10 +88,7 @@ pub(crate) async fn candidates(
     // charge under the payee's name, every card charge of the exact amount in the window is a candidate. The lawyer
     // picks one, or none.
     if !named(&charges, payee) {
-        charges = client
-            .search_receipt_charges(start, end, "")
-            .await
-            .map_err(|_| ())?;
+        charges = search(start, end, String::new()).await?;
         payee = None;
     }
     let mut matches: Vec<_> = charges
@@ -90,7 +107,7 @@ pub(crate) async fn candidates(
         .collect();
     matches.sort_unstable_by_key(|candidate| candidate.id);
     matches.dedup_by_key(|candidate| candidate.id);
-    Ok(Some(matches))
+    Ok(matches)
 }
 
 pub(crate) enum ImportMatch<'a> {
@@ -542,5 +559,99 @@ mod tests {
             ));
         })
         .await;
+    }
+
+    fn copy(transaction: &Transaction) -> Transaction {
+        serde_json::from_value(serde_json::to_value(transaction).unwrap()).unwrap()
+    }
+
+    fn receipt(payee: &str) -> ReceiptMetadata {
+        ReceiptMetadata {
+            amount_cents: 1_000,
+            currency: "USD".into(),
+            payee: payee.into(),
+            category: model::documents::ExpenseCategory::CourtFilingFee,
+            description: None,
+            journal_entry_id: None,
+            transaction_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_receipt_matches_the_named_charge_or_falls_back_to_every_charge_in_the_window() {
+        let day = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let named = charge("sent", -10, "Example Mail", None);
+        let searches = std::sync::Mutex::new(Vec::new());
+        let found = matching_charges(&receipt(" Example Mail "), day, |start, end, payee| {
+            searches.lock().unwrap().push((start, end, payee));
+            let rows = vec![
+                copy(&named),
+                copy(&named),
+                charge("sent", -11, "Example Mail", None),
+            ];
+            async move { Ok(rows) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, named.id);
+        assert_eq!(found[0].payee, "Example Mail");
+        assert_eq!(found[0].occurred_on, day);
+        assert_eq!(
+            *searches.lock().unwrap(),
+            vec![(
+                NaiveDate::from_ymd_opt(2026, 9, 28).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 10, 4).unwrap(),
+                "Example Mail".to_owned()
+            )]
+        );
+
+        let processor = charge("pending", -10, "Processor Placeholder", None);
+        let unnamed: Transaction = serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(), "accountId": Uuid::now_v7(), "amount": -10,
+            "status": "sent", "createdAt": "2026-10-02T12:00:00Z", "kind": "creditCardTransaction"
+        }))
+        .unwrap();
+        let payees = std::sync::Mutex::new(Vec::new());
+        let mut found = matching_charges(&receipt("Example Court"), day, |_, _, payee| {
+            let rows = if payee.is_empty() {
+                vec![copy(&processor), copy(&unnamed)]
+            } else {
+                Vec::new()
+            };
+            payees.lock().unwrap().push(payee);
+            async move { Ok(rows) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            *payees.lock().unwrap(),
+            vec!["Example Court".to_owned(), String::new()]
+        );
+        found.sort_by_key(|candidate| candidate.payee.clone());
+        let payees: Vec<_> = found
+            .iter()
+            .map(|candidate| candidate.payee.as_str())
+            .collect();
+        assert_eq!(payees, ["Example Court", "Processor Placeholder"]);
+        assert_eq!(found[1].status, "pending");
+    }
+
+    #[tokio::test]
+    async fn a_failed_search_or_an_unbounded_window_finds_nothing() {
+        let day = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let receipt = receipt("Example Mail");
+        let failed = matching_charges(&receipt, day, |_, _, _| async { Err(()) });
+        assert!(failed.await.is_err());
+        let blank_failed = matching_charges(&receipt, day, |_, _, payee| async move {
+            if payee.is_empty() {
+                Err(())
+            } else {
+                Ok(Vec::new())
+            }
+        });
+        assert!(blank_failed.await.is_err());
+        let edge = matching_charges(&receipt, NaiveDate::MIN, |_, _, _| async { Ok(Vec::new()) });
+        assert!(edge.await.is_err());
     }
 }

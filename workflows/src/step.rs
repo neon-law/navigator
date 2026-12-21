@@ -116,20 +116,6 @@ pub enum ClientActor {
     NoOne,
 }
 
-impl ClientActor {
-    /// The client-facing form of this actor.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::You => "you",
-            Self::Firm => "the firm",
-            Self::ThirdParty => "a third party",
-            Self::YouOrFirm => "you or the firm",
-            Self::NoOne => "no one",
-        }
-    }
-}
-
 /// Plain-language status and next step for a client-facing workflow state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientPhrase {
@@ -714,6 +700,18 @@ mod tests {
             client_phrase_for("mailroom_receive__notice").actor,
             ClientActor::ThirdParty
         );
+    }
+
+    #[test]
+    fn a_step_kind_speaks_with_the_phrase_its_state_family_shows() {
+        for (kind, state) in [
+            (StepKind::System, "generate_pdf__retainer_pdf"),
+            (StepKind::GeneratePdf, "generate_pdf__retainer_pdf"),
+            (StepKind::EmailSend, "email_send__welcome"),
+            (StepKind::OnChainRecord, "onchain__record_attestation"),
+        ] {
+            assert_eq!(kind.client_phrase(), client_phrase_for(state), "{kind:?}");
+        }
     }
 
     #[test]

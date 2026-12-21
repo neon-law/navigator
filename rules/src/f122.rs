@@ -413,4 +413,31 @@ mod tests {
             F122QuestionnaireStateIsRead.lint(&file(body))
         );
     }
+    #[test]
+    fn a_form_notation_is_not_held_to_body_reads() {
+        let source = "---\ntitle: T\noutput: form\nquestionnaire:\n  BEGIN:\n    _: person__client\n  person__client:\n    _: END\n  END: {}\n---\n\nNo placeholders.\n";
+        assert!(F122QuestionnaireStateIsRead.lint(&file(source)).is_empty());
+    }
+
+    #[test]
+    fn a_declared_condition_the_body_never_reads_is_flagged_on_line_one() {
+        let source = "---\ntitle: T\nconditions:\n  ready:\n    all_of: [custom_yes_no__first]\nquestionnaire:\n  BEGIN:\n    _: custom_yes_no__first\n  custom_yes_no__first:\n    _: END\n  END: {}\n---\n\n{{custom_yes_no__first}} and an unclosed {{token\n";
+        let violations = F122QuestionnaireStateIsRead.lint(&file(source));
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].line, 1);
+        assert!(
+            violations[0].message.contains("`ready` is never read"),
+            "{}",
+            violations[0].message
+        );
+    }
+
+    #[test]
+    fn a_state_whose_key_cannot_be_located_is_reported_on_line_one() {
+        let source = "---\nquestionnaire:\n  BEGIN:\n    _: \"person__client\"\n  \"person__client\":\n    _: END\n  END: {}\ntitle: T\n---\n\nNothing here.\n";
+        let violations = F122QuestionnaireStateIsRead.lint(&file(source));
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].line, 1, "{violations:?}");
+        assert_eq!(F122QuestionnaireStateIsRead.code(), "N122");
+    }
 }

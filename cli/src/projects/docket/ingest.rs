@@ -2211,4 +2211,39 @@ mod tests {
         assert_eq!(entries[1]["entry_number"], "33");
         assert_eq!(entries[2]["entry_number"], "29");
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unreadable_and_unrecognized_notices_are_skipped_and_the_matter_case_scopes_the_run() {
+        let free_look = FakeFreeLook {
+            calls: AtomicUsize::new(0),
+        };
+        let none = checkout("host: navigator.example.com\nproject: acme\n");
+        let refused = ingest(none.path(), &Options::default(), &free_look, &NO_AGENT)
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("lists no dockets"),
+            "{refused}"
+        );
+
+        let dir = checkout(
+            "host: navigator.example.com\nproject: acme\nmatter:\n  case_number: 26-10042\n",
+        );
+        let garbage = dir.path().join("notice.eml");
+        std::fs::write(&garbage, "not a court notice").unwrap();
+        let report = ingest(
+            dir.path(),
+            &Options {
+                notices: vec![dir.path().join("missing.eml"), garbage],
+                dry_run: true,
+                ..Options::default()
+            },
+            &free_look,
+            &NO_AGENT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.skipped_notices, 2);
+        assert_eq!(free_look.calls.load(Ordering::SeqCst), 0);
+    }
 }

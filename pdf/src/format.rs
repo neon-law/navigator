@@ -1954,4 +1954,24 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_brand_font_leads_the_letterhead_stack_escaped() {
+        let letterhead = Letterhead {
+            font_family: " Brand \"Serif\" ".to_string(),
+            ..Letterhead::default()
+        };
+        let block = super::letterhead_block(&letterhead, "1em");
+        assert!(
+            block.contains(r#"#set text(font: ("Brand \"Serif\"", "#),
+            "{block}"
+        );
+        assert!(!super::letterhead_block(&Letterhead::default(), "1em").contains("#set text(font"));
+    }
+
+    #[test]
+    fn a_resume_that_opens_on_a_section_has_no_centered_header() {
+        let source = OutputFormat::Resume.document_source("## Experience\n\nCounsel.\n");
+        assert!(!source.contains("#align(center)"), "{source}");
+        assert!(source.contains("Experience"), "{source}");
+    }
 }

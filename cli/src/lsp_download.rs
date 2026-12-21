@@ -36,11 +36,15 @@ const GITHUB_API_BASE: &str = "https://api.github.com";
 /// the resolved Downloads directory.
 #[must_use]
 pub fn run_download(tag: &str, dir: Option<PathBuf>) -> ExitCode {
+    run_download_from(GITHUB_API_BASE, tag, dir)
+}
+
+fn run_download_from(api_base: &str, tag: &str, dir: Option<PathBuf>) -> ExitCode {
     let host = (std::env::consts::OS, std::env::consts::ARCH);
     let home = std::env::var("HOME").ok();
     let written = tokio::runtime::Runtime::new()
         .context("tokio runtime")
-        .and_then(|runtime| runtime.block_on(download(GITHUB_API_BASE, host, tag, dir, home)));
+        .and_then(|runtime| runtime.block_on(download(api_base, host, tag, dir, home)));
     match written {
         Ok(path) => {
             println!("navigator: lsp: wrote {}", path.display());
@@ -434,5 +438,24 @@ mod tests {
             .await
             .expect_err("no home, no directory");
         assert!(err.to_string().contains("cannot resolve a home directory"));
+    }
+
+    #[test]
+    fn the_command_reports_a_missing_release_as_exit_code_two() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(404))
+                .mount(&server)
+                .await;
+            server
+        });
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            run_download_from(&server.uri(), "26.1.1", Some(dir.path().to_path_buf())),
+            ExitCode::from(2)
+        );
+        drop(runtime);
     }
 }

@@ -211,3 +211,49 @@ pub(super) async fn download(
         Err(failure) => error(&failure),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_store_refusal_has_its_own_status_and_code() {
+        for (refusal, status) in [
+            (forms::Error::NotFound, StatusCode::NOT_FOUND),
+            (forms::Error::Conflict, StatusCode::CONFLICT),
+            (
+                forms::Error::Database(sqlx::Error::RowNotFound),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            assert_eq!(error(&refusal).status(), status);
+        }
+        assert_eq!(
+            invalid("field_name").status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+
+    #[test]
+    fn a_mapping_needs_bindings_and_a_readable_blank() {
+        assert_eq!(validate_fields(b"%PDF-1.7", &[]), Err("field_mapping"));
+        let binding = Mapping {
+            source: "member.name".into(),
+            field: "Member Name".into(),
+            kind: MappingKind::Text,
+            values: Vec::new(),
+        };
+        assert_eq!(
+            validate_fields(b"not a pdf", std::slice::from_ref(&binding)),
+            Err("blank_pdf")
+        );
+        for kind in [MappingKind::Text, MappingKind::Button, MappingKind::Choice] {
+            let expected = match kind {
+                MappingKind::Text => FieldKind::Text,
+                MappingKind::Button => FieldKind::Button,
+                MappingKind::Choice => FieldKind::Choice,
+            };
+            assert_eq!(FieldKind::from(&kind), expected);
+        }
+    }
+}

@@ -297,3 +297,40 @@ pub(crate) async fn upload_asset_door(
     )
         .into_response())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{asset_key_is_allowed, expected_content_type};
+
+    #[test]
+    fn the_key_extension_alone_names_the_published_content_type() {
+        for (key, expected) in [
+            ("img/hero.AVIF", Some("image/avif")),
+            ("img/hero.webp", Some("image/webp")),
+            ("img/hero.jpeg", Some("image/jpeg")),
+            ("img/hero.jpg", Some("image/jpeg")),
+            ("brand/logo.png", Some("image/png")),
+            ("brand/logo.svg", Some("image/svg+xml")),
+            ("brand/favicon.ico", Some("image/x-icon")),
+            ("img/clip.mp4", Some("video/mp4")),
+            ("fonts/sample/regular.woff2", Some("font/woff2")),
+            ("fonts/sample/regular.woff", Some("font/woff")),
+            ("fonts/sample/OFL.txt", Some("text/plain")),
+            ("img/OFL.txt", None),
+            ("fonts/sample/notes.txt", None),
+            ("img/archive.zip", None),
+            ("img/no-extension", None),
+        ] {
+            assert_eq!(expected_content_type(key), expected);
+        }
+    }
+
+    #[test]
+    fn only_safe_keys_under_the_published_prefixes_are_allowed() {
+        assert!(asset_key_is_allowed("brand/logo.png"));
+        assert!(asset_key_is_allowed("fonts/sample/OFL.txt"));
+        assert!(!asset_key_is_allowed("private/logo.png"));
+        assert!(!asset_key_is_allowed("img/../secret.png"));
+        assert!(!asset_key_is_allowed("/img/logo.png"));
+    }
+}

@@ -312,8 +312,55 @@ mod tests {
         SiteKey::new("la-superior").expect("valid key")
     }
 
+    #[test]
+    fn an_unreadable_or_unwritable_ledger_is_an_io_error_not_a_fresh_site() {
+        let root = tempfile::tempdir().expect("tempdir");
+        assert!(matches!(
+            DownloadLedger::load(root.path().to_path_buf()),
+            Err(DownloadError::Io { path, .. }) if path == root.path()
+        ));
+        let orphan = root.path().join("site/ledger.json");
+        let mut ledger = DownloadLedger::load(orphan.clone()).expect("a fresh ledger");
+        std::fs::write(root.path().join("site"), b"not a directory").unwrap();
+        let refused = ledger.record(CompletedDownload {
+            key: key(),
+            path: root.path().join("staged.pdf"),
+            sha256: "0".repeat(64),
+            bytes: 1,
+        });
+        assert!(matches!(refused, Err(DownloadError::Io { path, .. }) if path == orphan));
+    }
+
     fn key() -> NoticeKey {
         NoticeKey::new(&site(), "0004", "7")
+    }
+
+    #[test]
+    fn a_staging_area_that_cannot_be_opened_or_finished_is_an_io_error() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let blocked = root.path().join("blocked");
+        std::fs::write(&blocked, b"a file, not a directory").unwrap();
+        assert!(matches!(
+            DownloadSink::open(&blocked, root.path().join("final.pdf"), key()),
+            Err(DownloadError::Io { path, .. }) if path == blocked
+        ));
+
+        let staging = root.path().join("staging");
+        let part = staging.join(format!("{}.part", staging_name(&key())));
+        std::fs::create_dir_all(&part).unwrap();
+        assert!(matches!(
+            DownloadSink::open(&staging, root.path().join("final.pdf"), key()),
+            Err(DownloadError::Io { path, .. }) if path == part
+        ));
+        std::fs::remove_dir(&part).unwrap();
+
+        let mut sink =
+            DownloadSink::open(&staging, root.path().join("missing/final.pdf"), key()).unwrap();
+        sink.extend(b"%PDF-").unwrap();
+        assert!(matches!(
+            sink.finish(),
+            Err(DownloadError::Io { path, .. }) if path == part
+        ));
     }
 
     /// A private staging area per test: ledger path, staging dir, and the

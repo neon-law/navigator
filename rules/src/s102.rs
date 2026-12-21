@@ -1499,4 +1499,55 @@ mod tests {
         let body = "<div>\nHTML block line one.\nHTML block line two.\n</div>\n";
         assert_eq!(fixed(body), body);
     }
+
+    #[test]
+    fn reference_definitions_follow_escapes_brackets_and_titles() {
+        use super::{is_reference_title, link_destination, reference_definition, Definition};
+        assert_eq!(
+            reference_definition(r"[a\]b]: https://example.test"),
+            Some(Definition::TitlePending)
+        );
+        assert_eq!(
+            reference_definition("[label]: <https://example.test/a b> \"Title\""),
+            Some(Definition::TitleConsumed)
+        );
+        assert_eq!(reference_definition("[label]: <a<b>"), None);
+        assert_eq!(reference_definition("[label]: <unclosed"), None);
+        assert_eq!(link_destination(r"<a\>b>"), Some(""));
+        assert_eq!(link_destination("(nested)) rest"), None);
+        assert_eq!(link_destination("(open rest"), None);
+        assert!(is_reference_title(r#""an \" escaped quote""#));
+        assert!(is_reference_title("(parenthesized)"));
+        assert!(!is_reference_title("\"unclosed title"));
+        assert!(!is_reference_title("   "));
+        assert!(!is_reference_title("\"closed\" then more"));
+    }
+
+    #[test]
+    fn html_block_markers_and_tags_read_quotes_and_closers() {
+        use super::{complete_tag, html_block_ends, html_block_start, HtmlBlockTerminator};
+        assert!(matches!(
+            html_block_start("<div/>"),
+            Some(HtmlBlockTerminator::Blank)
+        ));
+        let Some(HtmlBlockTerminator::Marker(marker)) = html_block_start("<script>") else {
+            panic!("a raw-text tag ends at its closing tag");
+        };
+        assert!(html_block_ends(
+            HtmlBlockTerminator::Marker(marker),
+            "  </SCRIPT>"
+        ));
+        assert!(!html_block_ends(
+            HtmlBlockTerminator::Marker(marker),
+            "still code"
+        ));
+        assert_eq!(complete_tag("<a title='x > y'>after"), Some(("a", "after")));
+        assert_eq!(complete_tag("<a <b>"), None);
+        assert_eq!(complete_tag("<a href=\"open"), None);
+        assert_eq!(complete_tag("</em >tail"), Some(("em", "tail")));
+        assert!(super::is_non_prose("   "));
+        assert!(!super::is_horizontal_rule(""));
+        assert!(!super::is_horizontal_rule("--"));
+        assert!(!super::starts_with_list_marker("-"));
+    }
 }

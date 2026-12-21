@@ -216,6 +216,33 @@ fn KindCatalogSection(kinds: Vec<KindCatalogEntry>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_about_view_reads_its_injected_kind_catalog() {
+        let content = NotationsAboutContent {
+            kinds: vec![KindCatalogEntry {
+                kind: "letter".to_owned(),
+                ..KindCatalogEntry::default()
+            }],
+            ..NotationsAboutContent::default()
+        };
+        let injected = content.clone();
+        let view = crate::public_chrome::in_public_request(
+            move |extensions| {
+                extensions.insert(InjectedNotationsAbout(injected));
+            },
+            notations_about_view(),
+        )
+        .await
+        .expect("the injected view resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert!(view.content == content);
+        let bare = crate::public_chrome::in_public_request(|_| {}, notations_about_view())
+            .await
+            .expect("a route without the extension still resolves");
+        assert!(bare.content == NotationsAboutContent::default());
+    }
     use crate::marketing_page::{Band, HeroCta};
 
     fn ssr(app: fn() -> Element) -> String {

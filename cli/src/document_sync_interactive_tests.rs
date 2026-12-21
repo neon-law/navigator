@@ -137,6 +137,118 @@ async fn selected_pointer_preparation_does_not_retry_over_a_competing_revision()
     );
 }
 
+/// A selected file with no live row is filed as a new document; a path
+/// outside the document trees, a misnamed invoice, or a retired layout guard
+/// is refused before any request.
+#[tokio::test]
+async fn selected_review_files_a_new_document_and_refuses_unsafe_selections() {
+    let fixture = world(vec![]).await;
+    let root = fixture.root.path();
+    put(root, ".gitignore", "documents/\n");
+    let selected = Path::new("documents/Docket Filings/fresh.pdf");
+    put(root, selected.to_str().unwrap(), FILED);
+    let receipt: serde_json::Value =
+        serde_yaml::from_str(&pointer(Uuid::now_v7(), FILED, 1, None)).unwrap();
+    fixture.answer("POST", "documents", 201, receipt).await;
+    super::file_selected_for_review(root, &fixture.client(), selected)
+        .await
+        .unwrap();
+    assert_eq!(fixture.uploads().await, 1);
+    let written: Vec<_> = walkdir::WalkDir::new(root.join("blobs"))
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .collect();
+    assert_eq!(written.len(), 1, "{written:?}");
+    let yaml = std::fs::read_to_string(written[0].path()).unwrap();
+    let generated = model::document_pointers::DocumentPointer::from_yaml(&yaml).unwrap();
+    assert_eq!(generated.current_version.sha256, sha(FILED));
+
+    put(root, "notes/outside.pdf", FILED);
+    let outside =
+        super::file_selected_for_review(root, &fixture.client(), Path::new("notes/outside.pdf"))
+            .await
+            .unwrap_err();
+    assert!(
+        outside.to_string().contains("outside documents/"),
+        "{outside}"
+    );
+
+    put(root, "documents/invoices/receipt.pdf", FILED);
+    let invoice = super::file_selected_for_review(
+        root,
+        &fixture.client(),
+        Path::new("documents/invoices/receipt.pdf"),
+    )
+    .await
+    .unwrap_err();
+    assert!(invoice.to_string().contains("INV-"), "{invoice}");
+
+    put(root, "documents/.gitignore", "*\n");
+    assert!(
+        super::file_selected_for_review(root, &fixture.client(), selected)
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.uploads().await, 1);
+}
+
+/// A selected new file whose slug gained a live revision since the plan was
+/// read is refused instead of filed over it.
+#[tokio::test]
+async fn selected_review_refuses_a_new_file_that_gained_a_live_revision() {
+    let fixture = world(vec![]).await;
+    let root = fixture.root.path();
+    put(root, ".gitignore", "documents/\n");
+    let selected = Path::new("documents/Docket Filings/raced.pdf");
+    put(root, selected.to_str().unwrap(), FILED);
+    fixture
+        .answer(
+            "GET",
+            "documents/revisions",
+            200,
+            serde_json::json!({
+                "kind": "filing",
+                "revisions": [{
+                    "version": 1, "asset_id": Uuid::now_v7(), "filename": "raced.pdf",
+                    "visibility": "internal", "created_at": "2026-09-23T12:00:00Z",
+                    "size_bytes": NEWER.len(), "sha256": sha(NEWER), "operative": true
+                }]
+            }),
+        )
+        .await;
+    let error = super::file_selected_for_review(root, &fixture.client(), selected)
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("now has a live revision"),
+        "{error:#}"
+    );
+    assert_eq!(fixture.uploads().await, 0);
+}
+
+/// Selected bytes already recorded by the committed Pointer and the live row
+/// need nothing further.
+#[tokio::test]
+async fn selected_review_of_unchanged_recorded_bytes_sends_nothing() {
+    let asset = Uuid::now_v7();
+    let fixture = world(vec![live(asset, FILED, "doc.pdf")]).await;
+    let root = fixture.root.path();
+    let selected = Path::new("documents/Docket Filings/doc.pdf");
+    put(root, ".gitignore", "documents/\n");
+    put(root, selected.to_str().unwrap(), FILED);
+    let recorded = pointer(asset, FILED, 1, None);
+    put(root, "blobs/doc.pdf.yaml", &recorded);
+    super::file_selected_for_review(root, &fixture.client(), selected)
+        .await
+        .unwrap();
+    assert_eq!(fixture.uploads().await, 0);
+    assert_eq!(
+        std::fs::read_to_string(root.join("blobs/doc.pdf.yaml")).unwrap(),
+        recorded
+    );
+}
+
 struct World {
     server: MockServer,
     root: tempfile::TempDir,

@@ -397,4 +397,19 @@ exit 1"#,
         assert!(!output.exists());
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 4);
     }
+
+    #[tokio::test]
+    async fn run_reports_a_refused_export_as_exit_code_two() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            run(
+                dir.path().join("missing.md"),
+                "Samantha".into(),
+                dir.path().join("book.m4b"),
+            )
+            .await,
+            ExitCode::from(2)
+        );
+        assert!(!dir.path().join("book.m4b").exists());
+    }
 }

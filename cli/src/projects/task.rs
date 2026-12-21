@@ -845,6 +845,28 @@ mod tests {
         );
     }
 
+    /// `--all-hosts` reads every stored session; a host whose inventory
+    /// cannot be read is named in the coverage and the list is incomplete.
+    #[tokio::test]
+    async fn all_hosts_reports_a_host_it_could_not_read_as_incomplete() {
+        let (server, _login) = crate::projects::test_login::site(json!([])).await;
+        let options = super::TaskList {
+            all_hosts: true,
+            timezone: Some("UTC".into()),
+            ..super::TaskList::default()
+        };
+        let (report, complete) = super::list(None, None, options).await.unwrap();
+        assert!(!complete);
+        assert_eq!(report["complete"], false);
+        let failed = report["coverage"]["failed_hosts"].as_array().unwrap();
+        assert_eq!(failed.len(), 1, "{report}");
+        assert!(failed[0]["host"]
+            .as_str()
+            .unwrap()
+            .contains(&server.address().port().to_string()));
+        assert_eq!(report["tasks"], json!([]));
+    }
+
     #[tokio::test]
     async fn create_warns_of_an_open_task_with_the_same_title_and_still_posts() {
         use wiremock::matchers::{method, path};

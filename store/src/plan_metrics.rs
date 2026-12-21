@@ -1454,6 +1454,9 @@ mod database {
                 sqlx::query("INSERT INTO matter_invoice_payment(id,invoice_id,amount_cents,received_on,source)
                              VALUES ($1,$2,4000,$3,'check')")
                     .bind(Uuid::new_v4()).bind(invoice).bind(day(11, 5)).execute(pg.pool()).await.unwrap();
+                if fixture.firm_id == a.firm_id {
+                    entry(&pg, project, fixture.attorney, 90, 20_000, None).await;
+                }
             }
             let all = serde_json::to_value(crate::practice_economics::read(&pg, a.firm_id, day(11, 1), day(11, 30)).await.unwrap()).unwrap();
             assert_eq!(all["activity"].as_array().unwrap().len(), 1);
@@ -1461,7 +1464,18 @@ mod database {
             assert_eq!(all["activity"][0]["opened"], 1);
             assert_eq!(all["revenue"][0]["collected_cents"], 4000);
             assert_eq!(all["revenue"][0]["billed_cents"], 0);
-            assert_eq!(all["plan_work"], serde_json::json!([]));
+            // Ninety recorded minutes at $200/hour and no plan collections yet.
+            assert_eq!(
+                all["plan_work"],
+                serde_json::json!([{
+                    "matter_type": "document_review",
+                    "minutes": 90,
+                    "time_cost_cents": 30_000,
+                    "plan_collections_cents": 0,
+                    "cents_per_hour": 0,
+                    "contribution_cents_per_hour": -20_000,
+                }])
+            );
         }).await;
     }
 

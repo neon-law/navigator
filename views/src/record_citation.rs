@@ -56,18 +56,6 @@ pub enum Shorthand {
     Supra,
 }
 
-impl Shorthand {
-    /// The citation's spelled form, for display.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Id => "Id.",
-            Self::Ibid => "Ibid.",
-            Self::Supra => "supra",
-        }
-    }
-}
-
 /// The record a citation names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecordRef {
@@ -896,5 +884,20 @@ mod tests {
             citations[0].reference,
             RecordRef::ExhibitPage { .. }
         ));
+    }
+    #[test]
+    fn supra_carries_a_restated_line_range() {
+        let citations = parse("The Complaint at 4. See supra at 7:3–9.");
+        assert_eq!(
+            citations[1].reference,
+            RecordRef::Shorthand {
+                form: Shorthand::Supra,
+                page: Some(7),
+                lines: Some(LineSpan {
+                    first: 3,
+                    last: Some(9)
+                }),
+            }
+        );
     }
 }

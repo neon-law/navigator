@@ -458,6 +458,29 @@ mod tests {
     use crate::devx::gcp::client::StaticToken;
 
     #[test]
+    fn a_shell_grant_passes_when_it_succeeds_or_already_exists_and_otherwise_fails() {
+        let result = |exit: i32, stderr: &str| ShellResult {
+            exit,
+            command_line: "gcloud iam service-accounts add-iam-policy-binding".into(),
+            stderr: stderr.into(),
+        };
+        assert!(classify(result(0, ""), "bind").is_ok());
+        assert!(classify(result(1, "ERROR: Resource already exists"), "bind").is_ok());
+        match classify(result(2, "PERMISSION_DENIED"), "bind") {
+            Err(SetupError::ShellFailed {
+                operation,
+                exit,
+                stderr,
+                ..
+            }) => assert_eq!(
+                (operation, exit, stderr.as_str()),
+                ("bind", 2, "PERMISSION_DENIED")
+            ),
+            other => panic!("expected a shell failure, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn release_transcript_role_has_no_object_read_list_overwrite_or_delete_permission() {
         assert_eq!(RELEASE_TRANSCRIPT_ROLE, "roles/storage.objectCreator");
         assert!(RELEASE_TRANSCRIPT_PERMISSIONS.contains(&"storage.objects.create"));

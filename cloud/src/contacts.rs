@@ -716,4 +716,68 @@ mod tests {
             }
         ));
     }
+
+    #[test]
+    fn complete_configuration_targets_the_people_api() {
+        let books = GoogleContactBooks::from_lookup(|key| match key {
+            "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER" => Some("operator@example.com".into()),
+            "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT" => {
+                Some("contacts@example.iam.gserviceaccount.com".into())
+            }
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(books.base_url, super::PEOPLE_BASE_URL);
+    }
+
+    /// A write is confirmed only by reading it back: an unreadable listing, a
+    /// created contact that never appears, and a deleted one that remains
+    /// are all refusals.
+    #[tokio::test]
+    async fn unconfirmed_contact_writes_are_refused() {
+        let garbled = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/people/me/connections"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&garbled)
+            .await;
+        assert!(matches!(
+            book(&garbled).managed_contacts().await,
+            Err(ContactsError::Response { .. })
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/people:createContact"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/people/c9:deleteContact"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/people/me/connections"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "connections": [{
+                    "resourceName": "people/c9",
+                    "etag": "e9",
+                    "names": [{ "unstructuredName": "Sample Client" }],
+                    "clientData": [{ "key": MANAGED_KEY, "value": "person-9" }]
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let book = book(&server);
+        assert!(matches!(
+            book.create_contact(&contact()).await,
+            Err(ContactsError::NotVerified)
+        ));
+        let stored = book.managed_contacts().await.unwrap().remove(0);
+        assert!(matches!(
+            book.delete_contact(&stored).await,
+            Err(ContactsError::NotVerified)
+        ));
+    }
 }

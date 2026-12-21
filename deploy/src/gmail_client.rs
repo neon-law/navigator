@@ -103,6 +103,24 @@ async fn store_gcp_client_secret(
 mod gcp_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn provisioning_refuses_a_malformed_project_or_secret_before_any_fetch() {
+        for (project, secret) in [
+            ("", "oauth-client"),
+            ("-flag", "oauth-client"),
+            ("example-project", "secret/with/slashes"),
+            ("example project", "oauth-client"),
+        ] {
+            let error = provision(project.into(), secret.into(), "client-id.example.test")
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "GCP project and secret must be nonempty resource identifiers",
+            );
+        }
+    }
+
     #[test]
     fn gcp_secret_errors_distinguish_denied_and_missing_without_provider_output() {
         for (message, expected) in [

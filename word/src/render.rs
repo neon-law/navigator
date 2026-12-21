@@ -3013,4 +3013,68 @@ mod tests {
         assert!(!footer.contains("Page "), "{footer}");
         assert!(footer.contains("SAMPLE LAW"), "{footer}");
     }
+    #[test]
+    fn table_cells_keep_code_and_line_breaks_and_quotes_shift_their_runs() {
+        let markdown = "| Term | Note |\n| --- | --- |\n| `fee` | one<br>two |\n\n\
+                        > A *quoted* claim.[^1]\n\nAn unknown[^missing] reference.\n\n[^1]: The note.\n";
+        let blocks = blocks(markdown);
+        let table = blocks
+            .iter()
+            .find_map(|block| match block {
+                super::Block::Table(table) => Some(table),
+                super::Block::Paragraph(_) => None,
+            })
+            .expect("the pipe table is a table block");
+        assert_eq!(table.rows[1][0].text, "fee");
+        assert_eq!(table.rows[1][1].text, "one\ntwo");
+        let quoted = paragraphs(markdown)
+            .into_iter()
+            .find(|paragraph| paragraph.text.contains("quoted"))
+            .unwrap();
+        assert!(quoted.text.starts_with("    A "), "{}", quoted.text);
+        let italic = quoted.italics[0].clone();
+        assert_eq!(&quoted.text[italic], "quoted");
+        assert!(matches!(quoted.fields[0], (offset, _) if offset == quoted.text.len()));
+        let unknown = paragraphs(markdown)
+            .into_iter()
+            .find(|paragraph| paragraph.text.contains("unknown"))
+            .unwrap();
+        assert!(unknown.text.contains("missing"), "{}", unknown.text);
+    }
+
+    #[test]
+    fn a_preview_highlights_open_items_in_tables_and_footnotes_keep_every_paragraph() {
+        let source = "| Item | Value |\n| --- | --- |\n| Fee | {{custom_text__fee}} |\n\n\
+                      Body {{ unclosed.[^1]\n\n[^1]: First note paragraph.\n\n    Second note paragraph.\n";
+        let bytes = render_notation(
+            source,
+            None,
+            &RenderOptions {
+                preview: true,
+                ..RenderOptions::default()
+            },
+        )
+        .unwrap();
+        let document = part(&bytes, "word/document.xml");
+        assert!(
+            document.contains(r#"<w:highlight w:val="yellow"/>"#),
+            "{document}"
+        );
+        let footnotes = part(&bytes, "word/footnotes.xml");
+        assert!(footnotes.contains("First note paragraph."), "{footnotes}");
+        assert!(footnotes.contains("Second note paragraph."), "{footnotes}");
+        assert_eq!(footnotes.matches("</w:p><w:p>").count(), 1, "{footnotes}");
+    }
+
+    /// A signature marker inside a paragraph signs that paragraph, and a
+    /// `<br>` standing alone after the last paragraph is its own empty line.
+    #[test]
+    fn inline_signatures_and_trailing_breaks_keep_their_blocks() {
+        let blocks = super::source_blocks("Respectfully submitted, <!-- counsel-signature -->\n");
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].text.starts_with("Respectfully submitted, /s/ "));
+        let blocks = super::source_blocks("Intro.\n\n<br>\n");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[1].text, "\n");
+    }
 }

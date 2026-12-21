@@ -460,4 +460,100 @@ mod tests {
         assert_eq!(body["slug"], "pleadings/motion.pdf");
         assert!(body.get("scheduled_on").is_none());
     }
+
+    #[tokio::test]
+    async fn a_source_pending_entry_links_its_upload_and_a_refusal_names_the_action() {
+        use serde_json::json;
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let project_id = uuid::Uuid::now_v7();
+        let entry = uuid::Uuid::now_v7();
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{project_id}/docket")))
+            .respond_with(
+                ResponseTemplate::new(201)
+                    .set_body_json(json!({"id": entry, "document_asset_id": null})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/docket/{entry}/link-document"
+            )))
+            .and(body_json(json!({"slug": "filings/notice.pdf"})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"id": entry, "linked": true})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let coordinates = super::Coordinates {
+            base: server.uri(),
+            token: "synthetic".into(),
+            project_id,
+            project_code: "acme".into(),
+        };
+        let row = super::post_entry(
+            &coordinates,
+            &json!({"docket_number": "26-10042", "slug": "filings/notice.pdf"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(row["linked"], true);
+
+        let refused = super::Coordinates {
+            project_id: uuid::Uuid::now_v7(),
+            ..coordinates
+        };
+        let error = super::list_rows(&refused).await.unwrap_err();
+        assert!(
+            error.to_string().starts_with("docket list refused: 404"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dry_runs_print_the_body_and_a_link_needs_a_document_or_slug() {
+        use std::process::ExitCode;
+        let entry = uuid::Uuid::now_v7();
+        assert_eq!(
+            super::link_document(None, None, entry, None, None, true).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(
+            super::link_document(None, None, entry, None, Some("filings/a.pdf"), true).await,
+            ExitCode::SUCCESS
+        );
+        let continuance = super::Continuance {
+            entry_number: "12".into(),
+            scheduled_on: "2026-12-30".into(),
+            title: Some("Continued hearing".into()),
+            document: Some(uuid::Uuid::now_v7()),
+            ..super::Continuance::default()
+        };
+        assert_eq!(
+            super::supersede(None, None, entry, continuance, true).await,
+            ExitCode::SUCCESS
+        );
+        let dir = checkout("host: h.example.com\nproject: acme\ndockets:\n  - 26-10042\n");
+        let document = uuid::Uuid::now_v7();
+        let body = entry_body(
+            dir.path(),
+            &NewEntry {
+                kind: "notice".into(),
+                title: "Notice".into(),
+                document: Some(document),
+                ..NewEntry::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(body["number_pending"], true);
+        assert_eq!(body["document_id"], serde_json::json!(document));
+        let none = checkout("host: h.example.com\nproject: acme\n");
+        assert!(case_coordinates(none.path(), None)
+            .unwrap_err()
+            .to_string()
+            .contains("lists no dockets"));
+    }
 }

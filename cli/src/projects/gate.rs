@@ -1501,6 +1501,92 @@ mod tests {
         }
     }
 
+    /// A checkout with docket filings or case-timeline records reads the live
+    /// integrity report or docket rows before the coordinates are compared;
+    /// a checkout with neither reads neither.
+    #[tokio::test(flavor = "current_thread")]
+    async fn live_handles_read_integrity_for_filings_and_the_docket_for_records() {
+        let project_id = "00000000-0000-0000-0000-000000000001";
+        for local in [
+            "documents/Docket Filings/1-complaint.pdf",
+            "documents/Case Timeline/entry.yaml",
+        ] {
+            let navigator = MockServer::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(
+                dir.path().join("navigator.yaml"),
+                concat!(
+                    "version: 26.9.26\nproject:\n",
+                    "  host: www.neonlaw.com\n  name: acme\n",
+                    "  lawyer_dri: lawyer@example.com\n",
+                    "  client_dri: client@example.com\n",
+                    "  private_slack_channel: not provisioned\n",
+                    "  private_notion_page: not provisioned\n",
+                ),
+            )
+            .unwrap();
+            let file = dir.path().join(local);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "synthetic: true\n").unwrap();
+            Mock::given(method("GET"))
+                .and(path("/app/api/projects"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    { "id": project_id, "code": "acme" }
+                ])))
+                .mount(&navigator)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/app/api/project-surfaces/{project_id}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "code": "acme",
+                    "repository_url": "https://github.com/org/acme",
+                    "lawyer_dri": ["lawyer@example.com"],
+                    "client_dri": ["client@example.com"],
+                    "private_slack_channel": null,
+                    "private_notion_page": null
+                })))
+                .mount(&navigator)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/app/api/projects/{project_id}/documents/integrity"
+                )))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"assets": []})),
+                )
+                .mount(&navigator)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(format!("/app/api/projects/{project_id}/docket")))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"entries": []})),
+                )
+                .mount(&navigator)
+                .await;
+
+            let _ = check_live_handles(dir.path(), &navigator.uri(), "local-token").await;
+            let read: Vec<String> = navigator
+                .received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .map(|request| request.url.path().to_string())
+                .collect();
+            let filings = local.contains("Docket Filings");
+            assert_eq!(
+                read.iter()
+                    .any(|route| route.ends_with("/documents/integrity")),
+                filings,
+                "{local}: {read:?}"
+            );
+            assert_eq!(
+                read.iter().any(|route| route.ends_with("/docket")),
+                !filings,
+                "{local}: {read:?}"
+            );
+        }
+    }
+
     /// `Y016` lets `private_slack_channel`/`private_notion_page` carry the
     /// `not provisioned` sentinel for a Project with no live channel or
     /// page. The live gate must still check the claim: it agrees only when
@@ -1794,5 +1880,71 @@ mod tests {
                 .is_empty()
         );
         assert!(navigator.received_requests().await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_ci_job_url_leads_this_checkouts_remotes_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "--quiet"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://forge.example.test/firm/sample",
+        ]);
+        git(&[
+            "remote",
+            "add",
+            "mirror",
+            "https://mirror.example.test/firm/sample",
+        ]);
+        std::env::set_var("GITHUB_REPOSITORY", "firm/sample");
+        std::env::set_var("GITHUB_SERVER_URL", "https://forge.example.test/");
+        assert_eq!(
+            super::this_repository_urls(dir.path()),
+            [
+                "https://forge.example.test/firm/sample",
+                "https://mirror.example.test/firm/sample"
+            ]
+        );
+        std::env::set_var("GITHUB_SERVER_URL", " ");
+        assert_eq!(super::ci_repository_url(), None);
+        std::env::set_var("GITHUB_REPOSITORY", " ");
+        assert_eq!(super::ci_repository_url(), None);
+        std::env::remove_var("GITHUB_REPOSITORY");
+        std::env::remove_var("GITHUB_SERVER_URL");
+
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join(".git"), "gitdir: /nonexistent").unwrap();
+        assert!(super::checkout_remote_urls(broken.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn section_data_needs_a_readable_manifest_that_names_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = "http://127.0.0.1:9";
+        assert!(super::section_data_findings(dir.path(), base, "token")
+            .await
+            .is_empty());
+        std::fs::write(dir.path().join("navigator.yaml"), "pages: [").unwrap();
+        assert!(super::section_data_findings(dir.path(), base, "token")
+            .await
+            .is_empty());
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "host: navigator.example.com\n",
+        )
+        .unwrap();
+        assert!(super::section_data_findings(dir.path(), base, "token")
+            .await
+            .is_empty());
     }
 }

@@ -517,6 +517,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_longest_standing_client_dri_receives_the_notation() {
+        store::test_support::with_postgres(async {
+            let application_store = crate::test_fixtures::handle();
+            seed_template(&application_store, "onboarding").await;
+            let first = seed_person(&application_store, "first-client@example.com").await;
+            let project_id = seed_project(&application_store, first, None).await;
+            let second = seed_person(&application_store, "second-client@example.com").await;
+            store::projects::designate_dri(
+                &application_store,
+                project_id,
+                second,
+                store::projects::DriSide::Client,
+            )
+            .await
+            .unwrap();
+            let runtime = InMemoryRuntime::new();
+            let storage = storage().await;
+            let out = call(
+                &application_store,
+                &runtime,
+                Some(&storage),
+                None,
+                &json!({"template_code": "onboarding__letter", "project_id": project_id}),
+            )
+            .await
+            .unwrap();
+            let notation: Uuid =
+                serde_json::from_value(out["structuredContent"]["notation_id"].clone()).unwrap();
+            let notation = store::notations::find_by_id(&application_store, notation)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(notation.person_id, first);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_filing_may_open_a_matter_through_mcp() {
         store::test_support::with_postgres(async {
             // Navigator MCP is lawyer-directed and opens the notation through the

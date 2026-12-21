@@ -470,4 +470,236 @@ mod tests {
         assert_eq!(discard.reason.as_deref(), Some("duplicate"));
         assert!(serde_json::from_value::<DiscardInput>(serde_json::json!({"why": "x"})).is_err());
     }
+
+    async fn json(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, serde_json::from_slice(&bytes).expect("json"))
+    }
+
+    fn add_input(value: serde_json::Value) -> Json<AddInput> {
+        Json(serde_json::from_value(value).expect("add input"))
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One matter walks every door and its refusals.
+    async fn the_matters_lawyer_records_reviews_and_discards_time_through_each_door() {
+        store::test_support::with_native_application_fixture(|db, _pg| async move {
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let (project, session) = crate::expense_forms::tests::lawyer_on_matter(
+                &db,
+                "Synthetic time matter",
+                "time-lawyer@example.test",
+            )
+            .await;
+            let project = project.id;
+            let lawyer = session.person_id.unwrap();
+            let session = || LawyerSession(session.clone());
+            let today = chrono::Utc::now().date_naive().to_string();
+
+            let mut stranger = session().0;
+            stranger.person_id = Some(Uuid::new_v4());
+            assert!(matches!(
+                list(
+                    State(state.clone()),
+                    LawyerSession(stranger),
+                    Path(project),
+                    Query(ListQuery { status: None }),
+                )
+                .await,
+                Err(ApiError::NotFound)
+            ));
+            let mut anonymous = session().0;
+            anonymous.person_id = None;
+            assert!(matches!(
+                backfill(
+                    State(state.clone()),
+                    LawyerSession(anonymous),
+                    Path(project),
+                    Json(BackfillInput {
+                        since: None,
+                        dry_run: true,
+                    }),
+                )
+                .await,
+                Err(ApiError::Forbidden)
+            ));
+
+            let (status, refused) = json(
+                add(
+                    State(state.clone()),
+                    session(),
+                    Path(project),
+                    add_input(serde_json::json!({
+                        "request_id": Uuid::new_v4(), "performed_on": today, "minutes": 30,
+                        "narrative": "Priced call", "rate_cents": 1,
+                    })),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert!(refused["error"].as_str().unwrap().contains("principals"));
+
+            let (status, _) = json(
+                add(
+                    State(state.clone()),
+                    session(),
+                    Path(project),
+                    add_input(serde_json::json!({
+                        "request_id": Uuid::new_v4(), "performed_on": today, "minutes": 30,
+                        "narrative": "Unknown timekeeper", "timekeeper": "nobody@example.test",
+                    })),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+            let (status, _) = json(
+                add(
+                    State(state.clone()),
+                    session(),
+                    Path(project),
+                    add_input(serde_json::json!({
+                        "request_id": Uuid::new_v4(), "performed_on": today, "minutes": 30,
+                        "narrative": "Plan time", "charge": "plan_claim",
+                    })),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+            let (status, _) = json(
+                add(
+                    State(state.clone()),
+                    session(),
+                    Path(project),
+                    add_input(serde_json::json!({
+                        "request_id": Uuid::new_v4(), "performed_on": today, "minutes": 30,
+                        "narrative": "   ", "charge": "no_charge",
+                    })),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+            let (status, pending) = json(
+                add(
+                    State(state.clone()),
+                    session(),
+                    Path(project),
+                    add_input(serde_json::json!({
+                        "request_id": Uuid::new_v4(), "performed_on": today, "minutes": 30,
+                        "narrative": "Synthetic review", "timekeeper": lawyer.to_string(),
+                    })),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{pending}");
+            assert_eq!(pending["status"], "pending_review");
+            let id: Uuid = serde_json::from_value(pending["id"].clone()).unwrap();
+
+            let (status, edited) = json(
+                edit(
+                    State(state.clone()),
+                    session(),
+                    Path((project, id)),
+                    Json(ProposalEdit {
+                        minutes: Some(18),
+                        ..ProposalEdit::default()
+                    }),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(edited["minutes"], 18);
+
+            let (status, _) = json(
+                discard(
+                    State(state.clone()),
+                    session(),
+                    Path((project, id)),
+                    Json(DiscardInput {
+                        reason: Some("duplicate".into()),
+                    }),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let (status, _) = json(
+                approve(
+                    State(state.clone()),
+                    session(),
+                    Path((project, id)),
+                    Json(serde_json::from_value(serde_json::json!({})).unwrap()),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "discarded time is decided");
+
+            let (status, entry) = json(
+                add(
+                    State(state.clone()),
+                    session(),
+                    Path(project),
+                    add_input(serde_json::json!({
+                        "request_id": Uuid::new_v4(), "performed_on": today, "minutes": 12,
+                        "narrative": "Courtesy call", "charge": "no_charge",
+                    })),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{entry}");
+            assert_eq!(entry["status"], "approved");
+
+            let (status, listed) = json(
+                list(
+                    State(state.clone()),
+                    session(),
+                    Path(project),
+                    Query(ListQuery { status: None }),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(listed.as_array().is_some_and(|rows| !rows.is_empty()));
+            let (status, _) = json(
+                backfill(
+                    State(state.clone()),
+                    session(),
+                    Path(project),
+                    Json(BackfillInput {
+                        since: None,
+                        dry_run: true,
+                    }),
+                )
+                .await
+                .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        })
+        .await;
+    }
 }

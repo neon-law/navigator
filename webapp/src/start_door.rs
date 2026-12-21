@@ -170,6 +170,33 @@ pub fn StartDoorPage(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_door_view_reads_its_decision_and_session_token() {
+        let content = StartDoorContent {
+            service_name: "Sample service".to_owned(),
+            ..StartDoorContent::default()
+        };
+        let injected = content.clone();
+        let view = crate::public_chrome::in_public_request(
+            move |extensions| {
+                extensions.insert(InjectedStartDoor(injected));
+                extensions.insert(StartDoorCsrf("csrf-example".to_owned()));
+            },
+            start_door_view(),
+        )
+        .await
+        .expect("the injected view resolves");
+        assert_eq!(view.chrome.brand_name, "Example Firm");
+        assert_eq!(view.csrf_token, "csrf-example");
+        assert!(view.content == content);
+        let bare = crate::public_chrome::in_public_request(|_| {}, start_door_view())
+            .await
+            .expect("a route without the extensions still resolves");
+        assert!(bare.content == StartDoorContent::default());
+        assert!(bare.csrf_token.is_empty());
+    }
+
     fn chrome() -> PublicChrome {
         PublicChrome {
             brand_name: "Neon Law".into(),

@@ -433,4 +433,36 @@ mod tests {
         use crate::{severity_for_code, Severity};
         assert_eq!(severity_for_code("N118"), Severity::Error);
     }
+    #[test]
+    fn a_questionnaire_that_fails_to_normalize_is_flagged_on_line_one() {
+        let body =
+            "---\nprompts: [not, a, map]\nquestionnaire:\n  BEGIN:\n    _: END\n  END: {}\n---\n";
+        let v = F118QuestionnaireRoutes.lint(&file(body));
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].line, 1);
+        assert!(
+            v[0].message.contains("`prompts:` must be a map"),
+            "{}",
+            v[0].message
+        );
+        assert_eq!(F118QuestionnaireRoutes.code(), "N118");
+    }
+
+    #[test]
+    fn a_condition_route_without_a_fallback_is_flagged() {
+        let body = "---\nconditions:\n  elements_met:\n    all_of: [custom_yes_no__first]\nquestionnaire:\n  BEGIN:\n    _: custom_yes_no__first\n  custom_yes_no__first:\n    elements_met: END\n  END: {}\n---\n";
+        let v = F118QuestionnaireRoutes.lint(&file(body));
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("no `_` fallback"), "{}", v[0].message);
+        assert_eq!(v[0].line, 8, "{v:?}");
+    }
+
+    #[test]
+    fn a_quoted_dead_end_state_falls_back_to_line_one() {
+        let body = "---\nquestionnaire:\n  BEGIN:\n    _: person__client\n  \"person__client\": {}\n  END: {}\n---\n";
+        let v = F118QuestionnaireRoutes.lint(&file(body));
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].message.contains("stops or cycles"), "{}", v[0].message);
+        assert_eq!(v[0].line, 1, "{v:?}");
+    }
 }

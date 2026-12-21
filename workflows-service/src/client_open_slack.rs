@@ -244,6 +244,85 @@ async fn schedule(
 mod tests {
     use super::*;
 
+    struct RefusingBots(fn() -> LaneError);
+
+    #[async_trait::async_trait]
+    impl ProjectSlackBots for RefusingBots {
+        async fn for_project(
+            &self,
+            _: &ApplicationStore,
+            _: Uuid,
+        ) -> Result<Arc<dyn workflows::SlackBot>, LaneError> {
+            Err((self.0)())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_open_or_an_unavailable_firm_bot_posts_nothing() {
+        use store::persons::{NewPerson, Role};
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, _) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Client open refusal").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CPRIVATE")
+                .await
+                .unwrap();
+            let client = persons::create(
+                &db,
+                &NewPerson::with_role(
+                    "Synthetic Client",
+                    format!("client-refusal-{}@example.test", Uuid::now_v7().simple()),
+                    Role::Client,
+                ),
+            )
+            .await
+            .unwrap();
+            let pg = PostgresDb::application().await.unwrap();
+            let open = client_project_opens::record(&pg, project.id, client.id, Utc::now())
+                .await
+                .unwrap()
+                .unwrap();
+            let notice = Notice { open_id: open.id };
+            let delivery = |error: fn() -> LaneError| Delivery {
+                store: db.clone(),
+                bots: Arc::new(RefusingBots(error)),
+            };
+            let refused = delivery(|| LaneError::Refused("no Slack".into()));
+            assert_eq!(
+                refused
+                    .send(
+                        &pg,
+                        &Notice {
+                            open_id: Uuid::now_v7()
+                        }
+                    )
+                    .await
+                    .unwrap(),
+                Outcome::Gone
+            );
+            assert_eq!(
+                refused.send(&pg, &notice).await.unwrap(),
+                Outcome::SlackNotConnected
+            );
+            assert_eq!(
+                delivery(|| LaneError::ProjectGone("gone".into()))
+                    .send(&pg, &notice)
+                    .await
+                    .unwrap(),
+                Outcome::Gone
+            );
+            assert!(matches!(
+                delivery(|| LaneError::Store("unavailable".into()))
+                    .send(&pg, &notice)
+                    .await,
+                Err(NoticeError::Delivery)
+            ));
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn a_client_open_posts_once_a_day_and_firm_users_or_channelless_projects_post_nothing() {
         use crate::firm_slack::SharedSlackBot;

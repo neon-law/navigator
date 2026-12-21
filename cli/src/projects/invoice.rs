@@ -1409,4 +1409,26 @@ mod tests {
             "{insecure}"
         );
     }
+
+    #[test]
+    fn an_attached_pdf_names_the_printed_number_total_and_currency() {
+        let invoice = Uuid::now_v7().to_string();
+        let document = Uuid::now_v7().to_string();
+        let args = [
+            "attach-pdf",
+            invoice.as_str(),
+            document.as_str(),
+            "--invoice-number",
+            "INV-0007",
+            "--amount",
+            "$1,250.50",
+            "--currency",
+            "usd",
+        ];
+        assert_eq!(
+            body(&args).unwrap(),
+            json!({"document_id": document, "invoice_number": "INV-0007",
+                   "amount_cents": 125_050, "currency": "USD"})
+        );
+    }
 }
