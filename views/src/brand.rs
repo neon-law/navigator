@@ -3204,10 +3204,7 @@ mod tests {
             super::firm_host("WWW.DAYBRIDGEDIVORCE.COM"),
             super::PRODUCTION_HOST
         );
-        assert_eq!(
-            super::firm_host("firm.example.test"),
-            "firm.example.test"
-        );
+        assert_eq!(super::firm_host("firm.example.test"), "firm.example.test");
         assert_eq!(
             registered_brand_key(super::PRODUCTION_HOST),
             Some(BrandKey::GuiebShook)
