@@ -1,0 +1,46 @@
+name: Bazel lint
+
+on:
+  pull_request:
+    paths:
+      - .bazelrc
+      - .bazelversion
+      - .github/workflows/bazel-lint.yml
+      - MODULE.bazel
+      - '**/BUILD.bazel'
+      - '**/Cargo.toml'
+      - '**/*.rs'
+      - 'bazel/**'
+      - Cargo.lock
+      - rust-toolchain.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Check Bazel Rust targets
+    if: github.repository == 'neon-law/navigator'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Bazel
+        run: |
+          set -euo pipefail
+          version="$(cat .bazelversion)"
+          install_dir="$(mktemp -d "$RUNNER_TEMP/bazel.XXXXXX")"
+          binary="$install_dir/bazel"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/bazelbuild/bazel/releases/download/$version/bazel-$version-linux-x86_64" \
+            --output "$binary"
+          echo "24f30faa845410547a4fdeaa8d083e2eb9e95438b996ca76a0102ff8ef171334  $binary" | sha256sum --check
+          chmod +x "$binary"
+          echo "$install_dir" >> "$GITHUB_PATH"
+      - name: Run Clippy through Bazel
+        run: bazel build --config=lint --noshow_progress //...
+      - name: Check Rust formatting through Bazel
+        run: bazel test --test_output=errors --noshow_progress //cli:rustfmt //geotime:rustfmt

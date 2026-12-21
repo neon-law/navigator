@@ -48,6 +48,14 @@ bazel build //cli:navigator
 bazel test //geotime:all
 ```
 
+The Bazel lint workflow runs Clippy on Bazel's Rust targets with the workspace lint levels and checks formatting for the
+CLI and geotime pilot targets. Cargo continues to check the full workspace.
+
+```bash
+bazel build --config=lint //...
+bazel test //cli:rustfmt //geotime:rustfmt
+```
+
 After `aspect auth login`, `--config=aspect-cloud` also reads from and writes to the Aspect Cloud cache.
 
 [Blacksmith Bazel cache settings and metrics](https://docs.blacksmith.sh/blacksmith-caching/bazel-build-caching).

@@ -5,3 +5,14 @@ build --disk_cache=~/.cache/navigator/bazel-disk
 build --experimental_disk_cache_gc_max_size=40G
 # Aspect Cloud's cache and build results, opt-in with --config=aspect-cloud after `aspect auth login`.
 try-import %workspace%/.aspect/bazelrc
+
+# Match the Cargo workspace lint levels for first-party Rust targets.
+build:lint --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
+build:lint --output_groups=clippy_checks
+build:lint --@rules_rust//rust/settings:clippy_flag=-Funsafe_code
+build:lint --@rules_rust//rust/settings:clippy_flag=-Ddead_code
+build:lint --@rules_rust//rust/settings:clippy_flag=-Wclippy::pedantic
+build:lint --@rules_rust//rust/settings:clippy_flag=-Aclippy::module_name_repetitions
+build:lint --@rules_rust//rust/settings:clippy_flag=-Aclippy::missing_errors_doc
+build:lint --@rules_rust//rust/settings:clippy_flag=-Aclippy::missing_panics_doc
+build:lint --@rules_rust//rust/settings:clippy_flag=-Dwarnings
