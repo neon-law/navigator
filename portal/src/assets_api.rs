@@ -321,7 +321,7 @@ mod tests {
             ("img/archive.zip", None),
             ("img/no-extension", None),
         ] {
-            assert_eq!(expected_content_type(key), expected, "{key}");
+            assert_eq!(expected_content_type(key), expected);
         }
     }
 
