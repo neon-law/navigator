@@ -509,6 +509,10 @@ pub enum GcpCmd {
         /// to `NAV_BASE_URL` and must not include a path.
         #[arg(long, env = "NAV_BASE_URL")]
         public_base_url: String,
+        /// The row is staging. Falls back to `NAVIGATOR_STAGING`; staging
+        /// serves no Cloud CDN, so its release identity gets no CDN grant.
+        #[arg(long, env = store::config::NAVIGATOR_STAGING)]
+        staging: bool,
         /// Region for GKE Autopilot and bucket location.
         /// Falls back to `NAVIGATOR_GCP_LOCATION` then to the
         /// workspace default.
@@ -1117,6 +1121,7 @@ fn dispatch_with_dns_provider(
         crate::Command::Ops(crate::OpsCmd::Gcp(GcpCmd::Setup {
             project_id,
             public_base_url,
+            staging,
             region,
             cluster_name,
             vpc_name,
@@ -1166,6 +1171,7 @@ fn dispatch_with_dns_provider(
                 kms_operator,
                 release_ship,
                 public_base_url: Some(public_base_url),
+                staging,
                 images_project_id,
                 assets_bucket,
                 documents_bucket,

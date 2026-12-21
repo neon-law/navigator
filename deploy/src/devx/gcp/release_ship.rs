@@ -91,12 +91,14 @@ const CDN_INVALIDATOR: CustomRole = CustomRole {
 };
 
 /// Whether the row at `public_base_url` serves through Cloud CDN: production
-/// only, by the same host rule `ops ship` renders the CDN with.
-fn serves_cdn(public_base_url: Option<&str>) -> bool {
-    public_base_url
-        .and_then(|url| url.split_once("://"))
-        .map(|(_, rest)| rest.split(['/', ':']).next().unwrap_or_default())
-        .is_some_and(|host| !host.is_empty() && !views::brand::is_staging_host(host))
+/// only, by the same rule `ops ship` renders the CDN with — not a staging row,
+/// whatever its host.
+fn serves_cdn(public_base_url: Option<&str>, staging: bool) -> bool {
+    !staging
+        && public_base_url
+            .and_then(|url| url.split_once("://"))
+            .map(|(_, rest)| rest.split(['/', ':']).next().unwrap_or_default())
+            .is_some_and(|host| !host.is_empty() && !views::brand::is_staging_host(host))
 }
 /// Predefined project roles. `clusterViewer` covers `get-credentials`;
 /// `developer` covers the apply and rollout reads; `secretmanager.viewer` reads
@@ -228,7 +230,7 @@ pub async fn ensure(
         ensure_custom_role(client, project_id, &SIGNING_IAM_READER).await?,
         ensure_custom_role(client, project_id, &ARMOR_POLICY_READER).await?,
     ];
-    if serves_cdn(config.public_base_url.as_deref()) {
+    if serves_cdn(config.public_base_url.as_deref(), config.staging) {
         custom_roles.push(ensure_custom_role(client, project_id, &CDN_INVALIDATOR).await?);
     }
     for role in PROJECT_ROLES
@@ -844,15 +846,16 @@ mod tests {
 
     #[test]
     fn only_a_production_row_gets_the_cdn_invalidator() {
-        assert!(serves_cdn(Some("https://www.example.test")));
-        assert!(serves_cdn(Some("https://example.test:443/app")));
+        assert!(serves_cdn(Some("https://www.example.test"), false));
+        assert!(serves_cdn(Some("https://example.test:443/app"), false));
+        assert!(!serves_cdn(Some("https://staging.example.test"), true));
         for staging in [
             Some("https://www.neonlaw.com"),
             Some("https://WWW.NEONLAW.COM/app"),
             Some("not a url"),
             None,
         ] {
-            assert!(!serves_cdn(staging), "{staging:?}");
+            assert!(!serves_cdn(staging, false), "{staging:?}");
         }
     }
 

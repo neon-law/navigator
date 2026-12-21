@@ -484,6 +484,7 @@ mod tests {
             namespace: "navigator".into(),
             web_image_name: "neon-server".into(),
             public_host: public_host.to_string(),
+            staging: views::brand::is_staging_host(public_host),
             asset_base_url: format!("https://{public_host}/assets"),
             google_service_account_id: "navigator-web".into(),
             primary_domain: "neonlaw.com".into(),
