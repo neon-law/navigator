@@ -405,6 +405,19 @@ pub(crate) mod tests {
             ..filled()
         };
         assert!(check(&no_matter, today()).is_err());
+        let no_payee = ExpenseFields {
+            payee: " ".into(),
+            ..filled()
+        };
+        assert_eq!(check(&no_payee, today()), Err("Enter who was paid."));
+        let no_description = ExpenseFields {
+            description: String::new(),
+            ..filled()
+        };
+        assert_eq!(
+            check(&no_description, today()),
+            Err("Describe the expense as the client should see it.")
+        );
     }
 
     #[test]

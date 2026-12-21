@@ -237,6 +237,21 @@ pub async fn enforce(
 #[cfg(test)]
 mod tests {
     use super::{client_ip, is_public_page, RateLimit, SWEEP_AT};
+
+    #[test]
+    fn the_environment_sets_or_disables_each_budget() {
+        // Nextest runs each test in its own process, so the environment is this test's alone.
+        std::env::remove_var("NAVIGATOR_RATE_LIMIT_PER_MIN");
+        assert!(RateLimit::from_env().0.enabled);
+        std::env::set_var("NAVIGATOR_RATE_LIMIT_PER_MIN", "0");
+        assert!(!RateLimit::from_env().0.enabled);
+        std::env::set_var("NAVIGATOR_PAGE_RATE_LIMIT_PER_MIN", " 12 ");
+        let pages = RateLimit::pages_from_env();
+        assert!(pages.0.enabled);
+        assert_eq!(pages.0.max, 12);
+        std::env::set_var("NAVIGATOR_PAGE_RATE_LIMIT_PER_MIN", "many");
+        assert!(!RateLimit::pages_from_env().0.enabled);
+    }
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::{routing::get, Router};

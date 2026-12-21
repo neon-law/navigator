@@ -415,14 +415,13 @@ mod tests {
             .to_string();
         assert!(location.starts_with("http://127.0.0.1:9/cb?x=1&token="));
         assert!(location.contains("state=a%20b"));
-        let issued = location
-            .split("token=")
-            .nth(1)
+        let issued = url::Url::parse(&location)
             .unwrap()
-            .split('&')
-            .next()
-            .unwrap();
-        let issued = urlencoding_decode(issued);
+            .query_pairs()
+            .find(|(key, _)| key == "token")
+            .unwrap()
+            .1
+            .into_owned();
         let decoded = sessions.decode(&issued).expect("minted token");
         assert_eq!(decoded.source, SessionSource::Cli);
         assert_eq!(decoded.person_id, session.person_id);
@@ -461,23 +460,6 @@ mod tests {
         assert_eq!(body["email"], "lawyer@example.com");
         assert_eq!(body["role"], "lawyer");
         assert_eq!(body["exp"], session.exp);
-    }
-
-    fn urlencoding_decode(value: &str) -> String {
-        let mut out = Vec::new();
-        let bytes = value.as_bytes();
-        let mut index = 0;
-        while index < bytes.len() {
-            if bytes[index] == b'%' && index + 2 < bytes.len() {
-                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap();
-                out.push(u8::from_str_radix(hex, 16).unwrap());
-                index += 3;
-            } else {
-                out.push(bytes[index]);
-                index += 1;
-            }
-        }
-        String::from_utf8(out).unwrap()
     }
 
     #[tokio::test]

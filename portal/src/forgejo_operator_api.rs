@@ -294,4 +294,119 @@ mod tests {
         })
         .await;
     }
+
+    fn write_operator_projection(root: &std::path::Path, forge: &str) {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        let projection = root.join(cloud::forgejo_operator::OPERATOR_DUTY);
+        std::fs::create_dir_all(&projection).unwrap();
+        let issuer = "https://issuer.example.test";
+        std::fs::write(
+            projection.join("binding.json"),
+            serde_json::json!({"origin": forge, "issuer": issuer, "subject": "test-web", "audience": "test-operator"})
+                .to_string(),
+        )
+        .unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let claims = serde_json::json!({"iat": now, "exp": now + 590, "iss": issuer, "sub": "test-web", "aud": ["test-operator"]});
+        let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+        std::fs::write(
+            projection.join("token"),
+            format!("fixture.{payload}.fixture"),
+        )
+        .unwrap();
+    }
+
+    /// Each configuration gap after the session gate names itself, and a
+    /// configured operator reaches the Person read and then the mint.
+    /// Nextest runs each test in its own process, so the environment is this
+    /// test's alone.
+    #[tokio::test]
+    async fn the_door_names_each_configuration_gap_before_the_mint() {
+        use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
+        use cloud::forgejo_operator::{
+            NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV, NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV,
+        };
+        // A closed loopback port: the mint fails without leaving the host.
+        const LOCAL_FORGE: &str = "https://127.0.0.1:9";
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let call = |session: SessionData, forge: &str| {
+                git_credential(
+                    State(state.clone()),
+                    AuthedSession(session),
+                    Ok(Json(GitCredentialRequest {
+                        forge: forge.into(),
+                    })),
+                )
+            };
+            let code = |response: Response| async move {
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                (
+                    status,
+                    value["error"].as_str().unwrap_or_default().to_owned(),
+                )
+            };
+            std::env::set_var(NAVIGATOR_FORGEJO_ROOT_URL_ENV, LOCAL_FORGE);
+            std::env::remove_var(NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV);
+            assert_eq!(
+                code(call(session(Role::Owner, false), FORGE).await).await,
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "forgejo_origin_mismatch".to_owned()
+                )
+            );
+            assert_eq!(
+                code(call(session(Role::Owner, false), LOCAL_FORGE).await).await,
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "forgejo_operator_unconfigured".to_owned()
+                )
+            );
+
+            let identity = tempfile::tempdir().unwrap();
+            std::env::set_var(NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV, "navigator-operator");
+            std::env::set_var(
+                NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV,
+                identity.path().display().to_string(),
+            );
+            assert_eq!(
+                code(call(session(Role::Owner, false), LOCAL_FORGE).await).await,
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "forgejo_operator_unconfigured".to_owned()
+                ),
+                "an empty projection directory is a misconfiguration"
+            );
+
+            write_operator_projection(identity.path(), LOCAL_FORGE);
+            let mut unknown = session(Role::Owner, false);
+            unknown.person_id = Some(Uuid::now_v7());
+            assert_eq!(
+                code(call(unknown, LOCAL_FORGE).await).await,
+                (StatusCode::FORBIDDEN, "no_person".to_owned())
+            );
+
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic operator",
+                    "synthetic-operator@example.test",
+                    Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            let mut known = session(Role::Lawyer, false);
+            known.person_id = Some(person.id);
+            assert_eq!(
+                code(call(known, LOCAL_FORGE).await).await,
+                (StatusCode::BAD_GATEWAY, "forgejo_mint_failed".to_owned())
+            );
+        })
+        .await;
+    }
 }

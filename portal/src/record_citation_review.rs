@@ -426,6 +426,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unavailable_store_answers_503() {
+        assert_eq!(
+            unavailable("synthetic store refusal").status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(not_found().status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
     fn record_positions_keep_shorthand_on_its_predecessor_and_preserve_precise_coordinates() {
         let parser = CitationParser::compile().unwrap();
         let aliases = HashMap::from([

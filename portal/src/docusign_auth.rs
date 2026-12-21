@@ -394,6 +394,30 @@ LwIDAQAB
         assert!(err.contains("DOCUSIGN_OAUTH_BASE"));
     }
 
+    /// The runtime constructor needs the integration key, user, and key PEM,
+    /// defaults the demo OAuth host, and skips the grant over cleartext.
+    /// Nextest runs each test in its own process, so the environment is this
+    /// test's alone.
+    #[test]
+    fn from_env_requires_the_grant_essentials_and_refuses_cleartext() {
+        for key in [
+            "DOCUSIGN_INTEGRATION_KEY",
+            "DOCUSIGN_USER_ID",
+            "DOCUSIGN_OAUTH_BASE",
+            "DOCUSIGN_PRIVATE_KEY",
+        ] {
+            std::env::remove_var(key);
+        }
+        assert!(DocuSignJwtAuth::from_env().is_none());
+        std::env::set_var("DOCUSIGN_INTEGRATION_KEY", "synthetic-integration");
+        std::env::set_var("DOCUSIGN_USER_ID", "synthetic-user");
+        std::env::set_var("DOCUSIGN_PRIVATE_KEY", test_priv_pem());
+        let auth = DocuSignJwtAuth::from_env().expect("the demo host is the default");
+        assert_eq!(auth.aud(), "account-d.docusign.com");
+        std::env::set_var("DOCUSIGN_OAUTH_BASE", "http://account.example.test");
+        assert!(DocuSignJwtAuth::from_env().is_none());
+    }
+
     #[test]
     fn new_upgrades_scheme_less_oauth_base() {
         // `new` (and therefore `from_env`) must apply the upgrade so the

@@ -322,5 +322,8 @@ mod tests {
         let (pk, sig) = ecdsa_fixture(0x42, payload);
         assert!(!verify_ecdsa_p256_der_b64("@@@", payload, &sig));
         assert!(!verify_ecdsa_p256_der_b64(&pk, payload, "@@@"));
+        // Valid base64 that is not DER: neither a key nor a signature.
+        assert!(!verify_ecdsa_p256_der_b64("AAAA", payload, &sig));
+        assert!(!verify_ecdsa_p256_der_b64(&pk, payload, "AAAA"));
     }
 }

@@ -204,4 +204,81 @@ mod tests {
         })
         .await;
     }
+
+    /// On a simulated-matters site the form also carries the demo choice, and
+    /// the answer names whether it changed. Without a reachable store the save
+    /// reports the profile card as unavailable. Nextest runs each test in its
+    /// own process, so the environment is this test's alone; a spawned task
+    /// does not inherit the fixture's pool.
+    #[tokio::test]
+    async fn the_demo_choice_is_saved_on_a_simulated_site_and_a_lost_store_is_named() {
+        store::test_support::with_native_application_fixture(|db, pg| async move {
+            std::env::set_var(store::config::NAVIGATOR_SIMULATED_MATTERS, "true");
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic Demo Lawyer",
+                    "synthetic-demo-lawyer@example.test",
+                    Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            let project = store::test_support::seed_project(&db, "demo choice refresh").await;
+            store::projects::add_participation(&db, project.id, person.id, "lawyer")
+                .await
+                .unwrap();
+            sqlx::query("UPDATE project SET calendar_id='synthetic-demo-calendar' WHERE id=$1")
+                .bind(project.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            let mut state = crate::expense_forms::tests::api_state(db).await;
+            state.integration_providers =
+                std::sync::Arc::new(crate::integrations::FakeIntegrations::new());
+            // A matter with a calendar re-syncs its guests after the change.
+            super::refresh(state.clone(), vec![project.id]).await;
+            let save = |fields: &[(&str, &str)]| {
+                let mut session = crate::SessionData::fresh("synthetic-subject", Role::Lawyer);
+                session.person_id = Some(person.id);
+                super::save(
+                    axum::extract::State(state.clone()),
+                    crate::api::AuthedSession(session),
+                    axum::extract::Form(
+                        fields
+                            .iter()
+                            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                            .collect(),
+                    ),
+                )
+            };
+            let location = |response: axum::response::Response| {
+                response.headers()[header::LOCATION]
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(
+                location(save(&[("invites", "on"), ("hide_demo", "on")]).await),
+                "/app/profile?calendar_invites=demo_hidden#calendar-invites"
+            );
+            assert_eq!(
+                location(save(&[("invites", "on"), ("hide_demo", "on")]).await),
+                "/app/profile?calendar_invites=on#calendar-invites",
+                "an unchanged demo choice reports the invitation choice"
+            );
+            assert_eq!(
+                location(save(&[]).await),
+                "/app/profile?calendar_invites=demo_shown#calendar-invites"
+            );
+
+            std::env::remove_var("NAVIGATOR_POSTGRES_HOST");
+            let unavailable = tokio::spawn(save(&[("invites", "on")])).await.unwrap();
+            assert_eq!(
+                location(unavailable),
+                "/app/profile?calendar_invites=unavailable#calendar-invites"
+            );
+        })
+        .await;
+    }
 }

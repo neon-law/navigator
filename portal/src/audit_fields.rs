@@ -98,6 +98,25 @@ pub fn domain_of(address: &str) -> &str {
 mod tests {
     use super::domain_of;
 
+    #[tokio::test]
+    async fn a_person_logs_as_their_id_and_an_absent_one_as_none() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let person = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Synthetic Audit Subject",
+                    "synthetic-audit@example.test",
+                    store::persons::Role::Client,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(super::person_id_field(Some(&person)), person.id.to_string());
+            assert_eq!(super::person_id_field(None), "none");
+        })
+        .await;
+    }
+
     #[test]
     fn keeps_the_domain_and_drops_the_local_part() {
         assert_eq!(domain_of("libra@example.com"), "example.com");

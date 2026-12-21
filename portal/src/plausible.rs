@@ -469,6 +469,42 @@ mod tests {
         );
     }
 
+    /// A beacon Plausible rejects, or one that cannot be delivered, is logged
+    /// and never fails the request that earned it.
+    #[tokio::test]
+    async fn a_rejected_or_undeliverable_beacon_is_swallowed() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/event"))
+            .respond_with(ResponseTemplate::new(400))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let ip = "203.0.113.9".parse().unwrap();
+        ConversionReporter::new(server.uri(), true)
+            .record(
+                BrandKey::Neon,
+                ConversionGoal::ContactSubmitted,
+                "/contact",
+                ip,
+                None,
+            )
+            .await;
+        // A closed loopback port: the send fails without leaving the host.
+        ConversionReporter::new("http://127.0.0.1:9", true)
+            .record(
+                BrandKey::Neon,
+                ConversionGoal::ContactSubmitted,
+                "/contact",
+                ip,
+                None,
+            )
+            .await;
+    }
+
     #[tokio::test]
     async fn a_disabled_reporter_sends_nothing() {
         use wiremock::matchers::{method, path};

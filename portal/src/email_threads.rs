@@ -1573,6 +1573,42 @@ mod tests {
 
     tokio::task_local! { static INBOX_FIRM: uuid::Uuid; }
 
+    /// Threading needs the parse host and the lawyer notification mailbox;
+    /// the DKIM domain and intake Firm are optional and trimmed. Nextest runs
+    /// each test in its own process, so the environment is this test's alone.
+    #[test]
+    fn thread_config_reads_the_required_and_optional_environment() {
+        std::env::remove_var("NAVIGATOR_PARSE_HOST");
+        std::env::set_var("NAVIGATOR_LAWYER_NOTIFY_EMAIL", "lawyer@example.test");
+        assert!(ThreadConfig::from_env().is_none());
+        std::env::set_var("NAVIGATOR_PARSE_HOST", " parse.example.test ");
+        std::env::set_var("NAVIGATOR_DKIM_REQUIRE_DOMAIN", "  ");
+        std::env::set_var("NAVIGATOR_INBOX_FIRM_ID", "not-a-uuid");
+        let config = ThreadConfig::from_env().unwrap();
+        assert_eq!(config.parse_host, "parse.example.test");
+        assert_eq!(config.verify_dkim_domain, None);
+        assert_eq!(config.inbox_firm_id, None);
+        let firm = uuid::Uuid::now_v7();
+        std::env::set_var("NAVIGATOR_DKIM_REQUIRE_DOMAIN", "example.test");
+        std::env::set_var("NAVIGATOR_INBOX_FIRM_ID", format!(" {firm} "));
+        let config = ThreadConfig::from_env().unwrap();
+        assert_eq!(config.verify_dkim_domain.as_deref(), Some("example.test"));
+        assert_eq!(config.inbox_firm_id, Some(firm));
+    }
+
+    #[test]
+    fn a_document_ingest_failure_is_a_storage_thread_error() {
+        let missing: super::ThreadError = store::documents::IngestError::Storage(
+            cloud::StorageError::NotFound("synthetic/key".into()),
+        )
+        .into();
+        assert!(
+            matches!(missing, super::ThreadError::Storage(ref m) if m.contains("synthetic/key"))
+        );
+        let empty: super::ThreadError = store::documents::IngestError::WriteReturnedNothing.into();
+        assert!(matches!(empty, super::ThreadError::Storage(ref m) if m.contains("no usable row")));
+    }
+
     macro_rules! with_native_email_thread_test {
         ($db:ident, $body:block) => {
             store::test_support::with_postgres(async {

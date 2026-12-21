@@ -353,6 +353,14 @@ fn unavailable() -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_failure_is_the_one_application_failure() {
+        assert!(matches!(
+            job_failure("synthetic store refusal"),
+            dbos::Error::Application(Failure)
+        ));
+    }
     use axum::body::{to_bytes, Body};
     use axum::http::{header, Method, Request as HttpRequest, StatusCode};
     use axum::Router;

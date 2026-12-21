@@ -143,6 +143,13 @@ mod tests {
     use store::persons::Role;
     use tower::ServiceExt as _;
 
+    #[test]
+    fn an_unavailable_publisher_names_the_missing_token_or_binding() {
+        assert!(PublisherUnavailable
+            .to_string()
+            .contains("token or binding"));
+    }
+
     #[tokio::test]
     async fn release_publication_demands_an_unscoped_owner_before_processing_the_request() {
         for (role, expected) in [

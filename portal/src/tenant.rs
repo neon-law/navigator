@@ -49,3 +49,15 @@ pub fn brand() -> Site {
         public_dioxus: Box::new(|_| Vec::new()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_tenant_brand_is_portal_only_with_a_root_redirect() {
+        let site = super::brand();
+        assert_eq!(site.key, "tenant");
+        assert_eq!(site.service_name, "tenant-server");
+        assert!(site.portal_only);
+        assert_eq!(site.public_paths, &["/"]);
+    }
+}
