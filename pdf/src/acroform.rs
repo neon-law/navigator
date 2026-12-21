@@ -924,6 +924,67 @@ pub fn field_names(pdf: &[u8]) -> Result<Vec<String>, PdfError> {
     Ok(fields.into_iter().map(|field| field.name).collect())
 }
 
+/// Where one widget of a named field sits on the blank.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldPosition {
+    pub name: String,
+    /// One-based page number.
+    pub page: u32,
+    /// The widget box's lower-left corner, in points from the page's
+    /// lower-left — native PDF coordinates.
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Every printed widget's page and lower-left corner, in field order
+/// (a field with several widgets yields one entry per widget).
+///
+/// # Errors
+///
+/// The same parse / locate failures as [`field_names`].
+pub fn field_positions(pdf: &[u8]) -> Result<Vec<FieldPosition>, PdfError> {
+    let doc = Document::load_mem(pdf).map_err(|e| PdfError::Lopdf(e.to_string()))?;
+    let (_, fields) = locate_acroform(&doc)?;
+    let page_numbers: BTreeMap<ObjectId, u32> =
+        doc.get_pages().into_iter().map(|(n, id)| (id, n)).collect();
+    let page_by_widget = widget_pages(&doc);
+    let mut out = Vec::new();
+    for field in fields {
+        let Ok(dict) = doc.get_object(field.id).and_then(Object::as_dict) else {
+            continue;
+        };
+        let kids: Vec<ObjectId> = dict
+            .get(b"Kids")
+            .and_then(Object::as_array)
+            .map(|a| a.iter().filter_map(|o| o.as_reference().ok()).collect())
+            .unwrap_or_default();
+        let widgets = if kids.is_empty() {
+            vec![field.id]
+        } else {
+            kids
+        };
+        for widget in widgets {
+            let Ok(wdict) = doc.get_object(widget).and_then(Object::as_dict) else {
+                continue;
+            };
+            let page = page_by_widget
+                .get(&widget)
+                .copied()
+                .or_else(|| wdict.get(b"P").and_then(Object::as_reference).ok())
+                .and_then(|id| page_numbers.get(&id).copied());
+            if let (Some(page), Some(rect)) = (page, rect_of(wdict)) {
+                out.push(FieldPosition {
+                    name: field.name.clone(),
+                    page,
+                    x: rect[0],
+                    y: rect[1],
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The field types supported by a Legal Plan Claim Form mapping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
@@ -3383,6 +3444,37 @@ mod tests {
         let page = doc.get_pages()[&1];
         assert!(String::from_utf8_lossy(&doc.get_page_content(page)).contains("NavFlatX0"));
         assert!(super::with_positioned_fields(&authored, &fields).is_err());
+    }
+
+    #[test]
+    fn field_positions_name_each_widgets_page_and_lower_left_corner() {
+        let flat = blank_acroform(&[]);
+        let placed = |name: &str, rect: [f32; 4]| super::PositionedField {
+            name: name.into(),
+            page: 1,
+            rect,
+            checkbox: false,
+        };
+        let authored = super::with_positioned_fields(
+            &flat,
+            &[
+                placed("person__client.name", [72.0, 700.0, 300.0, 714.0]),
+                placed("custom_text__county", [200.0, 650.0, 310.0, 664.0]),
+            ],
+        )
+        .unwrap();
+        let positions = super::field_positions(&authored).unwrap();
+        let found: Vec<_> = positions
+            .iter()
+            .map(|p| (p.name.as_str(), p.page, p.x, p.y))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("person__client.name", 1, 72.0, 700.0),
+                ("custom_text__county", 1, 200.0, 650.0),
+            ]
+        );
     }
 
     #[test]
