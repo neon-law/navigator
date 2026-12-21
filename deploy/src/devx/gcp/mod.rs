@@ -191,6 +191,9 @@ pub struct SetupConfig {
     /// Canonical HTTPS origin allowed to fetch public bucket fonts. Supplied
     /// by the `NAV_BASE_URL` deployment setting.
     pub public_base_url: Option<String>,
+    /// Whether the row is staging (`NAVIGATOR_STAGING`). Staging serves no
+    /// Cloud CDN.
+    pub staging: bool,
     /// Artifact Registry repository name that holds every container
     /// image. Default: `navigator`.
     pub artifact_registry_repo: String,
@@ -282,6 +285,7 @@ impl Default for SetupConfig {
             config_sync_repo: None,
             config_sync_dir: "examples/deploy/k8s/gke".to_string(),
             public_base_url: None,
+            staging: false,
             artifact_registry_repo: DEFAULT_ARTIFACT_REGISTRY_REPO.to_string(),
             github_repo: DEFAULT_GITHUB_REPO.to_string(),
             ci_pusher_account_id: DEFAULT_CI_PUSHER_ACCOUNT_ID.to_string(),

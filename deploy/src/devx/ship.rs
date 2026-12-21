@@ -495,8 +495,9 @@ fn append_web_ingress_substitutions(
         .and_then(|substitution| substitution.value.strip_prefix("namespace: "))
         .map(|namespace| namespace.trim_end().to_owned())
         .expect("namespace substitution is required");
-    let brand_bindings = additional_brand_bindings(&public_host);
-    let brand_hosts = additional_brand_hosts(&public_host);
+    let staging = row_is_staging(&public_host, get);
+    let brand_bindings = additional_brand_bindings(&public_host, staging);
+    let brand_hosts = additional_brand_hosts(&public_host, staging);
     let slack_host = slack_callback_host(get)?;
     let slack_certificate = slack_callback_certificate(get, slack_host.as_deref())?;
     if let Some(host) = slack_host.as_deref() {
@@ -567,7 +568,7 @@ fn append_web_ingress_substitutions(
         env: FORGEJO_ARMOR_POLICY,
         value: format!("\"{}\"", forgejo_policy.as_deref().unwrap_or_default()),
     });
-    substitutions.push(cdn::substitution(&public_host));
+    substitutions.push(cdn::substitution(staging));
     Ok(())
 }
 
@@ -1111,23 +1112,23 @@ struct AdditionalBrandBinding {
 /// the default (`views::brand::BrandKey::default()`), derived from the
 /// compiled registry rather than a hand-maintained coordinate — so a brand
 /// added to `BrandKey` gets a cert and an Ingress rule with no second list to
-/// keep in sync. Staging serves only its public host
-/// ([`views::brand::STAGING_HOST`]); production serves every other registered
-/// host besides its own public host.
-fn additional_brand_hosts(public_host: &str) -> Vec<&'static str> {
-    additional_brand_bindings(public_host)
+/// keep in sync. A staging row serves only its public host; production serves
+/// every other registered production host besides its own public host.
+fn additional_brand_hosts(public_host: &str, staging: bool) -> Vec<&'static str> {
+    additional_brand_bindings(public_host, staging)
         .into_iter()
         .map(|binding| binding.host)
         .collect()
 }
 
-fn additional_brand_bindings(public_host: &str) -> Vec<AdditionalBrandBinding> {
-    // Keep certificate and ingress inventory in sync with release readiness.
-    let staging = views::brand::is_staging_host(public_host);
+fn additional_brand_bindings(public_host: &str, staging: bool) -> Vec<AdditionalBrandBinding> {
+    if staging {
+        return Vec::new();
+    }
     views::brand::release_brand_hosts()
         .into_iter()
         .filter(|(_, host)| !host.eq_ignore_ascii_case(public_host))
-        .filter(|(_, host)| views::brand::is_staging_host(host) == staging)
+        .filter(|(_, host)| !views::brand::is_staging_host(host))
         .map(|(key, host)| AdditionalBrandBinding { key, host })
         .collect()
 }
@@ -1206,16 +1207,26 @@ fn retire_firm_only_brand_certificates(cfg: &ShipConfig, dry_run: bool) -> Resul
     Ok(())
 }
 
-/// Every brand host of `public_host`'s environment: the default brand's
-/// public host, then each other registered brand's.
-pub(crate) fn firm_certificate_hosts(public_host: &str) -> Vec<String> {
+/// Every brand host of the row: the default brand's public host, then each
+/// other brand host the row serves.
+pub(crate) fn firm_certificate_hosts(public_host: &str, staging: bool) -> Vec<String> {
+    firm_hosts(
+        public_host,
+        &additional_brand_bindings(public_host, staging),
+    )
+}
+
+fn firm_hosts(public_host: &str, bindings: &[AdditionalBrandBinding]) -> Vec<String> {
     std::iter::once(public_host.to_string())
-        .chain(
-            additional_brand_hosts(public_host)
-                .into_iter()
-                .map(str::to_string),
-        )
+        .chain(bindings.iter().map(|binding| binding.host.to_string()))
         .collect()
+}
+
+/// Whether the row is staging: its `NAVIGATOR_STAGING` flag, or the staging
+/// host itself. The host alone stopped marking staging once staging moved to
+/// [`views::brand::STAGING_HOST`] while rows still served an older host.
+fn row_is_staging(public_host: &str, get: impl Fn(&str) -> Option<String>) -> bool {
+    store::config::staging_from(get).unwrap_or(false) || views::brand::is_staging_host(public_host)
 }
 
 pub(crate) fn managed_certificate_document(
@@ -1245,7 +1256,7 @@ fn brand_managed_certificate_yaml(
     bindings: &[AdditionalBrandBinding],
     slack_callback: Option<(&str, &str)>,
 ) -> String {
-    let firm_hosts = firm_certificate_hosts(public_host);
+    let firm_hosts = firm_hosts(public_host, bindings);
     std::iter::once(managed_certificate_document(
         namespace,
         &firm_certificate_name(&firm_hosts),
@@ -1291,7 +1302,7 @@ fn managed_certificates_annotation(
         names.push(certificate.to_string());
     }
     names.push("navigator-forgejo".to_string());
-    names.push(firm_certificate_name(&firm_certificate_hosts(public_host)));
+    names.push(firm_certificate_name(&firm_hosts(public_host, bindings)));
     format!(
         "    networking.gke.io/managed-certificates: {}\n",
         names.join(",")
@@ -1931,11 +1942,7 @@ where
 fn render_service_overlay(rendered: &TempDir, cfg: &ShipConfig, service: &str) -> Result<PathBuf> {
     let base = rendered.path().join(GKE_KUSTOMIZE_SUBPATH).join(service);
     let pinned = format!("namespace: {}", cfg.namespace);
-    let environment = if views::brand::is_staging_host(&cfg.public_host) {
-        "staging"
-    } else {
-        "production"
-    };
+    let environment = if cfg.staging { "staging" } else { "production" };
     let path = base.join(environment);
     let source = fs::read_to_string(path.join("kustomization.yaml"))
         .with_context(|| format!("read the {environment} {service} overlay"))?;
@@ -2428,6 +2435,10 @@ pub struct ShipConfig {
     pub web_image_name: String,
     /// Exact public hostname (`NAVIGATOR_PUBLIC_HOST`) used for smoke checks.
     pub public_host: String,
+    /// Whether this row is staging: `NAVIGATOR_STAGING`, or the staging host.
+    /// Staging renders no Cloud CDN, no other brand hosts, and the staging
+    /// overlays.
+    pub staging: bool,
     /// Public asset origin (`NAVIGATOR_ASSET_BASE_URL`) checked after a live
     /// roll, normally the selected deployment's same-origin `/assets` route.
     pub asset_base_url: String,
@@ -2482,6 +2493,10 @@ impl ShipConfig {
             );
         }
         let public_host = required_coordinate(name, "NAVIGATOR_PUBLIC_HOST", &get)?;
+        store::config::staging_from(&get).map_err(|_| {
+            anyhow::anyhow!("NAVIGATOR_STAGING must be exactly true or false when configured")
+        })?;
+        let staging = row_is_staging(&public_host, &get);
         let asset_base_url = get(ASSET_BASE_URL_KEY).unwrap_or_default();
         let google_service_account_id = non_empty_env("NAVIGATOR_GCP_SERVICE_ACCOUNT_ID", &get)
             .unwrap_or_else(|| "navigator-web".into());
@@ -2501,6 +2516,7 @@ impl ShipConfig {
             namespace,
             web_image_name,
             public_host,
+            staging,
             asset_base_url,
             google_service_account_id,
             primary_domain,
@@ -3597,7 +3613,7 @@ fn offline_roll_plan(
     local_validation.push(format!(
         "parsed {count} rendered YAML documents and collector YAML"
     ));
-    let firm = firm_certificate_name(&firm_certificate_hosts(&cfg.public_host));
+    let firm = firm_certificate_name(&firm_certificate_hosts(&cfg.public_host, cfg.staging));
     operations.push(format!(
         "request {firm} for this build's brand hosts unless it already serves, keeping \
          the serving Firm certificate attached"
@@ -6834,7 +6850,8 @@ mod tests {
         // Staging's release ring still uses the production runtime profile.
         let mut cfg = sample_config();
         cfg.environment = store::DeploymentEnvironment::Production;
-        cfg.public_host = "www.neonlaw.com".into();
+        cfg.public_host = "staging.example.invalid".into();
+        cfg.staging = true;
         cfg.namespace = "example-staging-project".into();
         for service in [
             "postgres",
@@ -6856,6 +6873,39 @@ mod tests {
         let error = render_service_overlay(&rendered, &cfg, "postgres")
             .expect_err("an unknown namespace must not fall back to another environment's overlay");
         assert!(error.to_string().contains("selected deployment namespace"));
+    }
+
+    /// `NAVIGATOR_STAGING=true` makes a row staging whatever its host, so a
+    /// staging row still on an older host renders no Cloud CDN, no other
+    /// brand host, and never clears a CDN it does not have.
+    #[test]
+    fn a_flagged_staging_row_renders_as_staging_on_any_host() {
+        let hub = env_getter(HUB_ENV);
+        let get = |key: &str| match key {
+            "NAVIGATOR_PUBLIC_HOST" => Some("staging.example.invalid".to_owned()),
+            store::config::NAVIGATOR_STAGING => Some("true".to_owned()),
+            "NAVIGATOR_GKE_CLUSTER_NAME" => Some("example-cluster".to_owned()),
+            _ => hub(key),
+        };
+        let substitutions =
+            resolve_substitutions_for_deployment("example-staging", "26.12.21-rc.1", get)
+                .expect("synthetic release coordinates resolve");
+        let value = |token: &str| {
+            substitutions
+                .iter()
+                .find(|substitution| substitution.token == token)
+                .map_or_else(
+                    || panic!("{token} is rendered"),
+                    |substitution| substitution.value.clone(),
+                )
+        };
+        assert!(value("  # NAVIGATOR_WEB_CDN\n").is_empty());
+        assert!(!value(MANAGED_CERTIFICATES_ANNOTATION_TOKEN).contains("navigator-web-"));
+        assert!(!value(WEB_INGRESS_RULES_TOKEN).contains("www."));
+
+        let cfg = ShipConfig::from_lookup("example-staging", get).expect("row resolves");
+        assert!(cfg.staging);
+        cdn::invalidate(&cfg, false).expect("a staging row clears no CDN");
     }
 
     #[test]
@@ -7020,6 +7070,7 @@ mod tests {
             namespace: "navigator".into(),
             web_image_name: "neon-server".into(),
             public_host: "www.example.com".into(),
+            staging: false,
             asset_base_url: "https://www.example.com/assets".into(),
             google_service_account_id: "navigator-web".into(),
             primary_domain: "example.com".into(),
@@ -8039,7 +8090,14 @@ mod tests {
                 );
             }
             let public_host = env_getter(env)("NAVIGATOR_PUBLIC_HOST").unwrap();
-            assert_eq!(web_hosts, 1 + additional_brand_hosts(&public_host).len());
+            assert_eq!(
+                web_hosts,
+                1 + additional_brand_hosts(
+                    &public_host,
+                    row_is_staging(&public_host, env_getter(env))
+                )
+                .len()
+            );
             for service in ["navigator-web-app", "navigator-web-mcp"] {
                 let backend = manifest_doc(&manifests, "BackendConfig", service);
                 assert_eq!(
@@ -8720,7 +8778,7 @@ mod tests {
     #[test]
     fn additional_brand_hosts_excludes_the_public_host_and_matches_the_environment() {
         assert_eq!(
-            additional_brand_hosts("navigator.example.invalid"),
+            additional_brand_hosts("navigator.example.invalid", false),
             vec![
                 "www.deleteyourdata.com",
                 "www.deleteyourdebt.com",
@@ -8732,11 +8790,11 @@ mod tests {
             "a production deployment renders each managed production host"
         );
         assert!(
-            !additional_brand_hosts("www.guiebshook.com").contains(&"www.guiebshook.com"),
+            !additional_brand_hosts("www.guiebshook.com", false).contains(&"www.guiebshook.com"),
             "the public host is not repeated as an additional host"
         );
         assert!(
-            additional_brand_hosts("www.neonlaw.com").is_empty(),
+            additional_brand_hosts("www.neonlaw.com", true).is_empty(),
             "staging serves only its public host"
         );
     }
@@ -8752,7 +8810,7 @@ mod tests {
     /// not GKE's.
     #[test]
     fn the_apex_stays_off_the_certificate_and_ingress() {
-        let production = additional_brand_hosts("navigator.example.invalid");
+        let production = additional_brand_hosts("navigator.example.invalid", false);
         for key in released_keys() {
             if *key == views::brand::BrandKey::default() {
                 continue;
@@ -8791,7 +8849,7 @@ mod tests {
                 continue;
             }
             for host in key.hosts() {
-                let rendered = additional_brand_hosts("navigator.example.invalid");
+                let rendered = additional_brand_hosts("navigator.example.invalid", false);
                 assert!(
                     rendered.contains(host),
                     "{host} ({}, live={}) must reach its own certificate and Ingress rule",
@@ -8809,8 +8867,8 @@ mod tests {
     #[test]
     fn the_render_covers_the_release_inventory_while_the_router_stays_live_gated() {
         for public_host in ["navigator.example.invalid", "www.neonlaw.com"] {
-            let rendered = additional_brand_hosts(public_host);
             let staging = views::brand::is_staging_host(public_host);
+            let rendered = additional_brand_hosts(public_host, staging);
 
             // Every host the router would admit on this environment, for a
             // brand other than the default, has a certificate and an
@@ -8904,7 +8962,10 @@ mod tests {
                 .map(brand_certificate_name),
         );
         names.push("navigator-forgejo".to_string());
-        names.push(firm_certificate_name(&firm_certificate_hosts(public_host)));
+        names.push(firm_certificate_name(&firm_certificate_hosts(
+            public_host,
+            staging,
+        )));
         names.join(",")
     }
 
@@ -8915,7 +8976,8 @@ mod tests {
     #[test]
     fn the_ingress_attaches_no_more_certificates_than_a_target_proxy_accepts() {
         for public_host in ["navigator.example.invalid", "www.neonlaw.com"] {
-            let bindings = additional_brand_bindings(public_host);
+            let bindings =
+                additional_brand_bindings(public_host, views::brand::is_staging_host(public_host));
             let annotation = managed_certificates_annotation(public_host, &bindings, None);
             let names = annotation
                 .trim()
@@ -8933,9 +8995,9 @@ mod tests {
     /// the public host included, and none of the other environment's.
     #[test]
     fn the_firm_certificate_carries_every_brand_host_for_its_environment() {
-        let production = firm_certificate_hosts("www.guiebshook.com");
+        let production = firm_certificate_hosts("www.guiebshook.com", false);
         assert_eq!(
-            firm_certificate_hosts("www.neonlaw.com"),
+            firm_certificate_hosts("www.neonlaw.com", true),
             ["www.neonlaw.com"]
         );
         for key in released_keys() {
@@ -9130,7 +9192,8 @@ mod tests {
             )),
             vec!["navigator.example.invalid"]
         );
-        let firm_name = firm_certificate_name(&firm_certificate_hosts("navigator.example.invalid"));
+        let firm_name =
+            firm_certificate_name(&firm_certificate_hosts("navigator.example.invalid", false));
         let firm_certificate = manifest_doc(&manifests, "ManagedCertificate", &firm_name);
         let firm_domains = certificate_domains(&firm_certificate);
         assert!(firm_domains.contains(&"navigator.example.invalid"));

@@ -424,7 +424,7 @@ fn live_cluster(cfg: &ShipConfig) -> KubectlCluster<'_> {
 /// [`begin_with`] against `cfg`'s cluster, then keep the serving
 /// certificates in the rendered tree at `root` the ship is about to apply.
 pub(crate) fn begin(cfg: &ShipConfig, root: &Path, dry_run: bool) -> Result<Roll> {
-    let desired = firm_certificate_hosts(&cfg.public_host);
+    let desired = firm_certificate_hosts(&cfg.public_host, cfg.staging);
     let roll = begin_with(&mut live_cluster(cfg), &cfg.namespace, &desired, dry_run)?;
     keep_attached(root, &firm_certificate_name(&desired), &roll)?;
     Ok(roll)
@@ -439,7 +439,7 @@ pub(crate) fn finish(
 ) -> Result<()> {
     finish_with(
         &mut live_cluster(cfg),
-        &firm_certificate_hosts(&cfg.public_host),
+        &firm_certificate_hosts(&cfg.public_host, cfg.staging),
         roll,
         Duration::from_secs(u64::from(timeout_minutes) * 60),
         dry_run,
@@ -506,7 +506,7 @@ pub fn pre_roll_for_deployment(
     let cfg = ShipConfig::from_deployment(&loaded)
         .with_context(|| format!("resolve ShipConfig for deployment {deployment}"))?;
     let _credentials = super::ship::ShipCredentials::cluster(&cfg)?;
-    let desired = firm_certificate_hosts(&cfg.public_host);
+    let desired = firm_certificate_hosts(&cfg.public_host, cfg.staging);
     let target = firm_certificate_name(&desired);
     let roll = pre_roll_with(
         &mut live_cluster(&cfg),
@@ -1270,6 +1270,7 @@ mod tests {
             namespace: NAMESPACE.into(),
             web_image_name: "neon-server".into(),
             public_host: "navigator.example.invalid".into(),
+            staging: false,
             asset_base_url: "https://navigator.example.invalid/assets".into(),
             google_service_account_id: "navigator-web".into(),
             primary_domain: "navigator.example.invalid".into(),
@@ -1292,7 +1293,7 @@ mod tests {
     fn begin_requests_through_kubectl_and_keeps_the_serving_certificate_in_the_render() {
         let kubectl = FakeKubectl::install();
         let cfg = ship_config();
-        let desired = firm_certificate_hosts(&cfg.public_host);
+        let desired = firm_certificate_hosts(&cfg.public_host, cfg.staging);
         let target = firm_certificate_name(&desired);
         live_ingress(&kubectl, "navigator-web,navigator-firm");
         kubectl.object(
@@ -1332,7 +1333,7 @@ mod tests {
     fn finish_deletes_every_replaced_firm_certificate_through_kubectl() {
         let kubectl = FakeKubectl::install();
         let cfg = ship_config();
-        let target = firm_certificate_name(&firm_certificate_hosts(&cfg.public_host));
+        let target = firm_certificate_name(&firm_certificate_hosts(&cfg.public_host, cfg.staging));
         kubectl.names(&["navigator-firm", &target, "navigator-web"]);
 
         finish(&cfg, &Roll::Serving, 1, true).unwrap();
@@ -1357,7 +1358,7 @@ mod tests {
     fn a_live_pre_roll_attaches_the_target_and_stops_when_it_disappears() {
         let kubectl = FakeKubectl::install();
         let cfg = ship_config();
-        let desired = firm_certificate_hosts(&cfg.public_host);
+        let desired = firm_certificate_hosts(&cfg.public_host, cfg.staging);
         let target = firm_certificate_name(&desired);
         live_ingress(&kubectl, "navigator-web");
         let error = pre_roll_with(

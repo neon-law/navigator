@@ -29,19 +29,16 @@ const PRODUCTION_CDN: &str = "  cdn:\n    enabled: true\n    cacheMode: USE_ORIG
 /// The GKE Ingress whose URL map carries the CDN-enabled backend.
 const INGRESS: &str = "navigator-web-gke";
 
-/// Whether the row serving `public_host` runs Cloud CDN: production only.
-pub(super) fn enabled(public_host: &str) -> bool {
-    !views::brand::is_staging_host(public_host)
-}
-
-pub(super) fn substitution(public_host: &str) -> Substitution {
+/// The `spec.cdn` block for a row: [`PRODUCTION_CDN`] unless the row is
+/// staging, which renders none.
+pub(super) fn substitution(staging: bool) -> Substitution {
     Substitution {
         token: TOKEN,
-        env: "NAVIGATOR_PUBLIC_HOST",
-        value: if enabled(public_host) {
-            PRODUCTION_CDN.to_owned()
-        } else {
+        env: store::config::NAVIGATOR_STAGING,
+        value: if staging {
             String::new()
+        } else {
+            PRODUCTION_CDN.to_owned()
         },
     }
 }
@@ -51,7 +48,7 @@ pub(super) fn substitution(public_host: &str) -> Substitution {
 /// asynchronously at the edge; the release identity needs only
 /// `compute.urlMaps.invalidateCache`.
 pub(super) fn invalidate(cfg: &ShipConfig, dry_run: bool) -> Result<()> {
-    if !enabled(&cfg.public_host) {
+    if cfg.staging {
         return Ok(());
     }
     if dry_run {
@@ -108,10 +105,10 @@ mod tests {
 
     #[test]
     fn only_a_production_row_renders_the_cdn() {
-        let production = substitution("www.example.test").value;
+        let production = substitution(false).value;
         assert!(production.contains("cacheMode: USE_ORIGIN_HEADERS"));
         assert!(production.contains("includeHost: true"));
-        assert!(substitution("www.neonlaw.com").value.is_empty());
+        assert!(substitution(true).value.is_empty());
     }
 
     #[test]
@@ -119,7 +116,7 @@ mod tests {
         let template =
             include_str!("../../../../examples/deploy/k8s/gke/ingress/web-backendconfig.yaml");
         assert!(template.contains(TOKEN));
-        let rendered = template.replace(TOKEN, &substitution("www.example.test").value);
+        let rendered = template.replace(TOKEN, &substitution(false).value);
         let config: serde_yaml::Value = serde_yaml::from_str(&rendered).unwrap();
         let cdn = &config["spec"]["cdn"];
         assert_eq!(cdn["enabled"], serde_yaml::Value::Bool(true));
