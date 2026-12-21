@@ -152,7 +152,11 @@ async fn task_commands_use_the_authenticated_project_task_api() {
         };
         // `create` reads the list too, to warn when an open Task has the same title.
         let calls = if args == ["list"] { 2 } else { 1 };
-        request.respond_with(reply).expect(calls).mount(&server).await;
+        request
+            .respond_with(reply)
+            .expect(calls)
+            .mount(&server)
+            .await;
         let stdout = Command::cargo_bin("navigator")
             .unwrap()
             .current_dir(dir.path())
