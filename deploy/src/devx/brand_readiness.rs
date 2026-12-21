@@ -173,15 +173,18 @@ fn declares_brand(body: &str, site_name: &str) -> bool {
         })
 }
 
-/// Every (key, host) pair this deployment's environment must prove ready:
-/// the release inventory (`views::brand::release_brand_hosts`) on
-/// `public_host`'s side of [`views::brand::is_staging_host`] — the same split
-/// `cli::devx::ship::additional_brand_bindings` reads.
-pub(crate) fn release_targets(public_host: &str) -> Vec<(BrandKey, &'static str)> {
-    let staging = views::brand::is_staging_host(public_host);
+/// Every (key, host) pair this deployment's environment must prove ready from
+/// the release inventory (`views::brand::release_brand_hosts`): its own public
+/// host, and on a production row every host but the staging host — the same
+/// split `ops ship` serves through `additional_brand_bindings`. The row's
+/// `NAVIGATOR_STAGING` flag decides staging, never its host.
+pub(crate) fn release_targets(public_host: &str, staging: bool) -> Vec<(BrandKey, &'static str)> {
     views::brand::release_brand_hosts()
         .into_iter()
-        .filter(|(_, host)| views::brand::is_staging_host(host) == staging)
+        .filter(|(_, host)| {
+            host.eq_ignore_ascii_case(public_host)
+                || (!staging && !views::brand::is_staging_host(host))
+        })
         .collect()
 }
 
@@ -333,7 +336,7 @@ pub(crate) fn run_with<R: CommandRunner>(
     cfg: &ShipConfig,
     timeout_secs: u32,
 ) -> Vec<HostReport> {
-    let targets = release_targets(&cfg.public_host);
+    let targets = release_targets(&cfg.public_host, cfg.staging);
     let mut reports: Vec<HostReport> = targets
         .iter()
         .copied()
@@ -574,7 +577,7 @@ mod tests {
 
     #[test]
     fn release_targets_matches_the_release_inventory() {
-        let production = release_targets("www.guiebshook.com");
+        let production = release_targets("www.guiebshook.com", false);
         let full_registry: Vec<(BrandKey, &str)> = views::brand::release_brand_hosts()
             .into_iter()
             .filter(|(key, _)| *key != BrandKey::Neon)
@@ -582,8 +585,13 @@ mod tests {
         assert_eq!(production, full_registry);
         assert!(production.contains(&(BrandKey::Daybridge, "www.daybridgedivorce.com")));
         assert_eq!(
-            release_targets("www.neonlaw.com"),
+            release_targets("www.neonlaw.com", true),
             [(BrandKey::Neon, "www.neonlaw.com")]
+        );
+        assert_eq!(
+            release_targets("www.neonlaw.com", false),
+            views::brand::release_brand_hosts(),
+            "a production row still on the staging host proves every release host"
         );
     }
 
@@ -812,7 +820,7 @@ mod tests {
     /// One call per served host, then one apex redirect per live key among
     /// them, scripted in that order.
     fn ready_script(public_host: &str) -> Vec<CommandOutcome> {
-        let targets = release_targets(public_host);
+        let targets = release_targets(public_host, views::brand::is_staging_host(public_host));
         let mut outcomes: Vec<CommandOutcome> = targets
             .iter()
             .map(|(key, _)| {
@@ -858,13 +866,13 @@ mod tests {
         let production = "www.guiebshook.com";
         let mut production_runner = ScriptedRunner::new(ready_script(production));
         let production_reports = run_with(&mut production_runner, &ship_config_for(production), 10);
-        let live_apexes = release_targets(production)
+        let live_apexes = release_targets(production, false)
             .iter()
             .filter(|(key, _)| key.is_live() && key.apex().is_some())
             .count();
         assert_eq!(
             production_reports.len(),
-            release_targets(production).len() + live_apexes
+            release_targets(production, false).len() + live_apexes
         );
         assert!(production_reports
             .iter()

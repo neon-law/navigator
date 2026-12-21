@@ -495,7 +495,7 @@ fn append_web_ingress_substitutions(
         .and_then(|substitution| substitution.value.strip_prefix("namespace: "))
         .map(|namespace| namespace.trim_end().to_owned())
         .expect("namespace substitution is required");
-    let staging = row_is_staging(&public_host, get);
+    let staging = row_is_staging(get);
     let brand_bindings = additional_brand_bindings(&public_host, staging);
     let brand_hosts = additional_brand_hosts(&public_host, staging);
     let slack_host = slack_callback_host(get)?;
@@ -1222,11 +1222,11 @@ fn firm_hosts(public_host: &str, bindings: &[AdditionalBrandBinding]) -> Vec<Str
         .collect()
 }
 
-/// Whether the row is staging: its `NAVIGATOR_STAGING` flag, or the staging
-/// host itself. The host alone stopped marking staging once staging moved to
-/// [`views::brand::STAGING_HOST`] while rows still served an older host.
-fn row_is_staging(public_host: &str, get: impl Fn(&str) -> Option<String>) -> bool {
-    store::config::staging_from(get).unwrap_or(false) || views::brand::is_staging_host(public_host)
+/// Whether the row is staging: its `NAVIGATOR_STAGING` flag alone. The host
+/// decides nothing, because production still serves
+/// [`views::brand::STAGING_HOST`] until it moves to its own host.
+fn row_is_staging(get: impl Fn(&str) -> Option<String>) -> bool {
+    store::config::staging_from(get).unwrap_or(false)
 }
 
 pub(crate) fn managed_certificate_document(
@@ -2435,7 +2435,7 @@ pub struct ShipConfig {
     pub web_image_name: String,
     /// Exact public hostname (`NAVIGATOR_PUBLIC_HOST`) used for smoke checks.
     pub public_host: String,
-    /// Whether this row is staging: `NAVIGATOR_STAGING`, or the staging host.
+    /// Whether this row is staging: its `NAVIGATOR_STAGING` flag.
     /// Staging renders no Cloud CDN, no other brand hosts, and the staging
     /// overlays.
     pub staging: bool,
@@ -2496,7 +2496,7 @@ impl ShipConfig {
         store::config::staging_from(&get).map_err(|_| {
             anyhow::anyhow!("NAVIGATOR_STAGING must be exactly true or false when configured")
         })?;
-        let staging = row_is_staging(&public_host, &get);
+        let staging = row_is_staging(&get);
         let asset_base_url = get(ASSET_BASE_URL_KEY).unwrap_or_default();
         let google_service_account_id = non_empty_env("NAVIGATOR_GCP_SERVICE_ACCOUNT_ID", &get)
             .unwrap_or_else(|| "navigator-web".into());
@@ -6908,6 +6908,40 @@ mod tests {
         cdn::invalidate(&cfg, false).expect("a staging row clears no CDN");
     }
 
+    /// A production row without the flag stays production on the staging host
+    /// itself: production serves [`views::brand::STAGING_HOST`] until it moves,
+    /// and must keep its Cloud CDN and every other brand host.
+    #[test]
+    fn an_unflagged_row_on_the_staging_host_renders_as_production() {
+        let hub = env_getter(HUB_ENV);
+        let get = |key: &str| match key {
+            "NAVIGATOR_PUBLIC_HOST" => Some(views::brand::STAGING_HOST.to_owned()),
+            store::config::NAVIGATOR_STAGING => None,
+            "NAVIGATOR_GKE_CLUSTER_NAME" => Some("example-cluster".to_owned()),
+            _ => hub(key),
+        };
+        let substitutions = resolve_substitutions_for_deployment("example-prod", "26.12.21", get)
+            .expect("synthetic release coordinates resolve");
+        let value = |token: &str| {
+            substitutions
+                .iter()
+                .find(|substitution| substitution.token == token)
+                .map_or_else(
+                    || panic!("{token} is rendered"),
+                    |substitution| substitution.value.clone(),
+                )
+        };
+        assert!(value("  # NAVIGATOR_WEB_CDN\n").contains("enabled: true"));
+        let rules = value(WEB_INGRESS_RULES_TOKEN);
+        for host in additional_brand_hosts(views::brand::STAGING_HOST, false) {
+            assert!(rules.contains(host), "{host} is served");
+        }
+        assert!(!additional_brand_hosts(views::brand::STAGING_HOST, false).is_empty());
+
+        let cfg = ShipConfig::from_lookup("example-prod", get).expect("row resolves");
+        assert!(!cfg.staging);
+    }
+
     #[test]
     fn gke_service_overlays_render_separately_with_retained_namespaces_and_database_boundaries() {
         let deployment = ordered_deployment();
@@ -8092,11 +8126,7 @@ mod tests {
             let public_host = env_getter(env)("NAVIGATOR_PUBLIC_HOST").unwrap();
             assert_eq!(
                 web_hosts,
-                1 + additional_brand_hosts(
-                    &public_host,
-                    row_is_staging(&public_host, env_getter(env))
-                )
-                .len()
+                1 + additional_brand_hosts(&public_host, row_is_staging(env_getter(env))).len()
             );
             for service in ["navigator-web-app", "navigator-web-mcp"] {
                 let backend = manifest_doc(&manifests, "BackendConfig", service);
@@ -8902,12 +8932,13 @@ mod tests {
 
     #[test]
     fn a_staging_render_carries_no_production_brand_host() {
-        let subs = resolve_substitutions_for_deployment(
-            "example-staging-project",
-            "26.7.15",
-            env_getter(HUB_ENV),
-        )
-        .expect("hub env resolves");
+        let hub = env_getter(HUB_ENV);
+        let get = |key: &str| match key {
+            store::config::NAVIGATOR_STAGING => Some("true".to_owned()),
+            _ => hub(key),
+        };
+        let subs = resolve_substitutions_for_deployment("example-staging-project", "26.7.15", get)
+            .expect("hub env resolves");
         let rendered = render_manifests_with(&subs).expect("render succeeds");
         let gke = rendered.path().join(GKE_KUSTOMIZE_SUBPATH);
         let brand_certs =

@@ -98,7 +98,7 @@ fn serves_cdn(public_base_url: Option<&str>, staging: bool) -> bool {
         && public_base_url
             .and_then(|url| url.split_once("://"))
             .map(|(_, rest)| rest.split(['/', ':']).next().unwrap_or_default())
-            .is_some_and(|host| !host.is_empty() && !views::brand::is_staging_host(host))
+            .is_some_and(|host| !host.is_empty())
 }
 /// Predefined project roles. `clusterViewer` covers `get-credentials`;
 /// `developer` covers the apply and rollout reads; `secretmanager.viewer` reads
@@ -848,14 +848,11 @@ mod tests {
     fn only_a_production_row_gets_the_cdn_invalidator() {
         assert!(serves_cdn(Some("https://www.example.test"), false));
         assert!(serves_cdn(Some("https://example.test:443/app"), false));
+        assert!(serves_cdn(Some("https://www.neonlaw.com"), false));
+        assert!(!serves_cdn(Some("https://www.neonlaw.com"), true));
         assert!(!serves_cdn(Some("https://staging.example.test"), true));
-        for staging in [
-            Some("https://www.neonlaw.com"),
-            Some("https://WWW.NEONLAW.COM/app"),
-            Some("not a url"),
-            None,
-        ] {
-            assert!(!serves_cdn(staging, false), "{staging:?}");
+        for unusable in [Some("not a url"), None] {
+            assert!(!serves_cdn(unusable, false), "{unusable:?}");
         }
     }
 
