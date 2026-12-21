@@ -289,6 +289,84 @@ async fn the_month_book_reports_a_one_cent_difference_between_credit_and_trust()
 }
 
 #[tokio::test]
+async fn the_month_book_prices_each_sku_class_rounded_up_once_per_model() {
+    use crate::matter_workspace::{record_usage, NewWorkspaceUsage, UsageRates};
+
+    with_native_application_fixture(|db, pg| async move {
+        let (_, project) = matter(&db).await;
+        let person = crate::persons::create(
+            &db,
+            &crate::persons::NewPerson::with_role(
+                "Synthetic usage person",
+                "usage-person@example.test",
+                crate::persons::Role::Client,
+            ),
+        )
+        .await
+        .unwrap();
+        let period = Utc::now().format("%Y-%m").to_string();
+        // Two 0.4-micro input completions round to 1 micro together, not 2 apart.
+        let mut fractional = NewWorkspaceUsage {
+            project_id: project,
+            person_id: person.id,
+            period: period.clone(),
+            model: "alpha".into(),
+            input_tokens: 1,
+            output_tokens: 0,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            cache_read_tokens: 0,
+            rates: UsageRates {
+                input: 400_000,
+                ..UsageRates::default()
+            },
+            cost_micros: 1,
+        };
+        record_usage(&pg, &fractional).await.unwrap();
+        record_usage(&pg, &fractional).await.unwrap();
+        fractional.model = "beta".into();
+        fractional.input_tokens = 0;
+        fractional.rates.input = 0;
+        fractional.output_tokens = 1;
+        fractional.rates.output = 1_000_000;
+        fractional.cache_write_5m_tokens = 1;
+        fractional.rates.cache_write_5m = 300_000;
+        fractional.cache_write_1h_tokens = 1;
+        fractional.rates.cache_write_1h = 400_000;
+        fractional.cache_read_tokens = 1;
+        fractional.rates.cache_read = 1_500_000;
+        record_usage(&pg, &fractional).await.unwrap();
+        fractional.period = "2020-01".into();
+        fractional.input_tokens = 9_000_000;
+        record_usage(&pg, &fractional).await.unwrap();
+
+        let from = Utc::now() - Duration::minutes(1);
+        let to = Utc::now() + Duration::minutes(1);
+        let book = month_book(&db, &pg, &period, (from, to)).await.unwrap();
+        assert_eq!(
+            book.usage,
+            vec![
+                ModelUsage {
+                    model: "alpha".into(),
+                    input_micros: 1,
+                    output_micros: 0,
+                    cache_write_micros: 0,
+                    cache_read_micros: 0,
+                },
+                ModelUsage {
+                    model: "beta".into(),
+                    input_micros: 0,
+                    output_micros: 1,
+                    cache_write_micros: 1,
+                    cache_read_micros: 2,
+                },
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn transfer_to_personal_project_posts_equal_trust_legs_once() {
     use crate::participation::{AddParticipantCommand, DriActor, DriRequest};
     use crate::projects::DriSide;
