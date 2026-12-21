@@ -1130,6 +1130,46 @@ mod tests {
         assert!(format!("{production:?}").contains("api.notion.com"));
     }
 
+    /// A retitled page keeps the new Project code only under the configured
+    /// database; an unreadable body is a transport failure.
+    #[tokio::test]
+    async fn the_rest_client_retitles_only_pages_under_its_database() {
+        use super::NotionClient;
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path("/pages/found"))
+            .and(body_partial_json(json!({"properties": {}})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(page_body("found", "db-1", "renamed")),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/pages/garbled"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let client = NotionClient::with_base_url("test-token", "db-1", server.uri());
+        let page = client
+            .update_private_page("found", "renamed")
+            .await
+            .unwrap();
+        assert_eq!(page.project_code, "renamed");
+        assert_eq!(page.id, "found");
+        assert!(matches!(
+            client.update_private_page("garbled", "renamed").await,
+            Err(NotionError::Transport)
+        ));
+        let elsewhere = NotionClient::with_base_url("test-token", "db-2", server.uri());
+        assert!(matches!(
+            elsewhere.update_private_page("found", "renamed").await,
+            Err(NotionError::WrongParent)
+        ));
+    }
+
     #[tokio::test]
     async fn meetings_follow_the_query_cursor_and_refuse_a_missing_one() {
         use super::NotionClient;

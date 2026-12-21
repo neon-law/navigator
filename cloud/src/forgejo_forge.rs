@@ -1312,6 +1312,7 @@ mod tests {
             "https://other.example.test/git/sample-firm/sample-matter",
             "https://forge.example.test/other/sample-firm/sample-matter",
             "https://forge.example.test/git/sample-firm/sample-matter?access=unexpected",
+            "not a repository url",
         ] {
             assert!(!forge.verify_repository_url("sample-matter", url));
         }
@@ -1811,6 +1812,24 @@ mod tests {
             server.verify().await;
             server.reset().await;
         }
+    }
+
+    /// A token outside the Firm organization reads as unable to create
+    /// repositories, not as a provider failure.
+    #[tokio::test]
+    async fn a_token_outside_the_organization_cannot_create_repositories() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/user"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"login":"operator"})),
+            )
+            .mount(&server)
+            .await;
+        assert!(!forge(&server, "firm-a")
+            .can_create_repository()
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

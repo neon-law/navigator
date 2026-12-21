@@ -3065,4 +3065,16 @@ mod tests {
         assert!(footnotes.contains("Second note paragraph."), "{footnotes}");
         assert_eq!(footnotes.matches("</w:p><w:p>").count(), 1, "{footnotes}");
     }
+
+    /// A signature marker inside a paragraph signs that paragraph, and a
+    /// `<br>` standing alone after the last paragraph is its own empty line.
+    #[test]
+    fn inline_signatures_and_trailing_breaks_keep_their_blocks() {
+        let blocks = super::source_blocks("Respectfully submitted, <!-- counsel-signature -->\n");
+        assert_eq!(blocks.len(), 1);
+        assert!(blocks[0].text.starts_with("Respectfully submitted, /s/ "));
+        let blocks = super::source_blocks("Intro.\n\n<br>\n");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[1].text, "\n");
+    }
 }

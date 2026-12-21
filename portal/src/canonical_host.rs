@@ -407,6 +407,20 @@ mod tests {
     use super::{local_brand_ports_from_lookup, strip_port, CanonicalHost};
     use views::brand::BrandKey;
 
+    #[test]
+    fn the_sign_in_host_matches_the_callback_host_on_its_default_port() {
+        let http = CanonicalHost::new(None)
+            .with_sign_in_origin(Some("http://sign-in.example.test/auth/callback"));
+        assert!(http.is_sign_in_host("sign-in.example.test"));
+        assert!(http.is_sign_in_host("SIGN-IN.example.test:80"));
+        assert!(!http.is_sign_in_host("sign-in.example.test:443"));
+        assert!(!http.is_sign_in_host("not a host"));
+        let unknown_scheme =
+            CanonicalHost::new(None).with_sign_in_origin(Some("ftp://sign-in.example.test/"));
+        assert!(!unknown_scheme.is_sign_in_host("sign-in.example.test"));
+        assert!(!CanonicalHost::new(None).is_sign_in_host("sign-in.example.test"));
+    }
+
     #[tokio::test]
     async fn dedicated_slack_host_serves_only_the_callback_without_redirecting() {
         use axum::body::Body;

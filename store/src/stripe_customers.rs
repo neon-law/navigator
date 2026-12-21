@@ -129,3 +129,80 @@ pub async fn firm_accounts(pg: &PostgresDb, firm: Uuid) -> Result<Vec<String>, s
         "SELECT DISTINCT stripe_account_id FROM stripe_customer WHERE firm_id=$1 ORDER BY stripe_account_id",
     ).bind(firm).fetch_all(&pg.0).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persons::{self, NewPerson};
+
+    #[tokio::test]
+    async fn a_saved_customer_is_reused_and_stays_with_its_firm() {
+        crate::test_support::with_native_application_fixture(|app, pg| async move {
+            let (firm, _) = crate::test_support::seed_firm_with_new_brand(&app, "stripe-a").await;
+            let (other, _) = crate::test_support::seed_firm_with_new_brand(&app, "stripe-b").await;
+            let person = persons::create(
+                &app,
+                &NewPerson::new("Sample Client", "stripe-client@example.test"),
+            )
+            .await
+            .unwrap()
+            .id;
+            assert!(find(&pg, firm, "acct_Sample1", person)
+                .await
+                .unwrap()
+                .is_none());
+
+            let identity = lock_identity(&pg, firm, "acct_Sample1", person)
+                .await
+                .unwrap();
+            assert_eq!(identity.name, "Sample Client");
+            assert!(identity.customer.is_none());
+            identity.save("cus_First1").await.unwrap();
+
+            let identity = lock_identity(&pg, firm, "acct_Sample1", person)
+                .await
+                .unwrap();
+            assert_eq!(identity.customer.as_deref(), Some("cus_First1"));
+            identity.save("cus_Second2").await.unwrap();
+            assert_eq!(
+                find(&pg, firm, "acct_Sample1", person)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("cus_Second2")
+            );
+
+            // Another Firm never takes over the mapping on the same account.
+            let foreign = lock_identity(&pg, other, "acct_Sample1", person)
+                .await
+                .unwrap();
+            assert!(foreign.customer.is_none());
+            assert!(matches!(
+                foreign.save("cus_Foreign3").await,
+                Err(sqlx::Error::RowNotFound)
+            ));
+
+            assert_eq!(
+                linked_accounts(&pg, person).await.unwrap(),
+                vec![(firm, "acct_Sample1".to_owned())]
+            );
+            let linked = firm_account_customers(&pg, firm, "acct_Sample1")
+                .await
+                .unwrap();
+            assert_eq!(linked.len(), 1);
+            assert_eq!(linked[0].person, person);
+            assert_eq!(linked[0].customer, "cus_Second2");
+            assert_eq!(linked[0].name, "Sample Client");
+            assert!(firm_account_customers(&pg, other, "acct_Sample1")
+                .await
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                firm_accounts(&pg, firm).await.unwrap(),
+                vec!["acct_Sample1".to_owned()]
+            );
+            assert!(firm_accounts(&pg, other).await.unwrap().is_empty());
+        })
+        .await;
+    }
+}

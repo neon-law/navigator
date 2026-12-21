@@ -528,6 +528,21 @@ mod tests {
         assert_eq!(plan.drift.len(), 1);
     }
 
+    /// A malformed account login never reaches the forge's key endpoints.
+    #[tokio::test]
+    async fn key_reads_and_removals_refuse_a_malformed_login() {
+        let keys =
+            ForgejoUserKeys::new("https://forge.example.test", "navigator-key-sync", "t").unwrap();
+        assert!(matches!(
+            keys.list_keys("../admin").await,
+            Err(KeySyncError::InvalidConfig("Forgejo account login"))
+        ));
+        assert!(matches!(
+            keys.delete_key("", 10).await,
+            Err(KeySyncError::InvalidConfig("Forgejo account login"))
+        ));
+    }
+
     #[tokio::test]
     async fn configuration_refuses_the_reserved_seat_plain_http_and_blank_tokens() {
         assert!(

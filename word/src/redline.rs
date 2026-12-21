@@ -731,6 +731,26 @@ mod tests {
         );
     }
 
+    /// An inserted heading keeps its paragraph style and marks its
+    /// paragraph mark inside the existing properties block.
+    #[test]
+    fn an_inserted_heading_marks_its_styled_paragraph() {
+        let before = concat!("# Service Agreement\n", "\n", "Keep the receipts.\n");
+        let after = concat!(
+            "# Service Agreement\n",
+            "\n",
+            "Keep the receipts.\n",
+            "\n",
+            "## Payment Terms\n",
+        );
+        let redline = against(&render(after), &render(before), AUTHOR).unwrap();
+        assert_eq!(redline.counts.insertions, 1);
+        let document = document_xml(&redline.bytes);
+        let heading = paragraph_containing(&document, "Payment Terms");
+        assert!(heading.contains("<w:pStyle "), "{heading}");
+        assert!(heading.contains("<w:rPr><w:ins "), "{heading}");
+    }
+
     #[test]
     fn deleted_text_keeps_the_run_formatting_of_the_previous_version() {
         let with_emphasis = concat!("# Service Agreement\n", "\n", "Keep *every* receipt.\n",);

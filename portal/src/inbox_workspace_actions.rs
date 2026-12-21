@@ -352,6 +352,35 @@ mod tests {
                 ["Payment confirmation", "Receipt"]
             );
             assert!(!reviewed.conversation.work.needs_review);
+            let nobody = set_grant(
+                State(db.clone()),
+                Some(Extension(admin.clone())),
+                Path(mailbox),
+                Form(GrantForm {
+                    email: None,
+                    person_id: None,
+                    conversation_id: Some(conversation),
+                    revoke: None,
+                }),
+            )
+            .await;
+            assert!(
+                location(nobody).starts_with(&format!("/app/inbox/{conversation}?error=Choose"))
+            );
+            assert_eq!(
+                location(work(&db, &actor, conversation, work_form(WorkAction::Unassign)).await),
+                format!("/app/inbox/{conversation}")
+            );
+            let duplicate = create_mailbox(
+                Some(Extension(admin.clone())),
+                Form(CreateMailboxForm {
+                    firm_id: firm,
+                    address: "group@example.test".into(),
+                    receiving_route: "group-route@example.test".into(),
+                }),
+            )
+            .await;
+            assert!(location(duplicate).starts_with("/app/inbox?error="));
             let revoke = change_roster(&db, &admin, mailbox, person_id, true).await;
             assert_eq!(
                 revoke.headers()[LOCATION],
@@ -363,6 +392,43 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_request_finds_nothing() {
+        let db = ApplicationStore::uninitialized();
+        let form = || CreateMailboxForm {
+            firm_id: Uuid::nil(),
+            address: "group@example.test".into(),
+            receiving_route: "group-route@example.test".into(),
+        };
+        assert_eq!(
+            create_mailbox(None, Form(form())).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        let grant = GrantForm {
+            email: None,
+            person_id: None,
+            conversation_id: None,
+            revoke: None,
+        };
+        assert_eq!(
+            set_grant(State(db.clone()), None, Path(Uuid::nil()), Form(grant))
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            update_work(
+                State(db),
+                None,
+                Path(Uuid::nil()),
+                Form(work_form(WorkAction::Done))
+            )
+            .await
+            .status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     async fn change_roster(

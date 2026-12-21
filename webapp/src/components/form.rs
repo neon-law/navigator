@@ -1311,6 +1311,39 @@ mod tests {
         assert!(!plain.contains("form="), "{plain}");
     }
 
+    /// A locked radio choice renders greyed and disabled; the open choice stays selectable.
+    #[test]
+    fn a_locked_radio_choice_is_disabled_and_the_rest_stay_open() {
+        let html = dioxus_ssr::render_element(
+            Field::radio(
+                "Seat",
+                "seat",
+                vec![Choice::new("taken", "Taken"), Choice::new("open", "Open")],
+                None,
+            )
+            .locked(vec!["taken".to_owned()])
+            .render(),
+        );
+        assert_eq!(html.matches("nav-radio--locked").count(), 1, "{html}");
+        assert_eq!(html.matches("disabled").count(), 1, "{html}");
+        let unchanged = Field::text("Name", "name", "").locked(vec!["x".to_owned()]);
+        assert!(!dioxus_ssr::render_element(unchanged.render()).contains("disabled"));
+    }
+
+    /// `multiple` widens only an input, `number` is a numeric input, and `render_html` serves the field alone.
+    #[test]
+    fn input_builders_set_their_native_attributes() {
+        let files = Field::file("Files", "file").multiple().render_html();
+        assert!(files.contains("multiple"), "{files}");
+        assert!(files.contains(r#"<label class="nav-label""#), "{files}");
+        let area = dioxus_ssr::render_element(
+            Field::textarea("Notes", "notes", "", 3).multiple().render(),
+        );
+        assert!(!area.contains("multiple"), "{area}");
+        let count = dioxus_ssr::render_element(Field::number("Count", "count", "3").render());
+        assert!(count.contains(r#"type="number""#), "{count}");
+    }
+
     #[test]
     fn renders_a_native_form_with_labeled_fields_and_submit() {
         fn app() -> Element {

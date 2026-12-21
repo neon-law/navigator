@@ -133,37 +133,61 @@ pub(crate) async fn reconcile(
     };
     if let Some(events) = events {
         calendar_checked = true;
-        let matched: Vec<_> = pending
-            .iter()
-            .map(|contact| consultation(&events, &title, contact))
-            .collect();
-        let mut counts = std::collections::HashMap::new();
-        for (event, _) in matched.iter().flatten() {
-            *counts.entry(&event.id).or_insert(0) += 1;
-        }
-        for (contact, booking) in pending.into_iter().zip(matched) {
-            if let Some((event, at)) =
-                booking.filter(|(event, _)| counts.get(&event.id) == Some(&1))
-            {
-                plan_first_contacts::record_booking(
-                    &state.application_store,
-                    session.role,
-                    actor,
-                    contact.id,
-                    &event.id,
-                    at,
-                )
-                .await?;
-                booked.push(contact.id);
-            } else if contact.follow_up_at <= now {
-                follow_up.push(contact);
-            }
+        let (bookings, due) = bookings(&events, &title, pending, now);
+        follow_up = due;
+        for (contact, event, at) in bookings {
+            plan_first_contacts::record_booking(
+                &state.application_store,
+                session.role,
+                actor,
+                contact.id,
+                &event.id,
+                at,
+            )
+            .await?;
+            booked.push(contact.id);
         }
     }
     Ok(Json(serde_json::json!({
         "calendar_checked": calendar_checked, "consult_booked": booked, "follow_up_due": follow_up,
     }))
     .into_response())
+}
+
+/// Each pending contact's consultation, when exactly one contact claims that
+/// event, and the contacts still unbooked whose follow-up is due by `now`.
+#[allow(clippy::type_complexity)]
+fn bookings<'a>(
+    events: &'a [cloud::ProjectCalendarEvent],
+    title: &str,
+    pending: Vec<plan_first_contacts::PendingContact>,
+    now: chrono::DateTime<Utc>,
+) -> (
+    Vec<(
+        plan_first_contacts::PendingContact,
+        &'a cloud::ProjectCalendarEvent,
+        chrono::DateTime<Utc>,
+    )>,
+    Vec<plan_first_contacts::PendingContact>,
+) {
+    let matched: Vec<_> = pending
+        .iter()
+        .map(|contact| consultation(events, title, contact))
+        .collect();
+    let mut counts = std::collections::HashMap::new();
+    for (event, _) in matched.iter().flatten() {
+        *counts.entry(&event.id).or_insert(0) += 1;
+    }
+    let mut booked = Vec::new();
+    let mut follow_up = Vec::new();
+    for (contact, booking) in pending.into_iter().zip(matched) {
+        if let Some((event, at)) = booking.filter(|(event, _)| counts.get(&event.id) == Some(&1)) {
+            booked.push((contact, event, at));
+        } else if contact.follow_up_at <= now {
+            follow_up.push(contact);
+        }
+    }
+    (booked, follow_up)
 }
 
 fn consultation<'a>(
@@ -224,6 +248,54 @@ mod tests {
                 .map(|(matched, _)| matched.id.as_str()),
             Some("synthetic-event")
         );
+    }
+
+    #[test]
+    fn a_consultation_claimed_by_one_contact_books_it_and_the_rest_wait_or_follow_up() {
+        let contact =
+            |id: u128, email: &str, follow_up_at: &str| plan_first_contacts::PendingContact {
+                id: Uuid::from_u128(id),
+                email: email.into(),
+                accepted_at: "2026-12-01T00:00:00Z".parse().unwrap(),
+                follow_up_at: follow_up_at.parse().unwrap(),
+            };
+        let event = |id: &str, email: &str| -> cloud::ProjectCalendarEvent {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "summary": "consultation", "status": "confirmed",
+                "created": "2026-12-02T00:00:00Z",
+                "organizer": { "self": true }, "attendees": [{ "email": email }],
+                "start": { "dateTime": "2026-12-09T14:00:00-08:00" },
+                "end": { "dateTime": "2026-12-09T14:30:00-08:00" }
+            }))
+            .unwrap()
+        };
+        let events = [
+            event("shared-event", "shared@example.test"),
+            event("own-event", "booked@example.test"),
+        ];
+        let pending = vec![
+            contact(1, "shared@example.test", "2026-12-03T00:00:00Z"),
+            contact(2, "shared@example.test", "2026-12-30T00:00:00Z"),
+            contact(3, "booked@example.test", "2026-12-03T00:00:00Z"),
+            contact(4, "unbooked@example.test", "2026-12-03T00:00:00Z"),
+            contact(5, "later@example.test", "2026-12-30T00:00:00Z"),
+        ];
+        let now = "2026-12-10T00:00:00Z".parse().unwrap();
+        let (booked, follow_up) = bookings(&events, "Consultation", pending, now);
+        let booked: Vec<_> = booked
+            .iter()
+            .map(|(contact, event, at)| (contact.id, event.id.as_str(), at.to_rfc3339()))
+            .collect();
+        assert_eq!(
+            booked,
+            [(
+                Uuid::from_u128(3),
+                "own-event",
+                "2026-12-09T22:00:00+00:00".to_owned()
+            )]
+        );
+        let due: Vec<_> = follow_up.iter().map(|contact| contact.id).collect();
+        assert_eq!(due, [Uuid::from_u128(1), Uuid::from_u128(4)]);
     }
 
     /// A staged ARAG assignment and the member's direct first-contact email, for an Owner.

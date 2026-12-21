@@ -469,4 +469,89 @@ mod tests {
         )
         .is_err());
     }
+    /// Each malformed or unsupported shape is refused with the reason a
+    /// reviewer acts on: bad identities and precision are invalid, while a
+    /// provider error, an unknown locator or program is unavailable.
+    #[tokio::test]
+    async fn unsupported_or_inconsistent_evidence_is_refused() {
+        fn first(value: &mut Value) -> &mut Value {
+            &mut value["result"]["transaction"]["message"]["instructions"][0]
+        }
+        let (value, signature, sender, recipient) = fixture(false);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let short = bs58::encode([7u8; 31]).into_string();
+        let check = |bytes: &[u8], wallet: &str, locator: Option<&str>| {
+            normalize(bytes, &signature, wallet, locator).map(|_| ())
+        };
+        assert!(matches!(
+            check(&bytes, &short, None),
+            Err(EvidenceError::Invalid)
+        ));
+        assert!(matches!(
+            check(&bytes, &sender, Some("bogus")),
+            Err(EvidenceError::Unavailable)
+        ));
+        assert!(matches!(
+            check(br#"{"error":{"code":-32004}}"#, &sender, None),
+            Err(EvidenceError::Unavailable)
+        ));
+        let edit = |change: &dyn Fn(&mut Value)| {
+            let mut value = value.clone();
+            change(&mut value);
+            serde_json::to_vec(&value).unwrap()
+        };
+        let zero = edit(&|value| first(value)["parsed"]["info"]["lamports"] = 0.into());
+        assert!(matches!(
+            check(&zero, &sender, Some("instruction:0")),
+            Err(EvidenceError::Invalid)
+        ));
+        let unknown = edit(&|value| first(value)["programId"] = "Unknown1111".into());
+        assert!(matches!(
+            check(&unknown, &sender, Some("instruction:0")),
+            Err(EvidenceError::Unavailable)
+        ));
+        let mint = bs58::encode([3u8; 32]).into_string();
+        let other = bs58::encode([4u8; 32]).into_string();
+        let spl = |kind: &str, dst_mint: &str, info: Value| {
+            edit(&|value| {
+                value["result"]["meta"]["postTokenBalances"] = serde_json::json!([
+                    {"accountIndex":0,"mint":mint,"owner":sender,"uiTokenAmount":{"decimals":6}},
+                    {"accountIndex":1,"mint":dst_mint,"owner":recipient,"uiTokenAmount":{"decimals":6}}
+                ]);
+                let mut info = info.clone();
+                info["source"] = sender.clone().into();
+                info["destination"] = recipient.clone().into();
+                *first(value) = serde_json::json!({"programId":"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                    "parsed":{"type":kind,"info":info}});
+            })
+        };
+        let plain = spl("transfer", &mint, serde_json::json!({"amount":"25"}));
+        let movement = normalize(&plain, &signature, &recipient, Some("instruction:0")).unwrap();
+        assert_eq!(movement.quantity, "25");
+        assert_eq!(movement.contract, mint);
+        let crossed = spl("transfer", &other, serde_json::json!({"amount":"25"}));
+        assert!(matches!(
+            check(&crossed, &recipient, Some("instruction:0")),
+            Err(EvidenceError::Invalid)
+        ));
+        let foreign = spl(
+            "transferChecked",
+            &mint,
+            serde_json::json!({"mint":other,"tokenAmount":{"amount":"25","decimals":6}}),
+        );
+        assert!(matches!(
+            check(&foreign, &recipient, Some("instruction:0")),
+            Err(EvidenceError::Invalid)
+        ));
+
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            fetch_at(&server.uri(), &signature, &sender, None).await,
+            Err(EvidenceError::Unavailable)
+        ));
+    }
 }

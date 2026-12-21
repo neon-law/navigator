@@ -1933,6 +1933,75 @@ mod tests {
     }
 
     #[test]
+    fn dropped_tables_columns_and_odd_alter_shapes_keep_the_model_honest() {
+        let base = "CREATE TABLE person (\n id UUID PRIMARY KEY\n);\n\
+                    CREATE TABLE item (\n id UUID PRIMARY KEY,\n ,\n owner UUID REFERENCES person(id),\n editor UUID REFERENCES person(id)\n);\n";
+        let refused = |tail: &str| {
+            matches!(
+                parse_schema(&format!("{base}{tail}\n")),
+                Err(Error::UnsupportedSql(_))
+            )
+        };
+        assert!(refused("DROP TABLE absent;"));
+        assert!(refused("DROP TABLE person;"));
+        assert!(refused("ALTER TABLE item ADD CONSTRAINT item_fk FOREIGN KEY (owner, editor) REFERENCES person(id);"));
+        assert!(refused(
+            "ALTER TABLE item ALTER COLUMN absent SET NOT NULL;"
+        ));
+        assert!(refused("ALTER TABLE item OWNER TO somebody;"));
+        assert!(refused("SELECT 1;"));
+        assert!(refused(
+            "ALTER TABLE item\tADD CONSTRAINT 1bad CHECK (id IS NOT NULL);"
+        ));
+
+        let tables = parse_schema(&format!(
+            "{base}ALTER TABLE item\tADD CONSTRAINT item_id_check CHECK (id IS NOT NULL);\n\
+             ALTER TABLE item ALTER COLUMN owner SET NOT NULL;\n\
+             ALTER TABLE item DROP COLUMN owner;\n"
+        ))
+        .unwrap();
+        assert!(tables["item"].references.contains("person"));
+        let tables = parse_schema(&format!(
+            "{base}ALTER TABLE item DROP COLUMN owner;\nALTER TABLE item DROP COLUMN editor;\nDROP TABLE person;\n"
+        ))
+        .unwrap();
+        assert!(tables["item"].references.is_empty());
+        assert!(!tables.contains_key("person"));
+        assert!(!valid_check_expression("(a))(b)"));
+        assert!(assemble_migrations(&[("2026_short.sql", "SELECT 1;")]).is_err());
+    }
+
+    #[test]
+    fn nested_lookup_fields_resolve_through_their_id_columns() {
+        let postgres = parse_schema("CREATE TABLE widget (\n id UUID PRIMARY KEY\n);\n").unwrap();
+        let differences = seed_schema_differences(
+            &[(
+                "Widget.yaml",
+                "lookup_fields: [firm, brand, jurisdiction, entity_type, mailroom, address, asset, question]\nrecords: []\n",
+            )],
+            &postgres,
+        )
+        .unwrap();
+        for column in [
+            "firm_id",
+            "brand_id",
+            "jurisdiction_id",
+            "entity_type_id",
+            "mailroom_id",
+            "address_id",
+            "asset_id",
+            "question_id",
+        ] {
+            assert!(
+                differences
+                    .iter()
+                    .any(|line| line.ends_with(&format!("widget.{column}"))),
+                "{differences:?}"
+            );
+        }
+    }
+
+    #[test]
     fn seed_coverage_names_absent_tables_and_columns_without_values() {
         let postgres = parse_schema(
             "CREATE TABLE person (\n id UUID PRIMARY KEY,\n email TEXT\n);\n\

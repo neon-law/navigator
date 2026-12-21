@@ -853,6 +853,32 @@ mod tests {
         ));
     }
 
+    /// A malformed account login is refused before any team request.
+    #[tokio::test]
+    async fn team_membership_changes_refuse_a_malformed_login() {
+        let server = MockServer::start().await;
+        let client = ForgejoOrganizations::new(&server.uri(), "synthetic-token").unwrap();
+        let refused = |result: Result<(), OrganizationError>| {
+            matches!(
+                result,
+                Err(OrganizationError::Forge(ForgeError::InvalidConfig(
+                    "Forgejo account login"
+                )))
+            )
+        };
+        assert!(refused(
+            client.ensure_team_member(9, "../owners").await.map(drop)
+        ));
+        assert!(refused(client.remove_team_member(9, "-leading").await));
+        assert!(refused(
+            client
+                .ensure_repository_provisioner("sample-matter", "")
+                .await
+                .map(drop)
+        ));
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn provisioner_reads_renewed_grant_and_refuses_lost_or_foreign_binding() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};

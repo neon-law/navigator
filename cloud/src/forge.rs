@@ -1270,7 +1270,7 @@ impl ForgeService for GitHubForge {
 #[cfg(test)]
 mod tests {
     use super::{
-        FakeForge, ForgeService, GitHubForge, GITHUB_API_BASE_ENV, GITHUB_TOKEN_ENV,
+        FakeForge, ForgeError, ForgeService, GitHubForge, GITHUB_API_BASE_ENV, GITHUB_TOKEN_ENV,
         NAVIGATOR_GITHUB_APP_ID_ENV, NAVIGATOR_GITHUB_APP_PRIVATE_KEY_ENV,
         NAVIGATOR_GITHUB_INSTALLATION_ID_ENV, NAVIGATOR_GITHUB_TOKEN_ENV,
     };
@@ -1644,6 +1644,57 @@ mod tests {
         let error = forge.ensure_repository("acme").await.unwrap_err();
         assert!(error.to_string().contains("acme"), "{error}");
         assert!(error.to_string().contains("not private"), "{error}");
+    }
+
+    /// The private main read follows only the recorded repository, refuses
+    /// an archived or renamed one, and reads a missing main as absent.
+    #[tokio::test]
+    async fn private_main_reads_only_the_active_recorded_repository() {
+        let repository = |name: &str, archived: bool| {
+            json!({
+                "html_url": format!("https://github.com/an-organization/{name}"),
+                "name": name,
+                "private": true,
+                "archived": archived
+            })
+        };
+        let server = MockServer::start().await;
+        for (code, body) in [
+            ("acme", repository("acme", false)),
+            ("renamed", repository("elsewhere", false)),
+            ("shelved", repository("shelved", true)),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/repos/an-organization/{code}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+        }
+        let forge = GitHubForge::from_lookup(lookup(&[
+            (NAVIGATOR_GCP_PROJECT_ID, "example-project"),
+            (NAVIGATOR_GITHUB_ORG, "an-organization"),
+            (NAVIGATOR_GITHUB_TOKEN_ENV, "test-token"),
+            (GITHUB_API_BASE_ENV, server.uri().as_str()),
+        ]))
+        .expect("configured forge");
+        let recorded = |code: &str| format!("https://github.com/an-organization/{code}");
+        assert!(forge
+            .private_main_sha("acme", &recorded("acme"))
+            .await
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            forge
+                .private_main_sha("renamed", &recorded("renamed"))
+                .await,
+            Err(ForgeError::ForeignRepository { .. })
+        ));
+        assert!(matches!(
+            forge
+                .private_main_sha("shelved", &recorded("shelved"))
+                .await,
+            Err(ForgeError::Unsupported(_))
+        ));
     }
 
     #[tokio::test]

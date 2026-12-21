@@ -1208,6 +1208,28 @@ mod tests {
         );
     }
 
+    /// A retitled heading keeps the level the template wrote, and a
+    /// reworded quote stays a block quote.
+    #[test]
+    fn heading_and_quote_edits_keep_their_markdown_shape() {
+        let docx = export_then_edit(TEMPLATE, |document| {
+            *document = replace_paragraph_text(document, ">Fees<", ">Fees and Costs<");
+            *document = replace_paragraph_text(
+                document,
+                "Payment plans are available on request.",
+                "Payment plans are available for every client.",
+            );
+        });
+        let (plan, applied) = dry_run_import(TEMPLATE, TEMPLATE.as_bytes(), &docx).unwrap();
+        assert_eq!(plan.hunks.len(), 2, "{:?}", plan.hunks);
+        assert!(applied.contains("## Fees and Costs\n"), "{applied}");
+        assert!(
+            applied.contains("> Payment plans are available for every client."),
+            "{applied}"
+        );
+        assert!(applied.contains("# Service Agreement\n"));
+    }
+
     #[test]
     fn a_list_item_edit_keeps_its_dash_prefix() {
         let docx = export_then_edit(TEMPLATE, |document| {
@@ -1239,6 +1261,24 @@ mod tests {
         assert!(
             applied.contains("## Fees"),
             "the heading after the insert survives"
+        );
+    }
+
+    #[test]
+    fn a_paragraph_added_after_the_last_block_is_appended() {
+        let docx = export_then_edit(TEMPLATE, |document| {
+            let needle = "Payment plans are available on request.</w:t></w:r></w:p>";
+            let appended = "Payment plans are available on request.</w:t></w:r></w:p>\
+                <w:p><w:r><w:t xml:space=\"preserve\">A closing note applies.</w:t></w:r></w:p>";
+            *document = replace_paragraph_text(document, needle, appended);
+        });
+        let (plan, applied) = dry_run_import(TEMPLATE, TEMPLATE.as_bytes(), &docx).unwrap();
+        assert_eq!(plan.hunks.len(), 1, "{:?}", plan.hunks);
+        assert!(matches!(plan.hunks[0].kind, HunkKind::Inserted { .. }));
+        assert!(applied.contains("> Payment plans are available on request."));
+        assert!(
+            applied.trim_end().ends_with("A closing note applies."),
+            "{applied}"
         );
     }
 

@@ -254,6 +254,34 @@ mod tests {
         assert!(error.to_string().contains("sample-litigation"), "{error}");
     }
 
+    #[test]
+    fn a_stage_without_drafts_or_commit_reads_empty_and_bad_stages_are_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("sample-estate");
+        assert!(matches!(
+            read_staged_source(&root, "sample-estate"),
+            Err(StagedSourceError::Io { .. })
+        ));
+        let blank = |_: &str| Some("  ".to_owned());
+        assert_eq!(staged_source_dir("sample-estate", blank), None);
+        let get = |key: &str| (key == STAGE_ENV).then(|| dir.path().display().to_string());
+        assert_eq!(staged_source_dir("../escape", get), None);
+        assert_eq!(staged_source_dir("sample-estate", get), None);
+
+        write(&root, MANIFEST_FILE, b"project: sample-estate\n");
+        write(&root, SOURCE_COMMIT_FILE, b"  \n");
+        let source = read_staged_source(&root, "sample-estate").expect("staged source");
+        assert!(source.pages.is_empty());
+        assert!(source.drafts.is_empty());
+        assert_eq!(source.commit, None);
+
+        write(&root, MANIFEST_FILE, b"project: sample-estate\npages: 7\n");
+        assert!(matches!(
+            read_staged_source(&root, "sample-estate"),
+            Err(StagedSourceError::Pages(_))
+        ));
+    }
+
     /// Write a file, creating parents, so a test can describe a stage by its
     /// leaves.
     fn write(root: &Path, relative: &str, bytes: &[u8]) {

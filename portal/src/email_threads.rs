@@ -2701,6 +2701,53 @@ mod tests {
             .unwrap();
         assert_eq!(conv.notation_id, None);
         assert!(rt.signals.lock().unwrap().is_empty());
+
+        // An id that is not a UUID at all is refused back to the cockpit.
+        thread_inbound(
+            &application_store,
+            &storage().await,
+            &cap,
+            &rt,
+            &cfg(),
+            &inbound(
+                "Nick <nick@neonlaw.com>",
+                &format!("c{token}@parse.neonlaw.com"),
+                "Re: Estate plan",
+                "@link not-a-matter-id",
+            ),
+            "inbound/link-malformed.eml",
+        )
+        .await
+        .unwrap();
+        let conv = store::email_conversations::by_token(&application_store, token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(conv.notation_id, None);
+        assert!(cap
+            .captured()
+            .iter()
+            .any(|message| message.body.contains("is not a valid matter id")));
+
+        // A reply naming a conversation token nobody opened is ignored.
+        let sent = cap.captured().len();
+        thread_inbound(
+            &application_store,
+            &storage().await,
+            &cap,
+            &rt,
+            &cfg(),
+            &inbound(
+                "Nick <nick@neonlaw.com>",
+                "c000000000000000000000000000000ff@parse.neonlaw.com",
+                "Re: Estate plan",
+                "@close",
+            ),
+            "inbound/link-unknown-token.eml",
+        )
+        .await
+        .unwrap();
+        assert_eq!(cap.captured().len(), sent);
         });
     }
 

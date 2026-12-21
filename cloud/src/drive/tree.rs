@@ -1740,4 +1740,163 @@ mod tests {
             server.verify().await;
         }
     }
+
+    /// A root the provider does not report (404) is not a Projects folder,
+    /// so no tree operation lists, creates, or inspects beneath it.
+    #[tokio::test]
+    async fn every_tree_operation_refuses_a_root_outside_the_shared_drive() {
+        let server = MockServer::start().await;
+        let drive = google(&server);
+        assert!(matches!(
+            drive.find_child_folder("root", "Work Product").await,
+            Err(DriveError::TreeBoundary)
+        ));
+        assert!(matches!(
+            drive
+                .ensure_child_folder_with_id("root", "Work Product", "reserved")
+                .await,
+            Err(DriveError::TreeBoundary)
+        ));
+        assert!(matches!(
+            drive.ensure_child_folder("root", "Work Product").await,
+            Err(DriveError::TreeBoundary)
+        ));
+        assert!(matches!(
+            drive.list_tree_items("root").await,
+            Err(DriveError::TreeBoundary)
+        ));
+        assert!(matches!(
+            drive.folder_access("root").await,
+            Err(DriveError::TreeBoundary)
+        ));
+        let requests = server.received_requests().await.expect("requests");
+        assert!(requests
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+    }
+
+    async fn ingest_root(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/files/root"))
+            .and(query_param("fields", "id,mimeType,driveId,trashed"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(metadata(false, true)))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn listing_and_capability_failures_surface_as_provider_errors() {
+        for (status, body) in [(503, "{}"), (200, "not-json")] {
+            let server = MockServer::start().await;
+            ingest_root(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/files/root"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .mount(&server)
+                .await;
+            let drive = google(&server);
+            let listing = drive.find_child_folder("root", "Work Product").await;
+            let access = drive.folder_access("root").await;
+            if status == 503 {
+                assert!(matches!(listing, Err(DriveError::Api { status: 503, .. })));
+                assert!(matches!(access, Err(DriveError::Api { status: 503, .. })));
+            } else {
+                assert!(matches!(
+                    listing,
+                    Err(DriveError::Response {
+                        action: "checking tree listing capability",
+                        ..
+                    })
+                ));
+                assert!(matches!(
+                    access,
+                    Err(DriveError::Response {
+                        action: "reading folder capabilities",
+                        ..
+                    })
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn two_same_named_children_are_never_chosen_between() {
+        let server = MockServer::start().await;
+        root_metadata(&server).await;
+        children(
+            &server,
+            "root",
+            serde_json::json!({"files":[
+                child("a", "Work Product", FOLDER_MIME_TYPE, "root"),
+                child("b", "Work Product", FOLDER_MIME_TYPE, "root"),
+            ]}),
+        )
+        .await;
+        assert!(matches!(
+            google(&server)
+                .ensure_child_folder("root", "Work Product")
+                .await,
+            Err(DriveError::AmbiguousFolderName { count: 2 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn reserved_folder_conflicts_and_unreadable_bodies_fail_closed() {
+        // The probe and the post-conflict readback both miss: the conflict is
+        // never adopted on faith.
+        let server = MockServer::start().await;
+        root_metadata(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/files"))
+            .respond_with(ResponseTemplate::new(409))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            google(&server)
+                .ensure_child_folder_with_id("root", "Work Product", "reserved")
+                .await,
+            Err(DriveError::Api { status: 404, .. })
+        ));
+
+        let server = MockServer::start().await;
+        root_metadata(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/files/reserved"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            google(&server)
+                .ensure_child_folder_with_id("root", "Work Product", "reserved")
+                .await,
+            Err(DriveError::Response {
+                action: "checking reserved folder",
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn item_permission_reads_require_a_readable_item() {
+        for (status, body) in [(503, "{}"), (200, "not-json")] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/files/item"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .mount(&server)
+                .await;
+            let error = google(&server).item_permissions("item").await.unwrap_err();
+            if status == 503 {
+                assert!(matches!(error, DriveError::Api { status: 503, .. }));
+            } else {
+                assert!(matches!(
+                    error,
+                    DriveError::Response {
+                        action: "checking item drive",
+                        ..
+                    }
+                ));
+            }
+        }
+    }
 }

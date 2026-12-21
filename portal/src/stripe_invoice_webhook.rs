@@ -817,6 +817,7 @@ mod tests {
         signed_webhook_bodies_are_refused(account).await;
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn signed_webhook_bodies_are_refused(account: &str) {
         let account = account.to_string();
         store::test_support::with_postgres(async move {
@@ -868,6 +869,25 @@ mod tests {
                     &account,
                     &ignored,
                     Some(&sign(secret, &ignored, now))
+                )
+                .await,
+                StatusCode::NO_CONTENT
+            );
+            // A chargeback no ledger payment records is dropped without retry.
+            let dispute = serde_json::to_vec(&serde_json::json!({
+                "type": "charge.dispute.created",
+                "account": account,
+                "livemode": live,
+                "data": { "object": { "id": "dp_sample", "charge": "ch_unrecorded_sample" } }
+            }))
+            .unwrap();
+            assert_eq!(
+                post(
+                    &state,
+                    firm,
+                    &account,
+                    &dispute,
+                    Some(&sign(secret, &dispute, now))
                 )
                 .await,
                 StatusCode::NO_CONTENT

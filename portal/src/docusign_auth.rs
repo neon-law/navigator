@@ -533,4 +533,45 @@ LwIDAQAB
         let minted = auth.mint(0).await.expect("mint succeeds");
         assert_eq!(minted.expires_in, 3600, "absent expires_in defaults to 1h");
     }
+
+    #[test]
+    fn only_a_plain_http_loopback_host_counts_as_loopback() {
+        use super::is_loopback_http;
+        assert!(!is_loopback_http("https://127.0.0.1"));
+        assert!(is_loopback_http("http://[::1]:8080/oauth"));
+        assert!(!is_loopback_http("http://[2001:db8::1]/"));
+    }
+
+    #[tokio::test]
+    async fn mint_names_a_bad_key_and_a_provider_outage_apart() {
+        use crate::signature::SignatureError;
+        let server = MockServer::start().await;
+        let unsigned = DocuSignJwtAuth::new("ik", "user", server.uri(), b"not a pem".to_vec())
+            .expect("loopback mock server uri is allowed");
+        assert!(matches!(
+            unsigned.mint(0).await,
+            Err(SignatureError::Authentication(_))
+        ));
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let auth = DocuSignJwtAuth::new("ik", "user", server.uri(), test_priv_pem().into_bytes())
+            .expect("loopback mock server uri is allowed");
+        assert!(matches!(
+            auth.mint(0).await,
+            Err(SignatureError::Provider(_))
+        ));
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "access_token": "synthetic-grant" })),
+            )
+            .mount(&server)
+            .await;
+        assert_eq!(auth.mint_access_token(0).await.unwrap(), "synthetic-grant");
+    }
 }

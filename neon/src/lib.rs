@@ -469,3 +469,26 @@ pub fn brand() -> Site {
         public_dioxus: Box::new(public_dioxus_routers),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use views::brand::BrandKey;
+
+    /// The served sitemap and `llms.txt` index the state's workshop catalog
+    /// on top of each brand's own pages.
+    #[tokio::test]
+    async fn the_served_index_covers_each_brands_own_pages() {
+        let state = portal::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        for key in [BrandKey::Neon, BrandKey::Vesta] {
+            let paths = super::sitemap_paths(&state, key);
+            assert!(paths.is_superset(&super::sitemap_for(&[], key)));
+            assert!(paths.contains("/"));
+            let index = super::llms_txt(&state, key);
+            assert!(index.pages.len() >= super::llms_for(&[], key).pages.len());
+            assert!(!index.title.is_empty());
+        }
+    }
+}

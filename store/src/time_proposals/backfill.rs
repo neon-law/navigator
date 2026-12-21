@@ -405,4 +405,14 @@ mod unit {
             "Internal note"
         );
     }
+
+    #[test]
+    fn a_long_subject_is_clipped_and_an_unknown_direction_reads_as_a_note() {
+        let (minutes, narrative) =
+            communication("sms", "sideways", Some(&"word ".repeat(80)), None);
+        assert_eq!(minutes, 6);
+        assert_eq!(narrative.chars().count(), "Internal note: ".len() + 200);
+        assert!(narrative.ends_with('…'));
+        assert_eq!(super::default_minutes("unlisted"), 6);
+    }
 }

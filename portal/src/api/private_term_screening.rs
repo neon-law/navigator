@@ -242,6 +242,25 @@ mod tests {
             "synthetic-source-token".parse().unwrap(),
         );
         assert!(verify_push_access(&headers, &github.uri()).await.is_ok());
+
+        let refused = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPOSITORY}")))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&refused)
+            .await;
+        assert!(verify_push_access(&headers, &refused.uri()).await.is_err());
+        let read_only = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/repos/{REPOSITORY}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "full_name": REPOSITORY, "archived": false, "permissions": {"push": false}
+            })))
+            .mount(&read_only)
+            .await;
+        assert!(verify_push_access(&headers, &read_only.uri())
+            .await
+            .is_err());
     }
 
     #[test]
@@ -302,6 +321,15 @@ mod tests {
 
             let browser = screen(session.clone(), request(&[], &[&point])).await;
             assert!(matches!(browser, Err(ApiError::Forbidden)));
+            let mounted = super::screen(
+                State(state.clone()),
+                AuthedSession(session.clone()),
+                headers.clone(),
+                None,
+                Json(request(&[], &[&point])),
+            )
+            .await;
+            assert!(matches!(mounted, Err(ApiError::Forbidden)));
             session.source = SessionSource::Cli;
             let mut elevated = session.clone();
             elevated.role = store::persons::Role::Admin;
@@ -328,6 +356,16 @@ mod tests {
             let body = body.expect("an evaluated batch");
             assert_eq!(body.evaluations.len(), 1);
             assert!(!body.term_outputs.is_empty() || body.unresolved_projects == 1);
+
+            let person = session.person_id.unwrap();
+            while BUDGET.consume(person, 1, Instant::now()) {}
+            let (status, Json(body)) = screen(session.clone(), request(&[], &[&point]))
+                .await
+                .unwrap();
+            assert_eq!(
+                (status, body.is_none()),
+                (StatusCode::TOO_MANY_REQUESTS, true)
+            );
         })
         .await;
     }
