@@ -37,9 +37,11 @@ archives.
 
 ## Confidentiality before publication
 
-Use [the confidentiality check](docs/public-contributor-safety.md#check-before-sharing) before committing code or other
-files, pushing a branch, or creating or editing a Linear issue, PR, comment, or attachment. Use the authenticated local
-Pre-Filing PII Check where specified, and review forms it cannot inspect. Stop on findings or incomplete coverage.
+On a lawyer machine, use [the confidentiality check](docs/public-contributor-safety.md#check-before-sharing) before
+committing code or other files, pushing a branch, or creating or editing a Linear issue, PR, comment, or attachment. Use
+the authenticated local Pre-Filing PII Check where specified, and review forms it cannot inspect. Stop on findings or
+incomplete coverage. A [Software Factory](docs/glossary/software-factory.md) — Cursor, Obvious, or Devin — is exempt
+from the check while it receives no client data.
 
 ## Current contracts
 

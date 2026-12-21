@@ -42,6 +42,11 @@ permission to place sensitive material somewhere it does not scan.
 
 ## Check before sharing
 
+Run this check on a lawyer machine, where client data can be present. A [Software Factory](glossary/software-factory.md)
+— Cursor, Obvious, or Devin — is exempt because a lawyer gives it no client data. Its commits, pushes, and PR text
+remain subject to every rule in [What may never be public](#what-may-never-be-public) and to the always-required public
+snapshot audit and PII scan. A factory that receives client data loses the exemption until the material is removed.
+
 Sign in with `navigator site login` for the Firm whose identifiers must be protected. A Clerk, Lawyer, Admin, or Owner
 can run the authenticated check with GitHub push permission to the Navigator source repository. Set
 `NAVIGATOR_SCREENING_GITHUB_TOKEN` to a fine-grained token for that repository so the selected Navigator deployment can

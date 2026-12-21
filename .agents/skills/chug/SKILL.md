@@ -16,7 +16,7 @@ description: Triage Linear, ship five ready issues in one pull request, close th
    authorizes the delegation. Each follows [implement-issue](../implement-issue/SKILL.md) and returns its verdict or one
    signed commit with test evidence, ending `Closes <ID>` when it meets every acceptance criterion and `Refs <ID>`
    otherwise. Replace a shipped or blocked issue with the next ready one until five commits pass or the queue runs dry.
-5. **Publish.** Cherry-pick the commits, signed, onto one branch. Run the
+5. **Publish.** Cherry-pick the commits, signed, onto one branch. On a lawyer machine, run the
    [confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing) against each Firm host and
    `navigator validate`, then open one PR with [create-pr](../create-pr/SKILL.md) that carries every trailer.
 6. **Merge.** Follow the [PR merge loop](../../../docs/agent-workflows.md#follow-a-pr-to-merge) until the merge commit

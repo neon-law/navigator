@@ -30,10 +30,10 @@ workflow. Deliver up to 25 issues across five batches, using only issues that me
 
 5. Assign one subagent and one worktree from refreshed `origin/main` to each batch. Run in waves within the available
    concurrency limit. Each child follows [implement-issue](../implement-issue/SKILL.md) and writes one signed commit per
-   completed issue. Use [create-pr](../create-pr/SKILL.md) for one PR per batch. Apply the [confidentiality
-   check](../../../docs/public-contributor-safety.md#check-before-sharing), run the repository gate, verify affected
-   entry points, and run the browser gate for UI changes. Use synthetic fixtures. Add `Closes` for issues the PR
-   fulfills and `Refs` for partial work.
+   completed issue. Use [create-pr](../create-pr/SKILL.md) for one PR per batch. On a lawyer machine, apply the
+   [confidentiality check](../../../docs/public-contributor-safety.md#check-before-sharing), run the repository gate,
+   verify affected entry points, and run the browser gate for UI changes. Use synthetic fixtures. Add `Closes` for
+   issues the PR fulfills and `Refs` for partial work.
 6. Follow each PR with [push-changes](../push-changes/SKILL.md) until GitHub reports it merged. Fix failed checks
    and reviews on the current PR head and use App-owned merge. Fetch `origin/main` and verify each squash commit is an
    ancestor. Read back the linked Linear issues and verify their state against the acceptance criteria.
