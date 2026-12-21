@@ -4108,4 +4108,91 @@ mod tests {
             "{message}"
         );
     }
+    #[test]
+    fn flatten_paints_only_printable_checked_and_located_widgets() {
+        use lopdf::{dictionary, Document, Object, Stream, StringFormat};
+        let boxes = [
+            "checked",
+            "hidden_box",
+            "stateless",
+            "unchecked",
+            "no_stream",
+            "no_rect_box",
+        ]
+        .map(|name| super::FieldSpec::Checkbox {
+            name: name.into(),
+            on_state: "Yes".into(),
+        });
+        let texts = ["blank_text", "hidden_text", "no_rect_text", "shown_text"]
+            .map(|name| super::FieldSpec::Text { name: name.into() });
+        let blank = super::blank_acroform_with(&[boxes.as_slice(), texts.as_slice()].concat());
+        let mut doc = Document::load_mem(&blank).unwrap();
+        let check = doc.add_object(Object::Stream(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 14.into(), 14.into()] },
+            b"q 0 0 0 rg 2 2 10 10 re f Q".to_vec(),
+        )));
+        let ids: Vec<_> = doc.objects.keys().copied().collect();
+        for id in ids {
+            let Some(Object::Dictionary(d)) = doc.objects.get_mut(&id) else {
+                continue;
+            };
+            let Ok(name) = d.get(b"T").and_then(Object::as_str).map(<[u8]>::to_vec) else {
+                continue;
+            };
+            let text =
+                |value: &str| Object::String(value.as_bytes().to_vec(), StringFormat::Literal);
+            match name.as_slice() {
+                b"checked" => {
+                    d.set("AS", Object::Name(b"Yes".to_vec()));
+                    d.set("AP", dictionary! { "N" => dictionary! { "Yes" => check } });
+                }
+                b"hidden_box" => {
+                    d.set("AS", Object::Name(b"Yes".to_vec()));
+                    d.set("F", Object::Integer(6));
+                }
+                b"stateless" => {
+                    d.remove(b"AS");
+                }
+                b"no_stream" => d.set("AS", Object::Name(b"Yes".to_vec())),
+                b"no_rect_box" => {
+                    d.set("AS", Object::Name(b"Yes".to_vec()));
+                    d.set("AP", dictionary! { "N" => dictionary! { "Yes" => check } });
+                    d.remove(b"Rect");
+                }
+                b"blank_text" => d.set("V", text("")),
+                b"hidden_text" => {
+                    d.set("V", text("Hidden Value"));
+                    d.set("F", Object::Integer(2));
+                }
+                b"no_rect_text" => {
+                    d.set("V", text("Unplaced Value"));
+                    d.remove(b"Rect");
+                }
+                b"shown_text" => d.set("V", text("Printed Value")),
+                _ => {}
+            }
+        }
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let flat = super::flatten(&bytes).unwrap();
+        assert!(super::field_names(&flat).unwrap().is_empty());
+        let text = super::page_text(&flat).unwrap();
+        assert!(text.contains("Printed Value"), "{text}");
+        assert!(!text.contains("Hidden Value"), "{text}");
+        assert!(!text.contains("Unplaced Value"), "{text}");
+        let out = Document::load_mem(&flat).unwrap();
+        let stamps: usize = out
+            .page_iter()
+            .map(|pid| {
+                String::from_utf8_lossy(&out.get_page_content(pid))
+                    .matches("NavFlatX")
+                    .count()
+            })
+            .sum();
+        assert_eq!(
+            stamps, 1,
+            "only the printable, checked, located box is stamped"
+        );
+    }
 }

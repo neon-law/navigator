@@ -336,4 +336,44 @@ mod tests {
         bytes[start + 24..start + 28].copy_from_slice(&size.to_le_bytes());
         bytes
     }
+    #[test]
+    fn empty_ole_macro_encrypted_and_incomplete_packages_fail_closed() {
+        assert!(matches!(validate_zip(&[]), Err(WordError::CorruptPackage)));
+        let mut ole = super::OLE_COMPOUND_FILE_HEADER.to_vec();
+        ole.extend_from_slice(b"rest of a legacy compound file");
+        assert!(matches!(
+            validate_zip(&ole),
+            Err(WordError::EncryptedPackage)
+        ));
+        assert!(matches!(
+            validate_zip(&synthetic_package(&[("word/vbaProject.bin", 4)])),
+            Err(WordError::MacroEnabledPackage)
+        ));
+        assert!(matches!(
+            validate_zip(&synthetic_package(&[("EncryptionInfo", 4)])),
+            Err(WordError::EncryptedPackage)
+        ));
+
+        let mut bytes = Cursor::new(Vec::new());
+        let mut archive = zip::ZipWriter::new(&mut bytes);
+        archive
+            .start_file(
+                "[Content_Types].xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        archive.write_all(b"<Types/>").unwrap();
+        archive.finish().unwrap();
+        assert!(matches!(
+            validate_zip(&bytes.into_inner()),
+            Err(WordError::CorruptPackage)
+        ));
+    }
+
+    #[test]
+    fn only_a_docx_extension_names_a_word_upload() {
+        assert!(super::is_docx_filename("Engagement.DOCX"));
+        assert!(!super::is_docx_filename("engagement.pdf"));
+        assert!(!super::is_docx_filename("no-extension"));
+    }
 }

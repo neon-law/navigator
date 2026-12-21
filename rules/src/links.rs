@@ -364,4 +364,41 @@ mod tests {
             assert_eq!(relative_file_part(t), None, "{t} should be skipped");
         }
     }
+    #[test]
+    fn reference_definition_titles_must_be_complete() {
+        assert_eq!(relative_file_part("?query=1"), None);
+        assert_eq!(reference_definition("    [deep]: indented.md"), None);
+        assert_eq!(reference_definition("[label]: <>"), Some(String::new()));
+        assert_eq!(
+            reference_definition("[a]: a.md 'single quoted'"),
+            Some("a.md".to_string())
+        );
+        assert_eq!(
+            reference_definition("[a]: a.md (parenthesized)"),
+            Some("a.md".to_string())
+        );
+        assert_eq!(
+            reference_definition(r#"[a]: a.md "escaped \" quote""#),
+            Some("a.md".to_string())
+        );
+        assert_eq!(reference_definition(r#"[a]: a.md "never closed"#), None);
+        assert_eq!(reference_definition("[a]: a.md (closed) trailing"), None);
+    }
+
+    #[test]
+    fn heading_and_link_edge_cases() {
+        let anchors = document_anchors("####### Seven hashes\n#Hashtag\n## Real\n");
+        assert!(anchors.contains("real"), "{anchors:?}");
+        assert_eq!(anchors.len(), 1, "{anchors:?}");
+        assert_eq!(
+            heading_slug("Read [docs](a(b).md) first"),
+            "read-docs-first"
+        );
+        assert_eq!(link_targets("See [x](a(b).md) now"), vec!["a(b).md"]);
+        assert_eq!(link_targets("Stray ](orphan.md) here"), vec!["orphan.md"]);
+        assert_eq!(
+            link_targets("![a [nested] alt](img.png) and [b](b.md)"),
+            vec!["b.md"]
+        );
+    }
 }

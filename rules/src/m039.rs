@@ -148,4 +148,14 @@ mod tests {
         let once = fixed("See [ home ](u).\n");
         assert!(M039NoSpaceInLinks.lint(&f(&once)).is_empty());
     }
+    #[test]
+    fn fix_copies_plain_brackets_and_stops_at_an_unclosed_one() {
+        assert_eq!(
+            fixed("A [note] then [ home ](u) and [ ](v) and [open\n"),
+            "A [note] then [home](u) and [ ](v) and [open\n"
+        );
+        assert!(M039NoSpaceInLinks
+            .lint(&f("An [unclosed bracket\n"))
+            .is_empty());
+    }
 }

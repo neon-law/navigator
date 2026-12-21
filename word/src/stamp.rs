@@ -330,4 +330,28 @@ mod tests {
         let text = crate::package_text("motion.docx", &stamped).unwrap();
         assert!(text.contains("Case No. 00-0-00000-00"), "{text}");
     }
+    #[test]
+    fn properties_empty_runs_and_unterminated_xml_pass_through() {
+        assert!(is_stampable("word/header2.xml"));
+        assert!(!is_stampable("word/header2.rels"));
+        assert!(!is_stampable("word/styles.xml"));
+        let xml = concat!(
+            "<w:pPr/><w:p><w:pPr/><w:r><w:t/></w:r></w:p>",
+            "<w:p><w:r><w:tab/><w:t xml:space=\"preserve\">Case No.: </w:t><w:t>____</w:t></w:r></w:p>",
+            "<w:p><w:r><w:t>Case No.: ____"
+        );
+        let (stamped, filled) = stamp_xml(xml, &[case("00-0-00000-00")]);
+        assert_eq!(filled, 1, "{stamped}");
+        assert!(
+            stamped.starts_with("<w:pPr/><w:p><w:pPr/><w:r><w:t/>"),
+            "{stamped}"
+        );
+        assert!(stamped.contains(">00-0-00000-00</w:t>"), "{stamped}");
+        assert!(
+            stamped.ends_with("<w:p><w:r><w:t>Case No.: ____"),
+            "{stamped}"
+        );
+        assert_eq!(text_of("<w:p><w:r><w:t>open"), "");
+        assert_eq!(text_of("<w:p><w:r><w:t"), "");
+    }
 }

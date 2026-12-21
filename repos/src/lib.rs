@@ -119,16 +119,6 @@ pub fn clone_url(base: &str, project_id: Uuid) -> String {
     format!("{}/projects/{project_id}.git", base.trim_end_matches('/'))
 }
 
-/// The public clone URL for a Project code: `<base>/projects/<code>.git`.
-///
-/// The code is stored on `projects.code` and is also the bare repo
-/// directory name. The caller is responsible for passing a schema-validated
-/// code; this function only formats the public URL.
-#[must_use]
-pub fn clone_url_for_code(base: &str, code: &str) -> String {
-    format!("{}/projects/{code}.git", base.trim_end_matches('/'))
-}
-
 /// Where every Project's bare repo lives, and how they are created.
 ///
 /// Cheap to clone (`root` is a `PathBuf`); construct once at boot and

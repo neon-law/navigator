@@ -685,4 +685,34 @@ mod tests {
             super::render_assumptions("Value: {{ plan.target_minutes.everything }}.", |_| None);
         assert_eq!(rendered, "Value: .");
     }
+    #[test]
+    fn blank_nonscalar_and_mistyped_notations_are_refused() {
+        assert!(matches!(
+            parse(&ESTATES.replace("name: Nevada Estates Playbook", "name: \"  \"")),
+            Err(ProjectSkillError::Empty("name"))
+        ));
+        assert!(matches!(
+            parse(&ESTATES.replace("name: Nevada Estates Playbook", "name: [a, b]")),
+            Err(ProjectSkillError::NotAScalar("name"))
+        ));
+        assert!(matches!(
+            parse(&ESTATES.replace(
+                "notations:\n  - onboarding__letter",
+                "notations: onboarding__letter"
+            )),
+            Err(ProjectSkillError::NotASequence("notations"))
+        ));
+        assert!(matches!(
+            parse(&ESTATES.replace("  - onboarding__letter", "  - 7")),
+            Err(ProjectSkillError::NotASequence("notations"))
+        ));
+    }
+
+    #[test]
+    fn an_unclosed_assumption_span_renders_as_written() {
+        let rendered = super::render_assumptions("Fee {{ fee }}; {{open", |key| {
+            (key == "fee").then(|| "$500".to_string())
+        });
+        assert_eq!(rendered, "Fee $500; {{open");
+    }
 }

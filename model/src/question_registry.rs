@@ -299,35 +299,6 @@ impl QuestionType {
         })
     }
 
-    /// The glossary term this type documents, for LSP hover and the docs
-    /// grammar. `None` for custom primitives, which have no glossary entity.
-    #[must_use]
-    pub fn glossary_term(&self) -> Option<&'static str> {
-        use QuestionType::{
-            Address, Addresses, Country, Credential, Credentials, Disclosure, Disclosures,
-            Entities, Entity, EntityType, EntityTypes, Filing, Filings, Issuance, Issuances,
-            Jurisdiction, Jurisdictions, Notarization, People, Person, Project, Role, Roles,
-            Schedule, Signature,
-        };
-        Some(match self {
-            Schedule => "Schedule",
-            Person | People => "Person",
-            Entity | Entities => "Entity",
-            Address | Addresses => "Address",
-            Role | Roles => "Person Entity Role",
-            Filing | Filings => "Filing",
-            Credential | Credentials => "Credential",
-            Disclosure | Disclosures => "Disclosure",
-            Issuance | Issuances => "Share Issuance",
-            Signature => "Signature",
-            Notarization => "Notarization",
-            Jurisdiction | Jurisdictions | Country => "Jurisdiction",
-            EntityType | EntityTypes => "Entity Type",
-            Project => "Project",
-            _ => return None,
-        })
-    }
-
     /// The row parts an aggregate collects, or `&[]` for a singular. Today
     /// only `people` renders as a multi-part row widget; other aggregates
     /// collect a single reference per row.
@@ -626,5 +597,22 @@ mod tests {
         assert!(QuestionType::Person.row_parts().is_empty());
         assert!(answer_type_is_aggregate("people_list"));
         assert!(!answer_type_is_aggregate("string"));
+    }
+    #[test]
+    fn only_country_questions_filter_jurisdictions_and_roles_name_their_metadata() {
+        assert_eq!(
+            QuestionType::Country.jurisdiction_type_filter(),
+            Some("country")
+        );
+        assert_eq!(QuestionType::Jurisdiction.jurisdiction_type_filter(), None);
+        assert_eq!(
+            metadata_keys_for_state("entity__nonprofit"),
+            vec!["nonprofit", "nonprofit_legal_name"]
+        );
+        assert_eq!(
+            metadata_keys_for_state("person__worker"),
+            vec!["worker", "worker_legal_name"]
+        );
+        assert_eq!(metadata_keys_for_state("person__spouse"), vec!["spouse"]);
     }
 }

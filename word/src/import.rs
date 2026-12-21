@@ -1660,4 +1660,89 @@ mod tests {
             "{report}"
         );
     }
+    #[test]
+    fn hunks_summarize_abbreviated_and_report_full_blocks() {
+        let long = "word ".repeat(30);
+        let replaced = Hunk {
+            source: 0..4,
+            kind: HunkKind::Replaced {
+                old: "old  text".into(),
+                new: long.clone(),
+            },
+        };
+        let inserted = Hunk {
+            source: 4..4,
+            kind: HunkKind::Inserted {
+                new: "Added line".into(),
+            },
+        };
+        let deleted = Hunk {
+            source: 4..9,
+            kind: HunkKind::Deleted {
+                old: "Gone\nline".into(),
+            },
+        };
+        assert!(replaced
+            .summary()
+            .starts_with("replaced \"old text\" with \"word word"));
+        assert!(
+            replaced.summary().ends_with("…\""),
+            "{}",
+            replaced.summary()
+        );
+        assert_eq!(inserted.summary(), "inserted \"Added line\"");
+        assert_eq!(deleted.summary(), "deleted \"Gone line\"");
+        assert_eq!(inserted.replacement(), "Added line");
+        assert_eq!(deleted.replacement(), "");
+        let plan = ImportPlan {
+            template_path: "templates/example.md".into(),
+            hunks: vec![inserted, deleted],
+        };
+        assert_eq!(diff_report(&plan), "+ Added line\n- Gone\n- line\n");
+    }
+
+    #[test]
+    fn frontmatter_without_a_body_or_closer_has_no_body_offset_past_it() {
+        assert_eq!(
+            body_offset("---\ntitle: T\n---"),
+            "---\ntitle: T\n---".len()
+        );
+        assert_eq!(body_offset("---\ntitle: T\n"), 0);
+        assert_eq!(body_offset("No frontmatter."), 0);
+    }
+
+    #[test]
+    fn word_runs_become_markdown_emphasis_and_breaks() {
+        use super::{comment_text, normalize, paragraph_markdown, paragraph_text};
+        let xml = concat!(
+            "<w:p><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>Both</w:t></w:r>",
+            "<w:r><w:rPr><w:b w:val=\"0\"/></w:rPr><w:t xml:space=\"preserve\"> plain</w:t></w:r>",
+            "<w:r><w:t> run</w:t></w:r>",
+            "<w:r><w:rPr><w:i w:val=\"true\"/></w:rPr><w:t> tilted</w:t></w:r>",
+            "<w:r><w:rPr></w:rPr></w:r></w:p>"
+        );
+        assert_eq!(
+            paragraph_markdown(xml, false),
+            "***Both*** plain run *tilted*"
+        );
+        assert_eq!(
+            paragraph_text("<w:p><w:r><w:t>one</w:t><w:br/><w:t>two</w:t></w:r></w:p>"),
+            "one\ntwo"
+        );
+        assert_eq!(paragraph_text("<w:p><w:r><w:t>open"), "");
+        assert_eq!(paragraph_text("<w:p><w:r><w:t xml:space"), "");
+        assert_eq!(
+            comment_text(
+                "<w:p><w:r><w:t>First</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>"
+            ),
+            "First Second"
+        );
+        assert_eq!(comment_text("<w:r><w:t>Bare</w:t></w:r>"), "Bare");
+        assert_eq!(comment_text("<w:p><w:r><w:t>Cut</w:t>"), "Cut");
+        let signer = char::from_u32(0xE000).unwrap();
+        assert_eq!(
+            normalize("Shares:\u{a0}\u{a0}\u{a0} done"),
+            format!("Shares:{signer} done")
+        );
+    }
 }

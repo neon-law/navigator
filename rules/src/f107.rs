@@ -1267,4 +1267,17 @@ mod tests {
             F107SignaturePlaceholders.lint(&file(body)),
         );
     }
+    #[test]
+    fn delivery_spellings_round_trip() {
+        for delivery in [
+            super::SignerDelivery::Embedded,
+            super::SignerDelivery::Emailed,
+        ] {
+            assert_eq!(
+                super::SignerDelivery::parse(delivery.as_str()),
+                Some(delivery)
+            );
+        }
+        assert_eq!(super::SignerDelivery::parse("courier"), None);
+    }
 }

@@ -39,13 +39,6 @@ pub struct Provenance<'a> {
 }
 
 impl Provenance<'_> {
-    /// The XML part. One self-contained element; attributes are escaped for
-    /// XML the same way the renderer escapes every other part.
-    #[must_use]
-    pub fn to_xml(&self) -> String {
-        self.with_blocks("")
-    }
-
     pub(crate) fn with_blocks(&self, markdown: &str) -> String {
         use std::fmt::Write as _;
         let mut blocks = String::new();

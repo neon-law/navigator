@@ -587,10 +587,6 @@ impl WorkspaceConfig {
         }
         missing
     }
-
-    pub fn drive_coordinates_from_env(&self) -> Result<DriveCoordinates, WorkspaceConfigError> {
-        self.drive_coordinates(|key| std::env::var(key).ok())
-    }
 }
 
 #[cfg(test)]

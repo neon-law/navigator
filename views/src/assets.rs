@@ -968,4 +968,11 @@ mod tests {
         // image rather than a `<picture>` of 404s.
         assert!(responsive_picture("no-such-photo", "100vw").is_none());
     }
+    #[test]
+    fn css_single_quoted_escapes_every_character_that_could_end_the_string() {
+        assert_eq!(
+            super::css_single_quoted("a\\b'c<d>e\nf\rg\u{c}h\u{7}i"),
+            "a\\\\b\\27 c\\3C d\\3E e\\A f\\D g\\C h\\7 i"
+        );
+    }
 }

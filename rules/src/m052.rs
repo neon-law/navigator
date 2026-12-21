@@ -181,4 +181,13 @@ mod tests {
             .lint(&f("See [home](https://x).\n"))
             .is_empty());
     }
+    #[test]
+    fn nested_escaped_collapsed_and_blank_labels_resolve_against_definitions() {
+        let body =
+            "See [a [nested] \\] text][Two  Words], [x](a(b)), [Ref][], [y][ ] and [open\n\n\
+                    [two words]: https://example.com\n[ref]: https://example.org\n";
+        let v = M052ReferenceLinksImages.lint(&f(body));
+        assert!(v.is_empty(), "{v:?}");
+        assert_eq!(M052ReferenceLinksImages.code(), "M052");
+    }
 }

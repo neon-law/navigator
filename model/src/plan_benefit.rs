@@ -98,3 +98,68 @@ impl PlanBenefitTerms {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{PlanBenefitTerms, PlanCapShape};
+
+    fn terms(cap_shape: PlanCapShape) -> PlanBenefitTerms {
+        PlanBenefitTerms {
+            cap_shape,
+            cap_cents: None,
+            cap_minutes: None,
+            contested_cap_cents: None,
+            plan_rate_cents_per_hour: None,
+            paralegal_rate_cents_per_hour: None,
+            member_rate_cents_per_hour: None,
+        }
+    }
+
+    #[test]
+    fn every_shape_spelling_round_trips_and_unknown_names_list_the_choices() {
+        for shape in [
+            PlanCapShape::HourlyCap,
+            PlanCapShape::DollarCap,
+            PlanCapShape::ContestedUncontested,
+            PlanCapShape::ConsultOnly,
+            PlanCapShape::FlatFee,
+        ] {
+            assert_eq!(shape.as_str().parse::<PlanCapShape>(), Ok(shape));
+            assert_eq!(
+                shape.as_str().replace('_', "-").parse::<PlanCapShape>(),
+                Ok(shape)
+            );
+        }
+        assert!("retainer"
+            .parse::<PlanCapShape>()
+            .unwrap_err()
+            .contains("consult-only"));
+    }
+
+    #[test]
+    fn cap_units_must_match_the_shape_and_rates_must_be_nonnegative() {
+        let mismatch = Err("the cap values do not match the Legal Plan cap shape");
+        let mut hourly = terms(PlanCapShape::HourlyCap);
+        assert_eq!(hourly.validate(), mismatch);
+        hourly.cap_minutes = Some(600);
+        assert_eq!(hourly.validate(), Ok(()));
+        hourly.member_rate_cents_per_hour = Some(-1);
+        assert_eq!(
+            hourly.validate(),
+            Err("Legal Plan rates must be nonnegative")
+        );
+
+        let mut dollars = terms(PlanCapShape::DollarCap);
+        dollars.cap_cents = Some(50_000);
+        assert_eq!(dollars.validate(), Ok(()));
+        let mut contested = terms(PlanCapShape::ContestedUncontested);
+        contested.cap_cents = Some(50_000);
+        assert_eq!(contested.validate(), mismatch);
+        contested.contested_cap_cents = Some(90_000);
+        assert_eq!(contested.validate(), Ok(()));
+        let mut consult = terms(PlanCapShape::ConsultOnly);
+        assert_eq!(consult.validate(), Ok(()));
+        consult.cap_cents = Some(1);
+        assert_eq!(consult.validate(), mismatch);
+    }
+}
