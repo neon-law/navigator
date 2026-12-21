@@ -4487,8 +4487,12 @@ async fn catalog_certificate_submit(
 /// Public and unauthenticated — it is an ops/health-class endpoint like
 /// `/health` and `/readyz`.
 async fn version() -> impl IntoResponse {
-    let release = std::env::var("NAVIGATOR_RELEASE_TAG").unwrap_or_else(|_| "unknown".into());
-    let commit_full = std::env::var("NAVIGATOR_GIT_SHA").unwrap_or_else(|_| "unknown".into());
+    axum::Json(version_body(|key| std::env::var(key).ok()))
+}
+
+fn version_body(get: impl Fn(&str) -> Option<String>) -> serde_json::Value {
+    let release = get("NAVIGATOR_RELEASE_TAG").unwrap_or_else(|| "unknown".into());
+    let commit_full = get("NAVIGATOR_GIT_SHA").unwrap_or_else(|| "unknown".into());
     // The short SHA is the load-bearing field. Derive it from the full
     // one (first 7 chars) so the two can never disagree.
     let commit = if commit_full == "unknown" {
@@ -4496,14 +4500,18 @@ async fn version() -> impl IntoResponse {
     } else {
         commit_full.chars().take(7).collect()
     };
-    let built = std::env::var("NAVIGATOR_BUILD_TIME").unwrap_or_else(|_| "unknown".into());
-    axum::Json(serde_json::json!({
+    let built = get("NAVIGATOR_BUILD_TIME").unwrap_or_else(|| "unknown".into());
+    // `NAVIGATOR_STAGING` decides staging, never the host; `null` when the
+    // flag is malformed. The fleet bump refuses a canary that is not `true`.
+    let staging = store::config::staging_from(&get).ok();
+    serde_json::json!({
         "release": release,
         "commit": commit,
         "commit_full": commit_full,
         "built": built,
         "crate_version": env!("CARGO_PKG_VERSION"),
-    }))
+        "staging": staging,
+    })
 }
 
 /// Open the per-request trace span the collector's redaction allow-list
@@ -4612,6 +4620,25 @@ mod version_tests {
     /// exercises the real route wiring without standing up a DB. Both
     /// cases run in one test, sequentially, because the env var is
     /// process-global.
+    /// `/version` reports the deployment's `NAVIGATOR_STAGING` flag, not its
+    /// host: `true`, `false` when unset, and `null` when malformed.
+    #[test]
+    fn version_reports_the_staging_flag() {
+        for (flag, staging) in [
+            (Some("true"), serde_json::json!(true)),
+            (Some("false"), serde_json::json!(false)),
+            (None, serde_json::json!(false)),
+            (Some("yes"), serde_json::Value::Null),
+        ] {
+            let body = super::version_body(|key| {
+                (key == store::config::NAVIGATOR_STAGING)
+                    .then(|| flag.map(str::to_owned))
+                    .flatten()
+            });
+            assert_eq!(body["staging"], staging, "{flag:?}");
+        }
+    }
+
     #[tokio::test]
     async fn version_reports_baked_sha_or_unknown() {
         async fn get_version_json() -> serde_json::Value {

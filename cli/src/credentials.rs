@@ -105,13 +105,15 @@ pub fn base_url(host: &str) -> String {
             return h.to_string();
         }
         // Refuse plaintext to a non-loopback host — upgrade to TLS.
-        return format!("https://{authority}");
+        return format!("https://{}", views::brand::firm_host(authority));
     }
-    if h.contains("://") {
-        h.to_string()
-    } else {
-        format!("https://{h}")
+    let authority = h.strip_prefix("https://").unwrap_or(h);
+    if authority.contains("://") {
+        return h.to_string();
     }
+    // A production Brand host serves only client pages; its workspace and
+    // CLI sign-in answer on the Firm host.
+    format!("https://{}", views::brand::firm_host(authority))
 }
 
 /// Whether the authority of a URL (`host`, `host:port`, or `[::1]:port`)
@@ -289,6 +291,26 @@ mod tests {
         assert_eq!(base_url("www.neonlaw.com/"), "https://www.neonlaw.com");
         assert_eq!(base_url("http://localhost:8080"), "http://localhost:8080");
         assert_eq!(base_url("http://localhost:8080/"), "http://localhost:8080");
+    }
+
+    #[test]
+    fn a_production_brand_host_resolves_to_the_firm_host() {
+        for host in [
+            "www.daybridgedivorce.com",
+            "https://www.vestaestateplanning.com/",
+            "http://www.daybridgedivorce.com",
+            "www.guiebshook.com",
+        ] {
+            assert_eq!(base_url(host), "https://www.guiebshook.com", "{host}");
+        }
+        assert_eq!(
+            base_url("https://www.neonlaw.com"),
+            "https://www.neonlaw.com"
+        );
+        assert_eq!(
+            base_url("www.daybridgedivorce.com:8443"),
+            "https://www.daybridgedivorce.com:8443"
+        );
     }
 
     #[test]

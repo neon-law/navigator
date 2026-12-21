@@ -235,6 +235,29 @@ impl Coordinates {
     }
 }
 
+/// The canary's hostname is not enough: its deployment must report
+/// `staging: true` on `/version`, so a canary whose host serves production
+/// data is refused before any rollout side effect.
+async fn confirm_staging_deployment(host: &str) -> Result<()> {
+    let version: Value = crate::remote::authenticated_client_builder(host)?
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?
+        .get(format!("{host}/version"))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .with_context(|| format!("read the staging deployment's version at {host}"))?
+        .json()
+        .await
+        .with_context(|| format!("read the staging deployment's version at {host}"))?;
+    ensure!(
+        version["staging"] == true,
+        "the selected staging Project's deployment at {host} does not report staging; \
+         select a canary on the staging deployment"
+    );
+    Ok(())
+}
+
 /// The forge host and organization of the checkout's `origin`.
 fn checkout_forgejo_repository(dir: &Path) -> Result<Option<(String, String)>> {
     if !dir.join(".git").exists() {
@@ -487,6 +510,12 @@ async fn bump_approved(
         tag == crate::cli_version(),
         "run the bump with Navigator {tag} to generate its Project files"
     );
+    let code = fleet
+        .staging
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("missing staging Project name")?;
+    confirm_staging_deployment(&Coordinates::read(&fleet.staging, code)?.host).await?;
     let home = std::env::home_dir().context("cannot locate the private release ledger")?;
     let mut ledger = Ledger::open(&home, tag)?;
     ledger.bind_scope(
@@ -1465,17 +1494,13 @@ mod tests {
             );
         }
         let rows = sessions(&fleet.site_sessions, &credentials, now);
-        assert_eq!(rows.len(), 4);
-        for host in [
-            "https://www.vestaestateplanning.com",
-            "https://www.daybridgedivorce.com",
-        ] {
-            assert_eq!(
-                rows[host]["login"],
-                format!("navigator site login --host {host}")
-            );
-            assert!(!fleet.hosts.contains_key(host));
-        }
+        // A production Brand's workspace answers on the Firm host, so its
+        // Projects need only that one session.
+        assert_eq!(
+            rows.keys().copied().collect::<Vec<_>>(),
+            [shared_host, "https://www.neonlaw.com"]
+        );
+        assert_eq!(fleet.site_sessions[shared_host].len(), 2);
         assert!(rows[shared_host].get("login").is_none());
         assert_eq!(fleet.forgejo_sessions.len(), 1);
         assert_eq!(
@@ -1794,6 +1819,45 @@ mod tests {
         assert!(refusal("matter")
             .unwrap()
             .contains("project.host is missing"));
+        Ok(())
+    }
+
+    /// The canary's deployment decides staging: one that reports
+    /// `staging: true` is accepted, and one that reports production, reports
+    /// nothing, or cannot be read is refused.
+    #[tokio::test]
+    async fn the_canary_deployment_must_report_staging() -> Result<()> {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        for (body, accepted) in [
+            (json!({"release":"26.12.21","staging":true}), true),
+            (json!({"release":"26.12.21","staging":false}), false),
+            (json!({"release":"26.12.21","staging":null}), false),
+            (json!({"release":"26.12.21"}), false),
+        ] {
+            let site = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/version"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+                .mount(&site)
+                .await;
+            let outcome = confirm_staging_deployment(&site.uri()).await;
+            assert_eq!(outcome.is_ok(), accepted, "{body}");
+            if let Err(error) = outcome {
+                assert!(
+                    error.to_string().contains("does not report staging"),
+                    "{error:#}"
+                );
+            }
+        }
+        let missing = MockServer::start().await;
+        let error = confirm_staging_deployment(&missing.uri())
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("staging deployment's version"),
+            "{error:#}"
+        );
         Ok(())
     }
 

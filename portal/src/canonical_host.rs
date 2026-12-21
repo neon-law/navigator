@@ -545,6 +545,61 @@ mod tests {
         }
     }
 
+    /// Production: the workspace and CLI sign-in answer on
+    /// [`views::brand::PRODUCTION_HOST`] alone, and every admitted Brand `www`
+    /// host keeps its client portal.
+    #[tokio::test]
+    async fn production_serves_the_workspace_on_the_firm_host_and_portals_on_every_brand() {
+        use axum::body::Body;
+        use axum::http::{header, Request, StatusCode};
+        use axum::{middleware, Router};
+        use tower::ServiceExt as _;
+
+        let firm = views::brand::PRODUCTION_HOST;
+        let config = CanonicalHost::new(Some(firm.into()))
+            .with_sign_in_origin(Some(&format!("https://{firm}/auth/callback")));
+        let app = Router::new()
+            .fallback(|| async { StatusCode::NO_CONTENT })
+            .layer(middleware::from_fn_with_state(
+                config,
+                super::resolve_brand_and_enforce_host,
+            ));
+        let call = |host: &'static str, path: &'static str| {
+            let app = app.clone();
+            async move {
+                app.oneshot(
+                    Request::get(path)
+                        .header(header::HOST, host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status()
+            }
+        };
+        for path in ["/app/lawyer", "/auth/cli/start", "/portal/projects"] {
+            assert_eq!(call(firm, path).await, StatusCode::NO_CONTENT, "{path}");
+        }
+        for (_, host) in views::brand::live_brand_hosts() {
+            if host == firm {
+                continue;
+            }
+            assert_eq!(
+                call(host, "/portal/projects").await,
+                StatusCode::NO_CONTENT,
+                "{host}"
+            );
+            for path in ["/app/lawyer", "/auth/cli/start", "/auth/cli/whoami"] {
+                assert_eq!(
+                    call(host, path).await,
+                    StatusCode::NOT_FOUND,
+                    "{host}{path}"
+                );
+            }
+        }
+    }
+
     // --- The apex redirect ------------------------------------------------
 
     /// Every brand's naked domain resolves to that brand, and to no other.

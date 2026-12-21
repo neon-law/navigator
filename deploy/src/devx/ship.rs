@@ -1213,8 +1213,8 @@ fn firm_hosts(public_host: &str, bindings: &[AdditionalBrandBinding]) -> Vec<Str
 }
 
 /// Whether the row is staging: its `NAVIGATOR_STAGING` flag alone. The host
-/// decides nothing, because production still serves
-/// [`views::brand::STAGING_HOST`] until it moves to its own host.
+/// decides nothing, so a row whose host and flag disagree stays what its flag
+/// says.
 fn row_is_staging(get: impl Fn(&str) -> Option<String>) -> bool {
     store::config::staging_from(get).unwrap_or(false)
 }
@@ -6902,9 +6902,8 @@ mod tests {
         cdn::invalidate(&cfg, false).expect("a staging row clears no CDN");
     }
 
-    /// A production row without the flag stays production on the staging host
-    /// itself: production serves [`views::brand::STAGING_HOST`] until it moves,
-    /// and must keep its Cloud CDN and every other brand host.
+    /// A row without the flag stays production even on the staging host
+    /// itself, and keeps its Cloud CDN and every other brand host.
     #[test]
     fn an_unflagged_row_on_the_staging_host_renders_as_production() {
         let hub = env_getter(HUB_ENV);
