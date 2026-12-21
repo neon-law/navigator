@@ -328,6 +328,8 @@ async fn check_one_changed_pointer(
 
 /// A removed Pointer whose live document is still open is the pending
 /// deletion the full check reports: `navigator project sync` asks first.
+/// A chain already soft-deleted (by `project sync` or `site document
+/// retire`) has nothing left to ask, so its removal pushes.
 async fn check_one_removed_pointer(
     dir: &Path,
     client: &DocumentClient,
@@ -335,9 +337,17 @@ async fn check_one_removed_pointer(
 ) -> Result<()> {
     let slug = slug_from_pointer(dir, relative)?;
     match client.list_revisions(&slug).await {
-        Ok(live) if live.kind != "closed_repository" => Err(anyhow!(
-            "its pointer was removed; `navigator project sync` asks whether to soft-delete the live document"
-        )),
+        Ok(live)
+            if live.kind != "closed_repository"
+                && live
+                    .revisions
+                    .iter()
+                    .any(|revision| revision.deleted_at.is_none()) =>
+        {
+            Err(anyhow!(
+                "its pointer was removed; `navigator project sync` asks whether to soft-delete the live document"
+            ))
+        }
         Ok(_) => Ok(()),
         Err(error) if error.is::<crate::remote::RevisionNotFound>() => Ok(()),
         Err(error) => Err(error),
@@ -3139,6 +3149,59 @@ mod tests {
             .expect(1)
             .mount(server)
             .await;
+    }
+
+    /// ENG-1587: once `project sync` or `site document retire` soft-deletes
+    /// the chain, removing its Pointer pushes; a still-live chain is refused.
+    #[tokio::test]
+    async fn a_removed_pointer_pushes_once_its_chain_is_soft_deleted() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let revision = |deleted_at: Option<&str>| {
+            let mut row = serde_json::json!({
+                "version": 1, "asset_id": asset_id, "created_at": "2026-09-05T12:00:00Z",
+                "sha256": SHA, "size_bytes": 18, "filename": "summons.pdf",
+                "visibility": "internal", "operative": true
+            });
+            if let Some(at) = deleted_at {
+                row["deleted_at"] = serde_json::json!(at);
+            }
+            row
+        };
+        mount_revisions_chain(
+            &server,
+            project_id,
+            "filings/retired.pdf",
+            vec![revision(Some("2026-12-21T12:00:00Z"))],
+        )
+        .await;
+        mount_revisions_chain(
+            &server,
+            project_id,
+            "filings/live.pdf",
+            vec![revision(None)],
+        )
+        .await;
+        let client = client(&server, project_id);
+
+        check_one_removed_pointer(
+            dir.path(),
+            &client,
+            Path::new(&pointer_relative("filings/retired.pdf")),
+        )
+        .await
+        .unwrap();
+        let refused = check_one_removed_pointer(
+            dir.path(),
+            &client,
+            Path::new(&pointer_relative("filings/live.pdf")),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            refused.to_string().contains("its pointer was removed"),
+            "{refused:#}"
+        );
     }
 
     /// LAW-284: a pointer whose own revision is intact but superseded by a
