@@ -61,26 +61,6 @@ Feature: Bundled-template questionnaire composition
     Then the authored workflow preserves every transition and supplies a terminal END
     And the typed workflow still rejects a missing END declaration
 
-  Scenario: H-1B registration questionnaire walks employer → signatory → employee → job → wage → worksite → location → END
-    Given the bundled template "notations/forms/united_states/federal/uscis/us__h1b_registration.md"
-    Then the questionnaire transitions, in BEGIN-first order, are:
-      | from                                       | to                                         |
-      | BEGIN                                      | entity__employer                           |
-      | entity__employer                           | person__client                             |
-      | person__client                             | person__beneficiary                        |
-      | person__beneficiary                        | country__of_citizenship                    |
-      | country__of_citizenship                    | custom_text__h1b_job_title                 |
-      | custom_text__h1b_job_title                 | custom_text__h1b_degree                    |
-      | custom_text__h1b_degree                    | custom_usd__offered_wage                   |
-      | custom_usd__offered_wage                   | address__worksite                          |
-      | address__worksite                          | custom_single_choice__beneficiary_location |
-      | custom_single_choice__beneficiary_location | END                                        |
-
-  Scenario: us__h1b_registration template with omitted END keeps its workflow and strict runtime guard
-    Given the bundled template "notations/forms/united_states/federal/uscis/us__h1b_registration.md" with the workflow END declaration removed
-    Then the authored workflow preserves every transition and supplies a terminal END
-    And the typed workflow still rejects a missing END declaration
-
   Scenario: H-1B petition questionnaire walks employer → employee → petition type → job → wage → fees → history → END
     Given the bundled template "notations/forms/united_states/federal/uscis/us__h1b_petition.md"
     Then the questionnaire transitions, in BEGIN-first order, are:

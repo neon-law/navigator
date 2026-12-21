@@ -5,7 +5,6 @@ name: H-1B Specialty Occupation Playbook
 version: "1"
 notations:
   - onboarding__letter
-  - us__h1b_registration
   - us__h1b_petition
 ---
 
@@ -28,17 +27,16 @@ Pin this skill with:
 navigator project skill use us h1b
 ```
 
-Pinning bundles three Notations:
+Pinning bundles two Notations:
 
 | Notation | Use it when |
 | --- | --- |
 | `onboarding__letter` | Every matter. It opens the engagement with the employer. |
-| `us__h1b_registration` | The employee is new to H-1B and subject to the annual cap. |
-| `us__h1b_petition` | A selected registration, or a cap-exempt, change-of-employer, extension, or amendment case. |
+| `us__h1b_petition` | Every petition: a selected registration, cap-exempt, change of employer, extension, amendment. |
 
 ## Choose the path
 
-1. **New employment, subject to the cap.** Register in March, then petition after selection. Use both Notations.
+1. **New employment, subject to the cap.** Register in March, then petition after selection.
 2. **Cap-exempt employer** (an institution of higher education, its related nonprofit, a nonprofit or government
    research organization). Petition at any time. Skip the registration.
 3. **Change of employer.** The employee already counted against the cap. Petition at any time. The employee may start
@@ -46,7 +44,7 @@ Pinning bundles three Notations:
 4. **Extension or amendment** with the same employer. Petition before the current stay expires. H-1B time is capped at
    six years total, with longer extensions only through a pending or approved green-card process.
 
-## Registration (`us__h1b_registration`)
+## Registration
 
 1. Confirm the job is a specialty occupation: it requires a bachelor's degree or higher in a field directly related to
    the duties. A general degree does not qualify.
@@ -55,7 +53,7 @@ Pinning bundles three Notations:
 3. The employer registers through its USCIS organizational account. The fee is $215 per registration.
 4. USCIS opens registration once a year, usually in March, and announces the dates shortly before. Record the window as
    a Deadline as soon as USCIS announces it.
-5. When USCIS posts the result, fire `selected` or `not_selected`. A selected registration opens the petition Notation.
+5. When USCIS posts the result, record it in the matter. A selected registration opens the petition Notation.
 
 Source: the USCIS H-1B cap season page,
 <https://www.uscis.gov/working-in-the-united-states/temporary-workers/h-1b-specialty-occupations/h-1b-cap-season>.

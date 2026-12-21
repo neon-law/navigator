@@ -223,9 +223,6 @@ const FORM_990: &str =
 const NATURALIZATION: &str = include_str!(
     "../../templates/notations/forms/united_states/federal/uscis/us__naturalization.md"
 );
-const H1B_REGISTRATION: &str = include_str!(
-    "../../templates/notations/forms/united_states/federal/uscis/us__h1b_registration.md"
-);
 const H1B_PETITION: &str =
     include_str!("../../templates/notations/forms/united_states/federal/uscis/us__h1b_petition.md");
 const NV_LLC: &str =
@@ -633,11 +630,6 @@ fn notation_preview_docs() -> Vec<webapp::notation_preview::PreviewDoc> {
             "application-for-naturalization",
             "notations/forms/united_states/federal/uscis/us__naturalization.md",
             NATURALIZATION,
-        ),
-        preview_doc(
-            "h1b-cap-registration",
-            "notations/forms/united_states/federal/uscis/us__h1b_registration.md",
-            H1B_REGISTRATION,
         ),
         preview_doc(
             "h1b-petition",
@@ -1109,13 +1101,6 @@ fn notations_index_content() -> webapp::catalog_index::CatalogIndexContent {
                 "application-for-naturalization",
                 "Intake summary for Form N-400.",
                 NATURALIZATION,
-            ),
-            notation_card(
-                "Federal",
-                "H-1B Cap Registration",
-                "h1b-cap-registration",
-                "Intake summary for an employer's H-1B lottery registration.",
-                H1B_REGISTRATION,
             ),
             notation_card(
                 "Federal",

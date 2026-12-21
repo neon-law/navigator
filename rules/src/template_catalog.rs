@@ -56,7 +56,6 @@ pub const SEEDED_TEMPLATES: &[SeededTemplate] = seeded_templates![
     "notations/forms/united_states/nevada/state/nv__profit_corp_formation.md",
     "notations/forms/united_states/nevada/state/nv__business_trust_formation.md",
     "notations/forms/united_states/federal/uscis/us__naturalization.md",
-    "notations/forms/united_states/federal/uscis/us__h1b_registration.md",
     "notations/forms/united_states/federal/uscis/us__h1b_petition.md",
 ];
 
