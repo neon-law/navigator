@@ -22,10 +22,10 @@ description: Triage Linear, ship five ready issues in one pull request, close th
 6. **Merge.** Follow the [PR merge loop](../../../docs/agent-workflows.md#follow-a-pr-to-merge) until the merge commit
    is on `main`. Fix each failure on the same PR.
 7. **Update Linear.** After the merge, read each linked issue's latest comment, then:
-   - `Closes`: mark it complete when its acceptance criteria hold on `main`.
+   - `Closes`: comment the merge commit; mark it complete when its acceptance criteria hold on `main`.
    - `Refs`: comment the merge commit and the scope that remains.
-   - Triage verdicts: mark shipped issues complete with the commit that shipped them; comment the decision and owner on
-     blocked ones.
+   - Other triaged issues: mark shipped ones complete with the commit that shipped them; comment the decision and
+     owner on blocked ones.
 
    Read each issue back to verify its state.
 8. **Re-triage.** Rerun steps 1–3 against the new `main` and report the next five ready issues.
