@@ -31,10 +31,10 @@ KIND quickstart, the content gate, the CLI release archives, and the release shi
 CLI glossary check and native KIND integration use `ubuntu-24.04`. The Rust coverage suite and buildx image builds
 retain Blacksmith for their disk and memory requirements. The Marketplace is available.
 
-The Bazel cache workflow builds the `navigator` CLI and tests `geotime` on Blacksmith. One job populates the repository
-cache and a second job starts on a fresh runner with uploads disabled and checks for remote hits. Blacksmith configures
-the cache on the runner. Cargo remains the build for the rest of the workspace and for releases. Bazel reads the
-workspace's `Cargo.lock` through `crate_universe` and the release version from `Cargo.toml`.
+The Bazel cache workflow builds the `navigator` CLI and PostgreSQL-backed libraries and tests `geotime` on Blacksmith.
+One job populates the repository cache. A second job starts on a fresh runner with uploads disabled and checks for
+remote hits. Blacksmith configures the cache on the runner. Cargo builds the full workspace and the releases. Bazel
+reads the workspace's `Cargo.lock` through `crate_universe` and the release version from `Cargo.toml`.
 
 A crate under Bazel declares its `BUILD.bazel` with `navigator_lib` from `bazel/crate.bzl`. Bazel compiles in a sandbox,
 so a file that `include_str!`, `include_bytes!`, or `include_dir!` embeds lives in the crate's own directory or in a
