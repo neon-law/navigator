@@ -434,3 +434,67 @@ fn a_filing_run_walks_its_steps_in_order_without_repeating_one() {
     assert_eq!(super::FilingBasis::UseInCommerce.section(), "1(a)");
     assert_eq!(super::FilingBasis::IntentToUse.section(), "1(b)");
 }
+
+#[test]
+fn a_tsdr_import_into_an_empty_file_takes_the_mark_and_owner_it_reports() {
+    let imported = application();
+    let mut blank = application();
+    blank.mark.text = "  ".into();
+    blank.owner.name = String::new();
+    blank.owner.entity_type = String::new();
+    blank.owner.jurisdiction = " ".into();
+    blank.classes.clear();
+    let pointer = "blobs/2026.12.05_tsdr.xml.yaml";
+    let merged = super::merge_tsdr(Some(blank), imported.clone(), pointer);
+    assert_eq!(merged.mark, imported.mark);
+    assert_eq!(merged.owner, imported.owner);
+    assert_eq!(merged.classes.len(), 1);
+
+    let fresh = super::merge_tsdr(None, imported.clone(), pointer);
+    assert_eq!(fresh.mark, imported.mark);
+    assert_eq!(
+        fresh.filed.and_then(|filed| filed.tsdr_record).as_deref(),
+        Some(pointer)
+    );
+}
+
+#[test]
+fn an_application_without_classes_or_with_a_blank_identification_is_missing_fields() {
+    let mut empty = application();
+    empty.classes.clear();
+    let fields: Vec<_> = check(&empty, extract(), today())
+        .findings
+        .into_iter()
+        .filter(|finding| finding.rule == Rule::MissingField)
+        .map(|finding| finding.location)
+        .collect();
+    assert_eq!(fields, ["classes"]);
+
+    let mut blank = application();
+    blank.classes[0].identification = "   ".into();
+    assert!(check(&blank, extract(), today())
+        .findings
+        .iter()
+        .any(|finding| finding.rule == Rule::MissingField
+            && finding.location == "classes[0].identification"));
+}
+
+#[test]
+fn a_referenced_entry_whose_status_is_not_added_is_reported() {
+    let mut manual = extract().to_vec();
+    let entry = manual
+        .iter_mut()
+        .find(|entry| entry.id == "ex-009-0001")
+        .unwrap();
+    entry.status = super::id_manual::Status::Modified;
+    let report = check(&application(), &manual, today());
+    let status: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == Rule::IdManualStatus)
+        .collect();
+    assert_eq!(status.len(), 1);
+    assert_eq!(status[0].code, "TM103");
+    assert_eq!(status[0].location, "classes[0].id_manual");
+    assert!(status[0].message.contains("has status M"));
+}

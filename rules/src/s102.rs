@@ -1237,6 +1237,31 @@ mod tests {
     }
 
     #[test]
+    fn rewrap_line_repacks_the_paragraph_holding_a_line() {
+        let rule = S102LinePacking { max: 20 };
+        let f = file("Intro line.\n\nOne two\nthree four\nfive six.\n");
+        let edit = rule.rewrap_line(&f, 4).unwrap();
+        assert_eq!(edit.new_text, "One two three four\nfive six.");
+        assert!(
+            rule.rewrap_line(&f, 2).is_none(),
+            "a blank line is not prose"
+        );
+        assert!(rule.rewrap_line(&f, 99).is_none(), "no such line");
+    }
+
+    #[test]
+    fn rewrap_line_reaches_a_folded_frontmatter_scalar() {
+        let rule = S102LinePacking { max: 30 };
+        let f = file("---\ndescription: >\n  alpha beta\n  gamma delta\n---\nBody.\n");
+        let edit = rule.rewrap_line(&f, 3).unwrap();
+        assert!(
+            edit.new_text.contains("alpha beta gamma delta"),
+            "{}",
+            edit.new_text
+        );
+    }
+
+    #[test]
     fn respects_configurable_max() {
         // With max = 30, "AAAAA" (5) + ' ' + "BBBB" (4) = 10 — under
         // 30 → flag. With default 120 it'd still flag, so set max

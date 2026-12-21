@@ -709,7 +709,7 @@ impl Rule for F102RespondentType {
 mod tests {
     use super::{
         description_for_code, F101FrontmatterTitle, F102RespondentType, Rule, S101LineLength,
-        SourceFile,
+        SourceFile, Violation,
     };
     use std::path::PathBuf;
 
@@ -911,6 +911,32 @@ mod tests {
             message: String::new(),
         };
         assert!(Diagnostic.fix(&file, &v).is_none());
+        assert_eq!(Diagnostic.code(), "DIAG");
+        assert!(Diagnostic.lint(&file).is_empty());
+    }
+
+    #[test]
+    fn a_violation_prints_as_the_gate_line() {
+        let violation = Violation {
+            code: "S101",
+            path: PathBuf::from("docs/a.md"),
+            line: 7,
+            range: 0..1,
+            message: "line too long".into(),
+        };
+        assert_eq!(violation.to_string(), "docs/a.md:7 S101: line too long");
+        assert_eq!(S101LineLength::default().code(), S101LineLength::CODE);
+    }
+
+    #[test]
+    fn multi_line_descriptions_name_their_subject() {
+        for (code, phrase) in [
+            ("N119", "kind: github"),
+            ("N123", "Harvard"),
+            ("N124", "templates/notations/"),
+        ] {
+            assert!(description_for_code(code).contains(phrase), "{code}");
+        }
     }
 
     #[test]

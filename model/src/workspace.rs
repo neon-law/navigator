@@ -567,6 +567,28 @@ mod tests {
     /// a constant or a fixture value in this workspace.
     const AN_ORGANIZATION: &str = "an-organization";
 
+    #[test]
+    fn a_bare_host_or_schemeless_url_is_not_navigator() {
+        assert!(!is_navigator_repository("HTTPS://GITHUB.COM"));
+        assert!(!is_navigator_repository("github.com/neon-law/navigator"));
+        assert!(is_navigator_repository(
+            " HTTPS://GitHub.com/neon-law/navigator.git/ "
+        ));
+    }
+
+    #[test]
+    fn each_deployment_names_its_projects_root_key() {
+        for deployment in [
+            DeploymentWorkspace::NeonLawProduction,
+            DeploymentWorkspace::NeonLawStaging,
+            DeploymentWorkspace::Configured,
+        ] {
+            assert!(deployment
+                .projects_root_folder_key()
+                .ends_with("PROJECTS_ROOT_FOLDER_ID"));
+        }
+    }
+
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs
             .iter()

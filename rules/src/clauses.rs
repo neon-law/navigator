@@ -882,6 +882,30 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_frontmatter_yields_no_advisories_or_reserved_headings() {
+        for markdown in [
+            "No frontmatter at all.",
+            "---\nkind: [onboarding\n---\nBody.",
+        ] {
+            assert!(super::onboarding_clause_advisories(markdown, None).is_empty());
+            assert!(super::reserved_heading_violations(markdown, &[]).is_empty());
+            assert!(!super::onboarding_lacks_engagement_arbitration(markdown));
+        }
+        let snapshot = "---\nkind: onboarding\nclause_sources: {}\n---\nBody.";
+        assert!(super::reserved_heading_violations(snapshot, &[]).is_empty());
+    }
+
+    #[test]
+    fn an_onboarding_without_engagement_arbitration_lacks_it() {
+        assert!(super::onboarding_lacks_engagement_arbitration(
+            "---\nkind: onboarding\n---\nTerms of engagement."
+        ));
+        assert!(!super::onboarding_lacks_engagement_arbitration(
+            "---\nkind: letter\n---\nA letter."
+        ));
+    }
+
+    #[test]
     fn library_clauses_split_every_source_into_code_and_version() {
         let clauses = super::library_clauses().unwrap();
         assert_eq!(clauses.len(), super::catalog().unwrap().len());

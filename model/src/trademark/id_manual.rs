@@ -426,6 +426,61 @@ mod tests {
     }
 
     #[test]
+    fn each_status_has_its_published_letter_and_only_deleted_is_refused() {
+        use super::Status;
+        let letters: Vec<_> = [
+            Status::Added,
+            Status::Modified,
+            Status::Example,
+            Status::Deleted,
+        ]
+        .into_iter()
+        .map(|status| (status.code(), status.is_acceptable()))
+        .collect();
+        assert_eq!(
+            letters,
+            [('A', true), ('M', true), ('X', true), ('D', false)]
+        );
+    }
+
+    #[test]
+    fn an_export_skips_headings_and_reads_every_status_letter() {
+        let export = "ID,Class,Term,Status\n\
+                      000-0001,A,Heading row,A\n\
+                      001-0001,1,Added wording,A\n\
+                      001-0002,1,Modified wording,M\n\
+                      001-0003,1,Example wording,X\n";
+        let statuses: Vec<_> = super::parse_export(export)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.status)
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                super::Status::Added,
+                super::Status::Modified,
+                super::Status::Example
+            ]
+        );
+    }
+
+    #[test]
+    fn an_export_row_with_a_bad_id_class_or_status_is_refused() {
+        let header = "Term ID,Class,Description,Status\n";
+        for (row, expected) in [
+            ("001-0001,abc,Wording,A\n", "is not a Nice class"),
+            ("1-0001,1,Wording,A\n", "invalid Term ID"),
+            ("001-0001,1,,A\n", "empty description"),
+            ("001-0001,1,Wording,Z\n", "invalid status `Z`"),
+        ] {
+            let error = super::parse_export(&format!("{header}{row}")).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert!(error.starts_with("export row 2"), "{error}");
+        }
+    }
+
+    #[test]
     fn an_export_without_the_needed_columns_is_refused() {
         let error = super::parse_export("Name,Value\na,b\n").unwrap_err();
         assert!(error.contains("no `term id` column"), "{error}");
