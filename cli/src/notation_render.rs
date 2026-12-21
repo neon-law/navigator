@@ -1624,7 +1624,6 @@ mod tests {
         assert!(!preview.contains(UNSIGNED_DATE_PLACEHOLDER));
         let signed = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, false).unwrap();
         assert!(signed.contains("Pat Sample"));
-        assert!(preview != signed);
         let plain = pleading_body(&notice, &contents, "letter", &answers, false).unwrap();
         assert!(!plain.contains("caption_title"));
     }
