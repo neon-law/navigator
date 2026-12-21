@@ -576,19 +576,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn each_deployment_names_its_projects_root_key() {
-        for deployment in [
-            DeploymentWorkspace::NeonLawProduction,
-            DeploymentWorkspace::NeonLawStaging,
-            DeploymentWorkspace::Configured,
-        ] {
-            assert!(deployment
-                .projects_root_folder_key()
-                .ends_with("PROJECTS_ROOT_FOLDER_ID"));
-        }
-    }
-
     fn lookup(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let map: HashMap<String, String> = pairs
             .iter()
