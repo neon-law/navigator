@@ -794,6 +794,129 @@ mod tests {
         assert_eq!(google_href(None, None), None);
     }
 
+    fn row(due_at: &str, calendar_role: &str) -> store::project_deadlines::Deadline {
+        store::project_deadlines::Deadline {
+            id: Uuid::nil(),
+            project_id: Uuid::nil(),
+            title: None,
+            description: None,
+            due_at: due_at.into(),
+            due_on: None,
+            hearing: None,
+            effort_minutes: 0,
+            effort_source: None,
+            filing: None,
+            authority_kind: "lawyer_set".into(),
+            authority: "Scheduling order".into(),
+            source: "lawyer".into(),
+            source_document_id: None,
+            owner_person_id: None,
+            status: store::project_deadlines::STATUS_OPEN.into(),
+            calendar_role: calendar_role.into(),
+            category: None,
+            internal_lead_days: None,
+            client_lead_days: None,
+            replay_key: None,
+            inserted_at: String::new(),
+            updated_at: String::new(),
+            calendar_sequence: None,
+            calendar_review_pending: false,
+            satisfied_by_efiling_id: None,
+        }
+    }
+
+    #[test]
+    fn a_civil_due_date_reads_as_its_day_with_or_without_a_cutoff() {
+        let zone = chrono_tz::America::Los_Angeles;
+        let date = NaiveDate::from_ymd_opt(2026, 11, 2).unwrap();
+        let mut all_day = row("2026-11-02T00:00:00Z", "deadline");
+        all_day.due_on = Some(store::project_deadlines::DueOn {
+            date,
+            timezone: zone,
+            cutoff: None,
+        });
+        let (day, is_all_day, cutoff, when) = deadline_when(&all_day, zone);
+        assert_eq!(day, Some(date));
+        assert!(is_all_day);
+        assert_eq!(cutoff, None);
+        assert_eq!(when, "Monday, November 2, 2026 · All day");
+
+        let five = NaiveTime::from_hms_opt(17, 0, 0).unwrap();
+        let mut with_cutoff = all_day.clone();
+        with_cutoff.due_on.as_mut().unwrap().cutoff = Some(five);
+        let (day, is_all_day, cutoff, when) = deadline_when(&with_cutoff, zone);
+        assert_eq!(day, Some(date));
+        assert!(!is_all_day);
+        assert_eq!(cutoff, Some(five));
+        assert!(
+            when.starts_with("Monday, November 2, 2026 · 5:00 PM "),
+            "{when}"
+        );
+    }
+
+    #[test]
+    fn an_appearance_shows_when_its_slot_ends_and_other_instants_do_not() {
+        let zone = chrono_tz::America::Los_Angeles;
+        let hearing = row("2026-11-02T17:30:00Z", "hearing");
+        let (day, is_all_day, time, when) = deadline_when(&hearing, zone);
+        assert_eq!(day, NaiveDate::from_ymd_opt(2026, 11, 2));
+        assert!(!is_all_day);
+        assert_eq!(time, NaiveTime::from_hms_opt(9, 30, 0));
+        assert!(
+            when.starts_with("Monday, November 2, 2026 · 9:30 AM – 11:00 AM "),
+            "{when}"
+        );
+
+        let mut short = hearing.clone();
+        short.hearing = Some(store::project_deadlines::Hearing {
+            duration_minutes: std::num::NonZeroU32::new(30),
+            location: None,
+            attendance: None,
+            appearance: None,
+            prep: None,
+        });
+        assert!(deadline_when(&short, zone).3.contains("9:30 AM – 10:00 AM"));
+
+        let filing = row("2026-11-02T17:30:00Z", "deadline");
+        let when = deadline_when(&filing, zone).3;
+        assert!(
+            when.starts_with("Monday, November 2, 2026 · 9:30 AM "),
+            "{when}"
+        );
+        assert!(!when.contains('–'), "{when}");
+    }
+
+    #[test]
+    fn an_unreadable_instant_is_shown_as_stored() {
+        let broken = row("sometime next week", "deadline");
+        assert_eq!(
+            deadline_when(&broken, chrono_tz::UTC),
+            (None, true, None, "sometime next week".to_string())
+        );
+    }
+
+    #[test]
+    fn the_shown_title_falls_back_to_the_description_then_the_authority() {
+        let mut deadline = row("2026-11-02T17:30:00Z", "deadline");
+        assert_eq!(shown_title(&deadline), "Scheduling order");
+        deadline.title = Some("  ".into());
+        deadline.description = Some("Answer the complaint".into());
+        assert_eq!(shown_title(&deadline), "Answer the complaint");
+        deadline.title = Some("Opposition".into());
+        assert_eq!(shown_title(&deadline), "Opposition");
+    }
+
+    #[test]
+    fn a_stamp_reads_in_the_matter_zone() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-02T17:05:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(
+            stamp(at, chrono_tz::America::New_York),
+            "Nov 2, 2026, 12:05 PM"
+        );
+    }
+
     #[test]
     fn only_deadlines_and_tasks_have_drawers() {
         assert_eq!(kind("deadline").ok(), Some(Kind::Deadline));
@@ -850,6 +973,13 @@ mod reminder_form_tests {
         assert!(
             picked_reminders(b"reminders_shown=1&reminder_amount=5&reminder_unit=weeks").is_err()
         );
+        for unreadable in [
+            b"reminders_shown=1&reminder=soon".as_slice(),
+            b"reminders_shown=1&reminder_amount=two&reminder_unit=hours",
+            b"reminders_shown=1&reminder_amount=2&reminder_unit=fortnights",
+        ] {
+            assert!(picked_reminders(unreadable).is_err());
+        }
         assert!(picked_reminders(
             b"reminders_shown=1&reminder=1&reminder=2&reminder=3&reminder=4&reminder=5&reminder=6"
         )

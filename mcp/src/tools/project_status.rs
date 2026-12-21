@@ -292,6 +292,63 @@ fn participation_line(
 }
 
 #[cfg(test)]
+mod line_tests {
+    use super::{deadlines_line, events_line, participation_line};
+    use std::collections::HashMap;
+    use uuid::Uuid;
+
+    fn role(
+        person_id: Uuid,
+        participation: &str,
+        lawyer: bool,
+        client: bool,
+    ) -> store::projects::PersonProjectRole {
+        store::projects::PersonProjectRole {
+            id: Uuid::now_v7(),
+            person_id,
+            project_id: Uuid::nil(),
+            participation: participation.into(),
+            is_lawyer_dri: lawyer,
+            is_client_dri: client,
+            role_label: None,
+            inserted_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_empty_matter_says_none_for_each_section() {
+        assert_eq!(deadlines_line(&[]), "Deadlines: none.");
+        assert_eq!(events_line(&[]), "Recent notation events: none.");
+        assert_eq!(
+            participation_line(&[], &HashMap::new()),
+            "Participation: none."
+        );
+    }
+
+    #[test]
+    fn participation_marks_each_dri_and_names_an_unknown_person_by_id() {
+        let unknown = Uuid::now_v7();
+        let rows = [
+            role(unknown, "client", false, true),
+            role(Uuid::now_v7(), "lawyer", true, false),
+            role(Uuid::now_v7(), "observer", false, false),
+        ];
+        let line = participation_line(&rows, &HashMap::new());
+        assert!(line.starts_with("Participation (3): "), "{line}");
+        assert!(
+            line.contains(&format!("{unknown} (client) [client DRI]")),
+            "{line}"
+        );
+        assert!(line.contains("(lawyer) [lawyer DRI]"), "{line}");
+        assert!(
+            line.contains("(observer), ") || line.ends_with("(observer)."),
+            "{line}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{call, descriptor};
     use crate::tools::ReadScope;

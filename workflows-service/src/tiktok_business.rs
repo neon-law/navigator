@@ -498,4 +498,168 @@ pub(crate) mod tests {
             VideoRequest::new(" ", "https://media.example/video.mp4", "Approved", false).is_err()
         );
     }
+
+    fn track(handler_kind: [u8; 4], timing: &[u8], stts: &[u8]) -> Vec<u8> {
+        let mut handler = vec![0; 8];
+        handler.extend(handler_kind);
+        let mut media = boxed(*b"hdlr", &handler);
+        media.extend(boxed(*b"mdhd", timing));
+        media.extend(boxed(*b"minf", &boxed(*b"stbl", &boxed(*b"stts", stts))));
+        boxed(*b"trak", &boxed(*b"mdia", &media))
+    }
+
+    fn short_timing(scale: u32, ticks: u32) -> Vec<u8> {
+        let mut timing = vec![0; 12];
+        timing.extend(scale.to_be_bytes());
+        timing.extend(ticks.to_be_bytes());
+        timing
+    }
+
+    fn stts(entries: &[(u32, u32)]) -> Vec<u8> {
+        let mut table = vec![0; 4];
+        table.extend(
+            u32::try_from(entries.len())
+                .expect("small table")
+                .to_be_bytes(),
+        );
+        for (samples, delta) in entries {
+            table.extend(samples.to_be_bytes());
+            table.extend(delta.to_be_bytes());
+        }
+        table
+    }
+
+    #[test]
+    fn version_one_timing_reads_the_wide_duration() {
+        let mut timing = vec![1; 1];
+        timing.extend([0; 19]);
+        timing.extend(3000_u32.to_be_bytes());
+        timing.extend(30_000_u64.to_be_bytes());
+        let movie = boxed(*b"moov", &track(*b"vide", &timing, &stts(&[(300, 100)])));
+        assert_eq!(video_duration(&movie, 600), Ok(10.0));
+
+        let mut truncated = vec![1; 1];
+        truncated.extend([0; 19]);
+        truncated.extend(3000_u32.to_be_bytes());
+        let movie = boxed(*b"moov", &track(*b"vide", &truncated, &stts(&[])));
+        assert_eq!(
+            video_duration(&movie, 600),
+            Err("The video duration is truncated")
+        );
+    }
+
+    #[test]
+    fn unsupported_or_invalid_timing_fails_closed() {
+        let mut future = vec![2; 1];
+        future.extend([0; 23]);
+        let movie = boxed(*b"moov", &track(*b"vide", &future, &stts(&[])));
+        assert_eq!(
+            video_duration(&movie, 600),
+            Err("The video timing version is unsupported")
+        );
+
+        let movie = boxed(
+            *b"moov",
+            &track(*b"vide", &short_timing(0, 900), &stts(&[(9, 100)])),
+        );
+        assert_eq!(
+            video_duration(&movie, 600),
+            Err("The video duration is invalid")
+        );
+
+        let mut oversized = vec![0; 4];
+        oversized.extend(36_001_u32.to_be_bytes());
+        let movie = boxed(
+            *b"moov",
+            &track(*b"vide", &short_timing(3000, 30_000), &oversized),
+        );
+        assert_eq!(
+            video_duration(&movie, 600),
+            Err("The video timing table exceeds supported limits")
+        );
+
+        let movie = boxed(
+            *b"moov",
+            &track(*b"vide", &short_timing(3000, 30_000), &stts(&[(299, 100)])),
+        );
+        assert_eq!(
+            video_duration(&movie, 600),
+            Err("The video timing tables disagree")
+        );
+    }
+
+    #[test]
+    fn only_a_visual_track_is_measured() {
+        let mut moov = boxed(*b"udta", &[]);
+        moov.extend(boxed(*b"trak", &boxed(*b"tkhd", &[])));
+        moov.extend(boxed(*b"trak", &boxed(*b"mdia", &boxed(*b"mdhd", &[]))));
+        moov.extend(track(*b"soun", &short_timing(3000, 30_000), &stts(&[])));
+        assert_eq!(
+            video_duration(&boxed(*b"moov", &moov), 600),
+            Err("The MP4 has no measurable visual track")
+        );
+
+        moov.extend(track(
+            *b"vide",
+            &short_timing(3000, 30_000),
+            &stts(&[(300, 100)]),
+        ));
+        assert_eq!(video_duration(&boxed(*b"moov", &moov), 600), Ok(10.0));
+    }
+
+    #[test]
+    fn extended_and_open_ended_box_lengths_are_read() {
+        let inner = track(*b"vide", &short_timing(3000, 30_000), &stts(&[(300, 100)]));
+        let mut extended = 1_u32.to_be_bytes().to_vec();
+        extended.extend(b"moov");
+        extended.extend(
+            u64::try_from(inner.len() + 16)
+                .expect("small")
+                .to_be_bytes(),
+        );
+        extended.extend(&inner);
+        assert_eq!(video_duration(&extended, 600), Ok(10.0));
+
+        let mut open_ended = 0_u32.to_be_bytes().to_vec();
+        open_ended.extend(b"moov");
+        open_ended.extend(&inner);
+        assert_eq!(video_duration(&open_ended, 600), Ok(10.0));
+
+        let mut short_extended = 1_u32.to_be_bytes().to_vec();
+        short_extended.extend(b"moov");
+        short_extended.extend([0; 4]);
+        assert!(video_duration(&short_extended, 600).is_err());
+    }
+
+    #[test]
+    fn an_oversized_status_response_is_refused_before_parsing() {
+        let padding = " ".repeat(64 * 1024 + 1);
+        assert_eq!(
+            publish_status(padding.as_bytes()),
+            Err("TikTok status response is too large")
+        );
+    }
+
+    #[test]
+    fn malformed_media_or_property_urls_are_never_verified() {
+        let properties = serde_json::json!({"url_property_info_list":[{"property_type":1,"property_status":1,"url":"example.test"}]});
+        for media in [
+            "not a url",
+            "https://192.0.2.10/video.mp4",
+            "http://assets.example.test/video.mp4",
+        ] {
+            assert!(!verified_property(&properties, media), "{media}");
+        }
+        let media = "https://assets.example.test/video.mp4";
+        for property in [
+            serde_json::json!({"property_type":1,"property_status":1}),
+            serde_json::json!({"property_type":1,"property_status":1,"url":"https://exa mple.test"}),
+            serde_json::json!({"property_type":1,"property_status":1,"url":"https://192.0.2.10"}),
+            serde_json::json!({"property_type":1,"property_status":1,"url":"https://example.test:8443"}),
+            serde_json::json!({"property_type":3,"property_status":1,"url":"example.test"}),
+        ] {
+            let list = serde_json::json!({ "url_property_info_list": [property] });
+            assert!(!verified_property(&list, media), "{list}");
+        }
+    }
 }
