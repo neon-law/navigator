@@ -18,12 +18,12 @@ FROM rust:1.100-bookworm AS builder
 # Which crate's scheduled binary to build. Required — no sensible default.
 ARG CRATE
 RUN test -n "$CRATE" \
-    || (echo "build-arg CRATE is required (archives|billing-workflows|hudson)" && false)
+    || (echo "build-arg CRATE is required (archives|billing-workflows|workflows-service)" && false)
 
 # Which binary within the crate. The default selects Archives or BillingCanary;
 # BillingCanary uses its unique Cargo target name to avoid workspace collisions.
-# billing-workflows also ships `reconcile-trigger`, while the
-# SurrealDB archive selects `hudson`, the binary that owns `ops`.
+# billing-workflows also ships `reconcile-trigger`. The `navigator-ops` image
+# does not build here: the release wraps the `hudson` archive binary instead.
 ARG BIN=trigger
 
 RUN apt-get update \
