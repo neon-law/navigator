@@ -35,7 +35,8 @@ pub enum PersonCmd {
         #[command(subcommand)]
         action: PhoneCmd,
     },
-    /// Correct the primary email on an existing Person and verify the saved address.
+    /// Correct the primary email on an existing Person and verify the saved address. An address
+    /// the Person already holds as a secondary becomes the primary; the old primary stays a secondary.
     SetEmail {
         person_id: uuid::Uuid,
         #[arg(long)]
