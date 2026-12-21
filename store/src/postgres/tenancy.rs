@@ -1405,3 +1405,48 @@ async fn brand_list(
     };
     rows.iter().map(brand).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn unseated_brand(pg: &crate::postgres::PostgresDb, key: &str) -> Uuid {
+        sqlx::query_scalar("INSERT INTO brand (name,brand_key) VALUES ($1,$2) RETURNING id")
+            .bind(format!("Synthetic {key}"))
+            .bind(key)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn seat(pg: &crate::postgres::PostgresDb, key: &str) -> Option<Uuid> {
+        sqlx::query_scalar("SELECT firm_id FROM firm_brand WHERE brand_key=$1")
+            .bind(key)
+            .fetch_optional(pg.pool())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_brand_without_a_seat_gains_one_when_moved() {
+        crate::test_support::with_postgres(async {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let (_, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
+            let (firm, _) = crate::postgres::fixtures::firm_for_notation(&pg, notation).await;
+            let suffix = Uuid::new_v4().simple().to_string();
+
+            let moved_key = format!("moved-{suffix}");
+            let moved = unseated_brand(&pg, &moved_key).await;
+            move_brand(&moved_key, firm).await.unwrap();
+            assert_eq!(seat(&pg, &moved_key).await, Some(firm));
+            let owner: Option<Uuid> = sqlx::query_scalar("SELECT firm_id FROM brand WHERE id=$1")
+                .bind(moved)
+                .fetch_one(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(owner, Some(firm));
+            move_brand(&moved_key, firm).await.unwrap();
+        })
+        .await;
+    }
+}

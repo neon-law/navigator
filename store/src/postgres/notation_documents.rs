@@ -212,3 +212,49 @@ pub(crate) async fn append(
     }
     Ok(version)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_second_original_and_a_stale_parent_are_refused() {
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let (actor, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
+            let original = Uuid::new_v4();
+            let document = create(&pg, notation, original).await.unwrap();
+            assert_eq!(create(&pg, notation, original).await.unwrap(), document);
+            let attempted = Uuid::new_v4();
+            match create(&pg, notation, attempted).await {
+                Err(NotationDocumentError::OriginalAssetMismatch {
+                    existing,
+                    attempted: refused,
+                    ..
+                }) => assert_eq!((existing, refused), (original, attempted)),
+                other => panic!("expected an original-asset mismatch, got {other:?}"),
+            }
+
+            let stale_parent = Some(Uuid::new_v4());
+            let appended = append(
+                &pg,
+                &document,
+                stale_parent,
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+                "synthetic-parser",
+                1,
+                actor,
+                "draft",
+            )
+            .await;
+            match appended {
+                Err(NotationDocumentError::Conflict { expected, actual }) => {
+                    assert_eq!((expected, actual), (stale_parent, None));
+                }
+                other => panic!("expected a stale-parent conflict, got {other:?}"),
+            }
+        })
+        .await;
+    }
+}

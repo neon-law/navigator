@@ -2000,6 +2000,16 @@ mod tests {
                 import_receipts(&db, wrong_url).await.is_err(),
                 "a confirmed receipt's URL wins over an imported one"
             );
+            let mut other_route = read(serialize(&metadata));
+            other_route.slug = "receipts".into();
+            other_route.social_links[0].permalink =
+                "https://www.facebook.com/synthetic/videos/remote-7".into();
+            match import_receipts(&db, other_route).await {
+                Err(PostError::InvalidSocialLink(reason)) => {
+                    assert!(reason.contains("confirmed receipt"), "{reason}");
+                }
+                other => panic!("expected the confirmed URL to win, got {other:?}"),
+            }
         })
         .await;
     }

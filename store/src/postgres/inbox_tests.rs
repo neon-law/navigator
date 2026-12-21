@@ -1257,9 +1257,47 @@ async fn native_contact_link_is_idempotent_and_refuses_number_takeover() {
             .await
             .unwrap();
         assert_eq!(detail.contact.unwrap().person_id, contact.id);
+        assert_held_numbers_refuse_the_link(&f, &account, rival.id, email).await;
         assert_email_conversation_cannot_be_linked_as_phone(&f, email).await;
     })
     .await;
+}
+
+async fn assert_held_numbers_refuse_the_link(f: &Fixture, account: &str, rival: Uuid, email: &str) {
+    for (suffix, structured) in [(125_u64, true), (126_u64, false)] {
+        let held = format!("+{}", 15_555_550_000_u64 + suffix);
+        let other = pg_inbox::ingest_inbound_on(
+            &f.pg,
+            &f.db,
+            &inbound(
+                f.firm,
+                channel::SMS,
+                account,
+                &format!("held-{suffix}"),
+                &held,
+            ),
+        )
+        .await
+        .unwrap();
+        if structured {
+            crate::person_phones::set_phone(
+                &f.db,
+                rival,
+                &held,
+                crate::person_phones::PhoneLabel::Mobile,
+                false,
+            )
+            .await
+            .unwrap();
+        } else {
+            persons::set_phone(&f.db, rival, Some(&held)).await.unwrap();
+        }
+        assert!(matches!(
+            pg_inbox::link_contact_phone_on(&f.pg, &f.db, f.owner, other.conversation_id, email)
+                .await,
+            Err(InboxError::Contact(_))
+        ));
+    }
 }
 
 async fn assert_email_conversation_cannot_be_linked_as_phone(f: &Fixture, email: &str) {
@@ -1619,6 +1657,11 @@ async fn assert_mailbox_preview_scope(f: Fixture) {
     .unwrap();
     assert_eq!(linked_intake.len(), 3);
     assert!(linked_intake.iter().any(|row| Some(row.id) == unbranded));
+    let through_scope = mailbox_scope.unprocessed(f.owner, None, 10).await.unwrap();
+    assert_eq!(
+        through_scope.iter().map(|row| row.id).collect::<Vec<_>>(),
+        linked_intake.iter().map(|row| row.id).collect::<Vec<_>>()
+    );
 
     let regular_queue = pg_inbox::unprocessed_inbox_on(&f.pg, f.owner, Some(&[f.firm]))
         .await

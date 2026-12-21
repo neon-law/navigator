@@ -2790,6 +2790,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_mirrored_event_names_its_source_document_by_its_matter_folder_path() {
+        with_project(async |db, project_id| {
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let document: Uuid = sqlx::query_scalar(
+                "INSERT INTO asset(project_id,filename,kind,source,storage_key,content_type,byte_size,sha256_hex)
+                 VALUES ($1,'synthetic-briefing-order.pdf','court_order','uploaded','synthetic','application/pdf',1,repeat('0',64))
+                 RETURNING id",
+            )
+            .bind(project_id)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap();
+            let mut ordered = sample(project_id);
+            ordered.source_document_id = Some(document);
+            previously_published(db, &ordered).await;
+            let calendar = FakeCalendar::default();
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            let project = crate::projects::find_by_id(db, project_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let events = calendar.events(&project.calendar_id.unwrap());
+            assert_eq!(events.len(), 1);
+            let description = events[0].google_description().unwrap_or_default();
+            assert!(
+                description.contains("synthetic-briefing-order.pdf"),
+                "{description}"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_pending_court_date_neither_creates_an_event_nor_deletes_a_previous_mirror() {
         with_project(async |db, project_id| {
             let row = project_deadlines::create(db, &sample(project_id))

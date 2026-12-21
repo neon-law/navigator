@@ -739,3 +739,42 @@ async fn firm_scoped_lookups_and_creates_see_only_firm_members() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_sign_in_subject_already_held_is_refused_by_provider() {
+    crate::test_support::with_postgres(async {
+        let pg = PostgresDb::application().await.unwrap();
+        let application_store = crate::application_store::ApplicationStore::uninitialized();
+        let holder = |subject: &str| {
+            let mut input =
+                NewPerson::new("Subject Holder", format!("{}@example.test", Uuid::now_v7()));
+            input.oidc_subject = Some(format!("oidc-{subject}"));
+            input.microsoft_subject = Some(format!("microsoft-{subject}"));
+            input.apple_subject = Some(format!("apple-{subject}"));
+            input
+        };
+        let suffix = Uuid::now_v7().simple().to_string();
+        super::create(&pg, &application_store, &holder(&suffix))
+            .await
+            .unwrap();
+        let mut oidc = holder("fresh-oidc");
+        oidc.oidc_subject = Some(format!("oidc-{suffix}"));
+        assert!(matches!(
+            super::create(&pg, &application_store, &oidc).await,
+            Err(PersonError::OidcSubjectTaken)
+        ));
+        let mut microsoft = holder("fresh-microsoft");
+        microsoft.microsoft_subject = Some(format!("microsoft-{suffix}"));
+        assert!(matches!(
+            super::create(&pg, &application_store, &microsoft).await,
+            Err(PersonError::MicrosoftSubjectTaken)
+        ));
+        let mut apple = holder("fresh-apple");
+        apple.apple_subject = Some(format!("apple-{suffix}"));
+        assert!(matches!(
+            super::create(&pg, &application_store, &apple).await,
+            Err(PersonError::AppleSubjectTaken)
+        ));
+    })
+    .await;
+}

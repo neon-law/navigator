@@ -416,3 +416,68 @@ mod unit {
         assert_eq!(super::default_minutes("unlisted"), 6);
     }
 }
+
+#[cfg(test)]
+mod efiling {
+    use super::{backfill, SourceKind};
+    use crate::postgres::PostgresDb;
+    use uuid::Uuid;
+
+    async fn filing(pg: &PostgresDb, project: Uuid, filed_on: &str, note: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO efiling_transactions(id,project_id,transaction_id,case_number,court,efsp,filed_on,
+             needs_entered_order,note,status,inserted_at,updated_at)
+             VALUES ($1,$2,$1::text,'SYN-1','Synthetic District Court','Synthetic EFSP',$3,false,$4,'accepted',now(),now())",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(filed_on)
+        .bind(note)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn e_filings_since_the_cutoff_become_dry_run_proposals() {
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let (actor, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
+            let (_, project) = crate::postgres::fixtures::firm_for_notation(&pg, notation).await;
+            sqlx::query(
+                "INSERT INTO person_project_role(person_id,project_id,participation) VALUES ($1,$2,'lawyer')",
+            )
+            .bind(actor)
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            filing(&pg, project, "2026-01-05", "").await;
+            let noted = filing(&pg, project, "2026-02-10", "  Motion to compel  ").await;
+            let bare = filing(&pg, project, "2026-03-01", "").await;
+
+            let since = chrono::NaiveDate::from_ymd_opt(2026, 2, 1);
+            let planned = backfill(&pg, project, actor, since, true).await.unwrap();
+            assert!(planned.dry_run);
+            let filings: Vec<_> = planned
+                .proposals
+                .iter()
+                .filter(|candidate| candidate.source == SourceKind::Efiling)
+                .collect();
+            assert_eq!(filings.len(), 2, "the filing before the cutoff is skipped");
+            assert_eq!(filings[0].source_id, noted);
+            assert_eq!(
+                filings[0].narrative,
+                "E-filed with Synthetic District Court: Motion to compel"
+            );
+            assert_eq!(filings[1].source_id, bare);
+            assert_eq!(filings[1].narrative, "E-filed with Synthetic District Court");
+            assert!(filings
+                .iter()
+                .all(|candidate| candidate.timekeeper_id == actor && candidate.proposal_id.is_none()));
+        })
+        .await;
+    }
+}

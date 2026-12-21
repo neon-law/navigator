@@ -4701,6 +4701,26 @@ mod tests {
     }
 
     #[test]
+    fn brand_seed_keys_match_the_hosting_site_keys() {
+        assert_eq!(super::BrandSeed::Neon.as_str(), "neon");
+        assert_eq!(super::BrandSeed::Tenant.as_str(), "tenant");
+    }
+
+    #[test]
+    fn a_crlf_closer_before_a_later_lf_one_ends_the_frontmatter() {
+        let mixed = "---\r\ntitle: Synthetic\r\n---\r\nBody\n---\nTrailer\n";
+        assert_eq!(
+            super::split_template(mixed),
+            Some(("title: Synthetic", "Body\n---\nTrailer\n"))
+        );
+        let lf_first = "---\ntitle: Synthetic\n---\nBody\r\n---\r\n";
+        assert_eq!(
+            super::split_template(lf_first),
+            Some(("title: Synthetic", "Body\r\n---\r\n"))
+        );
+    }
+
+    #[test]
     fn seeded_post_markdown_reads_every_brand_post_body() {
         let bodies = super::seeded_post_markdown().unwrap();
         assert!(!bodies.is_empty());
@@ -5811,6 +5831,27 @@ records:
             (0, 0, 1)
         );
         assert_eq!(unchanged.records[0].action, ReconcileAction::Unchanged);
+
+        let applied = reconcile_yaml(
+            &application_store,
+            SeedModel::Person,
+            planned,
+            "Firm",
+            true,
+            &unrestricted_actor(),
+        )
+        .await
+        .expect("apply person seed");
+        assert_eq!((applied.created, applied.updated), (1, 1));
+        let revised = persons::find_by_email_ci(&application_store, "existing@example.com")
+            .await
+            .expect("read revised person")
+            .expect("revised person exists");
+        assert_eq!(revised.name, "Revised Name");
+        assert_eq!(
+            revised.profile_image_url.as_deref(),
+            Some("https://example.com/revised.png")
+        );
     })
         .await;
     }
