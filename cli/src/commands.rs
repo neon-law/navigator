@@ -1232,9 +1232,9 @@ pub enum ProjectsCmd {
         #[command(subcommand)]
         action: ProjectEnvelopeCmd,
     },
-    /// Check a draft issue for client or matter identifiers before filing it
-    /// in an outside tracker. Runs locally; the text is never sent anywhere.
-    /// Exits non-zero and names each placeholder to use when it finds any.
+    /// Check draft or Git content for private identifiers before sharing.
+    /// Draft text stays local. Project screening uses the site login and verifies
+    /// source repository push permission with NAVIGATOR_SCREENING_GITHUB_TOKEN.
     FeedbackCheck {
         /// Draft title and body; reads stdin when no other text is given.
         #[arg(long)]
@@ -1262,13 +1262,11 @@ pub enum ProjectsCmd {
         /// A private name or Project code to refuse; repeat for each.
         #[arg(long = "term")]
         terms: Vec<String>,
-        /// A Project whose code and participants are resolved into private
-        /// terms through the site API with the `site login` session; repeat
-        /// for each matter in the draft.
+        /// Include one visible Project's private identifiers. Repeat to select
+        /// multiple Projects for the authenticated check.
         #[arg(long = "project")]
         projects: Vec<String>,
-        /// Resolve every Project visible through firm-side participation, by
-        /// stable id, including attached Person and Entity identifiers.
+        /// Screen against all Projects visible to the signed-in Firm role.
         #[arg(long, conflicts_with = "projects")]
         all_projects: bool,
         #[command(flatten)]

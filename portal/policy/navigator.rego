@@ -11,6 +11,7 @@ allow if {
     not private_chat_session_denied
     not private_claim_session_denied
     not portal_session_denied
+    not private_term_screening_session_denied
 }
 
 # The router registers each client request explicitly. The handler retains its
@@ -2189,6 +2190,20 @@ route_allow if {
 	count(input.path) == 3
 	input.method == "GET"
 	is_admin(input.session)
+}
+
+private_term_screening_session_denied if {
+    input.path == ["app", "api", "private-term-screening"]
+    not input.session.source == "cli"
+}
+
+# A CLI user with a firm role may request blinded screening. The handler
+# verifies source repository push permission and scopes Projects.
+route_allow if {
+    input.path == ["app", "api", "private-term-screening"]
+    input.method == "POST"
+    input.session.source == "cli"
+    input.session.role in {"clerk", "lawyer", "admin", "owner"}
 }
 
 # Reconcile every matter's private-terms records: GET
