@@ -625,6 +625,62 @@ async fn email_is_citext_matching_any_case_and_keeping_the_entered_casing() {
 }
 
 #[tokio::test]
+async fn editing_the_email_to_a_secondary_promotes_it_and_keeps_the_old_primary() {
+    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
+        return;
+    };
+    let pg = crate::postgres::fixtures::connect(&options, &database).await;
+    crate::postgres::fixtures::activate_application(&pg).await;
+    PostgresDb::with_test_db(pg.clone(), async {
+        let application_store = crate::application_store::ApplicationStore::uninitialized();
+        let person = super::create(
+            &pg,
+            &application_store,
+            &NewPerson::new("Moving Lawyer", "lawyer@old-firm.example.test"),
+        )
+        .await
+        .unwrap();
+        super::add_alias(
+            &pg,
+            &application_store,
+            person.id,
+            "lawyer@new-firm.example.test",
+        )
+        .await
+        .unwrap();
+
+        let edited = super::edit(
+            &pg,
+            &application_store,
+            person.id,
+            &PersonEdit {
+                email: Some(" Lawyer@New-Firm.example.test ".into()),
+                ..PersonEdit::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(edited.email, "Lawyer@New-Firm.example.test");
+        assert_eq!(
+            super::aliases(&pg, person.id).await.unwrap(),
+            vec!["lawyer@old-firm.example.test".to_string()]
+        );
+        for address in [
+            "lawyer@old-firm.example.test",
+            "lawyer@new-firm.example.test",
+        ] {
+            assert_eq!(
+                super::mailbox_holder(&pg, address).await.unwrap(),
+                Some(person.id)
+            );
+        }
+        pg.0.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn firm_scoped_lookups_and_creates_see_only_firm_members() {
     let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
         return;

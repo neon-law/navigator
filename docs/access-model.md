@@ -59,7 +59,8 @@ grants and client participation are unaffected.
 The nightly [Forgejo membership sync](dbos-durability.md#forgejo-membership) uses the approved domain to decide who
 joins the Firm's recorded Project team. That team reads the Firm's open and pitch Project repositories. To move Firm
 members to a new domain, change each Person's primary email with `navigator site person set-email` first, then set the
-domain.
+domain. When the new address is already one of that Person's secondary emails, `set-email` makes it the primary and
+keeps the old primary as a secondary.
 
 ## Conflict screening
 

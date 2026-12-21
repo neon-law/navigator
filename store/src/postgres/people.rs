@@ -594,13 +594,25 @@ pub(crate) async fn edit(
         .as_ref()
         .map(|email| email.trim().to_string())
         .filter(|email| email.to_lowercase() != current.email.to_lowercase());
+    // A move onto an address this Person already holds promotes that secondary:
+    // its claim stays, and so does the old primary's, which becomes a secondary.
+    let mut promoting = false;
     if let Some(email) = moving_email.as_deref() {
-        sqlx::query("INSERT INTO person_mailbox(id, person_id) VALUES (lower($1), $2)")
-            .bind(email)
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(classify)?;
+        let holder: Option<Uuid> =
+            sqlx::query_scalar("SELECT person_id FROM person_mailbox WHERE id = lower($1)")
+                .bind(email)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(database)?;
+        promoting = holder == Some(id);
+        if !promoting {
+            sqlx::query("INSERT INTO person_mailbox(id, person_id) VALUES (lower($1), $2)")
+                .bind(email)
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(classify)?;
+        }
     }
     let mut builder = QueryBuilder::<Postgres>::new("UPDATE person SET updated_at=now()");
     if let Some(value) = input.name.as_ref() {
@@ -652,7 +664,7 @@ pub(crate) async fn edit(
         return Ok(None);
     };
     let row = person(&row).map_err(database)?;
-    if moving_email.is_some() {
+    if moving_email.is_some() && !promoting {
         sqlx::query("DELETE FROM person_mailbox WHERE id=lower($1) AND person_id=$2")
             .bind(&current.email)
             .bind(id)
