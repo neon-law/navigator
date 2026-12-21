@@ -773,6 +773,62 @@ mod tests {
         client
     }
 
+    #[tokio::test]
+    async fn a_refused_custom_role_creation_names_the_role() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/projects/{PROJECT}/roles")))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        match ensure_custom_role(&client_for(&server), PROJECT, &SIGNING_IAM_READER).await {
+            Err(SetupError::BadStatus {
+                operation, status, ..
+            }) => {
+                assert_eq!(
+                    operation,
+                    format!("create custom role {}", SIGNING_IAM_READER.id)
+                );
+                assert_eq!(status, 403);
+            }
+            other => panic!("expected a status refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_garbled_read_names_its_operation() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/refused"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("denied"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/garbled"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let client = client_for(&server);
+        match read_json(&client, GcpService::Iam, "/v1/refused", "read custom role").await {
+            Err(SetupError::BadStatus {
+                operation,
+                status,
+                body,
+            }) => assert_eq!(
+                (operation.as_str(), status, body.as_str()),
+                ("read custom role", 403, "denied")
+            ),
+            other => panic!("expected a status refusal, got {other:?}"),
+        }
+        assert!(matches!(
+            read_json(&client, GcpService::Iam, "/v1/garbled", "read custom role").await,
+            Err(SetupError::Json {
+                what: "read custom role",
+                ..
+            })
+        ));
+    }
+
     fn binding(role: &str, member: &str) -> Value {
         json!({ "role": role, "members": [member] })
     }

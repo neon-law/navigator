@@ -442,6 +442,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreadable_or_uncreatable_egress_resource_names_what_failed() {
+        let (refusing, client) = server().await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/compute/v1/projects/{PROJECT}/global/networks/{NETWORK}"
+            )))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&refusing)
+            .await;
+        let operation = |error: SetupError| match error {
+            SetupError::BadStatus { operation, .. } => operation,
+            other => panic!("expected a status refusal, got {other}"),
+        };
+        let unreadable = reconcile(&client, PROJECT, &sites(), &[], Mode::Check)
+            .await
+            .unwrap_err();
+        assert!(operation(unreadable).starts_with("read /compute/v1/projects/"));
+
+        let (missing, client) = server().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&missing)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&missing)
+            .await;
+        let uncreatable = reconcile(&client, PROJECT, &sites(), &[], Mode::Apply)
+            .await
+            .unwrap_err();
+        assert_eq!(operation(uncreatable), format!("create networks {NETWORK}"));
+    }
+
+    #[tokio::test]
     async fn check_reports_every_missing_resource_and_writes_nothing() {
         let (server, client) = server().await;
         Mock::given(method("GET"))

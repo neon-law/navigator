@@ -161,26 +161,28 @@ pub(super) fn run(target: &RepositoryTarget, number: u64, await_app: u64) -> Res
         APP_POLL_INTERVAL,
         tokio::time::sleep,
     ))?;
-    let repository = &client.repository;
+    println!("{}", report(&client.repository, number, &outcome));
+    Ok(())
+}
+
+/// The line a run prints for how it left the pull request.
+fn report(repository: &str, number: u64, outcome: &Outcome) -> String {
     match outcome {
-        Outcome::Closed => println!("{repository}#{number} is already closed; nothing to do"),
-        Outcome::Draft => println!("{repository}#{number} is a draft; left alone"),
+        Outcome::Closed => format!("{repository}#{number} is already closed; nothing to do"),
+        Outcome::Draft => format!("{repository}#{number} is a draft; left alone"),
         Outcome::AlreadyArmed { by: Some(login) } => {
-            println!("auto-merge is already armed, by {login}");
+            format!("auto-merge is already armed, by {login}")
         }
-        Outcome::AlreadyArmed { by: None } => {
-            println!("auto-merge is already armed");
-        }
-        Outcome::Armed => println!("{repository}#{number}: squash auto-merge armed"),
+        Outcome::AlreadyArmed { by: None } => "auto-merge is already armed".to_owned(),
+        Outcome::Armed => format!("{repository}#{number}: squash auto-merge armed"),
         Outcome::Merged => {
-            println!("{repository}#{number}: required checks already passed; squash-merged");
+            format!("{repository}#{number}: required checks already passed; squash-merged")
         }
-        Outcome::WorkflowPermissionRefused => println!(
+        Outcome::WorkflowPermissionRefused => format!(
             "::warning::{repository}#{number} edits workflow files and the App lacks the \
              `workflows` permission. Merge this pull request manually."
         ),
     }
-    Ok(())
 }
 
 /// How often `--await-app` reads the pull request back.
@@ -435,6 +437,36 @@ mod tests {
 
     const REPO: &str = "acme/navigator";
     const HEAD: &str = "abc123";
+
+    #[test]
+    fn each_outcome_reports_the_pull_request_it_left() {
+        let line = |outcome| report(REPO, 7, &outcome);
+        assert_eq!(
+            line(Outcome::Closed),
+            "acme/navigator#7 is already closed; nothing to do"
+        );
+        assert_eq!(
+            line(Outcome::Draft),
+            "acme/navigator#7 is a draft; left alone"
+        );
+        assert_eq!(
+            line(Outcome::AlreadyArmed {
+                by: Some("release-bot".into())
+            }),
+            "auto-merge is already armed, by release-bot"
+        );
+        assert_eq!(
+            line(Outcome::AlreadyArmed { by: None }),
+            "auto-merge is already armed"
+        );
+        assert_eq!(
+            line(Outcome::Armed),
+            "acme/navigator#7: squash auto-merge armed"
+        );
+        assert!(line(Outcome::Merged).ends_with("required checks already passed; squash-merged"));
+        assert!(line(Outcome::WorkflowPermissionRefused)
+            .starts_with("::warning::acme/navigator#7 edits workflow files"));
+    }
 
     fn pull(overrides: &serde_json::Value) -> serde_json::Value {
         let mut pull = serde_json::json!({

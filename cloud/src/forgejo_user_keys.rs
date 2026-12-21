@@ -553,6 +553,44 @@ mod tests {
         assert!(partial.is_none());
     }
 
+    #[tokio::test]
+    async fn a_configured_sync_reads_its_mounted_key_revocation_grant() {
+        let root = "https://forge.example.test";
+        let mount = tempfile::tempdir().unwrap();
+        let grant = mount.path().join("key-revocation");
+        std::fs::create_dir(&grant).unwrap();
+        let binding = json!({
+            "origin": root, "issuer": "https://issuer.example.test",
+            "subject": "test-key-sync", "audience": "key-revocation",
+        });
+        std::fs::write(grant.join("binding.json"), binding.to_string()).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let claims = json!({
+            "iss": binding["issuer"], "sub": binding["subject"],
+            "aud": [binding["audience"].clone()], "iat": now, "exp": now + 590,
+        });
+        let token = format!(
+            "fixture.{}.fixture",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        std::fs::write(grant.join("token"), &token).unwrap();
+        let directory = mount.path().to_str().unwrap().to_owned();
+        let lookup = |name: &str| match name {
+            NAVIGATOR_FORGEJO_ROOT_URL_ENV => Some(root.to_owned()),
+            NAVIGATOR_FORGEJO_KEY_SYNC_LOGIN_ENV => Some("navigator-key-sync".to_owned()),
+            FORGEJO_IDENTITY_DIR => Some(directory.clone()),
+            _ => None,
+        };
+        let client = ForgejoUserKeys::from_lookup(lookup).await.unwrap().unwrap();
+        assert_eq!(client.login, "navigator-key-sync");
+
+        std::fs::remove_file(grant.join("token")).unwrap();
+        assert!(matches!(
+            ForgejoUserKeys::from_lookup(lookup).await,
+            Err(KeySyncError::InvalidConfig(FORGEJO_IDENTITY_DIR))
+        ));
+    }
+
     #[test]
     fn debug_redacts_the_token() {
         let client = ForgejoUserKeys::new(

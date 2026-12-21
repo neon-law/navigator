@@ -423,6 +423,7 @@ mod tests {
     use super::{
         normalized_entry, pointer_for, resolve_filing, DktFilingIntake, FiledPaths, FilingError,
         FilingOutcome, FilingRequest, FilingStore, ProjectFilingStore, StorageError,
+        MAX_ESCALATIONS,
     };
     use crate::scraper::adapter::SiteKey;
     use crate::scraper::download::hex_digest;
@@ -894,6 +895,30 @@ mod tests {
             format!("{error:?}").contains("entry_number"),
             "the error names the naming failure: {error:?}"
         );
+    }
+
+    #[test]
+    fn a_document_that_collides_with_every_escalation_name_is_exhausted() {
+        struct CrowdedStore;
+        impl FilingStore for CrowdedStore {
+            fn sha256_of(&self, _name: &str) -> Result<Option<String>, StorageError> {
+                Ok(Some("0".repeat(64)))
+            }
+
+            fn file(
+                &self,
+                _name: &str,
+                _request: &FilingRequest,
+            ) -> Result<FiledPaths, StorageError> {
+                panic!("never reached: every name holds a different document");
+            }
+        }
+        assert!(matches!(
+            resolve_filing(&CrowdedStore, &request("4", "Notice of Hearing")),
+            Err(FilingError::Exhausted {
+                escalations: MAX_ESCALATIONS
+            })
+        ));
     }
 
     #[tokio::test]
