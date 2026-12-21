@@ -1985,7 +1985,7 @@ fn gcp_egress_tailscale(
     only: Option<&str>,
     check: bool,
 ) -> Result<()> {
-    use gcp::egress::{advertised, parse_prefs, tailscale_command, tailscale_drift};
+    use gcp::egress::{advertised, parse_node, tailscale_command, tailscale_drift, READ_NODE};
     let app_routes = gcp::egress::parse_routes(app_routes)?;
     let sites: Vec<_> = gcp::egress::parse_sites(sites)?
         .into_iter()
@@ -2011,7 +2011,7 @@ fn gcp_egress_tailscale(
         ssh
     };
     let read = |site: &gcp::egress::Site| -> Result<_> {
-        let output = ssh(site, "sudo tailscale debug prefs")
+        let output = ssh(site, READ_NODE)
             .stderr(std::process::Stdio::inherit())
             .output()
             .with_context(|| format!("run gcloud compute ssh {}", site.vm()))?;
@@ -2020,8 +2020,8 @@ fn gcp_egress_tailscale(
             "{}: could not read Tailscale settings",
             site.vm()
         );
-        parse_prefs(&String::from_utf8_lossy(&output.stdout))
-            .with_context(|| format!("{}: read tailscale debug prefs", site.vm()))
+        parse_node(&String::from_utf8_lossy(&output.stdout))
+            .with_context(|| format!("{}: read its Tailscale settings", site.vm()))
     };
     let mut pending = 0;
     for site in &sites {

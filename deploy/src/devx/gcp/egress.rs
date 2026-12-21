@@ -491,14 +491,20 @@ pub fn advertised(site: &Site, app_routes: &[String]) -> Advertised {
     }
 }
 
-/// Read `tailscale debug prefs` JSON. `None` means the node is not signed in.
-pub fn parse_prefs(json: &str) -> anyhow::Result<Option<Advertised>> {
-    let prefs: Value = serde_json::from_str(json)?;
+/// The command, run on the VM, whose output [`parse_node`] reads: the node's
+/// local settings and its status, whose tags are the ones the tailnet
+/// granted, including tags an admin set in the console.
+pub const READ_NODE: &str = r#"printf '{"prefs":%s,"status":%s}' "$(sudo tailscale debug prefs)" "$(tailscale status --json)""#;
+
+/// Read [`READ_NODE`]'s output. `None` means the node is not signed in.
+pub fn parse_node(json: &str) -> anyhow::Result<Option<Advertised>> {
+    let node: Value = serde_json::from_str(json)?;
+    let prefs = &node["prefs"];
     if prefs["LoggedOut"].as_bool().unwrap_or(true) {
         return Ok(None);
     }
-    let strings = |key: &str| {
-        let mut values: Vec<String> = prefs[key]
+    let strings = |value: &Value| {
+        let mut values: Vec<String> = value
             .as_array()
             .into_iter()
             .flatten()
@@ -508,8 +514,8 @@ pub fn parse_prefs(json: &str) -> anyhow::Result<Option<Advertised>> {
         values
     };
     Ok(Some(Advertised {
-        tags: strings("AdvertiseTags"),
-        routes: strings("AdvertiseRoutes"),
+        tags: strings(&node["status"]["Self"]["Tags"]),
+        routes: strings(&prefs["AdvertiseRoutes"]),
         ssh: prefs["RunSSH"].as_bool().unwrap_or(false),
         connector: prefs["AppConnector"]["Advertise"]
             .as_bool()
@@ -850,15 +856,21 @@ mod tests {
     }
 
     #[test]
-    fn prefs_read_back_what_the_node_advertises() {
-        let prefs = json!({"LoggedOut": false, "RunSSH": true,
-            "AdvertiseTags": ["tag:egress"], "AdvertiseRoutes": ["::/0", "0.0.0.0/0"],
-            "AppConnector": {"Advertise": false}});
-        let live = parse_prefs(&prefs.to_string()).unwrap().unwrap();
+    fn a_node_reads_back_its_granted_tags_and_advertised_settings() {
+        let node = json!({
+            "prefs": {"LoggedOut": false, "RunSSH": true, "AdvertiseTags": ["tag:egress"],
+                      "AdvertiseRoutes": ["::/0", "0.0.0.0/0"], "AppConnector": {"Advertise": false}},
+            "status": {"Self": {"Tags": ["tag:egress", "tag:connector"]}},
+        });
+        let live = parse_node(&node.to_string()).unwrap().unwrap();
+        assert_eq!(live.tags, vec![CONNECTOR_TAG, EGRESS_TAG]);
         assert_eq!(live.routes, vec!["0.0.0.0/0", "::/0"]);
         assert!(live.ssh && !live.connector);
-        assert_eq!(parse_prefs(r#"{"LoggedOut": true}"#).unwrap(), None);
-        assert!(parse_prefs("not json").is_err());
+        assert_eq!(
+            parse_node(r#"{"prefs": {"LoggedOut": true}}"#).unwrap(),
+            None
+        );
+        assert!(parse_node("not json").is_err());
     }
 
     #[test]
