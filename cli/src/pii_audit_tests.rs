@@ -411,6 +411,7 @@ fn reviewed_exceptions_cover_paths_values_and_names() {
         "[[values]]\nreason = 'Reviewed'\nvalues = ['fixture-value']\n",
         "[[name_tokens]]\nreason = 'Synthetic'\nvalues = ['sample', 'client']\n",
         "[[non_name_words]]\nreason = 'A typeface'\nvalues = ['serif']\n",
+        "[[phones]]\nreason = 'Synthetic'\nvalues = ['+1 (000) 000-0101']\n",
     ))
     .unwrap();
     for (path, skipped) in [
@@ -429,6 +430,8 @@ fn reviewed_exceptions_cover_paths_values_and_names() {
         ("PERSON", "Sample Quillstone", false), // pii-scan: allow — synthetic fixture
         ("PERSON", "Quillstone Serif", true),
         ("PHONE_NUMBER", "(702) 555-0100", true),
+        ("PHONE_NUMBER", "000.000.0101", true), // pii-scan: allow — synthetic fixture
+        ("PHONE_NUMBER", "000.000.0102", false), // pii-scan: allow — synthetic fixture
     ] {
         assert_eq!(allow.allows(entity, value, &patterns), allowed, "{value}");
     }

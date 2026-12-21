@@ -630,4 +630,76 @@ mod tests {
         assert_eq!(run(empty.path(), false), ExitCode::SUCCESS);
         assert_ne!(run(&empty.path().join("absent"), false), ExitCode::SUCCESS);
     }
+
+    fn file_ready(dir: &Path, name: &str, lines: &[String], manifest: &Manifest) -> Vec<String> {
+        let path = dir.join(name);
+        paper_pdf(lines).write(&path);
+        let profile = Profile::named(None).unwrap();
+        let paper = Paper {
+            path,
+            stage: Stage::FileReady,
+            title: name.into(),
+        };
+        check_paper(&paper, manifest, &profile)
+            .findings
+            .into_iter()
+            .filter(|finding| finding.severity == Severity::Open)
+            .map(|finding| finding.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_file_ready_paper_carries_no_blank_and_names_the_assigned_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let assigned = Manifest {
+            case_number: Some("00-0-00000-01".into()),
+            ..Manifest::default()
+        };
+        let mut lines = paper_lines("Motion", "00-0-00000-02", true);
+        lines.push("Hearing date: ______".into());
+        lines.push("The [INSERT FACTS] go here.".into());
+        let open = file_ready(dir.path(), "2026.12.09_motion.pdf", &lines, &assigned);
+        for expected in [
+            "the caption names case `00-0-00000-02`",
+            "the hearing date is blank: a File-Ready paper carries no blank",
+            "the bracketed drafting note `[INSERT FACTS]`",
+        ] {
+            assert!(
+                open.iter().any(|message| message.contains(expected)),
+                "{expected}: {open:?}"
+            );
+        }
+
+        let blank_case = paper_lines("Motion", "______", true);
+        let open = file_ready(dir.path(), "2026.12.09_blank.pdf", &blank_case, &assigned);
+        assert!(
+            open.iter()
+                .any(|message| message.contains("the case number is blank in the caption")),
+            "{open:?}"
+        );
+    }
+
+    #[test]
+    fn a_pdf_without_text_or_without_a_valid_body_is_one_open_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::named(None).unwrap();
+        let empty = dir.path().join("2026.12.09_scan.pdf");
+        Pdf::new().page(&[]).write(&empty);
+        let broken = dir.path().join("2026.12.09_broken.pdf");
+        std::fs::write(&broken, b"not a pdf").unwrap();
+        for (path, expected) in [(empty, "no text layer"), (broken, "")] {
+            let report = check_paper(
+                &Paper {
+                    path,
+                    stage: Stage::FileReady,
+                    title: "scan".into(),
+                },
+                &Manifest::default(),
+                &profile,
+            );
+            assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+            assert_eq!(report.findings[0].severity, Severity::Open);
+            assert!(report.findings[0].message.contains(expected));
+        }
+    }
 }

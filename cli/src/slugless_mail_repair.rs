@@ -389,4 +389,61 @@ mod tests {
         assert!(message.contains("retired 1 rows"), "{message}");
         assert!(message.contains(&second.to_string()), "{message}");
     }
+
+    #[tokio::test]
+    async fn a_real_run_needs_confirmation_and_a_dry_run_only_validates_slugs() {
+        let server = wiremock::MockServer::start().await;
+        let project_id = Uuid::from_u128(9);
+        let image = Uuid::from_u128(1);
+        let intake = Uuid::from_u128(2);
+        let mut attachment = live(intake, "cc");
+        attachment["filename"] = "intake.pdf".into();
+        attachment["byte_size"] = 50_000.into();
+        mount_inventory(
+            &server,
+            project_id,
+            serde_json::json!([live(image, "aa"), attachment]),
+        )
+        .await;
+        wiremock::Mock::given(wiremock::matchers::method("PATCH"))
+            .and(wiremock::matchers::path(format!(
+                "/app/api/projects/{project_id}/documents/{intake}"
+            )))
+            .and(wiremock::matchers::body_partial_json(
+                serde_json::json!({ "dry_run": true }),
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = crate::remote::DocumentClient::for_check_tests(server.uri(), project_id);
+
+        let refused = super::repair(&client, false, false).await.unwrap_err();
+        assert!(refused.to_string().contains("pass --yes"), "{refused}");
+
+        let body = super::repair(&client, true, false).await.unwrap();
+        assert_eq!(body["dry_run"], true);
+        assert_eq!(body["slugged"], 1);
+        assert_eq!(body["retired"], 1);
+        let deletes = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path().ends_with("/delete"))
+            .count();
+        assert_eq!(deletes, 0, "a dry run retires nothing");
+    }
+
+    #[tokio::test]
+    async fn a_door_failure_that_is_not_the_gateway_is_not_retried() {
+        let server = wiremock::MockServer::start().await;
+        let project_id = Uuid::from_u128(9);
+        let first = Uuid::from_u128(1);
+        mount_inventory(&server, project_id, serde_json::json!([live(first, "aa")])).await;
+        mount_delete(&server, project_id, first, 500, 1, false).await;
+        let client = crate::remote::DocumentClient::for_check_tests(server.uri(), project_id);
+        let error = super::repair(&client, false, true).await.unwrap_err();
+        assert!(format!("{error:#}").contains("retired 0 rows"), "{error:#}");
+    }
 }

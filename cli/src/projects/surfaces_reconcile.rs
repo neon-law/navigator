@@ -636,4 +636,56 @@ mod tests {
             ExitCode::SUCCESS
         );
     }
+
+    #[tokio::test]
+    async fn adopted_and_reopened_repositories_keep_their_url_in_the_report() {
+        let server = MockServer::start().await;
+        let (adopted, reopened) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let url = "https://forge.example/an-organization/acme";
+        door(adopted, 200, surfaces_body("adopted", url))
+            .mount(&server)
+            .await;
+        door(reopened, 200, surfaces_body("reopened", url))
+            .mount(&server)
+            .await;
+        let targets = vec![visible(adopted, "acme"), visible(reopened, "beta")];
+        let outcomes = reconcile_all(&server.uri(), TOKEN, &targets).await;
+        let rows: Vec<_> = outcomes
+            .iter()
+            .map(|row| (row.outcome.as_str(), row.repository_url.as_deref()))
+            .collect();
+        assert_eq!(rows, [("adopted", Some(url)), ("reopened", Some(url))]);
+        assert_eq!(exit_code_for(&outcomes), ExitCode::SUCCESS);
+
+        let bare = ReconcileOutcome {
+            project_code: "gamma".into(),
+            outcome: "present".into(),
+            repository_url: None,
+            detail: None,
+        };
+        let report = render_report(&[bare]);
+        assert_eq!(
+            report.lines().nth(1).unwrap().trim_end(),
+            "gamma    present"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_slack_archive_request_fails_with_the_site_reason() {
+        use crate::projects::test_login::{answer, signed_in};
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        answer(
+            &server,
+            "POST",
+            "/app/api/integrations/slack/lifecycle",
+            403,
+            serde_json::json!({"error": "admin tier required"}),
+        )
+        .await;
+        assert_eq!(
+            super::archive_slack(Some(&server.uri()), "acme", true).await,
+            ExitCode::FAILURE
+        );
+    }
 }

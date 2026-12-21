@@ -104,4 +104,79 @@ mod tests {
         .unwrap();
         assert_eq!(after["next_step"], "review_passed_request_cutoff");
     }
+
+    fn hearing(status: &str, source: &str, attendance: &Value) -> Deadline {
+        serde_json::from_value(json!({
+            "id": Uuid::from_u128(7), "project_id": Uuid::from_u128(8), "status": status,
+            "due_at": "2027-01-02T12:00:00-08:00", "calendar_role": "hearing",
+            "source": source, "hearing": {"attendance": attendance},
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_next_step_asks_for_review_until_the_record_supports_registration() {
+        let now = "2027-01-01T00:00:00Z".parse().unwrap();
+        let remote = json!({"mode": "remote", "remote_allowed": true});
+        let step =
+            |row: &Deadline| plan(row, "sample-litigation", now).unwrap()["next_step"].clone();
+        assert_eq!(
+            step(&hearing("completed", "Synthetic notice", &remote)),
+            "review_hearing_status"
+        );
+        assert_eq!(
+            step(&hearing("open", "  ", &remote)),
+            "review_operative_attendance_instructions"
+        );
+        let unknown = plan(
+            &hearing("open", "Synthetic notice", &Value::Null),
+            "sample-litigation",
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            unknown["next_step"],
+            "review_operative_attendance_instructions"
+        );
+        assert_eq!(unknown["attendance"], Value::Null);
+
+        let mut task = hearing("open", "Synthetic notice", &Value::Null);
+        task.calendar_role = "task".into();
+        task.hearing = None;
+        let error = plan(&task, "sample-litigation", now)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "This Deadline is not a court hearing");
+    }
+
+    #[tokio::test]
+    async fn the_command_reads_only_a_deadline_on_the_requested_project() {
+        use crate::projects::test_login::{answer, site};
+        let project = Uuid::from_u128(8);
+        let (server, _login) = site(json!([{"id": project, "code": "sample-litigation"}])).await;
+        let host = server.uri();
+        let row = json!({
+            "id": Uuid::from_u128(7), "project_id": project, "status": "open",
+            "due_at": "2027-01-02T12:00:00-08:00", "calendar_role": "hearing",
+            "source": "Synthetic notice",
+        });
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{project}/deadlines"),
+            200,
+            json!([row]),
+        )
+        .await;
+        let read_one = |id| read(Some(&host), Some("sample-litigation"), id);
+        let found = read_one(Uuid::from_u128(7)).await.unwrap();
+        assert_eq!(found["project_code"], "sample-litigation");
+        assert_eq!(found["deadline_id"], Uuid::from_u128(7).to_string());
+        let error = read_one(Uuid::from_u128(9)).await.unwrap_err().to_string();
+        assert_eq!(error, "No such Deadline on the requested Project");
+        assert_eq!(
+            run(Some(&host), Some("sample-litigation"), Uuid::from_u128(9)).await,
+            ExitCode::FAILURE
+        );
+    }
 }

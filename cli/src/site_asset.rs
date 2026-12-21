@@ -319,3 +319,216 @@ async fn run_upload(
         ExitCode::from(1)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const LOGO: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+
+    fn public_asset(root: &Path, key: &str, bytes: &[u8]) {
+        let path = root.join("server/public").join(key);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    async fn accepting_site(unchanged: bool, public_bytes: &[u8]) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/assets"))
+            .and(header("authorization", "Bearer synthetic-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "key": "img/logo.svg",
+                "bytes": LOGO.len(),
+                "content_type": "image/svg+xml",
+                "sha256": model::documents::sha256_hex(LOGO),
+                "unchanged": unchanged,
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/assets/img/logo.svg"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(public_bytes.to_vec()))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[test]
+    fn content_types_follow_the_key_extension_the_server_accepts() {
+        for (key, expected) in [
+            ("img/hero.PNG", Some("image/png")),
+            ("img/hero.jpeg", Some("image/jpeg")),
+            ("img/hero.jpg", Some("image/jpeg")),
+            ("img/hero.webp", Some("image/webp")),
+            ("img/hero.avif", Some("image/avif")),
+            ("brand/mark.svg", Some("image/svg+xml")),
+            ("favicon.ico", Some("image/x-icon")),
+            ("video/intro.mp4", Some("video/mp4")),
+            ("fonts/body.woff2", Some("font/woff2")),
+            ("fonts/body.woff", Some("font/woff")),
+            ("fonts/family/OFL.txt", Some("text/plain")),
+            ("img/OFL.txt", None),
+            ("fonts/README.txt", None),
+            ("scripts/app.js", None),
+            ("no-extension", None),
+        ] {
+            assert_eq!(expected_content_type(key), expected, "{key}");
+        }
+    }
+
+    #[test]
+    fn keys_come_from_server_public_or_an_explicit_override() {
+        let root = Path::new("/checkout");
+        assert_eq!(
+            resolve_key(root, Path::new("/checkout/server/public/img/a.png"), None).unwrap(),
+            "img/a.png"
+        );
+        assert_eq!(
+            resolve_key(root, Path::new("img/a.png"), None).unwrap(),
+            "img/a.png"
+        );
+        assert_eq!(
+            resolve_key(root, Path::new("/elsewhere/a.png"), Some(" brand\\a.png ")).unwrap(),
+            "brand/a.png"
+        );
+        let error = resolve_key(root, Path::new("/elsewhere/a.png"), Some("  "))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("outside server/public"), "{error}");
+    }
+
+    #[test]
+    fn a_response_body_is_summarized_by_its_first_non_blank_line() {
+        assert_eq!(first_line("\n  \n  bad gateway \nstack"), "bad gateway");
+        assert_eq!(first_line("   \n"), "(empty response body)");
+    }
+
+    #[tokio::test]
+    async fn an_upload_succeeds_only_when_the_public_origin_serves_the_same_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        public_asset(root.path(), "img/logo.svg", LOGO);
+
+        let fresh = accepting_site(false, LOGO).await;
+        let login = crate::test_paths::stored_login(&fresh.uri());
+        let hosts = vec![fresh.uri()];
+        let asset = Path::new("img/logo.svg");
+        assert_eq!(
+            run_upload(root.path(), &hosts, asset, None).await,
+            ExitCode::SUCCESS
+        );
+        drop(login);
+
+        let unchanged = accepting_site(true, LOGO).await;
+        let login = crate::test_paths::stored_login(&unchanged.uri());
+        let uploaded = upload_to_host(
+            &unchanged.uri(),
+            "img/logo.svg",
+            LOGO,
+            "image/svg+xml",
+            &model::documents::sha256_hex(LOGO),
+        )
+        .await
+        .unwrap();
+        assert!(uploaded.unchanged);
+        assert_eq!(uploaded.bytes, LOGO.len());
+        // The verb itself: an absolute file outside server/public, with a key,
+        // and a key-relative path read from the repository root.
+        let outside = root.path().join("generated-logo.svg");
+        std::fs::write(&outside, LOGO).unwrap();
+        let action = AssetAction::Upload {
+            hosts: vec![unchanged.uri()],
+            asset_name: outside,
+            key: Some("img/logo.svg".into()),
+        };
+        assert_eq!(run(action).await, ExitCode::SUCCESS);
+        let hosts = vec![unchanged.uri()];
+        assert_eq!(
+            run_upload(
+                root.path(),
+                &hosts,
+                Path::new("generated-logo.svg"),
+                Some("img/logo.svg")
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
+        drop(login);
+
+        let stale = accepting_site(false, b"<svg/>").await;
+        let _login = crate::test_paths::stored_login(&stale.uri());
+        let error = upload_to_host(&stale.uri(), "img/logo.svg", LOGO, "image/svg+xml", "x")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("read-back verification failed"), "{error}");
+        let hosts = vec![stale.uri()];
+        assert_eq!(
+            run_upload(root.path(), &hosts, asset, None).await,
+            ExitCode::from(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn refused_writes_and_missing_public_objects_are_reported_per_host() {
+        let refusing = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/assets"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("\nowner or admin required\n"))
+            .mount(&refusing)
+            .await;
+        let login = crate::test_paths::stored_login(&refusing.uri());
+        let error = upload_to_host(&refusing.uri(), "img/logo.svg", LOGO, "image/svg+xml", "x")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("403"), "{error}");
+        assert!(error.ends_with("owner or admin required"), "{error}");
+        drop(login);
+
+        let unserved = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/assets"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&unserved)
+            .await;
+        let login = crate::test_paths::stored_login(&unserved.uri());
+        let error = upload_to_host(&unserved.uri(), "img/logo.svg", LOGO, "image/svg+xml", "x")
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("parse asset upload response"));
+
+        let missing = accepting_site(false, LOGO).await;
+        drop(login);
+        let _login = crate::test_paths::stored_login(&missing.uri());
+        let error = upload_to_host(&missing.uri(), "img/absent.svg", LOGO, "image/svg+xml", "x")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("accepted the upload but"), "{error}");
+        assert!(error.contains("404"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn local_problems_stop_before_any_host_is_contacted() {
+        let root = tempfile::tempdir().unwrap();
+        let hosts = vec!["https://unreachable.example.test".to_owned()];
+        assert_eq!(
+            run_upload(root.path(), &hosts, Path::new("img/absent.svg"), None).await,
+            ExitCode::from(2)
+        );
+        public_asset(root.path(), "scripts/app.js", b"0");
+        assert_eq!(
+            run_upload(root.path(), &hosts, Path::new("scripts/app.js"), None).await,
+            ExitCode::from(2)
+        );
+        let outside = root.path().join("outside.svg");
+        std::fs::write(&outside, LOGO).unwrap();
+        assert_eq!(
+            run_upload(root.path(), &hosts, &outside, None).await,
+            ExitCode::from(2)
+        );
+    }
+}

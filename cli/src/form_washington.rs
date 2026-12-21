@@ -235,4 +235,52 @@ mod tests {
             .to_string();
         assert!(!error.contains("confirm these form answers"), "{error}");
     }
+
+    #[test]
+    fn each_verified_pattern_form_must_arrive_with_its_official_page_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf_path = dir.path().join("one-page.pdf");
+        std::fs::write(
+            &pdf_path,
+            pdf::blank_acroform(&forms::manifest("wa__fl_all_family_185").unwrap()),
+        )
+        .unwrap();
+        for (code, pages) in [
+            ("wa__domestic_case_cover_sheet", 4),
+            ("wa__fl_divorce_222", 5),
+            ("wa__po_003", 6),
+            ("wa__fl_divorce_223", 8),
+            ("wa__fl_divorce_221", 9),
+            ("wa__fl_divorce_201", 11),
+            ("wa__fl_all_family_140", 28),
+        ] {
+            let answers = reviewed_answers(dir.path(), code);
+            let error = check(code, &answers, &pdf_path, true)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!("review PDF has 1 pages; expected {pages}"),
+                "{code}"
+            );
+        }
+        // An existing case asks the ordinary review questions, not the opening ones.
+        let empty = dir.path().join("empty.yaml");
+        std::fs::write(&empty, "{}\n").unwrap();
+        let code = "wa__fl_divorce_222";
+        let missing =
+            forms::washington::review_questions(code, &std::collections::BTreeMap::default())
+                .unwrap();
+        let outcome = check(code, &empty, &pdf_path, false)
+            .unwrap_err()
+            .to_string();
+        if missing.is_empty() {
+            assert_eq!(outcome, "review PDF has 1 pages; expected 5");
+        } else {
+            assert!(
+                outcome.starts_with("confirm these form answers"),
+                "{outcome}"
+            );
+        }
+    }
 }
