@@ -444,4 +444,31 @@ mod tests {
             "{text}"
         );
     }
+
+    /// The launched schedule starts the minute's sweep and stops with its token.
+    #[tokio::test]
+    async fn the_launched_schedule_starts_a_sweep_and_stops_with_its_token() {
+        store::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let dbos = crate::launched_dbos::launch(&pg, "client-open-sweep-test");
+            let capturing = Arc::new(workflows::CapturingSlackBot::new());
+            let starter = register(
+                &dbos,
+                ApplicationStore::from(pg.clone()),
+                Arc::new(crate::firm_slack::SharedSlackBot(capturing.clone())),
+            )
+            .unwrap();
+            dbos.launch().await.unwrap();
+            let stop = dbos::CancellationToken::new();
+            let task = starter(stop.clone());
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            stop.cancel();
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap();
+            crate::launched_dbos::release(dbos).await;
+        })
+        .await;
+    }
 }

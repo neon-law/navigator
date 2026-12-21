@@ -1193,4 +1193,52 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn without_archive_credentials_capture_refuses_and_the_monitor_reports_a_gap() {
+        assert!(
+            std::env::var_os("NAVIGATOR_FORGEJO_ARCHIVE_VERIFIER_CREDENTIALS").is_none(),
+            "this test runs without the archive credentials"
+        );
+        store::test_support::with_postgres(async {
+            let slack = Arc::new(crate::CapturingSlackBot::new());
+            let context = Context {
+                postgres: PostgresDb::application().await.unwrap(),
+                slack: slack.clone(),
+                channel: "C-OPS".into(),
+            };
+            let checked_at = Utc.with_ymd_and_hms(2026, 12, 17, 12, 0, 0).unwrap();
+            assert!(matches!(
+                capture(&context, slot(checked_at)).await,
+                Err(dbos::Error::Application(BackupError::Archive))
+            ));
+            monitor(&context, checked_at).await.unwrap();
+            let posted = slack.posted_messages();
+            assert_eq!(posted.len(), 1);
+            assert_eq!(posted[0].0, "C-OPS");
+            assert!(posted[0].1.contains("could not be verified"));
+
+            monitor_coverage(slack.as_ref(), "C-OPS", checked_at, || async { Ok(None) })
+                .await
+                .unwrap();
+            assert_eq!(
+                slack.posted_messages().len(),
+                1,
+                "current coverage posts nothing"
+            );
+
+            let dbos = DBOS::new(super::super::config(
+                "postgres://example.invalid/navigator",
+                "forgejo-backup-test",
+            ));
+            let starter = register(&dbos, context).unwrap();
+            let stop = CancellationToken::new();
+            stop.cancel();
+            tokio::time::timeout(std::time::Duration::from_secs(5), starter(stop))
+                .await
+                .unwrap()
+                .unwrap();
+        })
+        .await;
+    }
 }

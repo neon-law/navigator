@@ -1329,4 +1329,85 @@ mod tests {
         })
         .await;
     }
+
+    /// The launched schedule starts one sweep, and the sweep delivers the
+    /// overdue court date's reminder through the durable reminder workflow.
+    #[tokio::test]
+    async fn the_launched_schedule_sweeps_and_delivers_an_overdue_court_date() {
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm, with_postgres};
+
+        with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let db = ApplicationStore::from(pg.clone());
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Launched deadline sweep").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CSWEEP")
+                .await
+                .unwrap();
+            let deadline = project_deadlines::create(
+                &db,
+                &project_deadlines::NewDeadline {
+                    project_id: project.id,
+                    title: Some("Overdue brief".into()),
+                    description: None,
+                    due_at: (Utc::now() - chrono::Duration::hours(2)).to_rfc3339(),
+                    due_on: None,
+                    hearing: None,
+                    effort_minutes: None,
+                    authority_kind: "court_order".into(),
+                    authority: "Scheduling order".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: Some(lawyer_id),
+                    calendar_role: "firm".into(),
+                    category: Some("court".into()),
+                    internal_lead_days: None,
+                    client_lead_days: None,
+                    replay_key: None,
+                    filing: None,
+                },
+            )
+            .await
+            .unwrap();
+            sqlx::query("UPDATE project_deadlines SET calendar_review_pending=false WHERE id=$1")
+                .bind(deadline.id)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+
+            let dbos = crate::launched_dbos::launch(&pg, "deadline-slack-sweep-test");
+            let capturing = Arc::new(workflows::CapturingSlackBot::new());
+            let starter = register(
+                &dbos,
+                db,
+                Arc::new(crate::firm_slack::SharedSlackBot(capturing.clone())),
+                Some("https://example.test".into()),
+            )
+            .unwrap();
+            dbos.launch().await.unwrap();
+            let stop = dbos::CancellationToken::new();
+            let task = starter(stop.clone());
+            let delivered = tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    if capturing
+                        .posted_messages()
+                        .iter()
+                        .any(|(channel, _)| channel == "CSWEEP")
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await;
+            stop.cancel();
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap();
+            crate::launched_dbos::release(dbos).await;
+            assert!(delivered.is_ok(), "the sweep delivered the reminder");
+        })
+        .await;
+    }
 }

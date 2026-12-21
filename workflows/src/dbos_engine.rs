@@ -1237,6 +1237,75 @@ mod tests {
             );
         }
     }
+
+    /// A placeholder registration with the family's exact typed handle. The
+    /// body never runs: the executor is never launched.
+    fn idle<P, R, E>(dbos: &dbos::DBOS, name: &'static str) -> dbos::WorkflowRef<P, R, E>
+    where
+        P: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+        R: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+        E: dbos::DurableError,
+    {
+        dbos.register_workflow(name, |_: P| {
+            std::future::pending::<Result<R, dbos::Error<E>>>()
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_manual_start_on_an_unlaunched_executor_is_refused_for_every_registered_schedule() {
+        let dbos = dbos::DBOS::new(config("postgres://example.invalid/navigator", "test"));
+        let manual = super::ManualSchedules {
+            billing_canary: Some(idle(&dbos, "BillingCanary")),
+            billing_digest: Some(idle(&dbos, "BillingDigest")),
+            notation_reset: Some(idle(&dbos, "NotationReset")),
+            assistant_chat_purge: Some(idle(&dbos, super::assistant_chat_purge::WORKFLOW)),
+        };
+        for service in [
+            "BillingCanary",
+            "BillingDigest",
+            "NotationReset",
+            super::assistant_chat_purge::WORKFLOW,
+        ] {
+            assert!(
+                manual.start(service, "manual-1").await.is_err(),
+                "{service}"
+            );
+        }
+        assert!(!manual.start("UnknownSchedule", "manual-1").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn every_registered_family_spawns_one_loop_that_ends_with_the_stop_token() {
+        let dbos = dbos::DBOS::new(config("postgres://example.invalid/navigator", "test"));
+        let starters = super::FamilyStarters {
+            nag: Some(idle(&dbos, "GeneralNag")),
+            digest: Some(idle(&dbos, "DriDigest")),
+            recovery: Some(idle(&dbos, "ProjectRecovery")),
+            purge: Some(idle(&dbos, "RetentionPurge")),
+            mirror: Some(idle(&dbos, "DeadlineMirror")),
+            activation: Some(idle(&dbos, "PurchaseActivation")),
+            imports: Some(idle(&dbos, "SourceImports")),
+            relationship_graph: None,
+        };
+        let timed = super::TimedJobs {
+            billing_canary: Some(idle(&dbos, "BillingCanary")),
+            schedule_billing_canary: true,
+            notation_reset: Some(idle(&dbos, "NotationReset")),
+        };
+        let stop = dbos::CancellationToken::new();
+        stop.cancel();
+        let mut loops = super::spawn_family_loops(&stop, starters);
+        assert_eq!(loops.len(), 7);
+        timed.spawn(&stop, &mut loops);
+        assert_eq!(loops.len(), 9);
+        for task in loops {
+            tokio::time::timeout(std::time::Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
 }
 
 #[cfg(test)]

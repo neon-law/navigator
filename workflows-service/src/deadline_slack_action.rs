@@ -367,4 +367,80 @@ mod tests {
         })
         .await;
     }
+
+    /// The durable workflow completes the Deadline, refreshes the clicked
+    /// message, and a second click on an already-acted reminder is stale.
+    #[tokio::test]
+    async fn the_registered_workflow_completes_once_and_a_later_click_is_stale() {
+        with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let db = ApplicationStore::from(pg.clone());
+            let (firm_id, lawyer_id) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Slack workflow fixture").await;
+            let deadline = store::project_deadlines::create(
+                &db,
+                &store::project_deadlines::NewDeadline {
+                    project_id: project.id,
+                    title: Some("Status conference".into()),
+                    description: None,
+                    due_at: "2026-12-16T09:30:00-08:00".into(),
+                    due_on: None,
+                    hearing: None,
+                    filing: None,
+                    effort_minutes: None,
+                    authority_kind: "court_order".into(),
+                    authority: "Scheduling order".into(),
+                    source: "lawyer".into(),
+                    source_document_id: None,
+                    owner_person_id: Some(lawyer_id),
+                    calendar_role: "hearing".into(),
+                    category: Some("hearing".into()),
+                    internal_lead_days: None,
+                    client_lead_days: None,
+                    replay_key: None,
+                },
+            )
+            .await
+            .unwrap();
+            let dbos = crate::launched_dbos::launch(&pg, "deadline-slack-action-test");
+            let capturing = Arc::new(workflows::CapturingSlackBot::new());
+            let workflow = register(
+                &dbos,
+                db.clone(),
+                Arc::new(SharedSlackBot(capturing.clone())),
+            )
+            .unwrap();
+            dbos.launch().await.unwrap();
+            let request = request(project.id, deadline.id, lawyer_id, &deadline.updated_at);
+            let id = workflow_id(&request);
+            let run = |id: String, request: Request| {
+                let workflow = workflow.clone();
+                async move {
+                    workflow
+                        .run_with(
+                            request,
+                            dbos::RunOptions {
+                                workflow_id: Some(&id),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .unwrap()
+                }
+            };
+            assert_eq!(run(id, request.clone()).await, Outcome::Completed);
+            assert_eq!(capturing.updated_messages().len(), 1);
+            assert_eq!(
+                run(format!("{}-again", workflow_id(&request)), request).await,
+                Outcome::Stale
+            );
+            assert_eq!(
+                capturing.updated_messages().len(),
+                1,
+                "a stale click updates nothing"
+            );
+            crate::launched_dbos::release(dbos).await;
+        })
+        .await;
+    }
 }

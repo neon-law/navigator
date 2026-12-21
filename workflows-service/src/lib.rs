@@ -104,6 +104,44 @@ pub(crate) mod span_capture {
     }
 }
 
+/// Test support: a launched DBOS executor on the test's own fixture database.
+/// Executor tasks do not inherit the test's task-local database, so the
+/// connection settings name the same database for them.
+#[cfg(test)]
+pub(crate) mod launched_dbos {
+    use sqlx::ConnectOptions as _;
+    use store::postgres::PostgresDb;
+
+    pub(crate) fn launch(pg: &PostgresDb, version: &str) -> dbos::DBOS {
+        let options = pg.pool().connect_options();
+        for (key, value) in [
+            ("NAVIGATOR_POSTGRES_HOST", "127.0.0.1".to_owned()),
+            ("NAVIGATOR_POSTGRES_SSLMODE", "disable".to_owned()),
+            ("NAVIGATOR_POSTGRES_USER", "postgres".to_owned()),
+            ("NAVIGATOR_POSTGRES_PASSWORD", "synthetic".to_owned()),
+            ("NAVIGATOR_POSTGRES_PORT", options.get_port().to_string()),
+            (
+                "NAVIGATOR_POSTGRES_DATABASE",
+                options.get_database().unwrap_or_default().to_owned(),
+            ),
+        ] {
+            std::env::set_var(key, value);
+        }
+        let url = options.to_url_lossy();
+        dbos::DBOS::new(workflows::dbos_engine::config(url.as_str(), version))
+    }
+
+    /// Shut the executor down and close the settings-bound pool so the
+    /// fixture can drop its database. The pool is read from a fresh task,
+    /// outside the test's task-local fixture, as the executor saw it.
+    pub(crate) async fn release(dbos: dbos::DBOS) {
+        dbos.shutdown().await;
+        if let Ok(Ok(pg)) = tokio::spawn(PostgresDb::from_env()).await {
+            pg.pool().close().await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod machine_kind_token_tests {
     // The `notation_events.machine_kind` field stores string tokens
