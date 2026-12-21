@@ -72,9 +72,10 @@ pub mod safety;
 pub mod signing;
 
 pub use acroform::{
-    blank_acroform, blank_acroform_with, field_names, fill_acroform, flatten, page_text,
-    read_field_value, read_field_values, read_widget_appearance_state, reauthor, strip_static_xfa,
-    widget_annotation_count, FieldSpec, RadioMergeMember, RadioMergeSpec, ReauthorSpec,
+    blank_acroform, blank_acroform_with, field_names, field_positions, fill_acroform, flatten,
+    page_text, read_field_value, read_field_values, read_widget_appearance_state, reauthor,
+    strip_static_xfa, widget_annotation_count, FieldPosition, FieldSpec, RadioMergeMember,
+    RadioMergeSpec, ReauthorSpec,
 };
 pub use certificate::{
     escape_typst_markup, escape_typst_string, render_certificate, CertificateParams,
