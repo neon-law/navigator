@@ -840,10 +840,23 @@ struct GmailCallFailed {
 
 fn reason_suffix(reasons: &[String]) -> String {
     if reasons.is_empty() {
-        String::new()
-    } else {
-        format!(" (Google reason: {})", reasons.join(", "))
+        return String::new();
     }
+    let missing_scope = reasons.iter().any(|reason| {
+        matches!(
+            reason.as_str(),
+            "insufficientPermissions" | "ACCESS_TOKEN_SCOPE_INSUFFICIENT"
+        )
+    });
+    format!(
+        " (Google reason: {}){}",
+        reasons.join(", "),
+        if missing_scope {
+            "; run `navigator mail login` to grant the missing Gmail scope"
+        } else {
+            ""
+        }
+    )
 }
 
 fn google_reasons(body: &[u8]) -> Vec<String> {
@@ -8702,6 +8715,47 @@ Can I sign electronically?\r\n\
             .await;
         let client = GmailClient::with_base_url("t".into(), Url::parse(&server.uri()).unwrap());
         assert!(client.search("anything", false).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_missing_gmail_scope_tells_the_lawyer_to_log_in_again() {
+        use wiremock::matchers::{method, path};
+        let server = wiremock::MockServer::start().await;
+        for (id, reason) in [
+            ("scope0000001", "insufficientPermissions"),
+            ("scope0000002", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"),
+        ] {
+            wiremock::Mock::given(method("GET"))
+                .and(path(format!("/users/me/messages/{id}")))
+                .respond_with(wiremock::ResponseTemplate::new(403).set_body_json(json!({
+                    "error": {"message": "sentinel-request-value", "errors": [{"reason": reason}]}
+                })))
+                .mount(&server)
+                .await;
+        }
+        wiremock::Mock::given(method("GET"))
+            .and(path("/users/me/messages/limited00001"))
+            .respond_with(wiremock::ResponseTemplate::new(429).set_body_json(json!({
+                "error": {"errors": [{"reason": "rateLimitExceeded"}]}
+            })))
+            .mount(&server)
+            .await;
+        let client = GmailClient::with_base_url("t".into(), Url::parse(&server.uri()).unwrap());
+        for id in ["scope0000001", "scope0000002"] {
+            let rendered = client.message(id).await.unwrap_err().to_string();
+            assert!(rendered.contains("read message returned 403"), "{rendered}");
+            assert!(
+                rendered.ends_with("; run `navigator mail login` to grant the missing Gmail scope"),
+                "{rendered}"
+            );
+            assert!(!rendered.contains("sentinel-request-value"), "{rendered}");
+        }
+        let limited = client
+            .message("limited00001")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!limited.contains("mail login"), "{limited}");
     }
 
     #[tokio::test]
