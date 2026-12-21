@@ -17002,4 +17002,63 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&post.body).unwrap();
         assert!(body.get("expected_head").is_none());
     }
+
+    #[tokio::test]
+    async fn an_upload_refuses_a_misplaced_quality_and_a_landing_outside_its_checkout() {
+        let upload = |root: std::path::PathBuf,
+                      kind: &'static str,
+                      quality: Option<&'static str>,
+                      land: bool| async move {
+            document_upload_from(
+                &root,
+                Some("https://navigator.example.com"),
+                "acme",
+                std::path::Path::new("documents/note.md"),
+                kind,
+                None,
+                None,
+                Some("text/markdown"),
+                None,
+                quality,
+                &DocumentExecution::default(),
+                None,
+                land,
+            )
+            .await
+        };
+        let plain = tempfile::tempdir().unwrap();
+        assert_ne!(
+            upload(
+                plain.path().to_path_buf(),
+                "unclassified",
+                Some("verified"),
+                false
+            )
+            .await,
+            std::process::ExitCode::SUCCESS
+        );
+        assert_ne!(
+            upload(plain.path().to_path_buf(), "unclassified", None, true).await,
+            std::process::ExitCode::SUCCESS
+        );
+
+        let checkout = tempfile::tempdir().unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(checkout.path())
+            .status()
+            .unwrap()
+            .success());
+        let manifest = checkout.path().join("navigator.yaml");
+        std::fs::write(&manifest, "project: another\nhost: navigator.example.com\n").unwrap();
+        assert_ne!(
+            upload(checkout.path().to_path_buf(), "unclassified", None, true).await,
+            std::process::ExitCode::SUCCESS
+        );
+        std::fs::write(&manifest, "project: acme\nhost: other.example.com\n").unwrap();
+        assert_ne!(
+            upload(checkout.path().to_path_buf(), "unclassified", None, true).await,
+            std::process::ExitCode::SUCCESS
+        );
+    }
 }

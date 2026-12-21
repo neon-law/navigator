@@ -782,4 +782,30 @@ mod tests {
             "{unreachable}"
         );
     }
+
+    #[tokio::test]
+    async fn a_note_previews_without_a_session_and_refuses_a_host_without_one() {
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        let dir = tempfile::tempdir().unwrap();
+        let body_file = dir.path().join("note.md");
+        std::fs::write(&body_file, "Called the court clerk.").unwrap();
+        let new = || super::NewNote {
+            body_file: body_file.clone(),
+            subject: Some("Clerk call".into()),
+        };
+        assert_eq!(
+            super::note(None, Some("sample-estate"), new(), true).await,
+            std::process::ExitCode::SUCCESS
+        );
+        assert_ne!(
+            super::note(
+                Some("http://127.0.0.1:9"),
+                Some("sample-estate"),
+                new(),
+                false
+            )
+            .await,
+            std::process::ExitCode::SUCCESS
+        );
+    }
 }

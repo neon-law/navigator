@@ -1981,4 +1981,19 @@ mod tests {
         assert_eq!(bare.firm, Some(("none".to_owned(), FIRM.to_owned())));
         assert_eq!(bare.brand, Some(("none".to_owned(), "vesta".to_owned())));
     }
+
+    #[test]
+    fn a_legal_plan_lands_only_in_the_enclosing_manifest_of_the_same_project() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        let nested = root.path().join("notes");
+        std::fs::create_dir(&nested).unwrap();
+        let error = super::declare_legal_plan(&nested, "sample-estate", None).unwrap_err();
+        assert_eq!(error.to_string(), "this directory has no navigator.yaml");
+
+        let manifest = root.path().join("navigator.yaml");
+        std::fs::write(&manifest, "project: another-matter\n").unwrap();
+        let error = super::declare_legal_plan(&nested, "sample-estate", None).unwrap_err();
+        assert_eq!(error.to_string(), "the site returned a different Project");
+    }
 }

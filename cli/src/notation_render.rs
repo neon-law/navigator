@@ -1641,4 +1641,43 @@ mod tests {
             "{elsewhere:?}"
         );
     }
+
+    #[test]
+    fn the_pleading_profile_reads_its_frame_from_the_document_and_matter() {
+        let (dir, notice, contents) = washington_pleading(true);
+        let field = |key: &str| (key == "kind").then(|| "pleading".to_owned());
+        let (profile, format) = resolve_render_format(&notice, &contents, field).unwrap();
+        assert_eq!(profile, PLEADING_PROFILE);
+        assert!(matches!(format, pdf::OutputFormat::Pleading(_)));
+
+        let unframed = dir.path().join("unframed.md");
+        let bare = "---\noutput: pleading\npleading_frame: no-such-frame\n---\n\nBody.\n";
+        std::fs::write(&unframed, bare).unwrap();
+        let output = |key: &str| (key == "output").then(|| PLEADING_PROFILE.to_owned());
+        assert_eq!(
+            resolve_render_format(&unframed, bare, output).unwrap_err(),
+            ExitCode::from(2)
+        );
+        assert_eq!(frame(&unframed), ExitCode::from(2));
+    }
+
+    #[test]
+    fn a_drafting_marker_blocks_a_final_render_but_not_a_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = will(
+            dir.path(),
+            "will.md",
+            "I give [CONFIRM: amount] to my sister.",
+        );
+        let contents = &std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            render_validation_gate(&file, contents, None, false),
+            Some(ExitCode::from(1))
+        );
+        assert_eq!(render_validation_gate(&file, contents, None, true), None);
+        assert_eq!(
+            read_render_source(&file, false, Some(contents)).unwrap_err(),
+            ExitCode::from(1)
+        );
+    }
 }

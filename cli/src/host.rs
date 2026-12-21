@@ -123,4 +123,32 @@ mod tests {
         assert_eq!(split_remote("https://forge.example.test"), None);
         assert_eq!(split_remote("no-separator"), None);
     }
+
+    #[test]
+    fn brew_answers_its_stdout_and_surfaces_stderr_on_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let tools = tempfile::tempdir().unwrap();
+        let brew = tools.path().join("brew");
+        std::fs::write(
+            &brew,
+            "#!/bin/sh\nif [ \"$1\" = fail ]; then echo 'no such formula' >&2; exit 1; fi\n\
+             if [ \"$1\" = --prefix ] && [ -n \"$BREW_FAILS\" ]; then echo broken >&2; exit 1; fi\n\
+             echo \"/opt/sample $*\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&brew, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![tools.path().to_path_buf()];
+        paths.extend(std::env::split_paths(&path));
+        std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+
+        assert_eq!(super::brew(&["list"]).unwrap(), "/opt/sample list\n");
+        let error = super::brew(&["fail"]).unwrap_err().to_string();
+        assert_eq!(error, "`brew fail` failed: no such formula");
+        assert_eq!(super::require_homebrew().unwrap(), "/opt/sample --prefix");
+        std::env::set_var("BREW_FAILS", "1");
+        let error = super::require_homebrew().unwrap_err().to_string();
+        assert_eq!(error, "`brew --prefix` failed: broken");
+        std::env::set_var("PATH", path);
+    }
 }

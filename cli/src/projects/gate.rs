@@ -1795,4 +1795,70 @@ mod tests {
         );
         assert!(navigator.received_requests().await.unwrap().is_empty());
     }
+
+    #[test]
+    fn the_ci_job_url_leads_this_checkouts_remotes_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "--quiet"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://forge.example.test/firm/sample",
+        ]);
+        git(&[
+            "remote",
+            "add",
+            "mirror",
+            "https://mirror.example.test/firm/sample",
+        ]);
+        std::env::set_var("GITHUB_REPOSITORY", "firm/sample");
+        std::env::set_var("GITHUB_SERVER_URL", "https://forge.example.test/");
+        assert_eq!(
+            super::this_repository_urls(dir.path()),
+            [
+                "https://forge.example.test/firm/sample",
+                "https://mirror.example.test/firm/sample"
+            ]
+        );
+        std::env::set_var("GITHUB_SERVER_URL", " ");
+        assert_eq!(super::ci_repository_url(), None);
+        std::env::set_var("GITHUB_REPOSITORY", " ");
+        assert_eq!(super::ci_repository_url(), None);
+        std::env::remove_var("GITHUB_REPOSITORY");
+        std::env::remove_var("GITHUB_SERVER_URL");
+
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join(".git"), "gitdir: /nonexistent").unwrap();
+        assert!(super::checkout_remote_urls(broken.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn section_data_needs_a_readable_manifest_that_names_its_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = "http://127.0.0.1:9";
+        assert!(super::section_data_findings(dir.path(), base, "token")
+            .await
+            .is_empty());
+        std::fs::write(dir.path().join("navigator.yaml"), "pages: [").unwrap();
+        assert!(super::section_data_findings(dir.path(), base, "token")
+            .await
+            .is_empty());
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "host: navigator.example.com\n",
+        )
+        .unwrap();
+        assert!(super::section_data_findings(dir.path(), base, "token")
+            .await
+            .is_empty());
+    }
 }

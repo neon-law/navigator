@@ -1033,4 +1033,23 @@ mod tests {
             "{error:#}"
         );
     }
+
+    #[test]
+    fn folder_tree_migration_keeps_one_copy_of_flat_bytes_and_skips_pointers_without_bytes() {
+        let root = checkout_with_pointer("motion.pdf", None);
+        let documents = root.path().join("documents");
+        std::fs::create_dir_all(&documents).unwrap();
+        std::fs::write(documents.join("motion.pdf"), b"flat").unwrap();
+        let missing = root.path().join("blobs/absent.pdf.yaml");
+        std::fs::write(&missing, migration_pointer()).unwrap();
+
+        migrate_folder_tree(root.path(), false).unwrap();
+        let placed: Vec<_> = walkdir::WalkDir::new(&documents)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name() == "motion.pdf")
+            .collect();
+        assert_eq!(placed.len(), 1);
+        assert_eq!(std::fs::read(placed[0].path()).unwrap(), b"flat");
+    }
 }

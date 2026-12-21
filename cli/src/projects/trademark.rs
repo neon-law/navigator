@@ -617,3 +617,99 @@ fn run_id_search(query: &str, class: Option<u8>, json: bool) -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{run, TrademarkCmd};
+    use std::process::ExitCode;
+
+    #[tokio::test]
+    async fn unreadable_inputs_stop_each_offline_verb() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.yaml");
+        let garbage = dir.path().join("record.xml");
+        std::fs::write(&garbage, "not an ST.96 record").unwrap();
+        for action in [
+            TrademarkCmd::Check {
+                path: missing.clone(),
+                firm_fee_per_class: None,
+                as_of: None,
+                json: false,
+            },
+            TrademarkCmd::Sheet {
+                path: missing.clone(),
+                as_of: None,
+                json: true,
+            },
+            TrademarkCmd::ParseTsdr {
+                path: missing.clone(),
+            },
+            TrademarkCmd::ParseTsdr { path: garbage },
+            TrademarkCmd::IdRefresh {
+                from: missing.clone(),
+                version_date: chrono::NaiveDate::from_ymd_opt(2030, 1, 2).unwrap(),
+            },
+        ] {
+            assert_eq!(run(action).await, ExitCode::from(2));
+        }
+        for (serial, xml) in [(None, None), (None, Some(missing.clone()))] {
+            let action = TrademarkCmd::Import {
+                path: missing.clone(),
+                serial,
+                xml,
+                sandbox: None,
+                as_of: None,
+                host: None,
+            };
+            assert_eq!(run(action).await, ExitCode::FAILURE);
+        }
+    }
+
+    #[tokio::test]
+    async fn registered_wording_search_answers_in_text_or_json_even_when_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        for json in [false, true] {
+            let action = TrademarkCmd::Wording {
+                dir: dir.path().to_path_buf(),
+                words: vec!["Software".into()],
+                class: Some(9),
+                json,
+            };
+            assert_eq!(run(action).await, ExitCode::SUCCESS);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_id_manual_cache_is_required_then_refreshed_and_searched() {
+        let cache = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CACHE_HOME", cache.path());
+        let search = |json: bool, words: &str| TrademarkCmd::IdSearch {
+            words: vec![words.to_owned()],
+            class: Some(9),
+            json,
+        };
+        assert_eq!(run(search(false, "software")).await, ExitCode::from(2));
+
+        let export = cache.path().join("export.csv");
+        let version_date = chrono::NaiveDate::from_ymd_opt(2030, 1, 2).unwrap();
+        std::fs::write(
+            &export,
+            "Term ID,Class,Description,Status\n009-0001,9,Downloadable software,D\n",
+        )
+        .unwrap();
+        let refresh = || TrademarkCmd::IdRefresh {
+            from: export.clone(),
+            version_date,
+        };
+        assert_eq!(run(refresh()).await, ExitCode::from(2));
+        std::fs::write(
+            &export,
+            "Term ID,Class,Description,Status\n009-0001,9,Downloadable software,A\n",
+        )
+        .unwrap();
+        assert_eq!(run(refresh()).await, ExitCode::SUCCESS);
+
+        assert_eq!(run(search(true, "software")).await, ExitCode::SUCCESS);
+        assert_eq!(run(search(false, "zzzz")).await, ExitCode::SUCCESS);
+    }
+}

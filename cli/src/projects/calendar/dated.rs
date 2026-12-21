@@ -361,4 +361,57 @@ mod tests {
         assert_eq!(report["overdue"][0]["title"], "Past internal");
         assert_eq!(report["entries"].as_array().unwrap().len(), 3);
     }
+
+    #[test]
+    fn unreadable_rows_and_failed_sources_leave_the_agenda_incomplete() {
+        let (day, start, end, now) = dates(
+            "2026-11-24",
+            chrono_tz::America::New_York,
+            "2026-11-24T15:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let failed = assemble(
+            day,
+            start,
+            end,
+            now,
+            Err(anyhow::anyhow!("deadlines unavailable")),
+            Err(anyhow::anyhow!("calendar unavailable")),
+        );
+        assert_eq!(
+            failed["coverage"]["deadlines"]["error"],
+            "deadlines unavailable"
+        );
+        assert_eq!(
+            failed["coverage"]["calendar"]["error"],
+            "calendar unavailable"
+        );
+
+        let brief = json!({"complete": true,
+        "work_schedule": {"capacity": {"2026-11-24": 4, "2026-11-25": 6}},
+        "deadlines": [
+            {"due_at": "not a time", "title": "Unparsed"},
+            {"due_at": "2026-11-24T18:00:00Z", "title": "Filing", "submit_by": "1:00 PM",
+             "project_code": "sample-litigation", "authority_kind": "court_order"},
+        ]});
+        let calendar = json!([{"summary": "Unknown", "start": {}},
+                              {"summary": "Offsite", "start": {"date": "2026-11-24"}}]);
+        let mut report = assemble(day, start, end, now, Ok(brief), Ok(calendar));
+        assert_eq!(
+            report["work_schedule"]["capacity"],
+            json!({"2026-11-24": 4})
+        );
+        assert_eq!(report["coverage"]["calendar"]["unreadable_events"], 1);
+        assert_eq!(report["entries"].as_array().unwrap().len(), 2);
+        append_tasks(
+            &mut report,
+            "https://navigator.example.com",
+            day,
+            Err(anyhow::anyhow!("tasks unavailable")),
+        );
+        assert_eq!(report["complete"], false);
+        assert_eq!(report["coverage"]["tasks"]["error"], "tasks unavailable");
+        report["timezone"] = json!("America/New_York");
+        print(&report);
+    }
 }

@@ -367,4 +367,24 @@ mod tests {
             Some(expected.as_str())
         );
     }
+
+    #[test]
+    fn each_verb_answers_with_its_exit_code() {
+        use super::{run, GlossaryCmd};
+        use std::process::ExitCode;
+        assert_eq!(run(GlossaryCmd::List), ExitCode::SUCCESS);
+        assert_eq!(
+            run(GlossaryCmd::Show {
+                term: "lawyer review".into()
+            }),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run(GlossaryCmd::Show {
+                term: "no such synthetic term".into()
+            }),
+            ExitCode::from(1)
+        );
+        assert_eq!(run(GlossaryCmd::Notion), ExitCode::SUCCESS);
+    }
 }

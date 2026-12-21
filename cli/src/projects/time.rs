@@ -773,4 +773,64 @@ mod tests {
             "{text}"
         );
     }
+
+    #[test]
+    fn the_remaining_decisions_and_statuses_name_their_door() {
+        let id = Uuid::now_v7().to_string();
+        let claim = Uuid::now_v7().to_string();
+        assert!(parse(&["approve", &id, "--claim", &claim])
+            .request()
+            .is_err());
+        let (_, _, body) = parse(&["approve", &id, "--charge", "no-charge"])
+            .request()
+            .unwrap();
+        assert_eq!(body.unwrap()["decision"], "no_charge");
+        let (method, path, body) = parse(&["discard", &id, "--reason", "duplicate"])
+            .request()
+            .unwrap();
+        assert_eq!(
+            (method.as_str(), path, body),
+            (
+                "POST",
+                format!("time-entry-proposals/{id}/discard"),
+                Some(json!({"reason": "duplicate"}))
+            )
+        );
+        for (status, query) in [("billed", "billed"), ("discarded", "discarded")] {
+            let (_, path, _) = parse(&["list", "--status", status]).request().unwrap();
+            assert_eq!(path, format!("time-entry-proposals?status={query}"));
+        }
+        assert!(add_minutes_and_charge(None, None, AddCharge::Bill, false).is_err());
+    }
+
+    #[test]
+    fn rows_print_deletions_flags_rates_and_backfill_proposals() {
+        assert_eq!(
+            render_rows(&json!({"deleted": true, "id": "entry-1"})).unwrap(),
+            "Deleted Time Entry entry-1\n"
+        );
+        let row = render_rows(&json!({
+            "performed_on": "2026-11-20", "id": "proposal-1", "minutes": 30,
+            "status": "approved", "source": "manual", "narrative": "Synthetic call",
+            "backfilled": true, "entry_id": "entry-2",
+            "rate_cents_per_hour": 30050, "amount_cents": 15025, "rate_source": "firm_default",
+        }))
+        .unwrap();
+        assert_eq!(
+            row,
+            "2026-11-20 · proposal-1 · 30 min · approved · manual · Synthetic call · backfilled \
+             · Time Entry entry-2 · $300.50/hour · $150.25 · firm default rate\n"
+        );
+        let backfill = render_backfill(&json!({
+            "dry_run": false,
+            "proposals": [{"performed_on": "2026-11-20", "minutes": 6, "source": "email",
+                           "source_id": "m-1", "narrative": "Synthetic reply"}],
+        }))
+        .unwrap();
+        assert!(backfill.contains("Proposed for review: 1"), "{backfill}");
+        assert!(
+            backfill.contains("email m-1 · Synthetic reply\n"),
+            "{backfill}"
+        );
+    }
 }
