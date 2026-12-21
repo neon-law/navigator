@@ -7,7 +7,7 @@ pub struct WorkflowSelection {
     pub flag: &'static str,
 }
 
-/// Disabled billing automations are neither DBOS requirements nor Restate fallbacks.
+/// Disabled billing automations are not DBOS requirements and have no fallback.
 /// Their names fence stale callers while retained executions receive operator disposition.
 pub const DISABLED_BILLING: &[WorkflowSelection] = &[
     WorkflowSelection {

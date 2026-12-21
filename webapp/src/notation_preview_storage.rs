@@ -1,6 +1,6 @@
 //! Preview persistence is separate from questionnaire rendering and submission.
 //! A server adapter must use authenticated, Project-scoped APIs; restoring a
-//! browser snapshot must never submit intake or advance a Restate workflow.
+//! browser snapshot must never submit intake or advance a workflow.
 
 use std::collections::BTreeMap;
 

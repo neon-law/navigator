@@ -83,7 +83,7 @@ pub async fn build_from_env(brand_seed: store::seed::BrandSeed) -> anyhow::Resul
         "configured deployment"
     );
 
-    // Fail loud if a production deploy lacks Restate or GCS —
+    // Fail loud if a production deploy lacks a required backend —
     // each silently degrades into a dev-only fallback that would lose
     // durability, allow-all every request, or persist client files
     // on a node-local filesystem.

@@ -4,7 +4,7 @@
 //! provider deliveries of one message join the same durable run and the
 //! existing `alert_state` receipts on the Message row decide whether a Slack
 //! notice is posted at all. The context read, the alert delivery, and the
-//! receipt read mirror the Restate `InboundMessageAlert::run` journal.
+//! receipt read are journaled steps.
 
 use dbos::{WorkflowRef, DBOS};
 use serde::{Deserialize, Serialize};
@@ -17,9 +17,8 @@ pub const WORKFLOW: &str = "InboundMessageAlert";
 pub type InboundMessageAlertWorkflow =
     WorkflowRef<InboundMessageAlertRequest, InboundMessageAlertReport, InboundMessageAlertError>;
 
-/// The workflow id every delivery of one inbound message joins. The Restate
-/// invocation key is the message id; preserving it as the DBOS id keeps
-/// duplicate deliveries deduplicated on either engine.
+/// The workflow id every delivery of one inbound message joins. The id is
+/// the message id, so duplicate deliveries deduplicate.
 #[must_use]
 pub fn workflow_id(message_id: uuid::Uuid) -> String {
     workflows::trigger::inbound_message_alert_workflow_id(message_id)
@@ -70,8 +69,7 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<InboundMessageAle
     })
 }
 
-/// The journaled sequence behind the Restate `run` handler. Step names match
-/// the Restate journal so a run reads the same on either engine.
+/// The journaled sequence behind the workflow.
 async fn run_alert(
     context: Context,
     request: InboundMessageAlertRequest,

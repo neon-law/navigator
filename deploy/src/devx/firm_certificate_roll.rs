@@ -644,7 +644,7 @@ mod tests {
     }
 
     const NAMESPACE: &str = "navigator";
-    const SERVICES: &str = "navigator-web,navigator-workflows,navigator-forgejo";
+    const SERVICES: &str = "navigator-web,navigator-forgejo";
     const HOUR: Duration = Duration::from_secs(3600);
 
     fn name(domains: &[&str]) -> String {

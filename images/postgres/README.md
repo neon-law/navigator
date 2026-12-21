@@ -103,7 +103,7 @@ kubectl --kubeconfig .devx/kubeconfig --context "kind-$NAVIGATOR_KIND_CLUSTER" \
 ```
 
 Read the assigned loopback port from the port-forward output. This is a disposable synthetic database alongside the
-existing Surreal and Restate dependencies. At handoff, remove only the task-owned tier:
+existing Surreal dependency. At handoff, remove only the task-owned tier:
 
 ```sh
 navigator dev worktree-env down --path "$PWD"

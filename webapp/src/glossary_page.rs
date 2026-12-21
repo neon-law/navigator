@@ -102,8 +102,8 @@ pub fn GlossaryPageEntry() -> Element {
     glossary_body(&view)
 }
 
-/// A title as authored splits into prose and code spans: `` `ctx.run` ``
-/// renders as `<code>ctx.run</code>` rather than showing its backticks.
+/// A title as authored splits into prose and code spans: `` `cargo` ``
+/// renders as `<code>cargo</code>` rather than showing its backticks.
 fn title_parts(title: &str) -> Vec<(bool, String)> {
     title
         .split('`')
@@ -134,7 +134,7 @@ struct IndexGroup<'a> {
 
 /// Group the entries by the initial of their slug — the letter a reader
 /// looks a term up under, even when its title opens with punctuation
-/// (`` `ctx.run` `` files under C).
+/// (`` `cargo` `` files under C).
 fn index_groups(entries: &[GlossaryEntry]) -> Vec<IndexGroup<'_>> {
     let mut groups: Vec<IndexGroup<'_>> = Vec::new();
     for entry in entries {
@@ -301,7 +301,7 @@ mod tests {
     fn sample() -> GlossaryPageView {
         view(&[
             ("asset", "Asset", "<p>A byte artifact.</p>"),
-            ("ctxrun", "`ctx.run`", "<p>The side-effect primitive.</p>"),
+            ("cargo", "`cargo`", "<p>The Rust build tool.</p>"),
             (
                 "council",
                 "Council",
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn every_term_is_a_section_anchored_at_its_slug() {
         let out = render(&sample());
-        for slug in ["asset", "ctxrun", "council"] {
+        for slug in ["asset", "cargo", "council"] {
             assert!(
                 out.contains(&format!("id=\"{slug}\"")),
                 "`#{slug}` must land on its term: {out}"
@@ -343,7 +343,7 @@ mod tests {
             .expect("a named side index");
         for (slug, title) in [
             ("asset", "Asset"),
-            ("ctxrun", "<code>ctx.run</code>"),
+            ("cargo", "<code>cargo</code>"),
             ("council", "Council"),
         ] {
             assert!(
@@ -362,19 +362,19 @@ mod tests {
         assert_eq!(
             out.matches(">C</h2>").count(),
             1,
-            "`ctx.run` and Council share one C group: {out}"
+            "`cargo` and Council share one C group: {out}"
         );
     }
 
     #[test]
     fn a_code_span_in_a_title_renders_as_code() {
         let out = render(&sample());
-        assert!(!out.contains("`ctx.run`"), "no raw backticks: {out}");
-        assert!(out.contains("<code>ctx.run</code>"), "{out}");
+        assert!(!out.contains("`cargo`"), "no raw backticks: {out}");
+        assert!(out.contains("<code>cargo</code>"), "{out}");
         assert_eq!(
-            title_parts("Restate context (`ctx`)"),
+            title_parts("Workflow context (`ctx`)"),
             vec![
-                (false, "Restate context (".to_string()),
+                (false, "Workflow context (".to_string()),
                 (true, "ctx".to_string()),
                 (false, ")".to_string())
             ]

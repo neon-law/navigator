@@ -15,9 +15,7 @@
 //! Store/transport failures are retried by the steps that hit them
 //! (`retryable_steps` below); deterministic outcomes — a bad spec, no
 //! transition, an unknown notation — surface once as
-//! [`NotationTransitionError`] and fail the workflow. That split is the one
-//! deliberate divergence from the Restate adapter, which surfaces both
-//! classes as terminal; the shared-logic module header records it.
+//! [`NotationTransitionError`] and fail the workflow.
 
 use std::sync::Arc;
 
@@ -44,9 +42,9 @@ use crate::notation_logic::{
 pub const WORKFLOW: &str = "NotationTransition";
 
 /// How many times a retryable step re-runs before the step (and workflow)
-/// fails. Restate retried its handlers indefinitely; three bounded attempts
-/// with backoff is the DBOS-side parity for the store class — the workflow
-/// fails honestly when the store stays down, and the ingress surfaces it.
+/// fails. Three bounded attempts with backoff cover the store class — the
+/// workflow fails honestly when the store stays down, and the ingress
+/// surfaces it.
 const STEP_MAX_ATTEMPTS: u32 = 3;
 
 /// The owning PostgreSQL pool for machine state and business accessors, a
@@ -85,8 +83,7 @@ pub struct TransitionRequest {
     pub operation: Operation,
 }
 
-/// The operation a transition carries — the three mutation handlers the
-/// Restate object exposed, in one sum. The reads (`current_state`, `events`)
+/// The operation a transition carries — the three mutations, in one sum. The reads (`current_state`, `events`)
 /// are not transitions; the ingress serves them straight from the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -504,8 +501,7 @@ async fn preflight(
     Ok(())
 }
 
-/// Read one machine row as a durable step — the parity of the Restate K/V
-/// get. `MachineMissing` is deterministic: the caller signaled a machine
+/// Read one machine row as a durable step. `MachineMissing` is deterministic: the caller signaled a machine
 /// that never started.
 async fn read_machine(
     context: &Context,
@@ -634,8 +630,7 @@ async fn start_machine(
     spec_yaml: &str,
     ephemeral: bool,
 ) -> dbos::Result<TransitionReport, NotationTransitionError> {
-    // Validate before storing so a later signal can't fail mid-flight — the
-    // parity of the Restate start handlers. Pure and deterministic on the
+    // Validate before storing so a later signal can't fail mid-flight. Pure and deterministic on the
     // request, so it runs in the body: a bad spec fails without touching
     // the store.
     match kind {
@@ -670,8 +665,8 @@ async fn start_machine(
     })
 }
 
-/// `*_signal`: read the machine, advance it, and run the side effects in the
-/// Restate handler's order — state move first (the CAS), then the step-kind
+/// `*_signal`: read the machine, advance it, and run the side effects in
+/// order — state move first (the CAS), then the step-kind
 /// dispatch (its artifact can ride the journal row's payload), then the
 /// journal append, then the funnel/notification/close effects. The
 /// questionnaire never dispatches: its answer payload rides the journal row
@@ -929,7 +924,7 @@ async fn back(
     }
 
     // One step reads the journal, picks the back target, and appends the
-    // immutable event — the Restate handler's single journaled unit. A
+    // immutable event in a single journaled unit. A
     // missing target means "stay put": no event, state unchanged.
     let token_owned = token.to_owned();
     let from = machine.current_state.clone();

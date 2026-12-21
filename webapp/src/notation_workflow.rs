@@ -2,7 +2,7 @@
 //! the template's declared `workflow:` state machine. Every state becomes a
 //! node and every declared event becomes a labelled edge.
 //!
-//! **This is not live data.** There is no Restate invocation, no
+//! **This is not live data.** There is no workflow invocation, no
 //! `store::notation_events` row, and no real matter behind the graph shown
 //! here — the same structural guarantee [`crate::notation_demo`] gives the
 //! questionnaire section, for the same reason: this public page cannot

@@ -473,12 +473,10 @@ impl SocialReconcilerIngress {
 }
 
 /// The synchronous ingress for the `notation` DBOS port: the caller-facing
-/// wire the Restate virtual object served, on the worker's health listener.
+/// wire for Notation state machines, on the worker's health listener.
 /// Transitions run the [`crate::dbos_notation::NotationTransition`] workflow
 /// with `run` and return its result on the response; the two bodyless reads
-/// answer straight from the stores. All routes require the bearer token —
-/// unlike Restate Cloud, which authenticated by request signature at its
-/// own ingress.
+/// answer straight from the stores. All routes require the bearer token.
 #[derive(Clone)]
 pub struct NotationIngress {
     token: Arc<str>,
@@ -1180,9 +1178,9 @@ async fn start_project_slack(
 }
 
 // ---------------------------------------------------------------------------
-// Notation: the synchronous wire the Restate virtual object served.
+// Notation: the synchronous wire for Notation state machines.
 
-/// The transition start body — the same fields the Restate handlers took.
+/// The transition start body.
 #[derive(Debug, Deserialize)]
 struct NotationStartBody {
     spec_yaml: String,
@@ -1216,7 +1214,7 @@ struct NotationStateResponse {
 }
 
 /// The `*_current_state` response — `state: null` when the machine has not
-/// started, the same shape the Restate K/V reader produced.
+/// started.
 #[derive(Debug, Serialize)]
 struct NotationCurrentStateResponse {
     state: Option<String>,
@@ -1283,9 +1281,8 @@ async fn notation_run(
     }))
 }
 
-/// Reject anything but a bodyless, Content-Type-less POST — the port of
-/// Restate's `input_description: "none"` contract the callers pin with
-/// `post_empty`.
+/// Reject anything but a bodyless, Content-Type-less POST — the contract
+/// the callers pin with `post_empty`.
 fn enforce_bodyless(headers: &HeaderMap, body: &Bytes) -> Result<(), StatusCode> {
     if !body.is_empty() || headers.contains_key(axum::http::header::CONTENT_TYPE) {
         return Err(StatusCode::BAD_REQUEST);
@@ -1475,9 +1472,8 @@ async fn notation_back(
     .await
 }
 
-/// The bodyless current-state read — the port of the Restate K/V getter.
-/// A machine that has not started answers `null`, exactly as the Restate
-/// handler's K/V miss did.
+/// The bodyless current-state read.
+/// A machine that has not started answers `null`.
 async fn notation_current_state(
     State(state): State<NotationRouteState>,
     axum::extract::Path(notation_id): axum::extract::Path<String>,
@@ -1504,9 +1500,7 @@ async fn notation_current_state(
     }))
 }
 
-/// The journal-backed events read. Restate never served this route — the
-/// caller's `events()` degraded its 404 to an empty list — so this is a
-/// strict improvement the caller consumes transparently.
+/// The journal-backed events read.
 async fn notation_events(
     State(state): State<NotationRouteState>,
     axum::extract::Path(notation_id): axum::extract::Path<String>,
@@ -2678,7 +2672,7 @@ mod tests {
 
     #[test]
     fn bodyless_reads_reject_a_body_or_a_content_type() {
-        // The port of Restate's `input_description: "none"`: the caller's
+        // The caller's
         // `post_empty` sends neither, and anything else is a 400.
         assert!(enforce_bodyless(&HeaderMap::new(), &Bytes::new()).is_ok());
 

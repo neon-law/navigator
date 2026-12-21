@@ -72,7 +72,7 @@ pub enum SocialPublishDbosError {
 }
 
 /// The durable-timer durations this engine waits. Every field defaults to
-/// the constant the Restate handler uses; the overrides exist so the
+/// the production constant; the overrides exist so the
 /// worker-death replay tests can hold a container poll inside a second-scale
 /// deadline instead of a provider's minute-scale one.
 #[derive(Clone, Debug, Default)]
@@ -192,8 +192,7 @@ impl ReconcilerContext {
 }
 
 /// The publisher run's deterministic identity, derived from the same
-/// `(post, scheduled time)` pair the Restate ingress keys the invocation
-/// with. A re-fire of the same schedule resumes the existing run.
+/// `(post, scheduled time)` pair the run is keyed on. A re-fire of the same schedule resumes the existing run.
 #[must_use]
 pub fn publisher_workflow_id(post_id: Uuid, publish_at: DateTime<Utc>) -> String {
     workflows::trigger::social_publisher_workflow_id(post_id, publish_at)
@@ -206,7 +205,7 @@ pub fn reconciler_workflow_id(slot: DateTime<Utc>) -> String {
 }
 
 /// The five-minute UTC slot `now` falls in — the reconciler's scheduled-time
-/// key, the counterpart of the Restate `CronJob`'s `UTC` invocation key.
+/// key.
 #[must_use]
 pub fn reconcile_slot(now: DateTime<Utc>) -> DateTime<Utc> {
     let stamp = now.timestamp() - now.timestamp().rem_euclid(i64::from(SLOT_SECONDS));
@@ -239,8 +238,7 @@ pub fn register_reconciler(
     })
 }
 
-/// The `SocialPublisher` orchestration, step for step against the Restate
-/// handler: the `publish_at` timer, the shared scheduled-post load, one
+/// The `SocialPublisher` orchestration, the `publish_at` timer, the shared scheduled-post load, one
 /// destination lane with its retryable backoff and permalink reads, then the
 /// post's publication.
 async fn publish_post(
@@ -420,7 +418,7 @@ async fn read_back_permalink(
     Ok(())
 }
 
-/// The Post's publication, mirrored from the Restate handler: once every
+/// The Post's publication: once every
 /// destination is confirmed, the Post leaves `scheduled`.
 async fn mark_post_published(
     publisher: &Publisher,

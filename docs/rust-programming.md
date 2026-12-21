@@ -90,8 +90,8 @@ DBOS workflow code follows the [durability rules](dbos-durability.md).
 ## Testing
 
 - Tests ship with the implementation. Unit tests live beside the code; integration tests under `<crate>/tests/`. Use
-  `#[tokio::test]`, `assert_cmd`/`predicates` for CLI smoke tests, and snapshots for stable HTML/JSON shapes. Restate
-  changes need replay-aware coverage.
+  `#[tokio::test]`, `assert_cmd`/`predicates` for CLI smoke tests, and snapshots for stable HTML/JSON shapes. Durable
+  workflow changes need replay-aware coverage.
 - An `assert!` carries a message when its expression does not name the case under test.
 - Run focused tests while implementing. Before a PR, run `navigator validate`, or `cargo run -p cli --quiet --
   validate` when `navigator` is not on `PATH`. CI runs the workspace suite.

@@ -346,10 +346,9 @@ and converted, not from a latin-subset endpoint.
 Publication is not verified by CI. `deploy.yml` builds and publishes images, and its local KIND gate proves only the
 placeholder image. A full or image-only `ops ship` run checks the applicable public asset inventory in
 `NAVIGATOR_ASSETS_BUCKET` before any rollout, then probes the same keys at the public asset origin after the rollout has
-completed and the worker has re-registered with Restate. A missing or unreadable key fails the command before the roll
-starts. A key the origin does not serve fails it before the ship can report complete. Restart-only skips both checks
-because it changes no image or content version. The post-roll probe is the check that looks at what a browser would
-actually receive:
+completed. A missing or unreadable key fails the command before the roll starts. A key the origin does not serve fails
+it before the ship can report complete. Restart-only skips both checks because it changes no image or content version.
+The post-roll probe is the check that looks at what a browser would actually receive:
 
 ```bash
 cargo run -p hudson -- ops assets verify --base-url https://www.neonlaw.com/assets

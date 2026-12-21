@@ -10,8 +10,8 @@
 //! A DBOS step commits its checkpoint *after* its body returns, in a separate
 //! transaction, so a crash between the two re-runs the body on recovery.
 //! [`effect_key`] names the step's effect deterministically so a PostgreSQL
-//! write or a provider call can deduplicate that re-run. The design, the
-//! Restate mapping, and the port order are in `docs/dbos-durability.md`.
+//! write or a provider call can deduplicate that re-run. The design and
+//! the port order are in `docs/dbos-durability.md`.
 
 use std::future::Future;
 use std::sync::Arc;

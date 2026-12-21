@@ -148,8 +148,7 @@ pub fn deadline_slack_action_workflow_id(deadline_id: uuid::Uuid, revision: &str
 }
 
 /// Start a `SocialPublisher` run through the worker's authenticated DBOS
-/// ingress, keyed by the `(post, scheduled time)` pair the Restate ingress
-/// used as the invocation key.
+/// ingress, keyed by the `(post, scheduled time)` pair the run is keyed on.
 #[tracing::instrument(
     level = "info",
     skip(ingress, token, body),
@@ -226,8 +225,7 @@ pub fn inbound_message_alert_workflow_id(message_id: uuid::Uuid) -> String {
 }
 
 /// The `InboundMessageAlert` recovery id for one attempt: a fresh id per
-/// recovery tick, the DBOS counterpart of Restate's `{message_id}:{tick}`
-/// invocation key. The plain per-message id deduplicates *deliveries*; a
+/// recovery tick. The plain per-message id deduplicates *deliveries*; a
 /// recovery re-attempt of an alert that already completed (e.g. a Slack send
 /// left `pending` by a rate limit) must NOT join that completed run — it
 /// needs a new execution, one per recovery tick, so the two id formats
@@ -245,8 +243,7 @@ pub fn project_slack_client_view_workflow_id(project_id: uuid::Uuid) -> String {
 }
 
 /// The `ProjectSlack` main-push lane's workflow id for one
-/// `(sha, run attempt)` per Project — the same idempotency key the Restate
-/// object carried.
+/// `(sha, run attempt)` per Project.
 #[must_use]
 pub fn project_slack_main_push_workflow_id(
     project_id: uuid::Uuid,
@@ -259,8 +256,7 @@ pub fn project_slack_main_push_workflow_id(
     )
 }
 
-/// The `SocialPublisher` workflow id for one `(post, scheduled time)` pair —
-/// the Restate invocation key's twin.
+/// The `SocialPublisher` workflow id for one `(post, scheduled time)` pair.
 #[must_use]
 pub fn social_publisher_workflow_id(
     post_id: uuid::Uuid,

@@ -84,7 +84,7 @@ pub enum SocialPublicationError {
 }
 
 /// A stable identity for a post/provider pair. Provider attempts are never
-/// duplicated by a Restate replay or repeated scheduling request.
+/// duplicated by a DBOS replay or repeated scheduling request.
 #[must_use]
 pub fn publication_key(post_id: Uuid, provider: &str) -> String {
     format!("{post_id}_{}", provider.to_ascii_lowercase())

@@ -2,7 +2,7 @@
 //! to flip the bound Project to `closed`. The firm signature records the
 //! firm's signature and does not close the Project.
 //!
-//! Callers wrap [`close_matter`] in `ctx.run` so a replay reuses the outcome
+//! Callers wrap [`close_matter`] in a durable step so a replay reuses the outcome
 //! rather than re-updating.
 
 use uuid::Uuid;
@@ -30,7 +30,7 @@ pub fn closes_matter(_state: &StateName) -> bool {
 }
 
 /// Flip the matter `notation_id` belongs to from `open` to `closed` when a
-/// lawyer confirms delivery. Callers wrap it in `ctx.run`. Idempotent and
+/// lawyer confirms delivery. Callers wrap it in a durable step. Idempotent and
 /// monotonic — see [`store::projects::close_for_notation`].
 pub async fn close_matter(
     application_store: &store::application_store::ApplicationStore,

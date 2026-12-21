@@ -6,13 +6,13 @@
 //! template) runs *two* state machines back-to-back — the
 //! questionnaire walker (one signal per answered question), then
 //! the post-intake workflow (lawyer review → signing → mailroom).
-//! Both share the same wire shape and are keyed under one Restate
-//! service per Notation; the [`spec::MachineKind`] enum picks
+//! Both share the same wire shape and are keyed under one workflow
+//! per Notation; the [`spec::MachineKind`] enum picks
 //! which timeline a runtime call targets.
 //!
 //! This crate owns the workflow *shape* — the parsed spec, the
 //! step trait, and a durable-runtime adapter trait. The actual
-//! durable runtime (Restate, or a stub for local dev) is plugged
+//! durable runtime (DBOS, or a stub for local dev) is plugged
 //! in through [`runtime::StateMachineRuntime`] so the rest of the
 //! application doesn't bind to a specific orchestrator.
 

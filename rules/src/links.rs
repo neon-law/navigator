@@ -269,8 +269,8 @@ mod tests {
     #[test]
     fn heading_slug_matches_github() {
         assert_eq!(
-            heading_slug("Restate handler authoring"),
-            "restate-handler-authoring"
+            heading_slug("Durable step authoring"),
+            "durable-step-authoring"
         );
         assert_eq!(
             heading_slug("One workflow owns publishing — `deploy.yml`"),

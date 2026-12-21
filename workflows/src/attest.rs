@@ -21,7 +21,7 @@
 //!
 //! Whatever the attestor returns, the side effect always writes one
 //! `attestations` row ([`store::attestations`]) inside the caller's
-//! `ctx.run`. The row carries the SHA-256 of the attested document plus
+//! durable step. The row carries the SHA-256 of the attested document plus
 //! identifiers (wallets, tx signature) — never client content, the same
 //! trust boundary telemetry observes. A real [`RecordedTx`] flips the row
 //! to `recorded`; its absence leaves it `pending`.
@@ -175,7 +175,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// call the [`Attestor`], and write the durable `attestations` row.
 ///
 /// The single side effect of the `onchain__record_attestation` step;
-/// callers wrap it in `ctx.run` (worker) or call it inline
+/// callers wrap it in a durable step (worker) or call it inline
 /// (`DispatchingRuntime`). The row is written **whatever the chain
 /// returns** — `pending` with no tx from [`NullAttestor`], `recorded`
 /// with a tx from a real backend — so the local database is always the

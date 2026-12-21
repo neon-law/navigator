@@ -6,7 +6,7 @@
 //! settles a ledger invoice.
 //!
 //! The `billing-reconcile-trigger` `CronJob` starts one invocation per day
-//! (keyed on the UTC date, so a same-day re-fire is a no-op); Restate owns
+//! (keyed on the UTC date, so a same-day re-fire is a no-op); DBOS owns
 //! the retry schedule. Identical split to the canary/archives triggers.
 //!
 //! [`reconcile_once`] is provider-agnostic so it unit-tests against the
@@ -369,7 +369,7 @@ async fn mirror_iolta_accounts(
 
 /// Post one night's report to `#finance`, and nowhere else.
 ///
-/// Split out of the handler so the destination is testable without a Restate
+/// Split out of the handler so the destination is testable without a workflow
 /// context: the channel a firm-finance notice lands in is exactly the sort of
 /// thing that should fail a test rather than a reader's trust.
 ///

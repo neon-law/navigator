@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn report_journaled_before_the_account_split_still_replays() {
-        // Restate replays the query step from its journal. A record written by
+        // A recovered run replays the query step from its journal. A record written by
         // a release that grouped only by service has no `accounts`; it must
         // deserialize rather than fail the invocation permanently.
         let legacy = serde_json::json!({

@@ -1,9 +1,8 @@
 //! Durable state for the Notation state machines on DBOS.
 //!
-//! The Restate virtual object held four keyed values per notation — the
-//! questionnaire and workflow spec YAML plus each machine's current state.
-//! DBOS has no virtual-object primitive, so the port moves those keys into
-//! the `notation_machine_state` table: one row per
+//! Four keyed values per notation — the questionnaire and workflow spec YAML
+//! plus each machine's current state — live in the `notation_machine_state`
+//! table: one row per
 //! `(notation_id, machine_kind)`, read and written by the DBOS transition
 //! workflow in `workflows-service::dbos_notation` while it holds the
 //! notation's advisory lane ([`acquire_lane`]).
@@ -13,9 +12,8 @@
 //! 1. **One serialized lane per notation.** [`acquire_lane`] takes a
 //!    Postgres advisory lock keyed by the notation id; every transition body
 //!    holds it for its whole duration, so questionnaire and workflow
-//!    operations on one notation never interleave — the Restate virtual
-//!    object's "one invocation at a time per key" guarantee, rebuilt on
-//!    Postgres. A second holder waits up to [`LANE_LOCK_TIMEOUT`] before
+//!    operations on one notation never interleave — one invocation at a time per
+//!    notation, enforced on Postgres. A second holder waits up to [`LANE_LOCK_TIMEOUT`] before
 //!    failing with [`MachineStateError::LaneTimeout`] (the DBOS step retries
 //!    with its backoff); a crashed holder's lock dies with its connection.
 //!    The operations module retains durable pending ownership across that gap,
@@ -24,8 +22,8 @@
 //!    `current_state` only from the state the caller read. Under the lane
 //!    that CAS is the crash-recovery check: a replayed workflow sees
 //!    `AlreadyApplied` instead of double-applying.
-//! 3. **Import never overwrites.** [`import`] backfills one row from the
-//!    Restate Cloud state export and does nothing when the row already
+//! 3. **Import never overwrites.** [`import`] backfills one row from an
+//!    exported machine state and does nothing when the row already
 //!    exists — once a machine lives here, Postgres, not the export, is its
 //!    source of truth.
 //!
@@ -44,7 +42,7 @@ use uuid::Uuid;
 use crate::postgres::PostgresDb;
 
 /// One machine's durable state: the spec it runs on and the state
-/// it is in — the two K/V values Restate keyed per machine, in one row.
+/// it is in — the the two K/V values keyed per machine, in one row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MachineState {
@@ -134,8 +132,7 @@ const READ_SQL: &str = concat!(
 
 /// Start (or confirm) a machine: insert its spec at `BEGIN`, doing nothing
 /// when the row already exists. Returns whether this call inserted it —
-/// the port's parity for the Restate "if the spec is already stored the
-/// start is a no-op" branch.
+/// a repeated start is a no-op when the spec is already stored.
 ///
 /// # Errors
 ///
@@ -240,7 +237,7 @@ pub async fn apply_transition(
     }
 }
 
-/// Backfill one row from the Restate Cloud state export. Never overwrites:
+/// Backfill one row from an exported machine state. Never overwrites:
 /// an existing row means the machine already moved to Postgres.
 ///
 /// # Errors

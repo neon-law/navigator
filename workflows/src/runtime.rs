@@ -110,7 +110,7 @@ pub trait StateMachineRuntime: Send + Sync {
     /// implementor must handle the context explicitly — there is no
     /// blanket default that silently drops it, because a durable runtime
     /// that discarded the actor would attribute a lawyer-driven workflow
-    /// event to the wrong Person. The Restate adapter threads it onto the
+    /// event to the wrong Person. The durable adapter threads it onto the
     /// wire; the in-memory runtime records it on the event.
     async fn signal_with_context(
         &self,
@@ -349,7 +349,7 @@ impl StateMachineRuntime for InMemoryRuntime {
         notation_id: Uuid,
         condition: &str,
         // Ignored: `WorkflowEvent` has no payload column. The durable
-        // projection lives in `RestateRuntime`; this runtime exists
+        // projection lives in the DBOS runtime; this runtime exists
         // for transition-order tests.
         _payload: Option<&str>,
     ) -> Result<StateName, WorkflowRuntimeError> {
@@ -732,7 +732,7 @@ END: {}
 
     #[tokio::test]
     async fn questionnaire_and_workflow_for_same_notation_id_are_isolated_timelines() {
-        // The Council of Twelve consensus: one Restate service per
+        // The Council of Twelve consensus: one workflow per
         // notation, two MachineKinds keyed independently. Verify
         // in-memory: signaling the workflow machine does not advance
         // the questionnaire, and vice versa.

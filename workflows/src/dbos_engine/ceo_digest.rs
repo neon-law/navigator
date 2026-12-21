@@ -1,6 +1,5 @@
 //! The CEO digest: the Firm's weekly brief to its Owner, and the weekday
-//! alert when the Firm owes replies. Born on DBOS — no Restate twin — fanned
-//! out per Firm, because every brief carries one Firm's numbers and no other
+//! alert when the Firm owes replies. Fanned out per Firm, because every brief carries one Firm's numbers and no other
 //! Firm may ever see them.
 //!
 //! Two workflows on one shared [`Context`]:

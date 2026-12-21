@@ -146,7 +146,7 @@ system-initiated rather than user- or tool-initiated, so they do not travel the 
 
 - **Schema migrations and canonical catalog seed** — `store` migrations and `store::seed`. Firm-owned reference and
   bootstrap data, not a runtime write.
-- **Restate durable workers** — the `workflows*` crates. A journaled handler *is* the command execution; it must never
+- **DBOS durable workers** — the `workflows*` crates. A journaled workflow *is* the command execution; it must never
   make an HTTP call back into `web` for its own durable side effect (see [`durable-workflows`](durable-workflows.md)).
 - **Inbound webhooks** — DKIM-verified inbound email and equivalent event ingress. System-initiated by an external
   event, not a user POST.

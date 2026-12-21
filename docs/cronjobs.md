@@ -32,11 +32,11 @@ operator-facing copy together when introducing a new CronJob.
 The [Nightly Project Update](glossary/nightly-project-update.md) CronJob starts `NightlyProjectUpdate`; its UTC date key
 deduplicates repeat submissions. `NightlyProjectUpdateCalendar` handles calendars, and the compatibility worker runs the
 three shared children, `NightlyProjectUpdateMembership`, `NightlyProjectUpdateSlack`, and
-`NightlyProjectUpdateRepository`. After journaling the roster, both the Restate parent and its opt-in DBOS twin
-reconcile the folder tree and separate [Client Submissions](glossary/client-submissions.md) root for every open Project,
-before Slack configuration admission or posting. The DBOS completion report counts verified, skipped, blocked, and
-failed Drive checks across the open-Project roster. Startup also performs a bounded warmup of at most 100 Projects
-within 20 seconds. The parent records aggregate counts in DBOS and worker logs.
+`NightlyProjectUpdateRepository`. After journaling the roster, the DBOS parent reconciles the folder tree and separate
+[Client Submissions](glossary/client-submissions.md) root for every open Project, before Slack configuration admission
+or posting. The DBOS completion report counts verified, skipped, blocked, and failed Drive checks across the
+open-Project roster. Startup also performs a bounded warmup of at most 100 Projects within 20 seconds. The parent
+records aggregate counts in DBOS and worker logs.
 
 ```mermaid
 flowchart TB

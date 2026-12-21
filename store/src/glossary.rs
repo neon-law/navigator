@@ -188,7 +188,7 @@ mod tests {
     fn slug_matches_the_published_anchor_shape() {
         assert_eq!(slugify("Lawyer Review"), "lawyer-review");
         assert_eq!(slugify("Engagement / Retainer"), "engagement--retainer");
-        assert_eq!(slugify("`ctx.run`"), "ctxrun");
+        assert_eq!(slugify("`ops.ship`"), "opsship");
     }
 
     #[test]
@@ -268,11 +268,8 @@ mod tests {
             find("lawyer review").map(|t| t.slug.as_str()),
             Some("lawyer-review")
         );
-        assert_eq!(
-            find("`CTX.RUN`").map(|t| t.title.as_str()),
-            Some("`ctx.run`")
-        );
-        assert!(find("ctxrun").is_none());
+        assert_eq!(find("`DEVX`").map(|t| t.title.as_str()), Some("`devx`"));
+        assert!(find("devx").is_none());
         assert!(find("not a real term").is_none());
     }
 
@@ -399,7 +396,7 @@ mod tests {
             }
         );
         for verbatim in [
-            "https://restate.dev",
+            "https://dbos.dev",
             "mailto:a@b.c",
             "/glossary",
             "#x",

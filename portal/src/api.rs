@@ -4639,7 +4639,7 @@ async fn get_finance_door(
 /// Project the caller cannot see is a bare 404. The run reads
 /// `finance/<project code>/input.json` from object storage and is keyed
 /// `manual-<uuid>`, so each call is a new run. `202 Accepted` carries the run
-/// id; `503` when no Restate ingress is configured (dev, tests).
+/// id; `503` when no DBOS ingress is configured (dev, tests).
 async fn run_finance_door(
     State(state): State<ApiState>,
     lawyer: LawyerSession,
@@ -4761,7 +4761,7 @@ impl MainPushEvent {
 /// `project-gate.yml` mints for exactly this Project; any other session, and
 /// a CI session scoped to another Project, is refused with 403. The event is
 /// handed to the `project-slack` lane the service's switch selects — the
-/// worker's DBOS ingress, else the Restate object keyed by the Project id —
+/// worker's DBOS ingress —
 /// which resolves the channel from the Project row and posts once per
 /// `(sha, run attempt)`. `202 Accepted` when queued.
 async fn main_push_event_door(

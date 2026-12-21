@@ -30,10 +30,10 @@ before the client is: the internal lead is never shorter than the client lead. A
 Either may be unset, and an unset client lead means the client is never warned about that date. A client's view lists
 only rows that carry a client lead time; an internal date never reaches it.
 
-**Idempotency is explicit.** A workflow-written deadline carries a `replay_key` so a replayed [`ctx.run`](ctxrun.md)
-step updates its row instead of duplicating it. A hand-entered deadline leaves the key unset, so two genuinely different
-pleadings sharing a kind and a trigger date stay two rows — an idempotency key, not a natural key that silently merges
-malpractice-relevant records.
+**Idempotency is explicit.** A workflow-written deadline carries a `replay_key` so a replayed
+[durable](durable-execution.md) step updates its row instead of duplicating it. A hand-entered deadline leaves the key
+unset, so two genuinely different pleadings sharing a kind and a trigger date stay two rows — an idempotency key, not a
+natural key that silently merges malpractice-relevant records.
 
 **Role and status.** `calendar_role` is `firm` (our obligation), `opponent` (the other side's deadline), or `hearing`
 (an appearance, not our filing obligation). `status` is `open`, `complete`, or `cancelled`; neither transition deletes

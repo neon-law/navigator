@@ -87,8 +87,8 @@ impl Context {
     }
 }
 
-/// The UTC date suffix is retained from the Restate invocation key while the
-/// workflow name is added because DBOS ids share a global namespace.
+/// The UTC date suffix is joined with the workflow name because DBOS ids share a
+/// global namespace.
 #[must_use]
 pub fn workflow_id(date: &str) -> String {
     format!("{WORKFLOW}:{date}")

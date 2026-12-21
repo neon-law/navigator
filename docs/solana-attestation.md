@@ -24,9 +24,9 @@ the generic layer:
   `NAVIGATOR_ONCHAIN_BACKEND` (`null` default, `solana` reserved and currently erroring by design). Selecting a chain —
   or a second chain later — is a new `impl Attestor`, never a workflow edit.
 - **The step is provider-neutral.** `StepKind::OnChainRecord` binds the `onchain__` prefix; `dispatch_onchain_record`
-  hashes the document at the payload's `storage_key`, calls the attestor, and writes the row inside the worker's
-  `ctx.run` (replay-idempotent). The attestor rides on `StepDeps` via `with_attestor`, so a step reached without one
-  errors clearly rather than silently skipping.
+  hashes the document at the payload's `storage_key`, calls the attestor, and writes the row inside the worker's a
+  checkpointed step (replay-idempotent). The attestor rides on `StepDeps` via `with_attestor`, so a step reached without
+  one errors clearly rather than silently skipping.
 
 ### Why it can't claim a false record
 
@@ -55,7 +55,7 @@ struct Attestation { firm: Pubkey, client: Pubkey, sha256: [u8; 32], recorded_at
 ```
 
 The PDA is also the **exactly-once key**: a replayed submit hits "account already in use", which the attestor treats as
-success — the chain itself dedupes, complementing the journaled `ctx.run`.
+success — the chain itself dedupes, complementing the checkpointed step.
 
 **3. The workflow edge** — the one-line YAML change in `templates/notations/neon_law/onboarding__letter.md`, routing the
 signature into the new step:

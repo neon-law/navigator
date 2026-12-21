@@ -16,7 +16,7 @@
 //!   fresh tier owns PostgreSQL, Rauthy, `SeaweedFS`, and task-specific ports;
 //!   host `web` cohosts the DBOS handlers. Its private Database Origin intent
 //!   binds repeated starts to the same verified resource. Existing legacy
-//!   descriptors retain their explicit Source/Restate compatibility topology.
+//!   descriptors retain their explicit Source compatibility topology.
 //! - **demo (`--demo`)** — the published web image runs inside the isolated
 //!   KIND tier and cohosts DBOS. Recorded historical deployments keep the
 //!   compatibility overlay.

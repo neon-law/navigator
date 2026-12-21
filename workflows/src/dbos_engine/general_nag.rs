@@ -17,15 +17,14 @@ use serde::{Deserialize, Serialize};
 use store::projects::BrandOpenPitch;
 
 pub const WORKFLOW: &str = "GeneralNag";
-/// Separate from the general DBOS executor switch so a staged executor can
-/// coexist with the live Restate CronJob until cutover is explicitly chosen.
+/// Separate from the general DBOS executor switch so the executor can run
+/// without this workflow until it is explicitly enabled.
 pub const ENABLED_ENV: &str = "NAVIGATOR_DBOS_GENERAL_NAG_ENABLED";
 const RETRY_START: Duration = Duration::from_mins(1);
 const NOTIFY_ATTEMPTS: u32 = 5;
 
 /// Whether this one workflow is enabled in the DBOS host. Disabled unless
-/// explicitly set, so enabling the executor alone cannot duplicate the live
-/// Restate CronJob.
+/// explicitly set, so enabling the executor alone does not start it.
 pub fn enabled(lookup: impl Fn(&str) -> Option<String>) -> Result<bool, super::SettingsError> {
     match lookup(ENABLED_ENV).as_deref().map(str::trim) {
         None | Some("" | "false") => Ok(false),

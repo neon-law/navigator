@@ -1,7 +1,7 @@
 //! Loopback-OAuth endpoints for the `navigator` CLI.
 //!
 //! These two routes let the CLI obtain a bounded bearer credential
-//! the same way `gcloud` / `restate` do — open a browser, authenticate
+//! the same way `gcloud` does — open a browser, authenticate
 //! against the existing OIDC session, and land a token on a loopback
 //! listener — without building a second auth system. The token the CLI
 //! receives is the **same** HMAC-signed [`SessionData`] blob the browser

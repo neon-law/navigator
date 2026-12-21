@@ -1701,8 +1701,8 @@ fn chunk_body_lines(body: &str, budget: usize) -> Vec<String> {
 ///
 /// Slack is now the single delivery path for the ops signal, so — unlike the
 /// former best-effort dual-send mirror — a delivery failure **is** propagated
-/// as an [`EmailError`]. That fails the workflow's durable `ctx.run("notify")`
-/// step, so Restate retries and redelivers once Slack recovers, rather than
+/// as an [`EmailError`]. That fails the workflow's durable `notify`
+/// step, so the step retries and redelivers once Slack recovers, rather than
 /// silently dropping the only copy of the signal. Back ONLY internal/ops
 /// services — see the module-level boundary note.
 #[derive(Clone)]
@@ -1721,7 +1721,7 @@ impl SlackOpsDelivery {
 impl EmailService for SlackOpsDelivery {
     async fn send(&self, email: OutboundEmail) -> Result<SendReceipt, EmailError> {
         // A long digest posts as several fenced messages; a failure partway
-        // through surfaces so Restate retries the whole `notify` step (an ops
+        // through surfaces so the engine retries the whole `notify` step (an ops
         // notice is at-least-once — a duplicate repost is harmless).
         for message in ops_slack_messages(&email) {
             self.notifier
@@ -3078,7 +3078,7 @@ mod tests {
         let delivery = SlackOpsDelivery::new(Arc::new(FailingNotifier));
 
         // Slack is the only delivery path now, so a Slack outage MUST fail the
-        // durable notify step (Restate then retries) rather than be swallowed.
+        // durable notify step (the engine then retries) rather than be swallowed.
         let err = delivery
             .send(ops_email())
             .await

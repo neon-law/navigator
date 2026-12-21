@@ -1,12 +1,12 @@
-//! The `GeneralNag` Restate workflow — the daily jab at `#general`.
+//! The `GeneralNag` workflow — the daily jab at `#general`.
 //!
 //! Two journaled posts, so a retry of one never re-runs the other:
 //!
-//! 1. `ctx.run("notify")` — post [`nag_message`] through the worker's Slack
+//! 1. `notify` — post [`nag_message`] through the worker's Slack
 //!    Web API bot to `SLACK_GENERAL_CHANNEL_ID`. Persistent staging does not
 //!    rewrite this slogan: the Slack adapter already appends a final
 //!    `from Staging` line to every real post.
-//! 2. `ctx.run("counts")` / `ctx.run("notify_counts")` — a real deployment's
+//! 2. `counts` / `notify_counts` — a real deployment's
 //!    open-matters/pitches follow-up, posted as a **second** Slack message.
 //!    Never runs for a simulated-matters deployment: that count is a
 //!    real-matter-only signal, so there is nothing to query or post. The

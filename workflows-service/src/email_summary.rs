@@ -214,10 +214,10 @@ fn retryable(error: &VertexError) -> bool {
     )
 }
 
-/// The `run` handler's per-provider step, outside `ctx.run`'s journaling —
+/// The `run` handler's per-provider step, outside the DBOS step journal —
 /// pub so a full-pipeline test (`server`'s intake -> archive -> handler
 /// coverage, ENG-889) can call the same digest-checking, provider-calling
-/// logic the real workflow runs, without needing a live Restate broker.
+/// logic the real workflow runs, without needing a live workflow engine.
 pub async fn summarize_provider(
     storage: Arc<dyn StorageService>,
     providers: Option<SummaryProviders>,
@@ -412,7 +412,7 @@ async fn delivery_error(
 }
 
 /// Everything the `deliver-slack` step needs, so the handler stays short.
-/// Shared by the Restate handler and the DBOS twin (`dbos_email_summary`).
+/// Shared with the DBOS workflow (`dbos_email_summary`).
 #[derive(Clone)]
 pub(crate) struct DeliveryTarget {
     pub(crate) application_store: store::application_store::ApplicationStore,

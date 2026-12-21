@@ -974,10 +974,9 @@ hudson ops ship --deployment <row> --deployments-dir "$NAVIGATOR_DEPLOYMENTS_DIR
 `--deployment` is required and reads every coordinate from `deployments/<name>/config.toml` — never from the shell, so a
 stale environment cannot select the wrong deployment. `ship` builds nothing. Before a full or image-only roll it checks
 every embedded slide-media key directly in that deployment's `NAVIGATOR_ASSETS_BUCKET`. It then validates the secrets,
-reconciles manifests, rolls every service and trigger to one tag, and re-registers Restate. After a secret rotation, a
-`--restart-only` ship restarts the pods without changing the version; that lane is manual only. See
-[`manual-roll.md`](manual-roll.md), [`cloud-operations.md`](cloud-operations.md), and
-[`gke-prod.md`](gke-prod.md#trust-boundary).
+reconciles manifests, and rolls every service and trigger to one tag. After a secret rotation, a `--restart-only` ship
+restarts the pods without changing the version; that lane is manual only. See [`manual-roll.md`](manual-roll.md),
+[`cloud-operations.md`](cloud-operations.md), and [`gke-prod.md`](gke-prod.md#trust-boundary).
 
 **Rolling back is the same command with an older version**, or a `release-deploy.yml` dispatch with `rollback: true` and
 a tag production has served. Either way the images must still exist, and they are deleted 7 days after push — see

@@ -1,10 +1,10 @@
 //! Parse a template's declared `workflow:` state machine into an ordered,
 //! branching preview — for the public "workflow" diagram on
-//! `/notations/{slug}`, with no live Restate invocation and no domain-crate
+//! `/notations/{slug}`, with no live workflow invocation and no domain-crate
 //! dependency.
 //!
 //! The real workflow runtime is `workflows::StateMachineRuntime`, backed in
-//! production by Restate and journaled into `store::notation_events` against
+//! production by DBOS and journaled into `store::notation_events` against
 //! a live Notation. `neon` (and every other brand crate) is forbidden from
 //! depending on `workflows` or `store` at all — see
 //! `cli/tests/brand_crate_dependencies.rs` — so the public preview page,

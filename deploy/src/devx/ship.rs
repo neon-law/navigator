@@ -837,7 +837,7 @@ const RETIRED_CRONJOBS: &[&str] = &[
 ];
 
 /// `kubectl apply` never prunes, so a trigger `CronJob` the render dropped
-/// would keep starting its Restate workflow beside the DBOS schedule and post
+/// would keep starting its retired workflow beside the DBOS schedule and post
 /// twice. Delete each retired one after the new `web` is applied.
 fn retire_legacy_jobs(cfg: &ShipConfig, dry_run: bool) -> Result<()> {
     exec(
@@ -7243,8 +7243,6 @@ mod tests {
             "synthetic-forgejo-client",
         ),
         ("NAVIGATOR_PUBLIC_HOST", "navigator.example.invalid"),
-        ("NAVIGATOR_WORKFLOWS_HOST", "workflows.example.invalid"),
-        ("RESTATE_IDENTITY_KEY", "publickeyv1_test-identity-key"),
         ("NAVIGATOR_DOCUMENTS_BUCKET", "example-production-documents"),
         (
             "NAVIGATOR_APPLICATIONS_BUCKET",
@@ -7305,11 +7303,6 @@ mod tests {
             "https://forge-navigator.example.invalid/",
         ),
         ("NAVIGATOR_PUBLIC_HOST", "www.neonlaw.com"),
-        (
-            "NAVIGATOR_WORKFLOWS_HOST",
-            "workflows-navigator.example.invalid",
-        ),
-        ("RESTATE_IDENTITY_KEY", "publickeyv1_test-identity-key"),
         (
             "NAVIGATOR_DOCUMENTS_BUCKET",
             "example-staging-project-documents",
@@ -7386,11 +7379,8 @@ mod tests {
     ///
     /// Read out of the rendered text rather than compared against
     /// because a hand-maintained placeholder list can
-    /// only report a token somebody remembered to add to it.
-    /// `YOUR_RESTATE_CLOUD_INGRESS` sat in shipped trigger `CronJob`s and
-    /// on no substitution table at all: the enumerated check passed while every
-    /// `ops ship` rendered a literal `https://YOUR_RESTATE_CLOUD_INGRESS` into
-    /// the cluster. This finds the next one without being told its name.
+    /// only report a token somebody remembered to add to it. This finds a
+    /// placeholder without being told its name.
     fn surviving_your_tokens(text: &str) -> Vec<String> {
         text.match_indices("YOUR_")
             .map(|(at, _)| {
@@ -10603,11 +10593,11 @@ spec:
             for line in text.lines() {
                 if let Some(image) = line.trim().strip_prefix("image: ") {
                     // Only our own images. A rendered tree also carries
-                    // third-party ones (Restate, ClamAV), which no substitution
+                    // third-party ones (ClamAV), which no substitution
                     // touches and which must not be held to our registry.
                     // Only our own images, and only the ones a substitution
                     // actually resolved. A rendered tree also carries
-                    // third-party images (Restate, ClamAV) and the KIND base's
+                    // third-party images (ClamAV) and the KIND base's
                     // registry-less `navigator-web:dev`, neither of which the
                     // registry rule governs.
                     if image.contains('/')
@@ -10663,8 +10653,8 @@ spec:
         // including a multi-line string and a prose false-positive.
         let src = r#"
             bail!(
-                "RESTATE_BROKER_URL must be set (otherwise the in-memory \
-                 broker would silently swallow jobs)"
+                "NAVIGATOR_DBOS_INGRESS_TOKEN must be set (otherwise the worker \
+                 ingress would accept unauthenticated starts)"
             );
             ensure!(cfg.has("DOCUSIGN_HMAC_KEY"), "DOCUSIGN_HMAC_KEY must be set (otherwise forgeable)");
             // a comment explaining that something must be set should NOT match
@@ -10674,7 +10664,7 @@ spec:
             secret_requirements(src),
             vec![
                 req(&[&["DOCUSIGN_HMAC_KEY"]]),
-                req(&[&["RESTATE_BROKER_URL"]]),
+                req(&[&["NAVIGATOR_DBOS_INGRESS_TOKEN"]]),
                 req(&[&["SENDGRID_API_KEY"]]),
             ]
         );
@@ -11326,8 +11316,8 @@ spec:
     secrets: |
       - resourceName: "projects/example-project/secrets/SESSION_SECRET/versions/latest"
         path: "SESSION_SECRET"
-      - resourceName: "projects/example-project/secrets/RESTATE_AUTH_TOKEN/versions/latest"
-        path: "RESTATE_AUTH_TOKEN"
+      - resourceName: "projects/example-project/secrets/NAVIGATOR_DBOS_INGRESS_TOKEN/versions/latest"
+        path: "NAVIGATOR_DBOS_INGRESS_TOKEN"
 "#;
 
     fn object(secret_id: &str) -> ProjectedObject {
@@ -11344,7 +11334,10 @@ spec:
             .expect("the rendered stream parses");
         assert_eq!(
             referenced.into_iter().collect::<Vec<_>>(),
-            vec![object("RESTATE_AUTH_TOKEN"), object("SESSION_SECRET")]
+            vec![
+                object("NAVIGATOR_DBOS_INGRESS_TOKEN"),
+                object("SESSION_SECRET")
+            ]
         );
     }
 
@@ -11365,13 +11358,15 @@ spec:
         // object at all. Skipping it silently is the one outcome that turns
         // this preflight into decoration.
         let broken = RENDERED_SPC_STREAM.replace(
-            "projects/example-project/secrets/RESTATE_AUTH_TOKEN/versions/latest",
-            "secrets/RESTATE_AUTH_TOKEN",
+            "projects/example-project/secrets/NAVIGATOR_DBOS_INGRESS_TOKEN/versions/latest",
+            "secrets/NAVIGATOR_DBOS_INGRESS_TOKEN",
         );
         let error = referenced_secret_manager_objects(&broken)
             .expect_err("a malformed resourceName must abort");
         assert!(
-            error.to_string().contains("secrets/RESTATE_AUTH_TOKEN"),
+            error
+                .to_string()
+                .contains("secrets/NAVIGATOR_DBOS_INGRESS_TOKEN"),
             "{error}"
         );
     }
@@ -11380,7 +11375,10 @@ spec:
     fn every_referenced_object_resolving_lets_the_ship_proceed() {
         let states = vec![
             (object("SESSION_SECRET"), Some("ENABLED".to_string())),
-            (object("RESTATE_AUTH_TOKEN"), Some("ENABLED".to_string())),
+            (
+                object("NAVIGATOR_DBOS_INGRESS_TOKEN"),
+                Some("ENABLED".to_string()),
+            ),
         ];
         check_projected_objects_resolve(&states)
             .expect("a project holding every referenced object must let the ship proceed");
@@ -12297,8 +12295,8 @@ metadata:
 spec:
   parameters:
     secrets: |
-      - resourceName: "projects/p/secrets/RESTATE_AUTH_TOKEN/versions/latest"
-        path: "RESTATE_AUTH_TOKEN"
+      - resourceName: "projects/p/secrets/NAVIGATOR_DBOS_INGRESS_TOKEN/versions/latest"
+        path: "NAVIGATOR_DBOS_INGRESS_TOKEN"
       # A load-bearing comment the filter must not disturb.
       - resourceName: "projects/p/secrets/DOCUSIGN_HMAC_KEY/versions/latest"
         path: "DOCUSIGN_HMAC_KEY"
@@ -12313,7 +12311,7 @@ spec:
         assert!(!filtered.contains("DOCUSIGN_HMAC_KEY"));
         assert_eq!(
             projected_object_names(&filtered).expect("the filtered class parses"),
-            BTreeSet::from(["RESTATE_AUTH_TOKEN".to_string()])
+            BTreeSet::from(["NAVIGATOR_DBOS_INGRESS_TOKEN".to_string()])
         );
         assert!(
             filtered.contains("# A load-bearing comment the filter must not disturb."),

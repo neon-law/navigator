@@ -145,7 +145,7 @@ impl InboundMessageAlertService {
         Ok("unknown".into())
     }
 
-    /// Deliver one alert. Shared by the Restate handler and the DBOS twin
+    /// Deliver one alert. Shared with the DBOS workflow
     /// (`dbos_inbound_message_alert`) so Slack routing stays single-sourced.
     pub(crate) async fn deliver_alert(
         &self,

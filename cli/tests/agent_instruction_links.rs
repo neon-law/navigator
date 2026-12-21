@@ -342,14 +342,14 @@ fn skill_cross_references_name_real_skills() {
 #[test]
 fn cross_reference_guard_flags_a_renamed_skill() {
     let temp = tempfile::tempdir().expect("create temporary checkout");
-    write_skill(temp.path(), CANONICAL_SKILLS, "restate");
+    write_skill(temp.path(), CANONICAL_SKILLS, "dbos");
     write_skill(temp.path(), CANONICAL_SKILLS, "durable-execution");
     fs::write(
         temp.path()
             .join(CANONICAL_SKILLS)
             .join("durable-execution/SKILL.md"),
         format!(
-            "{}\nSee [[restate]] and [[restate-rust]]. `[[:space:]]`\n",
+            "{}\nSee [[dbos]] and [[dbos-rust]]. `[[:space:]]`\n",
             "x".repeat(201)
         ),
     )
@@ -359,7 +359,7 @@ fn cross_reference_guard_flags_a_renamed_skill() {
     assert_eq!(
         dangling,
         vec![format!(
-            "{CANONICAL_SKILLS}/durable-execution/SKILL.md:2 [[restate-rust]]"
+            "{CANONICAL_SKILLS}/durable-execution/SKILL.md:2 [[dbos-rust]]"
         )]
     );
 }

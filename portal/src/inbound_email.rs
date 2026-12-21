@@ -100,7 +100,7 @@ pub fn summary_envelope_recipients_from_lookup<F: Fn(&str) -> Option<String>>(
 ///
 /// Hosting supplies this only when the opt-in feature configuration is
 /// complete. The legacy SendGrid path stays unchanged while this lane
-/// authenticates, archives, and submits an opaque receipt to Restate.
+/// authenticates, archives, and submits an opaque receipt to the DBOS ingress.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SummaryIntakeConfig {
     pub envelope_recipients: Vec<String>,
@@ -1772,7 +1772,7 @@ Content-Type: text/plain\r\n\r\nhello\r\n--nav--\r\n";
             envelope_recipients: recipients,
             inbound_public_key: "unused".into(),
             deployment: "example".into(),
-            workflow_ingress: "http://restate.test".into(),
+            workflow_ingress: "http://dbos-ingress.test".into(),
             project_id: "synthetic-project".into(),
             channel_id: "C-SYNTHETIC".into(),
             firm_id: Uuid::nil(),

@@ -1,18 +1,18 @@
-//! Shared `FinanceAggregate` logic and its opt-in Restate adapter: ingest matter rows from
+//! Shared `FinanceAggregate` logic and its opt-in adapter: ingest matter rows from
 //! object storage, run the fee waterfall, and keep the result in PostgreSQL and
 //! object storage.
 //!
 //! Three journaled steps, so a retry of one never repeats another:
 //!
-//! 1. `ctx.run("ingest")`: read `finance/<project_code>/input.json` through the
+//! 1. `ingest`: read `finance/<project_code>/input.json` through the
 //!    worker's [`StorageService`] and parse it. The parsed input is journaled,
 //!    so a replay aggregates exactly the rows the first attempt read even if
 //!    the object is replaced meanwhile. A missing or malformed input is a
 //!    terminal error (retrying cannot fix it); a storage outage is retried.
-//! 2. `ctx.run("aggregate")`: [`store::finance_aggregate::aggregate`] over the
+//! 2. `aggregate`: [`store::finance_aggregate::aggregate`] over the
 //!    journaled input. The clock read lives inside the step, so a replay reuses
 //!    the recorded `computed_at`.
-//! 3. `ctx.run("store")`: write the report JSON to
+//! 3. `store`: write the report JSON to
 //!    `finance/<project_code>/<run_id>.json` and upsert the `finance_aggregate`
 //!    row keyed on the run id. Both writes are idempotent, so a retry
 //!    rewrites rather than duplicates.
@@ -25,8 +25,7 @@
 //! that `web` also reads, so no new bucket or credential is needed. The
 //! `finance/` prefix keeps it clear of document keys.
 //!
-//! **Telemetry.** A `finance_aggregate.run` span parented on the Restate
-//! `traceparent` header, with one child span per step. Fields are the run id,
+//! **Telemetry.** A `finance_aggregate.run` span with one child span per step. Fields are the run id,
 //! Project id and code, and row counts. Amounts, attorney names and matter ids
 //! never enter a span (see the observability skill). Dash0 receives the spans
 //! through the deployment's collector; there is no Dash0 code here.

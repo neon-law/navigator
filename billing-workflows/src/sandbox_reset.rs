@@ -1,4 +1,4 @@
-//! The `SandboxCreditReset` Restate workflow — the monthly job that turns
+//! The `SandboxCreditReset` workflow — the monthly job that turns
 //! the calendar into the Legal Sandbox's credit contract.
 //!
 //! On the first of each month it grants every Delete Your Data subscriber the
@@ -17,7 +17,7 @@
 //!
 //! The `sandbox-credit-reset-trigger` `CronJob` starts one invocation per
 //! month (keyed on the billing period, so a same-month re-fire is a no-op);
-//! Restate owns the retry schedule. Identical split to the billing canary
+//! DBOS owns the retry schedule. Identical split to the billing canary
 //! and reconcile triggers.
 
 use billing::stripe::{InvoiceCustomer, OneOffInvoice, StripeInvoiceClient};

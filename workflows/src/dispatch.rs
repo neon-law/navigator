@@ -10,15 +10,15 @@
 //!
 //! ## Durability stays the caller's
 //!
-//! This module is deliberately ignorant of Restate. Each dispatch is a
-//! pure async side effect; the caller owns the `ctx.run` boundary:
+//! This module is deliberately ignorant of the durable engine. Each dispatch
+//! is a pure async side effect; the caller owns the durable-step boundary:
 //!
 //! - the worker wraps [`dispatch_step`] in a single
-//!   `ctx.run("dispatch-step", …)` so a replay reuses the journaled
+//!   DBOS step `dispatch-step` so a replay reuses the journaled
 //!   outcome instead of re-emailing / double-filing / double-writing;
 //! - the in-process [`crate::DispatchingRuntime`] calls it inline.
 //!
-//! A registry that owned `ctx.run` itself would reintroduce the
+//! A registry that owned the step boundary itself would reintroduce the
 //! duplicate-effect bug — so it doesn't. The worker uses
 //! [`dispatches_side_effect`] to decide whether to open a journal entry
 //! at all, so no-side-effect transitions (`lawyer_review`, `_signature`,
@@ -38,7 +38,7 @@ use crate::step::{step_kind_for, StepKind};
 
 /// The providers a step dispatch may need — the same seams `AppState`
 /// and the `workflows-service` worker already hold. Owned `Arc`s (not
-/// borrows) so the worker can move a clone into its `ctx.run` closure,
+/// borrows) so the worker can move a clone into its step closure,
 /// which must be `'static`.
 ///
 #[derive(Clone)]
@@ -123,8 +123,8 @@ pub enum StepDispatchError {
 }
 
 /// Whether the transition landing on `next` produces a worker side
-/// effect. The worker uses this to decide whether to open a `ctx.run`
-/// journal entry at all — no-side-effect transitions (`lawyer_review`,
+/// effect. The worker uses this to decide whether to open a durable
+/// step at all — no-side-effect transitions (`lawyer_review`,
 /// `notarization`, `_signature`, …) get none, as before this refactor.
 #[must_use]
 pub fn dispatches_side_effect(next: &StateName) -> bool {
@@ -142,10 +142,10 @@ pub fn dispatches_side_effect(next: &StateName) -> bool {
 /// Run the side effect for the step the workflow just landed on.
 ///
 /// One match arm per dispatched step kind; every other state is a no-op
-/// `Ok(())`. The caller owns the `ctx.run` boundary, so journaling stays
+/// `Ok(())`. The caller owns the durable-step boundary, so journaling stays
 /// outside the registry (see the module docs). Idempotent by
 /// construction — each underlying dispatch writes the same bytes / row
-/// for the same payload, so a Restate replay through `ctx.run` is safe.
+/// for the same payload, so a replay of the durable step is safe.
 ///
 /// The `Ok` value is an optional JSON payload the step produced for the
 /// caller to journal on the transition's `notation_events` row — today
@@ -278,7 +278,7 @@ mod tests {
         assert!(dispatches_side_effect(&StateName::from(
             "onchain__record_attestation"
         )));
-        // No side effect — the worker must not open a ctx.run for these.
+        // No side effect — the worker must not open a durable step for these.
         assert!(!dispatches_side_effect(&StateName::from("lawyer_review")));
         assert!(!dispatches_side_effect(&StateName::from("client_review")));
         assert!(!dispatches_side_effect(&StateName::from(

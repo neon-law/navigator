@@ -28,23 +28,21 @@ use crate::project_slack::{
     CLIENT_PROJECT_VIEW_MESSAGE,
 };
 
-/// The registered workflow's name. Distinct from every other DBOS workflow
-/// and from the Restate service (`project-slack`), so the two engines can
-/// run side by side during the migration.
+/// The registered workflow's name, distinct from every other DBOS workflow.
 pub const WORKFLOW: &str = "ProjectSlack";
 /// The lane key of the client-view workflow for a Project.
 pub const CLIENT_VIEW_LANE: &str = "client-view";
 
 /// Slack takes no idempotency key on `chat.postMessage`, and the store and
 /// bot calls are the retriable class; three attempts bound a lane's retry
-/// window the way the Restate object's journaled steps were retried.
+/// window.
 const LANE_ATTEMPTS: u32 = 3;
 
 /// The Project Slack workflow handle: a [`LaneRequest`] in, no result beyond
 /// success or failure.
 pub type ProjectSlackWorkflow = WorkflowRef<LaneRequest, (), LaneError>;
 
-/// The two lanes the Restate object served, as one workflow request. The
+/// The two lanes, as one workflow request. The
 /// workflow id carries the Project and the event key; this carries the work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LaneRequest {
@@ -56,7 +54,7 @@ pub enum LaneRequest {
 }
 
 /// The DBOS workflow id of one main-push event: one notice per
-/// `(sha, run attempt)` per Project, exactly the Restate idempotency key.
+/// `(sha, run attempt)` per Project.
 #[must_use]
 pub fn main_push_workflow_id(project_id: uuid::Uuid, event: &MainPushRequest) -> String {
     workflows::trigger::project_slack_main_push_workflow_id(
@@ -124,8 +122,7 @@ pub fn lane_lock_key(project_id: uuid::Uuid) -> i64 {
 /// A Project's serialization lane: a PostgreSQL session advisory lock held
 /// for the duration of one workflow execution.
 ///
-/// Restate serialized a virtual object's events on one journal; DBOS runs
-/// distinct workflow ids concurrently, so a Project's lane takes
+/// DBOS runs distinct workflow ids concurrently, so a Project's lane takes
 /// `pg_advisory_lock` on a key derived from the Project id. The lock is
 /// session-scoped: it lives on this guard's own connection, released when
 /// the connection closes — so the guard closes its connection on drop, and
@@ -196,9 +193,9 @@ impl Drop for ProjectSlackLane {
 }
 
 /// The stores and bot resolver one Project Slack lane runs against. Cloned
-/// per execution; the `SurrealDB` handle and the resolver are shared with
-/// the Restate object, the PostgreSQL handle is the same pool the engine
-/// runs on. Each step resolves the owning Firm's bot (ENG-392).
+/// per execution; the `SurrealDB` handle and the resolver are shared
+/// across lanes, and the PostgreSQL handle is the same pool the engine runs on.
+/// Each step resolves the owning Firm's bot (ENG-392).
 #[derive(Clone)]
 pub struct Context {
     application_store: ApplicationStore,

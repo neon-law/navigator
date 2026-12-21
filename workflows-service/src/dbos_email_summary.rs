@@ -4,7 +4,7 @@
 //! configuration, and the workflow id is derived from that receipt, so a
 //! redelivered message joins the same durable run instead of summarizing
 //! twice. Every archive read, provider request, and Slack delivery is a
-//! named DBOS step mirroring the Restate `EmailSummary::run` journal, so a
+//! named DBOS step, so a
 //! recovery replays step results instead of repeating side effects.
 
 use std::sync::Arc;
@@ -26,9 +26,8 @@ pub const WORKFLOW: &str = "EmailSummary";
 pub type EmailSummaryWorkflow =
     WorkflowRef<EmailSummaryRequest, EmailSummaryReport, EmailSummaryError>;
 
-/// The workflow id every delivery of one email receipt joins. The Restate
-/// invocation key is the receipt id; preserving it as the DBOS id keeps
-/// duplicate deliveries deduplicated on either engine.
+/// The workflow id every delivery of one email receipt joins. The id is
+/// the receipt id, so duplicate deliveries deduplicate.
 #[must_use]
 pub fn workflow_id(receipt_id: uuid::Uuid) -> String {
     workflows::trigger::email_summary_workflow_id(receipt_id)
@@ -80,8 +79,7 @@ pub fn register(dbos: &DBOS, context: Context) -> dbos::Result<EmailSummaryWorkf
     })
 }
 
-/// The journaled sequence behind the Restate `run` handler. Step names match
-/// the Restate journal so a run reads the same on either engine.
+/// The journaled sequence behind the workflow.
 async fn run_summary(
     context: Context,
     request: EmailSummaryRequest,
@@ -164,8 +162,7 @@ async fn run_summary(
     })
 }
 
-/// The journaled provider step, run only for known senders. Mirrors the
-/// Restate `EmailSummary` journal entry-for-entry.
+/// The journaled provider step, run only for known senders.
 async fn summarize_step(
     context: &Context,
     receipt_id: uuid::Uuid,

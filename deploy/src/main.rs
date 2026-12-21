@@ -1483,8 +1483,7 @@ enum KindReleaseFailure {
 
 #[derive(Subcommand)]
 enum KindCmd {
-    /// Create the KIND cluster and install nginx-ingress + the
-    /// Restate Operator. Does not apply any application manifests.
+    /// Create the KIND cluster and install nginx-ingress. Does not apply any application manifests.
     /// Use this when you want the cluster prepared but plan to apply
     /// k8s/ manifests by hand.
     Up,
@@ -1538,7 +1537,7 @@ enum OpsCmd {
     /// apply -k` it) → confirm the selected deployment's Secret satisfies the
     /// new binary's boot invariants → roll out its runtime workloads at that
     /// tag → pin every trigger `CronJob` to the same tag → re-register the
-    /// worker with Restate, so every navigator image ends in sync at one
+    /// worker, so every navigator image ends in sync at one
     /// immutable release tag. Reads installation coordinates from the explicit
     /// --project-id's cloud configuration, or from a local deployment tree.
     /// --deployment always selects the installation; ambient GCP configuration
@@ -1564,7 +1563,7 @@ enum OpsCmd {
         /// Render an offline plan without live deployment checks.
         /// --project-id first fetches cloud configuration using ADC; a local tree needs no network.
         /// The plan uses the selected configuration and rendered manifests, and does
-        /// not check live access, drift, images, secrets, IAM, assets, Restate,
+        /// not check live access, drift, images, secrets, IAM, assets,
         /// or public endpoints.
         #[arg(long)]
         dry_run: bool,
@@ -2197,7 +2196,6 @@ enum EmailSummaryCmd {
 
     /// Recover one archived `EmailSummary` on its selected durable engine.
     /// DBOS uses an explicit recovery identity and preserves recorded inputs/checkpoints.
-    /// Restate purges a completed invocation before resubmitting the same request.
     /// Confirmed failure notices require --after-failed-result; uncertain deliveries
     /// remain quarantined. Reads the target's PostgreSQL and summary configuration.
     /// Diagnostics contain status words only.

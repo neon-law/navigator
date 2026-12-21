@@ -92,7 +92,7 @@ pub fn certificate_attachment(
 /// (which lands on `email_send__certificate`, where the dispatcher
 /// renders + attaches the PDF and sends), then `email_sent` to close to
 /// `END`. `issued_date` is computed by the caller so it is journaled in
-/// the signal value and a Restate replay stays deterministic.
+/// the signal value and a replay stays deterministic.
 pub async fn trigger_certificate(
     runtime: &dyn StateMachineRuntime,
     key: Uuid,

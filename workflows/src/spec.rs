@@ -121,7 +121,7 @@ pub enum MachineKind {
 }
 
 impl MachineKind {
-    /// Stable lowercase token used in Restate handler URLs and
+    /// Stable lowercase token used in workflow ids and
     /// glossary copy.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {

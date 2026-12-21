@@ -67,8 +67,8 @@ see what you emitted, follow
    active too long (under a `CronJob`'s `concurrencyPolicy: Forbid`, that silently skips every run), and any unready
    workload, each with the exact `kubectl` fix.
 2. **BigQuery or logs**: query `navigator.workflow.trigger.fired` by `service` and `outcome`. `rejected status=401` is a
-   stale `RESTATE_AUTH_TOKEN`; `404` is a service not re-registered; `transport_error` is a hung or unreachable ingress.
-3. **Restate Cloud console, Invocations**: did the worker run it, and which step failed.
+   stale DBOS ingress bearer token; `transport_error` is a hung or unreachable ingress.
+3. **DBOS workflow status in PostgreSQL**: did the executor run it, and which step failed.
 4. **`Heartbeat` Slack line** (six-hourly, DBOS in `web`): its absence means durable execution itself may be down.
 
 See [`docs/durable-workflows.md`](../../../docs/durable-workflows.md) for the durable-execution model.

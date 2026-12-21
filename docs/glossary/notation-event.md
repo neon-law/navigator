@@ -12,7 +12,7 @@ Code: `store::notation_events::NotationEvent`, `store::notation_events::append_e
 `workflows::runtime::WorkflowEvent`.
 
 The on-disk shape mirrors the runtime type [`workflows::runtime::WorkflowEvent`](../../workflows/src/runtime.rs); both
-layers stay in sync because the worker writes them through `ctx.run`.
+layers stay in sync because the worker writes them through a checkpointed DBOS step.
 
 - Schema: [`notation_event` in the PostgreSQL schema](../../store/postgres/schema.sql) Queries:
   [`store::notation_events`](../../store/src/notation_events.rs) Model: the PostgreSQL `notation_event` table

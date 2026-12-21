@@ -135,7 +135,6 @@ const DEPLOYMENT_IDENTIFYING_KEYS: &[&str] = &[
 
 const REAL_DEPLOYMENT_IDENTIFIERS: &[(&str, &str)] = &[
     ("NAVIGATOR_PUBLIC_HOST", "www.neonlaw.com"),
-    ("NAVIGATOR_WORKFLOWS_HOST", "workflows.neonlaw.com"),
     ("NAVIGATOR_GCP_PROJECT_ID", "neon-law-test"),
     ("NAVIGATOR_GCP_PROJECT_ID", "neon-law-test"),
 ];

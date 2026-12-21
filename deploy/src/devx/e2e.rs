@@ -152,10 +152,8 @@ fn grant_lawyer_from_env() -> Result<()> {
     })
 }
 
-/// Restate readiness depends on the broker. Restate Cloud has no
-/// in-cluster `StatefulSet` — probe the tenant via the CLI; otherwise
-/// wait on the Operator's `restate` `StatefulSet`. Either way the
-/// worker Deployment must roll out.
+/// Readiness is the web process answering `/app/health`; DBOS runs inside it,
+/// so no separate broker is probed.
 fn check_health_at(host: &str) -> Result<()> {
     let url = format!("http://{host}/app/health");
     let deadline = Instant::now() + Duration::from_mins(1);

@@ -2,7 +2,7 @@
 //!
 //! Callers resolve the Post's current Firm and Brand from the database before
 //! preparing a delivery. Persist the prepared delivery before submitting its
-//! stable key to Restate; a key alone does not prove provider acceptance.
+//! stable key to the workflow engine; a key alone does not prove provider acceptance.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};

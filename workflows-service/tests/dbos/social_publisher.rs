@@ -73,12 +73,12 @@ fn publisher(fixture: &Fixture, server: &MockServer) -> Publisher {
     )
     .publisher()
     // The twin's integration process has no egress deployment config, and the
-    // gate denies by default; allow the mock origin the way the Restate
-    // in-file tests construct their publisher directly.
+    // gate denies by default; allow the mock origin the way the in-file
+    // tests construct their publisher directly.
     .with_egress(store::config::SocialEgressGate::new(|| Ok(())))
     .with_provider_base(&server.uri())
     // The twin's integration process resolves bucket assets to the
-    // same-origin route; the Restate in-file tests pin a synthetic
+    // same-origin route; the in-file tests pin a synthetic
     // https origin directly, so mirror it through the builder.
     .with_video_url(|key| format!("https://assets.example.test/{key}"))
 }
