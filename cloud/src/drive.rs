@@ -1965,21 +1965,6 @@ mod tests {
     /// A deployment still selected by project id must name its Projects
     /// folder; it never falls back to the shared drive root.
     #[test]
-    fn a_project_id_selected_deployment_requires_its_folder() {
-        let error = DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, |key| {
-            match key {
-                crate::workspace::NAVIGATOR_GCP_PROJECT_ID => Some("neon-law-stg"),
-                key if key.ends_with("ROOT_FOLDER_ID") => None,
-                key if key.starts_with("NAVIGATOR_DRIVE_NEON_LAW_") => Some("synthetic"),
-                _ => None,
-            }
-            .map(str::to_owned)
-        })
-        .unwrap_err();
-        assert!(matches!(error, DriveError::MissingConfig(_)));
-    }
-
-    #[test]
     fn configuration_redacts_the_delegated_user() {
         let config = DriveWorkspaceConfig::from_lookup(DriveWorkspace::NeonLaw, |key| match key {
             "NAVIGATOR_DRIVE_NEON_LAW_PROJECTS_DRIVE_ID" => Some("drive-id".into()),

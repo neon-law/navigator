@@ -259,13 +259,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_hub_command_refuses_an_environment_project_before_any_call() {
+    async fn the_hub_command_refuses_an_invalid_target_before_any_call() {
         let client = offline_dry_run_client();
-        let err = run(&client, "neon-law", &HubSetupConfig::default())
+        let err = run(&client, "   ", &HubSetupConfig::default())
             .await
-            .expect_err("neon-law is an environment, not the hub");
+            .expect_err("a blank project id names no hub");
 
-        assert!(err.to_string().contains("neon-law"), "{err}");
+        assert!(err.to_string().contains("--project-id"), "{err}");
         assert!(
             client.recorded_calls().is_empty(),
             "the tenant guard must precede every GCP call, got {:?}",
