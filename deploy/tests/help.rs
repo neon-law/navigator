@@ -1102,6 +1102,7 @@ fn ops_gcp_help_lists_the_cloud_operations() {
         vec![
             "access",
             "egress",
+            "egress-tailscale",
             "forgejo-archives",
             "hub",
             "iap",

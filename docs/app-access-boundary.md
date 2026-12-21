@@ -55,17 +55,21 @@ reissuing links. Require completion of the live inventory and reissues before at
 ## Staging and production
 
 1. Provision the reserved egress addresses in the separate network project with `hudson ops gcp egress --check`, then
-   without `--check`. It reads `NAVIGATOR_EGRESS_PROJECT_ID`, `NAVIGATOR_EGRESS_SITES` (`name=zone:machine-type:cidr`,
-   comma-separated) and `NAVIGATOR_EGRESS_ARMOR` (`project=policy` pairs) from the operator's environment. A Firm admin
-   enrolls each VM over IAP. Confirm enrolled employee routing uses the addresses, including when another exit node is
-   selected. For regional redundancy, assign both connectors to the same apps or advertise the same approved routes from
-   both. Allow both reserved addresses in each environment before testing failover.
+   without `--check`. It reads `NAVIGATOR_EGRESS_PROJECT_ID`, `NAVIGATOR_EGRESS_SITES`
+   (`name=zone:machine-type:cidr[:exit]`, comma-separated) and `NAVIGATOR_EGRESS_ARMOR` (`project=policy` pairs) from
+   the operator's environment. Each site gets a reserved IPv4 and IPv6 address. An `exit` site is a tailnet exit node
+   only and stays out of the Cloud Armor allowlist. Then run `hudson ops gcp egress-tailscale --check`, then without
+   `--check`. It reads each VM's Tailscale settings over IAP and converges its tags, exit node, Tailscale SSH, app
+   connector and the routes in `NAVIGATOR_EGRESS_APP_ROUTES`. A signed-out VM prints a sign-in URL for a Firm admin.
+   Confirm enrolled employee routing uses the addresses, including when another exit node is selected. For regional
+   redundancy, assign both connectors to the same apps or advertise the same approved routes from both. Allow both
+   reserved addresses in each environment before testing failover.
 2. Deploy the portal and CI routes with the access policy unset. Complete the link reissues and machine checks.
-3. `ops gcp egress` creates each application project's global Cloud Armor policy, allowing the reserved addresses and
-   denying every other source with HTTP 403, and keeps its allow rule on those addresses. Set
-   `NAVIGATOR_APP_ARMOR_POLICY` to that policy name and `NAVIGATOR_APP_EGRESS_IPS` to the comma-separated addresses in
-   the row's published record with `hudson ops deployments set`. `ops ship` checks the policy rules against those
-   addresses before applying the Ingress.
+3. `ops gcp egress` creates each application project's global Cloud Armor policy, allowing the reserved IPv4 addresses
+   of every site that is not exit-only and denying every other source with HTTP 403, and keeps its allow rule on those
+   addresses. Set `NAVIGATOR_APP_ARMOR_POLICY` to that policy name and `NAVIGATOR_APP_EGRESS_IPS` to the comma-separated
+   addresses in the row's published record with `hudson ops deployments set`. `ops ship` checks the policy rules against
+   those addresses before applying the Ingress.
 4. Reconcile staging. Inspect the load-balancer URL map, backend services, and NEGs. Confirm each rendered Brand
    host routes `/app` and `/app/*` to the firm backend and both MCP patterns to the dedicated MCP backend. Check CDN is
    disabled and the policy is attached to both. Confirm the public backend serves `/portal` and the public site.
