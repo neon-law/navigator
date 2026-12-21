@@ -1554,4 +1554,91 @@ mod tests {
         assert!(final_body_is_finished("Every fact is answered."));
         assert!(!final_body_is_finished("Pay [CONFIRM: amount] today."));
     }
+
+    fn washington_pleading(signed_on: bool) -> (tempfile::TempDir, std::path::PathBuf, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/synthetic_washington_matter/navigator.yaml");
+        let manifest = std::fs::read_to_string(fixture).unwrap();
+        let manifest = if signed_on {
+            manifest
+        } else {
+            manifest.replace("  signed_on: 2026-11-12\n", "")
+        };
+        std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+        let notice = dir.path().join("notice.md");
+        let contents = "---\nkind: pleading\njurisdiction: WA\ncaption_title: NOTICE\n\
+                        footer_title: NOTICE\n---\n\n# NOTICE\n\nCounsel appears.\n\n\
+                        <!-- counsel-signature -->\n"
+            .to_string();
+        std::fs::write(&notice, &contents).unwrap();
+        (dir, notice, contents)
+    }
+
+    #[test]
+    fn a_pleading_body_is_dated_from_the_matter_and_signed_only_when_final() {
+        let (_dir, notice, contents) = washington_pleading(true);
+        let answers = std::collections::BTreeMap::new();
+        let preview = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, true).unwrap();
+        assert!(preview.contains("Counsel appears."), "{preview}");
+        assert!(!preview.contains(UNSIGNED_DATE_PLACEHOLDER), "{preview}");
+        let signed = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, false).unwrap();
+        assert!(signed.contains("Pat Sample"), "{signed}");
+        assert_ne!(preview, signed);
+        let plain = pleading_body(&notice, &contents, "letter", &answers, false).unwrap();
+        assert!(!plain.contains("caption_title"), "{plain}");
+    }
+
+    #[test]
+    fn an_undated_pleading_previews_a_placeholder_and_refuses_a_final_render() {
+        let (_dir, notice, contents) = washington_pleading(false);
+        let answers = std::collections::BTreeMap::new();
+        let preview = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, true).unwrap();
+        assert!(preview.contains(UNSIGNED_DATE_PLACEHOLDER), "{preview}");
+        let refused =
+            pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, false).unwrap_err();
+        assert!(refused.contains("signed_on"), "{refused}");
+        assert_eq!(
+            pleading_signature_dates("no signature block", &notice, false).unwrap(),
+            "no signature block"
+        );
+    }
+
+    #[test]
+    fn firm_office_placeholders_fill_from_the_project_or_the_default_brand() {
+        let template = "---\njurisdiction: WA\n---\n{{firm.office.address}} {{firm.office.phone}}";
+        let mut untouched = std::collections::BTreeMap::new();
+        fill_firm_office(
+            Path::new("/nonexistent/x.md"),
+            "no office here",
+            &mut untouched,
+        );
+        assert!(untouched.is_empty());
+
+        let loose = tempfile::tempdir().unwrap();
+        let mut defaults = std::collections::BTreeMap::new();
+        defaults.insert(
+            "firm.office.email".to_string(),
+            "kept@example.com".to_string(),
+        );
+        fill_firm_office(&loose.path().join("x.md"), template, &mut defaults);
+        assert_eq!(defaults["firm.office.email"], "kept@example.com");
+        assert!(defaults.contains_key("firm.office.address"), "{defaults:?}");
+        assert!(defaults.contains_key("firm.office.phone"), "{defaults:?}");
+
+        let (_dir, notice, _) = washington_pleading(true);
+        let mut project = std::collections::BTreeMap::new();
+        fill_firm_office(&notice, template, &mut project);
+        let mut elsewhere = std::collections::BTreeMap::new();
+        fill_firm_office(
+            &notice,
+            "---\njurisdiction: ZZ\n---\n{{firm.office.address}}",
+            &mut elsewhere,
+        );
+        assert!(project.contains_key("firm.office.address"), "{project:?}");
+        assert!(
+            elsewhere.contains_key("firm.office.address"),
+            "{elsewhere:?}"
+        );
+    }
 }

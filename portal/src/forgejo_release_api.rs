@@ -184,4 +184,68 @@ mod tests {
             "https://forge.example.test/api"
         ));
     }
+
+    async fn publish_as_owner(body: String) -> (StatusCode, String) {
+        let session = crate::session::SessionData::fresh("synthetic-session", Role::Owner);
+        let response = Router::new()
+            .route(MIRROR_PATH, post(mirror))
+            .layer(Extension(session))
+            .oneshot(
+                Request::post(MIRROR_PATH)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn an_owner_publication_follows_the_configured_forgejo_and_its_registry() {
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+        let env = cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
+        std::env::remove_var(env);
+        std::env::remove_var(FORGEJO_IDENTITY_DIR);
+        let server = MockServer::start().await;
+        let request = |forge: &str| format!(r#"{{"forge":"{forge}","version":"26.12.20"}}"#);
+
+        let (status, body) = publish_as_owner(request(&server.uri())).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("forgejo_unconfigured"), "{body}");
+        let (status, _) = publish_as_owner("{\"forge\":".into()).await;
+        assert!(status.is_client_error());
+
+        std::env::set_var(env, format!("{}/", server.uri()));
+        let (status, body) = publish_as_owner(request("https://other.example.test")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.contains("forgejo_origin_mismatch"), "{body}");
+
+        // The registry lacks the release and no publisher projection is mounted.
+        let (status, body) = publish_as_owner(request(&server.uri())).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(body.contains("forgejo_publisher_unconfigured"), "{body}");
+
+        let failing = Mock::given(any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount_as_scoped(&server)
+            .await;
+        let (status, body) = publish_as_owner(request(&server.uri())).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert!(body.contains("forgejo_publication_failed"), "{body}");
+        drop(failing);
+
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let (status, body) = publish_as_owner(request(&server.uri())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains(r#""uploaded":false"#), "{body}");
+        std::env::remove_var(env);
+    }
 }

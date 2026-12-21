@@ -509,4 +509,25 @@ mod tests {
         let error = check(&manifest, repo.path(), true).unwrap_err().to_string();
         assert!(error.contains("--no-fetch"), "{error}");
     }
+
+    #[test]
+    fn the_github_output_records_the_tag_and_both_publication_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("github_output");
+        std::env::set_var("GITHUB_OUTPUT", &output);
+        let outcome = Outcome {
+            version: Version::parse("26.12.20-rc.1").unwrap(),
+            standing: Standing::Releasable,
+        };
+        write_github_output(&outcome).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&output).unwrap(),
+            "tag=26.12.20-rc.1\npublishable=true\nprerelease=true\n"
+        );
+        std::env::remove_var("GITHUB_OUTPUT");
+        assert!(write_github_output(&outcome)
+            .unwrap_err()
+            .to_string()
+            .contains("GITHUB_OUTPUT"));
+    }
 }

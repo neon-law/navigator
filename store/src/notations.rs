@@ -249,13 +249,6 @@ impl NewNotation {
         self
     }
 
-    /// Associate this template instance with the package that assembled it.
-    #[must_use]
-    pub fn with_package(mut self, package_id: Uuid) -> Self {
-        self.package_id = Some(package_id);
-        self
-    }
-
     #[must_use]
     pub fn with_delivery(mut self, delivery: impl Into<String>) -> Self {
         self.delivery = delivery.into();

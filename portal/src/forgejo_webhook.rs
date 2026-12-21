@@ -580,4 +580,49 @@ mod tests {
         // where a jj change lands; this pins the receiver's half.
         assert!(PUSH_REF_PREFIX.starts_with("refs/heads/push/"));
     }
+
+    #[test]
+    fn only_a_signed_nonzero_main_update_is_a_landing() {
+        let sha = "9f3ba2c7114e0d5689c0b1a2f4e5d6c7b8a9f0e1";
+        let landing = serde_json::json!([{ "ref": super::MAIN_REF, "after": sha }]);
+        assert_eq!(super::main_landing(&landing), Some(&landing[0]));
+        for refused in [
+            serde_json::json!([]),
+            serde_json::json!([{ "ref": "refs/heads/push/qvrpxyq", "after": sha }]),
+            serde_json::json!([{ "ref": super::MAIN_REF, "after": "9f3ba2c7" }]),
+            serde_json::json!([{ "ref": super::MAIN_REF, "after": "0".repeat(40) }]),
+            serde_json::json!([{ "ref": super::MAIN_REF, "after": "z".repeat(40) }]),
+            serde_json::json!([{ "ref": super::MAIN_REF }]),
+        ] {
+            assert_eq!(super::main_landing(&refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn each_webhook_refusal_answers_with_its_status() {
+        use super::WebhookError as E;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse as _;
+        for (error, status) in [
+            (E::UnauthorizedPath, StatusCode::UNAUTHORIZED),
+            (E::UnauthorizedSignature, StatusCode::UNAUTHORIZED),
+            (E::PayloadTooLarge, StatusCode::PAYLOAD_TOO_LARGE),
+            (E::Malformed("synthetic".into()), StatusCode::BAD_REQUEST),
+            (E::Unavailable, StatusCode::SERVICE_UNAVAILABLE),
+            (
+                E::Database("synthetic".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                E::Runtime("synthetic".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            assert_eq!(error.into_response().status(), status);
+        }
+        assert_eq!(
+            super::ConsumeFailure::from("synthetic".to_string()).to_string(),
+            "push consumption failed, receipt stays pending for replay: synthetic"
+        );
+    }
 }

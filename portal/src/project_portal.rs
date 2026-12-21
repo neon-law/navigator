@@ -125,4 +125,57 @@ mod tests {
             assert_eq!(matter_path(bad), None, "{bad:?}");
         }
     }
+
+    async fn status_and_location(uri: &str) -> (axum::http::StatusCode, Option<String>) {
+        use tower::ServiceExt as _;
+        let response = axum::Router::new()
+            .route(
+                PROJECT_PORTAL_PATH,
+                axum::routing::get(super::redirect_to_matter),
+            )
+            .route(
+                PROJECT_PORTAL_ROOT,
+                axum::routing::get(super::redirect_to_matter),
+            )
+            .route(
+                PROJECT_PORTAL_ASSET,
+                axum::routing::get(super::redirect_asset_to_matter),
+            )
+            .oneshot(
+                axum::http::Request::get(uri)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let location = response
+            .headers()
+            .get(axum::http::header::LOCATION)
+            .map(|value| value.to_str().unwrap().to_owned());
+        (response.status(), location)
+    }
+
+    /// Every retired Portal URL lands on the matter show page; a code that
+    /// cannot name a Project is a plain 404 with no `Location`.
+    #[tokio::test]
+    async fn retired_portal_urls_redirect_to_the_matter_or_answer_not_found() {
+        for uri in [
+            "/app/projects/libra-formation/portal",
+            "/app/projects/libra-formation/portal/",
+            "/app/projects/libra-formation/portal/assets/index.js",
+        ] {
+            assert_eq!(
+                status_and_location(uri).await,
+                (
+                    axum::http::StatusCode::MOVED_PERMANENTLY,
+                    Some("/app/projects/libra-formation".to_owned())
+                ),
+                "{uri}"
+            );
+        }
+        assert_eq!(
+            status_and_location("/app/projects/Not_A_Code/portal/page").await,
+            (axum::http::StatusCode::NOT_FOUND, None)
+        );
+    }
 }

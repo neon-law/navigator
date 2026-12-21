@@ -149,4 +149,32 @@ mod tests {
         let links = &document("/app/api/people", &params, &only).0["links"];
         assert_eq!(links.as_object().unwrap().len(), 1, "{links}");
     }
+
+    #[test]
+    fn an_offset_read_links_its_neighbours_by_offset_and_reports_the_total() {
+        let params = parse(Some("page[size]=2&page[offset]=2"), &SPEC).unwrap();
+        let middle = Page {
+            items: vec!["c", "d"],
+            next: None,
+            prev: None,
+            total: Some(5),
+        };
+        let body = document("/app/api/people", &params, &middle).0;
+        let base = "/app/api/people?sort=name&page%5Bsize%5D=2";
+        assert_eq!(body["links"]["self"], format!("{base}&page%5Boffset%5D=2"));
+        assert_eq!(body["links"]["next"], format!("{base}&page%5Boffset%5D=4"));
+        assert_eq!(body["links"]["prev"], format!("{base}&page%5Boffset%5D=0"));
+        assert_eq!(body["meta"]["page"]["offset"], 2);
+        assert_eq!(body["meta"]["page"]["total"], 5);
+
+        let first = parse(Some("page[size]=2&page[offset]=0"), &SPEC).unwrap();
+        let last = Page::<&str> {
+            items: vec!["a"],
+            next: None,
+            prev: None,
+            total: Some(1),
+        };
+        let links = &document("/app/api/people", &first, &last).0["links"];
+        assert_eq!(links.as_object().unwrap().len(), 1, "{links}");
+    }
 }

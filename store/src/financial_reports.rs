@@ -51,28 +51,6 @@ pub struct MatterFigures {
     pub unbilled_costs_cents: i64,
 }
 
-impl MatterFigures {
-    /// Cash in less the costs the firm advanced and has not billed.
-    #[must_use]
-    pub fn net_cents(&self) -> i64 {
-        self.cash_cents - self.unbilled_costs_cents
-    }
-
-    /// Add another matter's figures, for a practice area or the firm.
-    pub fn add(&mut self, other: &Self) {
-        self.billable_minutes += other.billable_minutes;
-        self.other_minutes += other.other_minutes;
-        self.worked_cents += other.worked_cents;
-        self.billed_cents += other.billed_cents;
-        self.written_off_cents += other.written_off_cents;
-        self.invoiced_cents += other.invoiced_cents;
-        self.collected_cents += other.collected_cents;
-        self.cash_cents += other.cash_cents;
-        self.costs_cents += other.costs_cents;
-        self.unbilled_costs_cents += other.unbilled_costs_cents;
-    }
-}
-
 /// One attorney's time in the window. Amounts are cents.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AttorneyFigures {

@@ -479,4 +479,75 @@ mod tests {
         );
         assert!(slug_of(Path::new("/tmp/a.pdf")).is_err());
     }
+
+    fn request(folder: &Path) -> Request<'_> {
+        Request {
+            folder,
+            dry_run: true,
+            served_on: None,
+            out: None,
+            host: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_writes_the_declaration_and_records_nothing() {
+        let dir = packet();
+        let out = dir.path().join("declaration.md");
+        let outcome = serve(Request {
+            out: Some(&out),
+            ..request(dir.path())
+        })
+        .await
+        .unwrap();
+        assert_eq!(outcome, ExitCode::SUCCESS);
+        let declaration = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            declaration.contains("On __________, I served"),
+            "{declaration}"
+        );
+        assert_eq!(run(request(dir.path())).await, ExitCode::SUCCESS);
+    }
+
+    #[tokio::test]
+    async fn recording_service_needs_a_date_and_settled_addresses() {
+        let dir = packet();
+        let undated = serve(Request {
+            dry_run: false,
+            ..request(dir.path())
+        })
+        .await
+        .unwrap_err();
+        assert!(undated.to_string().contains("--served-on"), "{undated:#}");
+        let conflicted = serve(Request {
+            dry_run: false,
+            served_on: NaiveDate::from_ymd_opt(2026, 12, 10),
+            ..request(dir.path())
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            conflicted
+                .to_string()
+                .contains("settle each address conflict"),
+            "{conflicted:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_packet_without_recipients_or_declarant_is_refused_or_prompted() {
+        let dir = packet();
+        let manifest_path = dir.path().join(super::super::MANIFEST);
+        let original = std::fs::read_to_string(&manifest_path).unwrap();
+        let without_declarant = &original[..original.find("declarant:").unwrap()];
+        std::fs::write(&manifest_path, without_declarant).unwrap();
+        assert!(Manifest::read(dir.path()).unwrap().declarant.is_none());
+        assert_eq!(serve(request(dir.path())).await.unwrap(), ExitCode::SUCCESS);
+        std::fs::write(&manifest_path, "recipients: []\n").unwrap();
+        let error = serve(request(dir.path())).await.unwrap_err();
+        assert!(
+            error.to_string().contains("names no recipients"),
+            "{error:#}"
+        );
+    }
 }

@@ -900,4 +900,88 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn each_missing_or_mismatched_party_is_refused_before_opening() {
+        store::test_support::with_postgres(async {
+            let application_store = crate::test_fixtures::handle();
+            let eid = seed_entity(&application_store).await;
+            let cid = seed_client(&application_store).await;
+            let missing_entity = call(
+                &application_store,
+                None,
+                &json!({ "name": "Open", "code": "open-matter", "client_dri_person_id": cid }),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(missing_entity, ToolError::InvalidArguments(ref m) if m.contains("entity_id")),
+                "{missing_entity:?}"
+            );
+            let missing_client = call(
+                &application_store,
+                None,
+                &json!({ "name": "Open", "code": "open-matter", "entity_id": eid }),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(missing_client, ToolError::InvalidArguments(ref m) if m.contains("client_dri_person_id")),
+                "{missing_client:?}"
+            );
+            let no_firm_principal = call(
+                &application_store,
+                None,
+                &json!({ "name": "Open", "code": "open-matter", "entity_id": eid, "client_dri_person_id": cid, "attestation": true }),
+            )
+            .await;
+            if let Err(error) = &no_firm_principal {
+                assert!(matches!(error, ToolError::InvalidArguments(_)), "{error:?}");
+            }
+            let lawyer = seed_lawyer(&application_store, "counsel@example.com").await;
+            let not_client = call(
+                &application_store,
+                None,
+                &json!({ "name": "Open", "code": "open-matter", "entity_id": eid, "client_dri_person_id": lawyer }),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(not_client, ToolError::InvalidArguments(ref m) if m.contains("must be a client person")),
+                "{not_client:?}"
+            );
+            let unscoped_brand = call(
+                &application_store,
+                Some(&Principal::new("counsel@example.com")),
+                &json!({ "name": "Open", "code": "open-brand", "entity_id": eid, "client_dri_person_id": cid, "attestation": true, "brand": "neon" }),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(unscoped_brand, ToolError::InvalidArguments(ref m) if m.contains("Firm-scoped connector")),
+                "{unscoped_brand:?}"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_firm_scoped_connector_cannot_open_against_another_firms_entity() {
+        store::test_support::with_postgres(async {
+            let application_store = crate::test_fixtures::handle();
+            let eid = seed_entity(&application_store).await;
+            let cid = seed_client(&application_store).await;
+            let mut principal = Principal::new("counsel@example.com");
+            principal.firm_id = Some(Uuid::now_v7());
+            let err = call(
+                &application_store,
+                Some(&principal),
+                &json!({ "name": "Open", "code": "open-matter", "entity_id": eid, "client_dri_person_id": cid, "attestation": true }),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, ToolError::NotFound(_)), "{err:?}");
+        })
+        .await;
+    }
 }

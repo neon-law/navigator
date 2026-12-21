@@ -137,26 +137,6 @@ fn is_loopback_http(url: &str) -> bool {
 }
 
 impl DocuSignJwtAuth {
-    /// Build from `DOCUSIGN_SANDBOX_*` env, defaulting the OAuth base to
-    /// the demo host. Returns `None` when any required var is absent, so
-    /// the live sandbox test self-skips off a CI runner without secrets.
-    #[must_use]
-    pub fn from_sandbox_env() -> Option<Self> {
-        let get = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
-        Some(Self {
-            integration_key: get("DOCUSIGN_SANDBOX_INTEGRATION_KEY")?,
-            user_id: get("DOCUSIGN_SANDBOX_USER_ID")?,
-            oauth_base: normalize_oauth_base(
-                get("DOCUSIGN_SANDBOX_OAUTH_BASE")
-                    .unwrap_or_else(|| "https://account-d.docusign.com".to_string()),
-            )
-            .map_err(|reason| tracing::error!("{reason}; ignoring the sandbox JWT grant"))
-            .ok()?,
-            private_key_pem: get("DOCUSIGN_SANDBOX_RSA_KEY")?.into_bytes(),
-            http: reqwest::Client::new(),
-        })
-    }
-
     /// Build directly from parts. `oauth_base` is the OAuth host URL —
     /// `https://account-d.docusign.com` for demo,
     /// `https://account.docusign.com` for production. A scheme-less value
