@@ -461,7 +461,6 @@ flowchart TB
     NPU["03:33 UTC NightlyProjectUpdate"]
     DM["04:03 UTC DeadlineMirror"]
     NR["04:20 UTC NotationReset"]
-    FP["04:44 New York ProjectForgeParity"]
   end
   subgraph often["All day"]
     PA["PurchaseActivation, 5 min"]
@@ -487,7 +486,6 @@ flowchart LR
   NPU --> CAL["Calendar, per Project"]
   NPU --> SLK["Slack, per Project"]
   NPU --> REP["Repository, per Project"]
-  FP["ProjectForgeParity"] --> APR["ApplyProjectRelease"]
   LPR["LegalPlanRetainers"] --> ENV["Onboarding envelope"]
   DS["DeadlineSlackSweep"] --> DR["DeadlineSlackReminder"]
 ```
@@ -495,8 +493,7 @@ flowchart LR
 ---
 
 A schedule is a small parent. It reads what is, and starts or enqueues a child workflow for each gap: one per Project
-and tag, one release per stale pin, one reminder per Deadline. A child that fails is counted against that Project and
-the sweep moves on.
+and tag, one reminder per Deadline. A child that fails is counted against that Project and the sweep moves on.
 
 ### DBOS: why it simplifies deployment
 

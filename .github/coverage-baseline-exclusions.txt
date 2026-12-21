@@ -501,7 +501,6 @@ workflows/src/attest.rs
 workflows/src/closing.rs
 workflows/src/compliance.rs
 workflows/src/dbos_engine/ceo_digest.rs
-workflows/src/dbos_engine/forge_parity.rs
 workflows/src/dbos_engine/notation_reset.rs
 workflows/src/dbos_engine/profit_digest.rs
 workflows/src/dispatch.rs

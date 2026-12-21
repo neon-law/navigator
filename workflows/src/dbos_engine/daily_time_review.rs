@@ -75,7 +75,7 @@ mod tests {
             fixture.database()
         );
         let runtime = DBOS::new(super::super::config(&url, "synthetic-time-review"));
-        super::super::launch_with_native_schedules(&runtime, false, None, Some(pg.clone()))
+        super::super::launch_with_native_schedules(&runtime, None, Some(pg.clone()))
             .await
             .unwrap();
 
@@ -106,6 +106,51 @@ mod tests {
                 .unwrap(),
             Some(0)
         );
+        runtime.shutdown().await;
+        fixture.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn startup_deletes_a_schedule_no_executor_registers() {
+        let port = postgres_test_port();
+        let fixture = PostgresFixture::create(
+            PgConnectOptions::new()
+                .host("127.0.0.1")
+                .port(port)
+                .username("postgres")
+                .password("synthetic")
+                .database("smoke")
+                .ssl_mode(PgSslMode::Disable),
+        )
+        .await
+        .unwrap();
+        let url = format!(
+            "postgres://postgres:synthetic@127.0.0.1:{port}/{}",
+            fixture.database()
+        );
+        let settings = super::super::config(&url, "synthetic-unregistered-schedule");
+        let [retired] = super::super::UNREGISTERED_SCHEDULES;
+        let earlier = DBOS::new(settings.clone());
+        let workflow = earlier
+            .register_workflow("Retired", |_: dbos::ScheduledWorkflowInput<()>| async {
+                Ok::<_, dbos::Error<CaptureError>>(())
+            })
+            .unwrap();
+        earlier.launch().await.unwrap();
+        earlier
+            .apply_schedules(&[
+                dbos::ScheduleSpec::new(retired, &workflow, "44 4 * * *", &()).unwrap(),
+            ])
+            .await
+            .unwrap();
+        assert!(earlier.get_schedule(retired).await.unwrap().is_some());
+        earlier.shutdown().await;
+
+        let runtime = DBOS::new(settings);
+        super::super::launch_with_native_schedules(&runtime, None, None)
+            .await
+            .unwrap();
+        assert!(runtime.get_schedule(retired).await.unwrap().is_none());
         runtime.shutdown().await;
         fixture.close().await.unwrap();
     }

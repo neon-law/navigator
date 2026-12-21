@@ -218,7 +218,6 @@ async fn run_host(
         (
             settings,
             dbos_engine::Schedules {
-                forge_parity: true,
                 daily_time_review: Some(postgres.clone()),
                 billing_canary,
                 billing_digest,
