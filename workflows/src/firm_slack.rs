@@ -332,16 +332,25 @@ impl SlackBot for FirmSlackBot {
     async fn create_channel_canvas(
         &self,
         channel_id: &str,
+        title: &str,
         markdown: &str,
     ) -> Result<String, SlackBotError> {
         self.bot()
             .await?
-            .create_channel_canvas(channel_id, markdown)
+            .create_channel_canvas(channel_id, title, markdown)
             .await
     }
 
-    async fn replace_canvas(&self, canvas_id: &str, markdown: &str) -> Result<(), SlackBotError> {
-        self.bot().await?.replace_canvas(canvas_id, markdown).await
+    async fn replace_canvas(
+        &self,
+        canvas_id: &str,
+        title: &str,
+        markdown: &str,
+    ) -> Result<(), SlackBotError> {
+        self.bot()
+            .await?
+            .replace_canvas(canvas_id, title, markdown)
+            .await
     }
 
     async fn archive_channel(&self, channel_id: &str) -> Result<bool, SlackBotError> {

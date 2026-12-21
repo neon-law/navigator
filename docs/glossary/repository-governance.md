@@ -18,5 +18,4 @@ Code: `model::forgejo_governance::RepositoryGovernance`, `model::forgejo_governa
 `reconcile` converges a repository and reads it back. `schedule` checks the governance again before it asks Forgejo to
 squash-merge a pull request once its checks pass. If the required check has already passed, it merges right away. The
 operator runs it through `hudson ops forgejo setup|auto-merge|schedule-open`. The [Nightly Project
-Update](nightly-project-update.md) reconciles every open Project's repository each night and counts the repositories it
-repaired.
+Update](nightly-project-update.md) reconciles the repositories of open Projects each weeknight and counts the repairs.

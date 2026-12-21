@@ -277,20 +277,26 @@ pub trait SlackBot: Send + Sync {
         let _ = channel_id;
         Err(SlackBotError::Api(CANVAS_UNSUPPORTED.to_string()))
     }
-    /// Create a channel's canvas from markdown and return its id. A channel
+    /// Create a titled channel canvas from markdown and return its id. A channel
     /// holds at most one; Slack rejects a second with
     /// [`CHANNEL_CANVAS_EXISTS`].
     async fn create_channel_canvas(
         &self,
         channel_id: &str,
+        title: &str,
         markdown: &str,
     ) -> Result<String, SlackBotError> {
-        let _ = (channel_id, markdown);
+        let _ = (channel_id, title, markdown);
         Err(SlackBotError::Api(CANVAS_UNSUPPORTED.to_string()))
     }
-    /// Replace the whole body of an existing canvas with markdown.
-    async fn replace_canvas(&self, canvas_id: &str, markdown: &str) -> Result<(), SlackBotError> {
-        let _ = (canvas_id, markdown);
+    /// Set the title and replace the whole body of an existing canvas.
+    async fn replace_canvas(
+        &self,
+        canvas_id: &str,
+        title: &str,
+        markdown: &str,
+    ) -> Result<(), SlackBotError> {
+        let _ = (canvas_id, title, markdown);
         Err(SlackBotError::Api(CANVAS_UNSUPPORTED.to_string()))
     }
     /// Archive a channel the bot is a member of. `Ok(true)` when this call
@@ -325,27 +331,28 @@ pub enum CanvasWrite {
     Edited(String),
 }
 
-/// Write `markdown` as the channel's one canvas: edit it in place when the
+/// Write the title and body of the channel's one canvas: edit it in place when the
 /// channel has one, create it otherwise. A second call never stacks a second
 /// canvas, including when another writer creates one between the lookup and
 /// the create.
 pub async fn upsert_channel_canvas(
     bot: &dyn SlackBot,
     channel_id: &str,
+    title: &str,
     markdown: &str,
 ) -> Result<CanvasWrite, SlackBotError> {
     if let Some(canvas_id) = bot.channel_canvas_id(channel_id).await? {
-        bot.replace_canvas(&canvas_id, markdown).await?;
+        bot.replace_canvas(&canvas_id, title, markdown).await?;
         return Ok(CanvasWrite::Edited(canvas_id));
     }
-    match bot.create_channel_canvas(channel_id, markdown).await {
+    match bot.create_channel_canvas(channel_id, title, markdown).await {
         Ok(canvas_id) => Ok(CanvasWrite::Created(canvas_id)),
         Err(SlackBotError::Api(code)) if code == CHANNEL_CANVAS_EXISTS => {
             let canvas_id = bot
                 .channel_canvas_id(channel_id)
                 .await?
                 .ok_or(SlackBotError::IncompleteResponse)?;
-            bot.replace_canvas(&canvas_id, markdown).await?;
+            bot.replace_canvas(&canvas_id, title, markdown).await?;
             Ok(CanvasWrite::Edited(canvas_id))
         }
         Err(error) => Err(error),
@@ -1078,6 +1085,7 @@ impl SlackBot for SlackBotClient {
     async fn create_channel_canvas(
         &self,
         channel_id: &str,
+        title: &str,
         markdown: &str,
     ) -> Result<String, SlackBotError> {
         let markdown = cloud::outbound_slack_text(markdown, self.from_staging);
@@ -1086,6 +1094,7 @@ impl SlackBot for SlackBotClient {
                 "conversations.canvases.create",
                 &json!({
                     "channel_id": channel_id,
+                    "title": title,
                     "document_content": { "type": "markdown", "markdown": markdown },
                 }),
             )
@@ -1096,7 +1105,29 @@ impl SlackBot for SlackBotClient {
         response.canvas_id.ok_or(SlackBotError::IncompleteResponse)
     }
 
-    async fn replace_canvas(&self, canvas_id: &str, markdown: &str) -> Result<(), SlackBotError> {
+    async fn replace_canvas(
+        &self,
+        canvas_id: &str,
+        title: &str,
+        markdown: &str,
+    ) -> Result<(), SlackBotError> {
+        // Slack accepts one operation per edit request.
+        let response: InviteResponse = self
+            .post(
+                "canvases.edit",
+                &json!({
+                    "canvas_id": canvas_id,
+                    "changes": [{
+                        "operation": "rename",
+                        "title_content": { "type": "markdown", "markdown": title },
+                    }],
+                }),
+            )
+            .await?;
+        if !response.ok {
+            return Err(api_error(response.error));
+        }
+
         let markdown = cloud::outbound_slack_text(markdown, self.from_staging);
         let response: InviteResponse = self
             .post(
@@ -1207,6 +1238,7 @@ pub struct CapturingSlackBot {
 struct CapturedCanvas {
     channel_id: String,
     canvas_id: String,
+    title: String,
     markdown: String,
 }
 
@@ -1239,6 +1271,17 @@ impl CapturingSlackBot {
             .lock()
             .expect("Slack bot lock poisoned")
             .clone()
+    }
+
+    /// The current title of a channel's canvas, if it has one.
+    #[must_use]
+    pub fn canvas_title(&self, channel_id: &str) -> Option<String> {
+        self.canvases
+            .lock()
+            .expect("Slack bot lock poisoned")
+            .iter()
+            .find(|canvas| canvas.channel_id == channel_id)
+            .map(|canvas| canvas.title.clone())
     }
 
     /// The current markdown of a channel's canvas, if it has one.
@@ -1459,6 +1502,7 @@ impl SlackBot for CapturingSlackBot {
     async fn create_channel_canvas(
         &self,
         channel_id: &str,
+        title: &str,
         markdown: &str,
     ) -> Result<String, SlackBotError> {
         if let Some(code) = &self.canvas_error {
@@ -1475,6 +1519,7 @@ impl SlackBot for CapturingSlackBot {
         canvases.push(CapturedCanvas {
             channel_id: channel_id.to_string(),
             canvas_id: canvas_id.clone(),
+            title: title.to_string(),
             markdown: markdown.to_string(),
         });
         self.canvas_writes
@@ -1484,7 +1529,12 @@ impl SlackBot for CapturingSlackBot {
         Ok(canvas_id)
     }
 
-    async fn replace_canvas(&self, canvas_id: &str, markdown: &str) -> Result<(), SlackBotError> {
+    async fn replace_canvas(
+        &self,
+        canvas_id: &str,
+        title: &str,
+        markdown: &str,
+    ) -> Result<(), SlackBotError> {
         if let Some(code) = &self.canvas_error {
             return Err(SlackBotError::Api(code.clone()));
         }
@@ -1493,6 +1543,7 @@ impl SlackBot for CapturingSlackBot {
             .iter_mut()
             .find(|canvas| canvas.canvas_id == canvas_id)
             .ok_or_else(|| SlackBotError::Api("canvas_not_found".to_string()))?;
+        canvas.title = title.to_string();
         canvas.markdown = markdown.to_string();
         self.canvas_writes
             .lock()
@@ -1879,10 +1930,10 @@ mod tests {
     #[tokio::test]
     async fn a_second_upsert_edits_the_same_canvas_and_never_stacks_a_second() {
         let bot = CapturingSlackBot::new();
-        let first = upsert_channel_canvas(&bot, "CINTERNAL", "first")
+        let first = upsert_channel_canvas(&bot, "CINTERNAL", "Initial title", "first")
             .await
             .expect("create");
-        let second = upsert_channel_canvas(&bot, "CINTERNAL", "second")
+        let second = upsert_channel_canvas(&bot, "CINTERNAL", "Navigator Project", "second")
             .await
             .expect("edit");
         let CanvasWrite::Created(id) = first else {
@@ -1890,6 +1941,10 @@ mod tests {
         };
         assert_eq!(second, CanvasWrite::Edited(id));
         assert_eq!(bot.canvas_channels(), ["CINTERNAL"], "one canvas");
+        assert_eq!(
+            bot.canvas_title("CINTERNAL").as_deref(),
+            Some("Navigator Project")
+        );
         assert_eq!(bot.canvas_markdown("CINTERNAL").as_deref(), Some("second"));
         assert_eq!(bot.canvas_markdown("COTHER"), None);
     }
@@ -1918,7 +1973,9 @@ mod tests {
                 Ok(())
             }
         }
-        let error = upsert_channel_canvas(&Plain, "C1", "x").await.unwrap_err();
+        let error = upsert_channel_canvas(&Plain, "C1", "Navigator Project", "x")
+            .await
+            .unwrap_err();
         assert!(matches!(error, SlackBotError::Api(code) if code == super::CANVAS_UNSUPPORTED));
     }
 
@@ -1949,6 +2006,7 @@ mod tests {
             .and(path("/conversations.canvases.create"))
             .and(body_partial_json(serde_json::json!({
                 "channel_id": "CNEW",
+                "title": "Navigator Project",
                 "document_content": { "type": "markdown", "markdown": "# Body" }
             })))
             .respond_with(
@@ -1971,13 +2029,31 @@ mod tests {
             .mount(&server)
             .await;
 
+        Mock::given(method("POST"))
+            .and(path("/canvases.edit"))
+            .and(body_partial_json(serde_json::json!({
+                "canvas_id": "F42",
+                "changes": [{
+                    "operation": "rename",
+                    "title_content": { "type": "markdown", "markdown": "Navigator Project" }
+                }]
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"ok":true}"#))
+            .expect(1)
+            .mount(&server)
+            .await;
+
         let bot = SlackBotClient::with_base_url("xoxb-test", server.uri());
         assert_eq!(
-            upsert_channel_canvas(&bot, "CNEW", "# Body").await.unwrap(),
+            upsert_channel_canvas(&bot, "CNEW", "Navigator Project", "# Body")
+                .await
+                .unwrap(),
             CanvasWrite::Created("F1".to_string())
         );
         assert_eq!(
-            upsert_channel_canvas(&bot, "CHAS", "# Body").await.unwrap(),
+            upsert_channel_canvas(&bot, "CHAS", "Navigator Project", "# Body")
+                .await
+                .unwrap(),
             CanvasWrite::Edited("F42".to_string())
         );
     }
@@ -2085,13 +2161,15 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/canvases.edit"))
             .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"ok":true}"#))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
 
         let bot = SlackBotClient::with_base_url("xoxb-test", server.uri());
         assert_eq!(
-            upsert_channel_canvas(&bot, "C1", "x").await.unwrap(),
+            upsert_channel_canvas(&bot, "C1", "Navigator Project", "x")
+                .await
+                .unwrap(),
             CanvasWrite::Edited("F7".to_string())
         );
     }
@@ -2116,7 +2194,9 @@ mod tests {
             .mount(&server)
             .await;
         let bot = SlackBotClient::with_base_url("xoxb-test", server.uri());
-        let error = upsert_channel_canvas(&bot, "C1", "x").await.unwrap_err();
+        let error = upsert_channel_canvas(&bot, "C1", "Navigator Project", "x")
+            .await
+            .unwrap_err();
         assert_eq!(
             error.to_string(),
             "Slack API rejected conversations.canvases.create: missing_scope (needed: canvases:write; provided: chat:write)"
@@ -3130,11 +3210,13 @@ mod tests {
             super::CANVAS_UNSUPPORTED
         );
         assert_eq!(
-            api(bot.create_channel_canvas("C1", "x").await),
+            api(bot
+                .create_channel_canvas("C1", "Navigator Project", "x")
+                .await),
             super::CANVAS_UNSUPPORTED
         );
         assert_eq!(
-            api(bot.replace_canvas("F1", "x").await),
+            api(bot.replace_canvas("F1", "Navigator Project", "x").await),
             super::CANVAS_UNSUPPORTED
         );
         assert_eq!(

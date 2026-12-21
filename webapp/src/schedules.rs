@@ -73,10 +73,10 @@ const JOB_COPY: &[JobCopy] = &[
     JobCopy {
         cron_name: "nightly-project-update-trigger",
         name: "Nightly Project Update",
-        cadence: "Daily · 03:33 UTC",
+        cadence: "Monday–Friday nights",
         description: "Repairs Project channels and repositories. DBOS syncs each open Project's shared calendar, \
                       mirrors stored deadlines, and updates guests from current assignments. Each open Project gets \
-                      a daily notice in its internal Slack channel.",
+                      a notice in its internal Slack channel.",
         manual_slug: None,
     },
     JobCopy {

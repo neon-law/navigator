@@ -5,7 +5,7 @@ idempotent invocation to the private DBOS endpoint in the web deployment.
 
 | CronJob | Cadence | Work |
 | --- | --- | --- |
-| Nightly Project Update | 03:33 UTC daily | Sync open Project calendars, guests, Slack channels and repositories. |
+| Nightly Project Update | 03:33 UTC Tue–Sat | Sync open Project calendars, guests, Slack channels and repositories. |
 | YouTube comments poll | Every 15 minutes | File new audience comments in the firm inbox. |
 
 The deployment and the lawyer console at `/app/admin/schedules` use the same manifest list in [the scheduled trigger
@@ -50,7 +50,7 @@ within 20 seconds. The parent records aggregate counts in DBOS and worker logs.
 
 ```mermaid
 flowchart TB
-  Clock["Kubernetes CronJob<br/>33 3 * * * UTC"]
+  Clock["Kubernetes CronJob<br/>33 3 * * 2-6 UTC"]
   Parent["Nightly Project Update<br/>parent DAG · key = UTC date"]
   Clock --> Parent
   Parent --> Folders["Converge folder trees<br/>every open Project"]
@@ -107,13 +107,13 @@ flowchart LR
 ### Slack notice and canvas
 
 The `slack` child's canvas carries the synopsis, Client DRI emails, Lawyer DRIs, portal `/app/projects/{code}/portal/`,
-and basic handles (code, status, repository URL when recorded); a later run edits the same canvas. The daily notice
-carries the recorded repository's latest default-branch commit date and a commits link, plus the open Deadlines that are
-ready to share: up to 10 overdue, then up to 10 due in the next seven days, each with its title, date, and a *hard* or
-role mark, and a count of the rest. Notes and authority text stay on the matter page and the calendar event. Timed
-Deadlines show the Project time and the Slack reader's local time. The notice lists open, assigned Tasks due today in
-the Project's time zone. It mentions the assigned firm-side Clerks, Lawyers, Admins, and Owners when one of those Tasks
-is due today or an open Deadline is due within 24 hours. The notice also lists up to 20 events from the verified private
+and basic handles (code, status, repository URL when recorded); a later run edits the same canvas. The notice carries
+the recorded repository's latest default-branch commit date and a commits link, plus the open Deadlines that are ready
+to share: up to 10 overdue, then up to 10 due in the next seven days, each with its title, date, and a *hard* or role
+mark, and a count of the rest. Notes and authority text stay on the matter page and the calendar event. Timed Deadlines
+show the Project time and the Slack reader's local time. The notice lists open, assigned Tasks due today in the
+Project's time zone. It mentions the assigned firm-side Clerks, Lawyers, Admins, and Owners when one of those Tasks is
+due today or an open Deadline is due within 24 hours. The notice also lists up to 20 events from the verified private
 Project Calendar over the next seven days. It skips Deadline mirrors and events marked private or confidential. The
 notice reports any provider failure.
 

@@ -136,12 +136,20 @@ impl SlackBot for AcceptInviteThenHold {
     async fn create_channel_canvas(
         &self,
         channel: &str,
+        title: &str,
         markdown: &str,
     ) -> Result<String, SlackBotError> {
-        self.inner.create_channel_canvas(channel, markdown).await
+        self.inner
+            .create_channel_canvas(channel, title, markdown)
+            .await
     }
-    async fn replace_canvas(&self, id: &str, markdown: &str) -> Result<(), SlackBotError> {
-        self.inner.replace_canvas(id, markdown).await
+    async fn replace_canvas(
+        &self,
+        id: &str,
+        title: &str,
+        markdown: &str,
+    ) -> Result<(), SlackBotError> {
+        self.inner.replace_canvas(id, title, markdown).await
     }
 }
 
@@ -476,6 +484,10 @@ async fn registered_slack_child_reuses_receipt_after_acceptance_before_checkpoin
         .expect("synced channel description");
     assert!(excerpt.chars().count() <= 250);
     assert!(description.starts_with(excerpt.strip_suffix('…').unwrap()));
+    assert_eq!(
+        slack.inner.canvas_title("C0123456789").as_deref(),
+        Some("Navigator Project")
+    );
     assert!(slack
         .inner
         .canvas_markdown("C0123456789")
