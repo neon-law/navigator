@@ -593,6 +593,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mismatched_records_foreign_receipt_hosts_and_runaway_pages_are_refused() {
+        let day = |value: &str| value.parse::<chrono::NaiveDate>().unwrap();
+        let server = MockServer::start().await;
+        let account = Uuid::now_v7();
+        let id = Uuid::now_v7();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/account/{account}/transaction/{id}")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(listed_transaction(Uuid::now_v7(), id)),
+            )
+            .mount(&server)
+            .await;
+        let mut client = Mercury::new("synthetic-read-token").unwrap();
+        client.base = server.uri();
+        assert!(matches!(
+            client.transaction(account, id).await,
+            Err(MercuryError::Invalid)
+        ));
+
+        for url in [
+            "https://reader@api.example.com/receipt",
+            "https://files.example.com/receipt",
+            "not a url",
+        ] {
+            let attachment = Attachment {
+                file_name: "receipt".into(),
+                attachment_type: "receipt".into(),
+                url: url.into(),
+            };
+            assert!(
+                matches!(
+                    client.receipt(&attachment).await,
+                    Err(MercuryError::Invalid)
+                ),
+                "{url}"
+            );
+        }
+
+        let oversized = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/transactions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "transactions": (0..=PAGE_SIZE)
+                    .map(|_| listed_transaction(account, Uuid::now_v7()))
+                    .collect::<Vec<_>>(),
+                "page": {"nextPage": null},
+            })))
+            .mount(&oversized)
+            .await;
+        client.base = oversized.uri();
+        assert!(matches!(
+            client
+                .search_receipt_charges(day("2026-10-01"), day("2026-10-07"), "Example Mail")
+                .await,
+            Err(MercuryError::Invalid)
+        ));
+
+        let endless = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/transactions"))
+            .respond_with(|_: &wiremock::Request| {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "transactions": [], "page": {"nextPage": Uuid::now_v7()},
+                }))
+            })
+            .mount(&endless)
+            .await;
+        client.base = endless.uri();
+        assert!(matches!(
+            client
+                .search_receipt_charges(day("2026-10-01"), day("2026-10-07"), "Example Mail")
+                .await,
+            Err(MercuryError::Overflow)
+        ));
+
+        let refusing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&refusing)
+            .await;
+        client.base = refusing.uri();
+        assert!(matches!(
+            client
+                .transactions_window(account, day("2026-10-01"), day("2026-10-31"), 10)
+                .await,
+            Err(MercuryError::Http(status)) if status.as_u16() == 503
+        ));
+    }
+
+    #[tokio::test]
     async fn an_oversized_or_unreadable_transaction_is_refused() {
         let server = MockServer::start().await;
         let account = Uuid::now_v7();

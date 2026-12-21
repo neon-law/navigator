@@ -326,6 +326,48 @@ mod tests {
         assert_eq!(missing, "NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT");
     }
 
+    #[test]
+    fn a_full_configuration_reads_both_keys_and_debug_omits_the_token_cache() {
+        let full = lookup(&[
+            (
+                "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER",
+                "calendar@example.com",
+            ),
+            ("NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT", ACCOUNT),
+        ]);
+        let delegation = WorkspaceDelegation::from_lookup(&full).unwrap();
+        assert_eq!(delegation.delegated_user, "calendar@example.com");
+        assert_eq!(delegation.service_account, ACCOUNT);
+        let Err(DelegationError::MissingConfig(missing)) =
+            WorkspaceDelegation::from_lookup(lookup(&[]))
+        else {
+            panic!("an empty configuration is refused");
+        };
+        assert_eq!(
+            missing,
+            "NAVIGATOR_DRIVE_NEON_LAW_DELEGATED_USER, NAVIGATOR_DRIVE_NEON_LAW_SERVICE_ACCOUNT"
+        );
+        let server_uri = "http://127.0.0.1:9";
+        let debug = format!(
+            "{:?}",
+            DelegatedTokenSource::new(
+                &delegation,
+                &["https://www.googleapis.com/auth/calendar"],
+                Arc::new(CallerToken),
+                server_uri,
+                server_uri,
+            )
+        );
+        assert!(
+            debug.starts_with("DelegatedTokenSource { service_account: "),
+            "{debug}"
+        );
+        assert!(
+            debug.contains("calendar") && debug.ends_with(".. }"),
+            "{debug}"
+        );
+    }
+
     #[tokio::test]
     async fn signs_the_delegation_as_the_workspace_account_and_caches_the_token() {
         let server = MockServer::start().await;

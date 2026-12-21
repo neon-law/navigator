@@ -1185,6 +1185,80 @@ pub const SAMPLE_MOTION: &str = include_str!(concat!(
 ));
 
 #[cfg(test)]
+mod marker_tests {
+    use super::{
+        frontmatter_field, heading_text, is_canonical_roman, parse_deeper_lead,
+        parse_depth_one_heading, split_marker, title_and_body, DepthOneNumbering,
+    };
+
+    #[test]
+    fn headings_need_one_to_six_hashes_and_a_space() {
+        assert_eq!(heading_text("## Terms"), Some((2, "Terms".to_string())));
+        assert_eq!(heading_text("####### Too deep"), None);
+        assert_eq!(heading_text("#Tight"), None);
+        assert_eq!(heading_text("Plain"), None);
+    }
+
+    #[test]
+    fn depth_one_headings_read_bare_numbers_and_refuse_other_words() {
+        assert!(matches!(
+            parse_depth_one_heading("12"),
+            Some((DepthOneNumbering::Arabic, marker, rest)) if marker == "12" && rest.is_empty()
+        ));
+        assert!(matches!(
+            parse_depth_one_heading("IV."),
+            Some((DepthOneNumbering::Roman, marker, _)) if marker == "IV"
+        ));
+        assert!(parse_depth_one_heading("Ab. Caption").is_none());
+        assert!(parse_depth_one_heading("CIVIL").is_none());
+    }
+
+    #[test]
+    fn deeper_leads_place_each_parenthesized_marker_at_its_depth() {
+        assert_eq!(
+            parse_deeper_lead("(ii) More"),
+            Some(("(ii)".to_string(), "More".to_string(), 7))
+        );
+        assert_eq!(
+            parse_deeper_lead("(ab) Letters"),
+            Some(("(ab)".to_string(), "Letters".to_string(), 6))
+        );
+        assert_eq!(parse_deeper_lead("(A) Capital"), None);
+        assert_eq!(parse_deeper_lead("(3 Unclosed"), None);
+        assert_eq!(parse_deeper_lead("Word. Then"), None);
+    }
+
+    #[test]
+    fn roman_values_round_trip_through_their_canonical_spelling() {
+        for numeral in ["D", "M", "MCMXCIV", "CD"] {
+            assert!(is_canonical_roman(numeral), "{numeral}");
+        }
+        for word in ["DID", "IIII", "VX", "abc"] {
+            assert!(!is_canonical_roman(word), "{word}");
+        }
+        assert_eq!(split_marker("a-b. text"), None);
+        assert_eq!(split_marker(". text"), None);
+    }
+
+    #[test]
+    fn titles_fall_back_and_frontmatter_values_unquote() {
+        assert_eq!(title_and_body("No frontmatter").0, "Untitled");
+        assert_eq!(title_and_body("---\ntitle: x\nno close").0, "Untitled");
+        let (title, yaml, body) = title_and_body("---\ntitle: \"Quoted\"\n---\nBody");
+        assert_eq!((title.as_str(), body), ("Quoted", "Body"));
+        assert_eq!(
+            frontmatter_field(yaml.unwrap(), "title").as_deref(),
+            Some("Quoted")
+        );
+        assert_eq!(
+            frontmatter_field("origin_url: 'https://example.com'", "origin_url").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(frontmatter_field("origin_url: ''", "origin_url"), None);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{
         canonical_model, frontmatter_field, hold_body, inline_html, outline_tree, parse, runs,

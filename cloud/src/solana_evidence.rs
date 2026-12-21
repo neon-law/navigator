@@ -351,6 +351,19 @@ async fn fetch_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_three_public_clusters_parse_and_each_reads_its_own_rpc() {
+        for (scope, endpoint) in [
+            ("solana:mainnet-beta", "https://api.mainnet-beta.solana.com"),
+            ("solana:devnet", "https://api.devnet.solana.com"),
+            ("solana:testnet", "https://api.testnet.solana.com"),
+        ] {
+            assert_eq!(Network::parse(scope).unwrap().endpoint(), endpoint);
+        }
+        for scope in ["solana:localnet", "devnet", ""] {
+            assert!(matches!(Network::parse(scope), Err(EvidenceError::Invalid)));
+        }
+    }
     fn fixture(failed: bool) -> (Value, String, String, String) {
         let signature = bs58::encode([42u8; 64]).into_string();
         let sender = bs58::encode([7u8; 32]).into_string();

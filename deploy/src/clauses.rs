@@ -114,3 +114,52 @@ fn parse_source(source: &str) -> Result<(&str, i32), String> {
         .ok_or_else(|| format!("invalid Clause source `{source}`; use code@version"))?;
     Ok((code, version))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_source_splits_code_and_positive_version() {
+        assert_eq!(parse_source("engagement@2"), Ok(("engagement", 2)));
+        assert_eq!(parse_source("a@b@3"), Ok(("a@b", 3)));
+        for bad in [
+            "engagement",
+            "@1",
+            "engagement@0",
+            "engagement@x",
+            "engagement@-1",
+        ] {
+            assert_eq!(
+                parse_source(bad).unwrap_err(),
+                format!("invalid Clause source `{bad}`; use code@version")
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_library_lists_and_shows_without_postgres() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let listed = runtime.block_on(list_sources()).unwrap();
+        assert!(!listed.is_empty());
+        assert!(listed.iter().all(|clause| clause.version > 0));
+        let first = format!("{}@{}", listed[0].code, listed[0].version);
+        let yaml = runtime.block_on(show_source(&first)).unwrap();
+        assert!(yaml.contains("body"), "{yaml}");
+        assert_eq!(
+            runtime.block_on(show_source("missing@1")).unwrap_err(),
+            "unknown Clause version `missing@1`"
+        );
+        assert_eq!(format!("{:?}", list()), format!("{:?}", ExitCode::SUCCESS));
+        assert_eq!(
+            format!("{:?}", show(&first)),
+            format!("{:?}", ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            format!("{:?}", show("missing@1")),
+            format!("{:?}", ExitCode::from(1))
+        );
+    }
+}

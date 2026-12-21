@@ -1671,6 +1671,58 @@ pub fn set_span_parent(span: &tracing::Span, traceparent: Option<&str>, tracesta
 }
 
 #[cfg(test)]
+mod label_tests {
+    use super::{EmailOutcome, EmailStage, FunnelChannel, PairExtractor};
+    use opentelemetry::propagation::Extractor;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn email_stage_and_outcome_labels_are_distinct_bounded_values() {
+        let stages: BTreeSet<&str> = [
+            EmailStage::Received,
+            EmailStage::Archive,
+            EmailStage::Trigger,
+            EmailStage::SenderGate,
+            EmailStage::Summary,
+            EmailStage::Delivery,
+        ]
+        .into_iter()
+        .map(EmailStage::label)
+        .collect();
+        assert_eq!(stages.len(), 6);
+        assert!(stages.contains("sender_gate"));
+        let outcomes: BTreeSet<&str> = [
+            EmailOutcome::Succeeded,
+            EmailOutcome::Failed,
+            EmailOutcome::Skipped,
+            EmailOutcome::Confirmed,
+            EmailOutcome::Unknown,
+            EmailOutcome::Retry,
+        ]
+        .into_iter()
+        .map(EmailOutcome::label)
+        .collect();
+        assert_eq!(outcomes.len(), 6);
+        assert_eq!(FunnelChannel::Email.as_str(), "email");
+    }
+
+    #[test]
+    fn the_pair_extractor_lists_only_present_trace_headers() {
+        let both = PairExtractor {
+            traceparent: Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+            tracestate: Some("vendor=value"),
+        };
+        assert_eq!(both.keys(), ["traceparent", "tracestate"]);
+        assert_eq!(both.get("baggage"), None);
+        let parent_only = PairExtractor {
+            traceparent: Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
+            tracestate: None,
+        };
+        assert_eq!(parent_only.keys(), ["traceparent"]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
 
     #[test]

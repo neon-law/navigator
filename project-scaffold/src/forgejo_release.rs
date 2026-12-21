@@ -586,6 +586,125 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_owner_lookup_separates_a_refused_credential_from_a_broken_forge() {
+        for (status, refused) in [(401, true), (403, true), (500, false)] {
+            let forgejo = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/orgs/navigator"))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&forgejo)
+                .await;
+            let registry = Registry::new(&forgejo.uri(), "operator".into()).unwrap();
+            let error = registry.owner_exists().await.unwrap_err();
+            assert_eq!(error.is::<OrganizationUnreadable>(), refused, "{status}");
+            if refused {
+                assert_eq!(
+                    error.to_string(),
+                    "the Git credential cannot read the Forgejo release organization"
+                );
+            } else {
+                assert!(error.to_string().contains("cannot be read (500"), "{error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn creating_the_owner_accepts_created_or_existing_and_refuses_the_rest() {
+        for (status, accepted) in [(201, true), (409, true), (422, false)] {
+            let forgejo = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/api/v1/orgs"))
+                .and(header("authorization", "Bearer operator"))
+                .respond_with(ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&forgejo)
+                .await;
+            let registry = Registry::new(&forgejo.uri(), "operator".into()).unwrap();
+            assert_eq!(registry.create_owner().await.is_ok(), accepted, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_verified_mirror_bootstraps_the_owner_and_rereads_what_it_uploaded() {
+        let forgejo = MockServer::start().await;
+        let github = MockServer::start().await;
+        let (archive, digest) = asset_names(VERSION);
+        let bytes = digest_line();
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex("^/api/packages/"))
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&forgejo)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex("^/api/packages/"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&forgejo)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/navigator"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&forgejo)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/orgs"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(1)
+            .mount(&forgejo)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(2)
+            .mount(&forgejo)
+            .await;
+        for (file, content) in [(&archive, ARCHIVE), (&digest, bytes.as_bytes())] {
+            Mock::given(method("GET"))
+                .and(path(format!("/{VERSION}/{file}")))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(content))
+                .mount(&github)
+                .await;
+        }
+        let registry = Registry::new(&forgejo.uri(), "operator".into())
+            .unwrap()
+            .with_source(&github.uri());
+        registry.ensure_verified(VERSION).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_download_and_a_refused_upload_name_their_status() {
+        let forgejo = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&forgejo)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&forgejo)
+            .await;
+        let registry = Registry::new(&forgejo.uri(), "operator".into())
+            .unwrap()
+            .with_source(&forgejo.uri());
+        let missing = registry.download(VERSION, "absent.txt").await.unwrap_err();
+        assert!(
+            missing
+                .to_string()
+                .starts_with("release 26.11.5 has no absent.txt (404"),
+            "{missing}"
+        );
+        let refused = registry
+            .upload(VERSION, "absent.txt", vec![1])
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .starts_with("the package registry refused the publisher for absent.txt (500"),
+            "{refused}"
+        );
+    }
+
+    #[tokio::test]
     async fn an_upload_conflict_requires_matching_anonymous_readback() {
         let forgejo = MockServer::start().await;
         let file = asset_names(VERSION).0;

@@ -178,6 +178,113 @@ mod tests {
         );
     }
 
+    fn git(repo: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "--quiet"]);
+        std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::create_dir(dir.path().join("member")).unwrap();
+        std::fs::write(dir.path().join("member/Cargo.toml"), "[package]\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(
+            dir.path(),
+            &[
+                "-c",
+                "user.name=Release Placeholder",
+                "-c",
+                "user.email=release@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "seed",
+            ],
+        );
+        dir
+    }
+
+    fn code(exit: ExitCode) -> String {
+        format!("{exit:?}")
+    }
+
+    #[test]
+    fn the_repository_decision_reads_local_release_tags() {
+        let repo = repository();
+        assert_eq!(
+            decide_from_repo(utc(2026, 9, 24), repo.path(), false).unwrap(),
+            Decision::Cut("26.9.24".to_string())
+        );
+        git(repo.path(), &["tag", "99.12.31"]);
+        assert!(matches!(
+            decide_from_repo(utc(2026, 9, 24), repo.path(), false).unwrap(),
+            Decision::AlreadyCovered {
+                published: Some(_),
+                ..
+            }
+        ));
+        let not_a_repo = tempfile::tempdir().unwrap();
+        assert!(decide_from_repo(utc(2026, 9, 24), not_a_repo.path(), false).is_err());
+    }
+
+    #[test]
+    fn the_workspace_manifest_must_be_the_root_cargo_toml() {
+        let repo = repository();
+        let root = repo.path().canonicalize().unwrap();
+        assert_eq!(
+            workspace_manifest(repo.path(), Path::new("Cargo.toml")).unwrap(),
+            root.join("Cargo.toml")
+        );
+        assert_eq!(
+            workspace_manifest(repo.path(), Path::new("member/Cargo.toml"))
+                .unwrap_err()
+                .to_string(),
+            "--manifest-path must name the root Cargo.toml in --repo"
+        );
+        assert!(workspace_manifest(repo.path(), Path::new("missing.toml")).is_err());
+        let not_a_repo = tempfile::tempdir().unwrap();
+        assert_eq!(
+            workspace_manifest(not_a_repo.path(), Path::new("Cargo.toml"))
+                .unwrap_err()
+                .to_string(),
+            "could not resolve the release worktree"
+        );
+    }
+
+    #[test]
+    fn the_entry_point_maps_each_decision_to_an_exit_code() {
+        let repo = repository();
+        let manifest = Path::new("member/Cargo.toml");
+        let now = utc(2026, 9, 24);
+        assert_eq!(
+            code(run(now, repo.path(), false, manifest, true, true)),
+            code(ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            code(run(now, repo.path(), false, manifest, true, false)),
+            code(ExitCode::from(2))
+        );
+        git(repo.path(), &["tag", "99.12.31"]);
+        assert_eq!(
+            code(run(now, repo.path(), false, manifest, true, false)),
+            code(ExitCode::from(2))
+        );
+        let not_a_repo = tempfile::tempdir().unwrap();
+        assert_eq!(
+            code(run(now, not_a_repo.path(), false, manifest, true, true)),
+            code(ExitCode::from(2))
+        );
+    }
+
     #[test]
     fn names_the_highest_published_version_in_the_covered_decision() {
         assert_eq!(

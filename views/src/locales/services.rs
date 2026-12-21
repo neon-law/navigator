@@ -1342,6 +1342,70 @@ services:
         )
     }
 
+    /// A figure too large for cents passes the published-fee shape check but
+    /// has no payable amount, so every package comparison refuses it.
+    #[test]
+    fn an_unpayable_figure_is_refused_wherever_a_package_compares_fees() {
+        const HUGE: &str = "$99999999999999999999";
+        let plan = "    keywords:\n      - LLC\n    package:\n      of:\n        - nv-address\n      extras:\n        - name: An agreement between the owners\n          amount: $50\n    plan_price:\n      amount: PLAN\n      plan: Business plan\n";
+        for (yaml, refusal) in [
+            (
+                packaged_fixture()
+                    .replace("    amount: $350\n", &format!("    amount: \"{HUGE}\"\n")),
+                "`llc-file.package.of` member `nv-address` has no payable fee",
+            ),
+            (
+                packaged_fixture().replace(
+                    "          amount: $50\n",
+                    &format!("          amount: \"{HUGE}\"\n"),
+                ),
+                "`llc-file.package.extras[0].amount` has no payable fee",
+            ),
+            (
+                packaged_fixture().replace("flat_fee: $50\n", &format!("flat_fee: \"{HUGE}\"\n")),
+                "`llc-file` has no payable package fee",
+            ),
+            (
+                fixture().replace(
+                    "    keywords:\n      - LLC\n",
+                    &plan.replace("PLAN", &format!("\"{HUGE}\"")),
+                ),
+                "`llc-file.plan_price.amount` has no payable fee",
+            ),
+        ] {
+            let error = ServicesCatalog::parse(&yaml).unwrap_err();
+            assert!(error.contains(refusal), "{error}");
+        }
+
+        let mut catalog = ServicesCatalog::parse(
+            &fixture().replace("    keywords:\n      - LLC\n", &plan.replace("PLAN", "$25")),
+        )
+        .expect("a half-off plan price");
+        catalog.flat_fee = Some(HUGE.to_string());
+        let llc = catalog.get("llc-file").unwrap().clone();
+        assert!(catalog
+            .validate_plan_price(&llc)
+            .unwrap_err()
+            .contains("`llc-file` has no payable a la carte fee"));
+    }
+
+    #[test]
+    fn package_validation_refuses_a_plain_service_and_an_undefined_member() {
+        let catalog = ServicesCatalog::parse(&packaged_fixture()).expect("packaged fixture");
+        let address = catalog.get("nv-address").unwrap();
+        let ids: BTreeSet<&str> = ["ghost"].into_iter().collect();
+        assert!(catalog
+            .validate_package(address, &ids)
+            .unwrap_err()
+            .contains("`nv-address` has no package to validate"));
+        let mut llc = catalog.get("llc-file").unwrap().clone();
+        llc.package.as_mut().unwrap().of = vec!["ghost".to_string()];
+        assert!(catalog
+            .validate_package(&llc, &ids)
+            .unwrap_err()
+            .contains("is a package of `ghost`, which this catalog does not define"));
+    }
+
     /// A package publishes the Notations it includes in catalog order.
     #[test]
     fn a_package_quote_is_derived_from_member_fees() {

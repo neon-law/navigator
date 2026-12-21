@@ -1335,6 +1335,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fake_forge_reopens_an_archived_repository_once() {
+        let forge = FakeForge::new();
+        forge.ensure_repository("acme").await.unwrap();
+        forge.set_archived("acme");
+        assert!(forge.unarchive_repository("acme").await.unwrap());
+        assert!(!forge.unarchive_repository("acme").await.unwrap());
+    }
+
+    #[cfg(feature = "forge-sync")]
+    #[test]
+    fn the_canonical_git_url_names_the_configured_organization() {
+        let forge = GitHubForge::new(
+            "an-organization".into(),
+            "synthetic".into(),
+            "https://api.github.example",
+        );
+        assert_eq!(
+            forge.canonical_git_url("acme"),
+            "https://github.com/an-organization/acme.git"
+        );
+    }
+
+    #[tokio::test]
     async fn fake_forge_reports_no_head_sha_until_one_is_set() {
         let forge = FakeForge::new();
         forge.ensure_repository("acme").await.unwrap();

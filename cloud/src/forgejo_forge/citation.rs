@@ -371,6 +371,81 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn malformed_objects_and_oversized_metadata_are_refused() {
+        let pin = pin();
+        let (root, sub) = ("b".repeat(40), "c".repeat(40));
+        let blob = "4215fa43adb196722f589dbd3bf530cd36c568a4";
+        let commit = |tree: &str| json!({"sha": pin.commit, "commit": {"tree": {"sha": tree}}});
+        let dir = |sha: &str| json!({"sha": sha, "truncated": false, "tree": [{"path": "Court files", "mode": "040000", "sha": sub}]});
+        let file = |sha: &str| json!({"sha": sub, "truncated": false, "tree": [{"path": "order.pdf", "mode": "100644", "sha": sha}]});
+        let scenarios: Vec<Vec<(String, Value)>> = vec![
+            vec![(
+                format!("{REPO}/git/commits/{}", pin.commit),
+                commit("not-an-object"),
+            )],
+            vec![
+                (format!("{REPO}/git/commits/{}", pin.commit), commit(&root)),
+                (format!("{REPO}/git/trees/{root}"), dir(&"d".repeat(40))),
+            ],
+            vec![
+                (format!("{REPO}/git/commits/{}", pin.commit), commit(&root)),
+                (format!("{REPO}/git/trees/{root}"), dir(&root)),
+                (format!("{REPO}/git/trees/{sub}"), file("short")),
+            ],
+            vec![
+                (format!("{REPO}/git/commits/{}", pin.commit), commit(&root)),
+                (format!("{REPO}/git/trees/{root}"), dir(&root)),
+                (format!("{REPO}/git/trees/{sub}"), file(blob)),
+                (
+                    format!("{REPO}/git/blobs/{blob}"),
+                    json!({"sha": blob, "size": 5, "encoding": "utf-8", "content": "proof"}),
+                ),
+            ],
+            vec![
+                (format!("{REPO}/git/commits/{}", pin.commit), commit(&root)),
+                (format!("{REPO}/git/trees/{root}"), dir(&root)),
+                (format!("{REPO}/git/trees/{sub}"), file(blob)),
+                (
+                    format!("{REPO}/git/blobs/{blob}"),
+                    json!({"sha": blob, "size": 5, "encoding": "base64", "content": "!!not base64!!"}),
+                ),
+            ],
+        ];
+        for routes in scenarios {
+            let server = MockServer::start().await;
+            let origin = format!("{}/forge", server.uri());
+            let forge = ForgejoForge::new(&origin, "fixture", "fixture-secret").unwrap();
+            response(&server, REPO, metadata(17, "fixture")).await;
+            for (route, body) in routes {
+                response(&server, &route, body).await;
+            }
+            assert!(matches!(
+                forge
+                    .citation_file(CitationRepository::Named("renamed"), &pin)
+                    .await,
+                Err(ForgeError::InvalidConfig("Forgejo citation"))
+            ));
+        }
+
+        let server = MockServer::start().await;
+        let origin = format!("{}/forge", server.uri());
+        let forge = ForgejoForge::new(&origin, "fixture", "fixture-secret").unwrap();
+        Mock::given(method("GET"))
+            .and(path(REPO))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(" ".repeat(METADATA_LIMIT + 1)),
+            )
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            forge
+                .citation_file(CitationRepository::Named("renamed"), &pin)
+                .await,
+            Err(ForgeError::InvalidConfig("Forgejo citation"))
+        ));
+    }
+
+    #[tokio::test]
     async fn a_blob_must_hash_to_the_object_in_the_commit_tree() {
         let server = MockServer::start().await;
         let origin = format!("{}/forge", server.uri());
