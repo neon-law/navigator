@@ -28,6 +28,8 @@ mod relationship_log_api;
 #[path = "restricted_claim_drafts_api.rs"]
 mod restricted_claim_drafts_api;
 
+mod private_term_screening;
+
 use std::sync::Arc;
 
 use axum::extract::{
@@ -776,6 +778,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "GET",
             "/app/api/project-surfaces/{id}",
             get(read_project_handles_door),
+        ),
+        (
+            "POST",
+            "/app/api/private-term-screening",
+            post(private_term_screening::screen).layer(DefaultBodyLimit::max(512 * 1024)),
         ),
         // Read clusters (#866): the matter-centric reads the portal pages load.
         ("GET", "/app/api/projects", get(list_projects_door)),
@@ -4522,10 +4529,44 @@ struct PrivateTerms {
     identifiers: Vec<String>,
 }
 
+impl PrivateTerms {
+    fn screening_terms(self, house_site: bool) -> anyhow::Result<Vec<[u8; 32]>> {
+        use model::private_term_screening::fingerprint;
+        let public_name = |value: &str| {
+            house_site
+                && [
+                    views::brand::DEFAULT_BRANDING.firm.site_operator,
+                    views::brand::GUIEB_SHOOK_BRANDING.firm.legal_entity,
+                ]
+                .iter()
+                .any(|name| value.trim().eq_ignore_ascii_case(name))
+        };
+        let mut terms: Vec<_> = self
+            .identifiers
+            .into_iter()
+            .filter(|value| !public_name(value))
+            .collect();
+        terms.push(self.code);
+        if !public_name(&self.name) {
+            terms.push(self.name);
+        }
+        for person in self.participants {
+            terms.extend([person.name, person.email]);
+            terms.extend(person.phone);
+        }
+        terms
+            .iter()
+            .map(|term| term.trim())
+            .filter(|term| !term.is_empty())
+            .map(fingerprint)
+            .collect()
+    }
+}
+
 /// `GET /app/api/projects/{id}/private-terms` — the Project's code, its matter
 /// name, participant identities, and scoped client and reference identifiers.
-/// `navigator project feedback-check` scans the draft locally against them. Only a
-/// firm-side participant reads it: a client-side participant, a Clerk, and a
+/// Project Skill workflows scan their drafts against these identifiers. Only a
+/// firm-side participant reads them: a client-side participant, a Clerk, and a
 /// caller with no participation all get the bare 404 an unknown id gets.
 async fn private_terms_door(
     State(state): State<ApiState>,

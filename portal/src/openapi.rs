@@ -5631,13 +5631,38 @@ fn canonical_document(base: &str) -> Value {
             }
           }
         },
+        "/app/api/private-term-screening": {
+          "post": {
+            "summary": "Evaluate blinded Pre-Filing PII Check candidates",
+            "description": "Evaluates RFC 9497 VOPRF candidates and returns keyed Project term outputs. Requires a Navigator CLI session, a firm role, and verified push permission to the Navigator source repository. Resolves only Projects visible to the caller.",
+            "parameters": [
+              { "name": "X-Navigator-Screening-GitHub-Token", "in": "header", "required": true, "schema": { "type": "string" } }
+            ],
+            "requestBody": { "required": true, "content": { "application/json": { "schema": {
+              "type": "object", "required": ["projects", "candidates"],
+              "properties": {
+                "projects": { "type": "array", "items": { "type": "string" } },
+                "candidates": { "type": "array", "items": { "type": "string", "contentEncoding": "base64" } }
+              }
+            } } } },
+            "responses": {
+              "200": { "description": "Evaluations, proof, keyed term outputs, and unresolved Project count" },
+              "400": { "description": "Invalid blinded elements or batch size" },
+              "401": { "description": "No authenticated session" },
+              "403": { "description": "CLI role or source repository push permission not verified" },
+              "404": { "description": "Requested Project unavailable or ambiguous" },
+              "429": { "description": "Screening budget exhausted" },
+              "503": { "description": "Evaluation unavailable" }
+            }
+          }
+        },
         "/app/api/projects/{id}/private-terms": {
           "get": {
             "summary": "Read the identifiers a pre-filing PII check refuses",
             "description":
               "The Project's code and matter name, participating and referenced Person identities, \
-               and its client and referenced Entity identifiers. `navigator project feedback-check` \
-               scans the draft locally against them before external filing. Missing attached rows refuse \
+               and its client and referenced Entity identifiers. Project Skill workflows scan \
+               their draft text against these identifiers. Missing attached rows refuse \
                the read. Authorization: a firm-side participant on the Project; a client-side participant, a Clerk, or a caller with no \
                participation → 404.",
             "parameters": [

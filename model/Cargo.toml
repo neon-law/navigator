@@ -21,6 +21,8 @@ chrono.workspace = true
 hex.workspace = true
 include_dir.workspace = true
 mail-parser.workspace = true
+rand_core_06.workspace = true
+regex-syntax.workspace = true
 reqwest.workspace = true
 rules.workspace = true
 # `trademark::st96` reads USPTO TSDR ST.96 `info.xml` status files.
@@ -33,6 +35,7 @@ strum.workspace = true
 thiserror.workspace = true
 url.workspace = true
 uuid.workspace = true
+voprf.workspace = true
 word.workspace = true
 
 [dev-dependencies]

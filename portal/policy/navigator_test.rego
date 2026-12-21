@@ -1120,6 +1120,20 @@ test_a_client_reaches_a_projects_subpath_but_not_this_one if {
 	not authz.allow with input as {"path": ["app", "api", "project-repositories"], "method": "GET", "session": client_session}
 }
 
+test_private_term_screening_admits_interactive_firm_cli_sessions if {
+    path := ["app", "api", "private-term-screening"]
+    every session in [clerk_session, lawyer_session, admin_session, owner_session] {
+        cli := object.union(session, {"source": "cli"})
+        authz.allow with input as {"path": path, "method": "POST", "session": cli}
+    }
+    client := object.union(client_session, {"source": "cli"})
+    not authz.allow with input as {"path": path, "method": "POST", "session": client}
+    not authz.allow with input as {"path": path, "method": "POST", "session": clerk_session}
+    browser_owner := object.union(owner_session, {"source": "browser"})
+    not authz.allow with input as {"path": path, "method": "POST", "session": browser_owner}
+    not authz.allow with input as {"path": path, "method": "POST", "session": null}
+}
+
 # ---------- GET /app/api/project-private-terms-reconciliation (ADMIN tier only — reads every matter's private-terms records) ----------
 
 test_admin_can_read_project_private_terms_reconciliation if {

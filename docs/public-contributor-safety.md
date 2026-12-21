@@ -42,9 +42,13 @@ permission to place sensitive material somewhere it does not scan.
 
 ## Check before sharing
 
-Use an authenticated Navigator session for the Firm whose identifiers must be protected. Use `--host` when needed to
-select that deployment. The Pre-Filing PII Check resolves the Projects the session can see and keeps the draft local.
-Cover each relevant Firm and add known terms outside the visible Projects with `--term`. A finding or incomplete read
+Sign in with `navigator site login` for the Firm whose identifiers must be protected. A Clerk, Lawyer, Admin, or Owner
+can run the authenticated check with GitHub push permission to the Navigator source repository. Set
+`NAVIGATOR_SCREENING_GITHUB_TOKEN` to a fine-grained token for that repository so the selected Navigator deployment can
+verify the permission with GitHub. Use `--host` to select the trusted deployment. The check sends blinded candidates and
+keeps the draft local.
+
+Cover each relevant Firm and add known terms outside the visible Projects with `--term`. A finding or incomplete scan
 stops publication. Fix the material or restore coverage and rerun the check.
 
 - **Linear and PR text.** Check the exact title, body, and any comment or review reply before creating or editing it.

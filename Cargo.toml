@@ -155,6 +155,7 @@ jsonwebtoken = { version = "12", default-features = false, features = ["use_pem"
 # adds no new build cost.
 p256 = "0.14"
 rand = "0.10"
+rand_core_06 = { package = "rand_core", version = "0.6", features = ["getrandom"] }
 rust_decimal = { version = "1.43", default-features = false, features = ["serde", "std"] }
 roxmltree = "0.21"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "query", "form", "multipart"] }
@@ -173,6 +174,7 @@ zstd = { version = "0.14", default-features = false }
 # never used as an integrity or security digest of our own.
 md-5 = "0.11"
 regex = "1"
+regex-syntax = "0.8"
 nix = { version = "0.32.0", default-features = false }
 rustix = { version = "1.1.4", features = ["fs", "termios"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "uuid", "json", "chrono"] }
@@ -281,6 +283,7 @@ dotenvy = "0.15"
 fake = "5.1"
 futures = "0.3"
 uuid = { version = "1", default-features = false, features = ["std", "v4", "v7", "serde"] }
+voprf = { version = "0.5", default-features = false, features = ["ristretto255-ciphersuite", "std"] }
 # Pure-Rust MIME parser. SendGrid Inbound Parse posts the raw RFC 5322
 # message (send_raw=true) with no parsed text part, so `web` extracts the
 # plain-text body itself when threading a support email.

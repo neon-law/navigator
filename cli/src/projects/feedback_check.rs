@@ -1,9 +1,8 @@
 //! `navigator project feedback-check`: the Pre-Filing PII Check.
 //!
-//! The draft never leaves this process. Authenticated scans resolve private
-//! Project, Person, and Entity terms through the deployment's scoped
-//! `GET /app/api/projects/{id}/private-terms` door with the `site login`
-//! session. A lawyer's machine holds a bearer token, not database coordinates.
+//! Publication checks compare blinded candidates with server-keyed outputs.
+//! The draft stays local. Project skill workflows also use the narrower
+//! firm-side Project identifier read.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -12,10 +11,7 @@ use std::time::Duration;
 use anyhow::{anyhow, ensure, Result};
 use serde::Deserialize;
 
-use crate::{
-    projects::{manifest, surfaces},
-    remote,
-};
+use crate::{projects::surfaces, remote};
 
 #[derive(Deserialize)]
 struct PrivateTerms {
@@ -402,7 +398,7 @@ fn is_navigator_source_remote(url: &str) -> bool {
     )
 }
 
-fn is_public_brand_reference(label: &str, line: &str, slug: &str) -> bool {
+pub(super) fn is_public_brand_reference(label: &str, line: &str, slug: &str) -> bool {
     use views::assets::GUIEB_SHOOK_WEBSITE_ASSETS;
 
     let square_logo = |key: &str| {
@@ -470,6 +466,26 @@ pub async fn run(
     all_projects: bool,
     host: Option<&str>,
 ) -> ExitCode {
+    let credential = std::env::var("NAVIGATOR_SCREENING_GITHUB_TOKEN").ok();
+    run_with_screening_token(
+        sources,
+        terms,
+        projects,
+        all_projects,
+        host,
+        credential.as_deref(),
+    )
+    .await
+}
+
+async fn run_with_screening_token(
+    sources: Sources,
+    terms: &[String],
+    projects: &[String],
+    all_projects: bool,
+    host: Option<&str>,
+    screening_token: Option<&str>,
+) -> ExitCode {
     if sources.public_brand_assets
         && (!all_projects
             || !git(Path::new("."), &["remote", "get-url", "origin"])
@@ -491,44 +507,60 @@ pub async fn run(
         eprintln!("navigator: could not read the text to check");
         return ExitCode::from(2);
     };
-    // Term-only checks work offline without any login.
-    let (resolved, failures) = if projects.is_empty() && !all_projects {
-        (Vec::new(), Vec::new())
-    } else {
-        let read = async {
-            let local = manifest::read(Path::new("."));
-            let host = host.or_else(|| local.as_ref().and_then(|m| m.host.as_deref()));
-            let (base, token) = remote::resolve(host).map_err(|_| {
-                anyhow!("site login unavailable or expired; privacy coverage is incomplete")
-            })?;
-            private_terms(&base, &token, projects).await
-        };
-        match read.await {
-            Ok(outcomes) => {
-                let mut resolved = Vec::new();
-                let mut failures = Vec::new();
-                for outcome in outcomes {
-                    match outcome.read {
-                        ProjectRead::Resolved(mut terms) => resolved.append(&mut terms),
-                        ProjectRead::Refused { reason } => failures.push((outcome.code, reason)),
-                    }
-                }
-                (resolved, failures)
-            }
-            Err(e) => {
-                eprintln!("navigator: privacy coverage could not complete: {e:#}");
-                return ExitCode::from(2);
-            }
-        }
-    };
-    let findings = scan_sections(
+    let mut findings = scan_sections(
         &sections,
-        &resolved,
+        &[],
         terms,
         sources.git_private_terms_only,
         sources.public_brand_assets,
     );
-    let (lines, code) = report(&findings, &failures);
+    let mut unresolved = 0;
+    if !projects.is_empty() || all_projects {
+        let read = async {
+            let (base, token) =
+                remote::resolve(host).map_err(|_| anyhow!("site login unavailable or expired"))?;
+            let credential = screening_token.ok_or_else(|| {
+                anyhow!("set NAVIGATOR_SCREENING_GITHUB_TOKEN to verify source repository push permission")
+            })?;
+            super::private_term_screening::scan(
+                &base,
+                &token,
+                credential,
+                projects,
+                &sections,
+                sources.public_brand_assets,
+            )
+            .await
+        };
+        match read.await {
+            Ok((matches, missing)) => {
+                unresolved = missing;
+                let mut named: std::collections::HashSet<_> = findings
+                    .iter()
+                    .filter(|(_, finding)| finding.placeholder == "<client>")
+                    .map(|(label, finding)| (label.clone(), finding.line))
+                    .collect();
+                for (section, line) in matches {
+                    let label = &sections[section].0;
+                    if named.insert((label.clone(), line)) {
+                        findings.push((
+                            label.clone(),
+                            crate::feedback_scan::Finding {
+                                line,
+                                kind: "private name or Project code",
+                                placeholder: "<client>",
+                            },
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                eprintln!("navigator: privacy coverage could not complete: {error:#}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (lines, code) = report(&findings, unresolved);
     for (stream, line) in &lines {
         match stream {
             Stream::Out => println!("{line}"),
@@ -554,11 +586,11 @@ enum Stream {
 /// mere findings list.
 fn report(
     findings: &[(String, crate::feedback_scan::Finding)],
-    failures: &[(String, String)],
+    unresolved: usize,
 ) -> (Vec<(Stream, String)>, ExitCode) {
     let mut lines = Vec::new();
-    if !failures.is_empty() {
-        let count = failures.len();
+    if unresolved > 0 {
+        let count = unresolved;
         lines.push((
             Stream::Err,
             format!(
@@ -566,9 +598,6 @@ fn report(
                 if count == 1 { "" } else { "s" }
             ),
         ));
-        for (code, reason) in failures {
-            lines.push((Stream::Err, format!("{code}: {reason}")));
-        }
     }
     for (label, finding) in findings {
         let prefix = if label.is_empty() {
@@ -584,7 +613,7 @@ fn report(
             ),
         ));
     }
-    let code = if !failures.is_empty() {
+    let code = if unresolved > 0 {
         ExitCode::from(2)
     } else if findings.is_empty() {
         lines.push((Stream::Out, "feedback check: clean".to_string()));
@@ -794,7 +823,7 @@ mod tests {
                 .into_iter()
                 .map(|f| ("PR title".to_string(), f))
                 .collect();
-        let (lines, code) = report(&findings, &[]);
+        let (lines, code) = report(&findings, 0);
         assert!(lines[0].1.starts_with("PR title line 1:"));
         assert_eq!(code, ExitCode::FAILURE);
     }
@@ -1145,20 +1174,6 @@ mod tests {
 
     #[test]
     fn the_coverage_banner_is_the_first_line_of_an_incompletely_covered_run() {
-        let failures = vec![
-            (
-                "beta".to_string(),
-                "private terms for `beta` could not be resolved: a linked Project record is \
-                 missing (409 Conflict), so privacy coverage is incomplete"
-                    .to_string(),
-            ),
-            (
-                "gamma".to_string(),
-                "private terms for `gamma` could not be resolved: stored Entity identifier data \
-                 is invalid (422 Unprocessable Entity), so privacy coverage is incomplete"
-                    .to_string(),
-            ),
-        ];
         let findings: Vec<_> =
             crate::feedback_scan::scan("Harper Cruller", &["Harper Cruller".to_string()])
                 .into_iter()
@@ -1166,28 +1181,21 @@ mod tests {
                 .collect();
         assert!(!findings.is_empty(), "the scan must produce a finding");
 
-        let (lines, code) = report(&findings, &failures);
+        let (lines, code) = report(&findings, 2);
 
         assert_eq!(lines[0].0, Stream::Err);
         assert_eq!(lines[0].1, "coverage incomplete: 2 matters unresolved");
-        assert_eq!(
-            lines[1].1,
-            "beta: private terms for `beta` could not be resolved: a \
-             linked Project record is missing (409 Conflict), so privacy coverage is incomplete"
-        );
         let first_finding = lines
             .iter()
             .position(|(stream, line)| *stream == Stream::Err && line.starts_with("line "))
             .expect("the findings are printed");
-        assert!(first_finding > 1, "the banner and its rows come first");
+        assert_eq!(first_finding, 1);
         assert_eq!(code, ExitCode::from(2));
     }
 
     #[test]
     fn unresolved_coverage_is_exit_two_even_when_the_scan_is_clean() {
-        let failures = vec![("beta".to_string(), "refused".to_string())];
-
-        let (lines, code) = report(&[], &failures);
+        let (lines, code) = report(&[], 1);
 
         assert!(!lines
             .iter()
@@ -1197,7 +1205,7 @@ mod tests {
 
     #[test]
     fn a_clean_run_prints_the_clean_verdict_alone_and_succeeds() {
-        let (lines, code) = report(&[], &[]);
+        let (lines, code) = report(&[], 0);
 
         assert_eq!(
             lines,
@@ -1301,37 +1309,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_project_check_reads_private_terms_with_the_stored_login() {
-        use crate::projects::test_login::{answer, site};
+    async fn a_project_check_uses_blinded_terms_and_the_stored_login() {
+        use crate::projects::test_login::site;
+        use model::private_term_screening as screening;
+        use wiremock::{
+            matchers::{header, method, path},
+            Mock, Request, ResponseTemplate,
+        };
+
         let dir = tempfile::tempdir().unwrap();
-        let id = uuid::Uuid::new_v4();
-        let refused = uuid::Uuid::new_v4();
-        let (server, _login) = site(serde_json::json!([
-            {"id": id, "code": "cruller-estate"},
-            {"id": refused, "code": "beta"},
-        ]))
-        .await;
-        let host = server.uri();
-        let terms = serde_json::json!({
-            "code": "cruller-estate",
-            "name": "Cruller Estate",
-            "identifiers": [],
-            "participants": [{"name": "Harper Cruller", "email": "harper@crullers.example", "phone": null}],
-        });
-        let door = format!("/app/api/projects/{id}/private-terms");
-        answer(&server, "GET", &door, 200, terms).await;
-        let one = ["cruller-estate".to_string()];
+        let (server, _login) = site(serde_json::json!([])).await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/private-term-screening"))
+            .and(header("x-navigator-screening-github-token", "source-token"))
+            .respond_with(|request: &Request| {
+                let body: screening::Request = request.body_json().unwrap();
+                let serialized = String::from_utf8_lossy(&request.body);
+                assert!(!serialized.to_ascii_lowercase().contains("harper"));
+                let terms =
+                    std::collections::HashSet::from([
+                        screening::fingerprint("harper cruller").unwrap()
+                    ]);
+                let unresolved = usize::from(body.projects.is_empty());
+                let response = screening::evaluate(&body.candidates, &terms, unresolved).unwrap();
+                ResponseTemplate::new(200).set_body_json(response)
+            })
+            .expect(3)
+            .mount(&server)
+            .await;
+
+        let one = ["cruller-estate".to_owned()];
         let draft = |body: &str| drafted(dir.path(), body, "Fix rule");
+        let host = server.uri();
         let here = Some(host.as_str());
-        let clean = run(draft("Wrong rule.\n"), &[], &one, false, here).await;
+        let repo_token = Some("source-token");
+        let clean =
+            run_with_screening_token(draft("Wrong rule.\n"), &[], &one, false, here, repo_token)
+                .await;
         assert_eq!(clean, ExitCode::SUCCESS);
-        let named = run(draft("Harper Cruller wrote.\n"), &[], &one, false, here).await;
+        let named = run_with_screening_token(
+            draft("Harper Cruller wrote.\n"),
+            &[],
+            &one,
+            false,
+            here,
+            repo_token,
+        )
+        .await;
         assert_eq!(named, ExitCode::FAILURE);
-        // `beta` refuses its terms, so an all-Projects scan is incomplete.
-        let partial = run(draft("Wrong rule.\n"), &[], &[], true, here).await;
+        let partial =
+            run_with_screening_token(draft("Wrong rule.\n"), &[], &[], true, here, repo_token)
+                .await;
         assert_eq!(partial, ExitCode::from(2));
-        let elsewhere = Some("signed-out.example.test");
-        let signed_out = run(draft("Wrong rule.\n"), &[], &one, false, elsewhere).await;
-        assert_eq!(signed_out, ExitCode::from(2));
+        let missing_credential =
+            run_with_screening_token(draft("Wrong rule.\n"), &[], &one, false, here, None).await;
+        assert_eq!(missing_credential, ExitCode::from(2));
     }
 }
