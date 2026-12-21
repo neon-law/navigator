@@ -16,16 +16,6 @@ DBOS runs the other application schedules from PostgreSQL. See [durable workflow
 executor and its recovery behavior. PostgreSQL backups have a separate [operational
 schedule](../k8s/postgres/backup/kustomization.yaml).
 
-## Daily Project forge maintenance
-
-DBOS runs `daily-project-forge-parity` at 4:44 a.m. America/New_York. For each open or pitch Project, it verifies both
-private repositories and their main revisions. It can fast-forward the mirror from the recorded primary. It records
-divergent branches, unverified destinations and missing credentials for investigation.
-
-After verifying parity, the schedule compares the Project manifest with published stable releases. It queues the next
-release in order. Each Project, release and starting revision identifies one durable job. See the [maintenance worker
-setup](../scripts/project-maintenance/README.md) for the CLI and Vertex repair queues.
-
 ## Assistant Chat retention
 
 DBOS runs `daily-assistant-chat-purge` at 04:05 UTC to delete expired [Assistant Chats](glossary/assistant-chat.md) and

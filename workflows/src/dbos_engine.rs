@@ -31,7 +31,6 @@ mod daily_time_review;
 /// The nightly Deadline-mirror reconcile schedule.
 pub mod deadline_mirror;
 pub mod dri_digest;
-mod forge_parity;
 pub mod forgejo_backup;
 pub mod forgejo_membership;
 pub mod gcp_cost_daily;
@@ -203,7 +202,6 @@ fn valid_executor_id(value: &str) -> bool {
 /// The optional schedules a host enables beside the always-on Heartbeat.
 #[derive(Default)]
 pub struct Schedules {
-    pub forge_parity: bool,
     pub daily_time_review: Option<store::postgres::PostgresDb>,
     pub daily_cost_export: Option<billing::gcp_cost_daily::ExportTable>,
     pub linear_backlog: Option<linear_backlog::Context>,
@@ -236,7 +234,6 @@ impl Schedules {
     pub fn with_application_schedules(self, application: Self) -> Self {
         Self {
             daily_cost_export: application.daily_cost_export,
-            forge_parity: self.forge_parity,
             daily_time_review: self.daily_time_review,
             general_nag: self.general_nag,
             dri_digest: self.dri_digest,
@@ -272,23 +269,22 @@ fn register_optional<C, W>(
     context.map(|context| register(dbos, context)).transpose()
 }
 
+/// Schedules that name a workflow no executor registers. The system database
+/// keeps a schedule until it is deleted, and `apply_schedules` only upserts, so
+/// startup deletes these before any executor fires them.
+const UNREGISTERED_SCHEDULES: [&str; 1] = ["daily-project-forge-parity"];
+
 /// Launch DBOS, complete the Chat purge, then install the native schedules.
 /// The host publishes readiness only after this startup work succeeds.
 async fn launch_with_native_schedules(
     dbos: &dbos::DBOS,
-    forge_parity_enabled: bool,
     assistant_chat_purge: Option<&assistant_chat_purge::Workflow>,
     time_review_postgres: Option<store::postgres::PostgresDb>,
 ) -> dbos::Result<()> {
-    let specs: Vec<_> = forge_parity_enabled
-        .then(|| forge_parity::register(dbos))
+    let specs: Vec<_> = assistant_chat_purge
+        .map(assistant_chat_purge::schedule)
         .transpose()?
         .into_iter()
-        .chain(
-            assistant_chat_purge
-                .map(assistant_chat_purge::schedule)
-                .transpose()?,
-        )
         .chain(register_optional(
             dbos,
             time_review_postgres,
@@ -305,6 +301,9 @@ async fn launch_with_native_schedules(
                 .map_err(|error| {
                     dbos::Error::Config(format!("Assistant Chat startup purge failed: {error}"))
                 })?;
+        }
+        for name in UNREGISTERED_SCHEDULES {
+            dbos.delete_schedule(name).await?;
         }
         if !specs.is_empty() {
             dbos.apply_schedules(&specs).await?;
@@ -633,7 +632,6 @@ impl Executor {
                 .chain(register_external(&dbos)?);
         launch_with_native_schedules(
             &dbos,
-            schedules.forge_parity,
             assistant_chat_purge.as_ref(),
             schedules.daily_time_review,
         )

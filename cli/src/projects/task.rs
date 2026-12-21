@@ -457,6 +457,36 @@ pub(super) async fn execute(
         let (_, code) = super::project_target(host, project)?;
         *assignee = Assignee::Person(assignee.resolve(&client, &route, &token, &code).await?);
     }
+    send(&client, &route, &token, action, &mut std::io::stderr()).await
+}
+
+/// Send `action` to the Project Task door at `route`. Before a create, write a warning to `warnings` for each open
+/// Task on the Project whose title matches, and create anyway.
+async fn send(
+    client: &reqwest::Client,
+    route: &str,
+    token: &str,
+    action: TaskCmd,
+    warnings: &mut impl std::io::Write,
+) -> Result<Value> {
+    if let TaskCmd::Create { title, .. } = &action {
+        let title = title.trim().to_lowercase();
+        if let Ok(Some(rows)) = read(client.get(format!("{route}/tasks")), token).await {
+            for row in rows["tasks"].as_array().into_iter().flatten() {
+                if is_open(row)
+                    && row["title"]
+                        .as_str()
+                        .is_some_and(|other| other.trim().to_lowercase() == title)
+                {
+                    writeln!(
+                        warnings,
+                        "navigator project task: open Task {} already has this title; creating another",
+                        row["id"].as_str().unwrap_or("?")
+                    )?;
+                }
+            }
+        }
+    }
     let (method, path, body) = action.request()?;
     let url = format!("{route}/{path}");
     let mut request = client.request(method, url);
@@ -813,6 +843,62 @@ mod tests {
             request(&["delete", &id]),
             (Method::DELETE, format!("tasks/{id}"), None)
         );
+    }
+
+    #[tokio::test]
+    async fn create_warns_of_an_open_task_with_the_same_title_and_still_posts() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let route = format!("{}/app/api/projects/{}", server.uri(), uuid::Uuid::nil());
+        let open = uuid::Uuid::max();
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{}/tasks",
+                uuid::Uuid::nil()
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"tasks": [
+                {"id": open, "title": "  serve the SUMMONS ", "state": "todo"},
+                {"id": uuid::Uuid::nil(), "title": "Serve the summons", "state": "done"},
+            ]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/app/api/projects/{}/tasks",
+                uuid::Uuid::nil()
+            )))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": "new"})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = reqwest::Client::new();
+        let create =
+            |title: &str| parse(&["create", "--title", title, "--due-on", "2027-01-04"]).unwrap();
+        let mut warnings = Vec::new();
+        let created = super::send(
+            &client,
+            &route,
+            "token",
+            create("Serve the summons"),
+            &mut warnings,
+        )
+        .await
+        .unwrap();
+        assert_eq!(created, json!({"id": "new"}));
+        let warning = String::from_utf8(warnings).unwrap();
+        assert!(warning.contains(&open.to_string()), "{warning}");
+        let mut warnings = Vec::new();
+        super::send(
+            &client,
+            &route,
+            "token",
+            create("File the answer"),
+            &mut warnings,
+        )
+        .await
+        .unwrap();
+        assert!(warnings.is_empty());
     }
 
     #[test]

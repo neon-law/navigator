@@ -578,13 +578,25 @@ fn message(
     let title = slack_plain_text(deadline.title.as_deref().unwrap_or("Matter deadline"));
     let authority = slack_plain_text(&deadline.authority.chars().take(300).collect::<String>());
     let due = slack_due(deadline, instant);
+    let notes = deadline
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|notes| !notes.is_empty())
+        .map(|notes| {
+            format!(
+                "\n{}",
+                slack_plain_text(&notes.chars().take(300).collect::<String>())
+            )
+        })
+        .unwrap_or_default();
     let link = if link.starts_with('/') {
         link.to_owned()
     } else {
         format!("<{link}|Open matter>")
     };
     format!(
-        "{mentions}*{}* — {title}\nDue {due}\n{} — {authority}\n{link} · Deadline ID `{}`",
+        "{mentions}*{}* — {title}\nDue {due}{notes}\n{} — {authority}\n{link} · Deadline ID `{}`",
         stage.label(),
         deadline.authority_kind,
         deadline.id
@@ -935,6 +947,28 @@ mod tests {
         assert!(message.contains("Order &lt;@UOTHER&gt;"));
         assert!(message.contains("<https://example.test/app/projects/example|Open matter>"));
         assert!(message.contains(&deadline.id.to_string()));
+    }
+
+    #[test]
+    fn deadline_slack_posts_the_lawyers_notes_under_the_due_line() {
+        let mut deadline = deadline();
+        let link = "https://example.test/app/projects/example";
+        deadline.description = Some("Call the clerk <!channel>".into());
+        let text = message(Stage::Lead, &deadline, "", link);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[1].starts_with("Due "));
+        assert_eq!(lines[2], "Call the clerk &lt;!channel&gt;");
+        assert!(text.contains("<https://example.test/app/projects/example|Open matter>"));
+
+        deadline.description = None;
+        let bare = message(Stage::Lead, &deadline, "", link);
+        deadline.description = Some("  \n ".into());
+        assert_eq!(message(Stage::Lead, &deadline, "", link), bare);
+        assert_eq!(bare.lines().count(), 4);
+
+        deadline.description = Some("y".repeat(301));
+        let long = message(Stage::Lead, &deadline, "", link);
+        assert!(long.contains(&format!("\n{}\n", "y".repeat(300))));
     }
 
     #[test]

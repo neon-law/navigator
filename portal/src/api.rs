@@ -746,11 +746,6 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             get(project_lifecycle_door),
         ),
         (
-            "POST",
-            "/app/api/project-forgejo-mirrors/{id}",
-            post(repair_project_forgejo_mirror_door),
-        ),
-        (
             "GET",
             "/app/api/project-forgejo-team/{id}",
             get(project_forgejo_team_door),
@@ -759,11 +754,6 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             "POST",
             "/app/api/project-forgejo-team/{id}",
             post(project_forgejo_team_door),
-        ),
-        (
-            "GET",
-            "/app/api/project-forgejo-mirrors/{id}",
-            get(repair_project_forgejo_mirror_door),
         ),
         // Own noun, same reason as `project-repositories`: the `projects`
         // GET rule admits any authenticated caller up to five segments, and
@@ -2979,65 +2969,6 @@ async fn project_forgejo_team_door(
     .into_response())
 }
 
-async fn preview_forgejo_mirror(
-    forge: &cloud::ForgejoForge,
-    code: &str,
-    origin: &str,
-) -> Result<serde_json::Value, MirrorIssue> {
-    let repository = find_forgejo_mirror(forge, code).await?;
-    let status = if repository.is_some() {
-        "present"
-    } else if forge
-        .can_create_repository()
-        .await
-        .map_err(MirrorIssue::from_forge)?
-    {
-        // A scoped 404 may hide a private repository. Creation permission
-        // does not prove visibility of every repository in the organization.
-        "unknown"
-    } else {
-        return Err(MirrorIssue::organization_permission());
-    };
-    Ok(serde_json::json!({
-        "repository_url": repository.map(|repository| repository.url),
-        "forgejo_owner": forge.owner(),
-        "mirror_status": status,
-        "source_repository_url": origin,
-        "ci_provider": "github"
-    }))
-}
-
-/// `POST /app/api/project-forgejo-mirrors/{id}` — create or adopt the
-/// Forgejo mirror for a GitHub-backed Project and return Forgejo's verified
-/// repository URL. The Project's GitHub `repository_url` is never changed.
-async fn repair_project_forgejo_mirror_door(
-    State(state): State<ApiState>,
-    AdminSession(session): AdminSession,
-    Path(id): Path<Uuid>,
-    method: Method,
-) -> Result<Response, ApiError> {
-    if session.scope.is_some() {
-        return Err(ApiError::NotFound);
-    }
-    let project = administrative_project(&session, id).await?;
-    let origin = project
-        .repository_url
-        .as_deref()
-        .filter(|origin| github_project_origin(origin))
-        .ok_or(ApiError::NotFound)?;
-    let firm_id = project.firm_id.ok_or(ApiError::NotFound)?;
-    if !may_use_mirror(&state, &session, firm_id).await? {
-        return Err(ApiError::NotFound);
-    }
-    let forge = connect_project_mirror(&state, firm_id).await?;
-    let repair = if method == Method::GET {
-        preview_forgejo_mirror(&forge, &project.code, origin).await?
-    } else {
-        repair_forgejo_mirror(&forge, &project.code, origin).await?
-    };
-    Ok(Json(repair).into_response())
-}
-
 /// `GET /app/api/project-surfaces/{id}` — read only the nonsecret coordinates
 /// used by `navigator project set --from-live` and the Project gate.
 async fn read_project_handles_door(
@@ -3491,29 +3422,6 @@ fn verify_forgejo_mirror(
     }
 }
 
-async fn repair_forgejo_mirror(
-    forge: &cloud::ForgejoForge,
-    code: &str,
-    origin: &str,
-) -> Result<serde_json::Value, ApiError> {
-    let (repository, outcome) = if let Some(repository) = find_forgejo_mirror(forge, code).await? {
-        (repository, "present")
-    } else {
-        let repository = cloud::ForgeService::ensure_repository(forge, code)
-            .await
-            .map_err(MirrorIssue::from_forge)?;
-        verify_forgejo_mirror(forge, code, &repository)?;
-        (repository, "created")
-    };
-    Ok(serde_json::json!({
-        "repository_url": repository.url,
-        "forgejo_owner": forge.owner(),
-        "mirror_status": outcome,
-        "source_repository_url": origin,
-        "ci_provider": "github"
-    }))
-}
-
 fn forgejo_mirror_payload(
     origin: Option<&str>,
     mirror: Result<Option<cloud::forge::ForgeRepository>, MirrorIssue>,
@@ -3528,7 +3436,7 @@ fn forgejo_mirror_payload(
                 "unavailable",
                 "repository_not_visible",
                 "The Firm credential could not see the Project repository.",
-                "Ask a Firm administrator to verify repository visibility independently. Run navigator project repository repair-mirror only after confirming the mirror is absent.",
+                "Ask a Firm administrator to verify repository visibility independently.",
             )),
         ),
         Err(issue) => (None, issue.status, Some(issue)),
@@ -3601,16 +3509,6 @@ impl MirrorIssue {
         )
     }
 
-    fn organization_permission() -> Self {
-        Self::new(
-            StatusCode::FORBIDDEN,
-            "unavailable",
-            "organization_permission_denied",
-            "Forgejo did not grant the Firm token permission to create repositories in the configured organization.",
-            "Check the token scopes and grant its account repository creation permission in the Firm organization, then retry.",
-        )
-    }
-
     fn from_surface(error: store::project_surfaces::SurfaceError) -> Self {
         use store::project_surfaces::SurfaceError;
         match error {
@@ -3651,7 +3549,6 @@ impl MirrorIssue {
                 "Forgejo rejected the Firm's projected identity.",
                 "Check the projected token's expiry and the matching Forgejo integration grant, then retry.",
             ),
-            ForgeError::Api { action: "creating repository", status: 403 } => Self::organization_permission(),
             ForgeError::Api { status: 403, .. } => Self::new(
                 StatusCode::FORBIDDEN,
                 "unavailable",
@@ -14874,66 +14771,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_creation_grant_does_not_prove_an_unreadable_mirror_is_absent() {
-        use wiremock::matchers::{header, method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        for (firm, provider_status, expected_issue) in [
-            ("north-firm", 404, None),
-            ("south-firm", 403, Some("access_denied")),
-        ] {
-            let server = MockServer::start().await;
-            let forge = cloud::ForgejoForge::new(&server.uri(), firm, "fixture").unwrap();
-            let origin = format!("https://github.com/{firm}/sample-matter");
-            Mock::given(method("GET"))
-                .and(path(format!("/api/v1/repos/{firm}/sample-matter")))
-                .and(header("Authorization", "token fixture"))
-                .respond_with(ResponseTemplate::new(provider_status))
-                .expect(1)
-                .mount(&server)
-                .await;
-            if expected_issue.is_none() {
-                Mock::given(method("GET"))
-                    .and(path("/api/v1/user"))
-                    .respond_with(
-                        ResponseTemplate::new(200)
-                            .set_body_json(serde_json::json!({"login": "fixture"})),
-                    )
-                    .expect(1)
-                    .mount(&server)
-                    .await;
-                Mock::given(method("GET"))
-                    .and(path(format!(
-                        "/api/v1/users/fixture/orgs/{firm}/permissions"
-                    )))
-                    .respond_with(
-                        ResponseTemplate::new(200)
-                            .set_body_json(serde_json::json!({"can_create_repository": true})),
-                    )
-                    .expect(1)
-                    .mount(&server)
-                    .await;
-            }
-            let result = super::preview_forgejo_mirror(&forge, "sample-matter", &origin).await;
-            if let Some(code) = expected_issue {
-                assert_eq!(result.unwrap_err().code, code);
-            } else {
-                let facts = result.unwrap();
-                assert_eq!(facts["mirror_status"], "unknown");
-                assert_eq!(facts["forgejo_owner"], firm);
-                assert_eq!(facts["source_repository_url"], origin);
-                assert!(facts["repository_url"].is_null());
-            }
-            assert!(server
-                .received_requests()
-                .await
-                .unwrap()
-                .iter()
-                .all(|request| request.method == reqwest::Method::GET));
-        }
-    }
-
-    #[tokio::test]
     async fn project_mirror_reads_only_the_owning_firms_projected_identity() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
         use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
@@ -14982,19 +14819,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn project_mirror_status_and_repair_recover_after_forgejo_denies_access() {
+    async fn project_mirror_status_distinguishes_hidden_rejected_and_denied_repositories() {
         use wiremock::matchers::{header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
         let code = "sample-matter";
         let origin = "https://github.com/sample-firm/sample-matter";
-        let repository = "/sample-firm/sample-matter";
-        let url = format!("{}{repository}", server.uri());
         let forge = cloud::ForgejoForge::new(&server.uri(), "sample-firm", "fixture").unwrap();
-        let route = format!("/api/v1/repos{repository}");
+        let route = "/api/v1/repos/sample-firm/sample-matter";
         Mock::given(method("GET"))
-            .and(path(&route))
+            .and(path(route))
             .respond_with(ResponseTemplate::new(404))
             .expect(1)
             .mount(&server)
@@ -15006,15 +14841,14 @@ mod tests {
         assert_eq!(hidden["forgejo_status"], "unavailable");
         assert_eq!(hidden["forgejo_issue"]["code"], "repository_not_visible");
         server.reset().await;
-        for (provider_status, expected_status, expected_code) in [
-            (401, StatusCode::UNPROCESSABLE_ENTITY, "credential_rejected"),
-            (403, StatusCode::FORBIDDEN, "access_denied"),
-        ] {
+        for (provider_status, expected_code) in
+            [(401, "credential_rejected"), (403, "access_denied")]
+        {
             Mock::given(method("GET"))
-                .and(path(&route))
+                .and(path(route))
                 .and(header("Authorization", "token fixture"))
                 .respond_with(ResponseTemplate::new(provider_status))
-                .expect(2)
+                .expect(1)
                 .mount(&server)
                 .await;
             let read = super::forgejo_mirror_payload(
@@ -15024,48 +14858,9 @@ mod tests {
             assert_eq!(read["forgejo_status"], "unavailable");
             assert_eq!(read["forgejo_issue"]["code"], expected_code);
             assert!(read["forgejo"].is_null());
-            let error = super::repair_forgejo_mirror(&forge, code, origin)
-                .await
-                .unwrap_err();
-            let response = error.into_response();
-            assert_eq!(response.status(), expected_status);
-            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let failure: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(failure["error"], expected_code);
-            assert_eq!(failure["remedy"], read["forgejo_issue"]["remedy"]);
-
             server.verify().await;
             server.reset().await;
         }
-
-        let forge = cloud::ForgejoForge::new(&server.uri(), "sample-firm", "rotated").unwrap();
-        Mock::given(method("GET"))
-            .and(path(&route))
-            .and(header("Authorization", "token rotated"))
-            .respond_with(ResponseTemplate::new(404))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/api/v1/orgs/sample-firm/repos"))
-            .and(header("Authorization", "token rotated"))
-            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
-                "html_url": url,
-                "name": code,
-                "owner": { "login": "sample-firm" },
-                "private": true
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let repaired = super::repair_forgejo_mirror(&forge, code, origin)
-            .await
-            .unwrap();
-        assert_eq!(repaired["mirror_status"], "created");
-        assert_eq!(repaired["forgejo_owner"], "sample-firm");
-        assert_eq!(repaired["repository_url"], url);
-        assert_eq!(repaired["source_repository_url"], origin);
     }
 
     #[tokio::test]

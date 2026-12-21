@@ -1073,7 +1073,6 @@ async fn dbos_schedules(
         });
 
     Ok(dbos_engine::Schedules {
-        forge_parity: true,
         daily_cost_export,
         linear_backlog,
         project_recovery,
