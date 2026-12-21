@@ -564,7 +564,7 @@ mod tests {
 
     /// Production: the workspace and CLI sign-in answer on
     /// [`views::brand::PRODUCTION_HOST`] alone, and every admitted Brand `www`
-    /// host keeps its client portal.
+    /// host keeps its `/portal` pages.
     #[tokio::test]
     async fn production_serves_the_workspace_on_the_firm_host_and_portals_on_every_brand() {
         use axum::body::Body;

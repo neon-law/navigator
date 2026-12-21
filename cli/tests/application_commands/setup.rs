@@ -1063,7 +1063,8 @@ async fn a_letter_falls_back_to_the_compiled_letterhead_and_ci_refuses_to() {
         "{}",
         ran.stderr
     );
-    let host = views::brand::BrandKey::Vesta.canonical_host();
+    // A production Brand's session is stored under the Firm host.
+    let host = views::brand::firm_host(views::brand::BrandKey::Vesta.canonical_host());
     let expired = json!({ "hosts": { format!("https://{host}"): {
         "token": "navigator-session", "role": "lawyer", "expires_at": 1,
     } } });
