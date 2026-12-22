@@ -155,8 +155,8 @@ pub struct DraftArgs {
     /// A retainer or deposit: unearned money, which always collects into trust.
     #[arg(long)]
     advance: bool,
-    /// Where the payment lands. Unset, billed work collects into Operating (it is earned when invoiced) and an
-    /// --advance into trust.
+    /// Where the payment lands. Unset, every invoice collects into the matter's state IOLTA; `operating` is the
+    /// exception for earned work, never an --advance.
     #[arg(long, value_enum)]
     account: Option<Account>,
     /// Why this invoice collects into Operating, kept with the approval; defaults to earned work.
@@ -723,7 +723,7 @@ mod tests {
             (Some("net_30"), None)
         );
         assert!(body(&["create", "--line", "A=1", "--write-off", "2:x"]).is_err());
-        // Unset, the server collects earned work into Operating with a default reason.
+        // An explicit Operating exception with no reason takes the server's default reason.
         let earned = body(&["create", "--line", "A=1", "--account", "operating"]).unwrap();
         assert!(earned["operating_reason"].is_null());
         assert!(body(&[

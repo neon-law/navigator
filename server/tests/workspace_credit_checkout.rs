@@ -27,7 +27,7 @@ async fn checkout_retries_and_confirms_one_credit_in_the_projects_trust_account(
         std::env::set_var("NAVIGATOR_STRIPE_API_BASE", stripe.uri());
         let account = "acct_SyntheticCredit";
         std::env::set_var("NAVIGATOR_STRIPE_TRUST_ROUTES", json!([
-            {"firm":firm,"state":"NV","account":account,"dedicated_nevada":true}
+            {"firm":firm,"state":"NV","account":account,"dedicated":true}
         ]).to_string());
         assert_eq!(firm_secrets::stripe_mode().unwrap(), firm_secrets::Mode::Sandbox);
         let kms = cloud::FakeKms::new("synthetic-credit-kms");

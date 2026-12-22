@@ -128,7 +128,7 @@ async fn signing_secrets(state: &AppState, firm: uuid::Uuid) -> Vec<String> {
         resolve_firm_credential, IntegrationProvider, IntegrationSecretKind,
     };
     let mut secrets = Vec::new();
-    for account in [Account::Operating, Account::Nevada] {
+    for account in Account::ALL {
         let kind = IntegrationSecretKind::stripe(account, KeyKind::Webhook);
         if let Ok(secret) = resolve_firm_credential(
             &state.application_store,

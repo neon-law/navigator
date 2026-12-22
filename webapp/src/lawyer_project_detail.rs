@@ -250,6 +250,10 @@ pub struct LawyerDetailView {
     /// The matter's primary jurisdiction (`Project::jurisdiction_id`) by name; `None` until one is set.
     #[serde(default)]
     pub jurisdiction: Option<String>,
+    /// The IOLTA the matter's invoices collect into (`NV IOLTA`), from the Firm's Stripe trust routes; `None`
+    /// when no route serves the matter, so its trust invoices are refused.
+    #[serde(default)]
+    pub trust_account: Option<String>,
     #[serde(default)]
     pub onboarding_jurisdiction: Option<String>,
     #[serde(default)]
@@ -675,6 +679,12 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             .map(|jurisdiction| jurisdiction.name),
         None => None,
     };
+    // A matter with no state of its own may fall back to the Nevada IOLTA, so name the route's state.
+    let trust_account = store::firm_secrets::stripe_trust_route(&application_store, &project)
+        .await
+        .ok()
+        .flatten()
+        .map(|route| format!("{} IOLTA", route.state));
     let (repository_url, last_committed_at) = project_source(&application_store, &project).await;
     let onboarding_status =
         store::projects::onboarding_status(&application_store, id, &project.code)
@@ -1339,6 +1349,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         brand: project.brand,
         brand_name,
         jurisdiction,
+        trust_account,
         onboarding_jurisdiction: project.onboarding_jurisdiction,
         entity_name,
         opened_at: project.inserted_at,

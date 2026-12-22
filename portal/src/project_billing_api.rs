@@ -19,8 +19,9 @@
 //! Customer is reused per Stripe account (`store::stripe_customers`).
 //!
 //! **Where the money lands.** The matter's state IOLTA, else the Firm's
-//! Nevada IOLTA where that is permitted (`store::firm_secrets::stripe_trust_route`).
-//! A missing trust route never selects Operating. Any firm lawyer on the
+//! Nevada IOLTA where that is permitted (`store::firm_secrets::stripe_trust_route`),
+//! for every invoice; earned money then moves IOLTA → Operating. A missing
+//! trust route never selects Operating. By exception, any firm lawyer on the
 //! matter may approve Operating for one invoice of earned work with a
 //! reason; the approval is the audit record and the batch is pinned to it.
 //!
@@ -342,7 +343,7 @@ pub(crate) async fn stripe_client<'a>(
         live,
     )?;
     Ok(match route {
-        Some(route) if route.dedicated_nevada => {
+        Some(route) if route.dedicated => {
             if client.account_id().await? != route.account {
                 return Err(InvoiceGenerationError::StripeUnavailable);
             }
@@ -481,28 +482,16 @@ pub(crate) async fn generate_invoice(
     {
         return Err(InvoiceGenerationError::PreviewChanged);
     }
-    // An invoice of earned work (time already worked, expenses the firm already paid) collects into the Firm's
-    // Operating account: earned fees never sit in trust (Waleed, 2026-12-07). The approval is recorded under the
-    // lawyer creating the draft. A flat fee may be an advance for work not yet done; unearned money collects into
-    // trust, never Operating.
-    let operating = flat_fee_cents
-        .is_none()
-        .then(|| invoice_destinations::OperatingRequest {
-            reason: input
-                .operating_reason
-                .as_deref()
-                .map(str::trim)
-                .filter(|reason| !reason.is_empty())
-                .unwrap_or(invoice_destinations::EARNED_WORK)
-                .to_owned(),
-        })
-        .or_else(|| {
-            input
-                .operating_reason
-                .as_deref()
-                .map(|reason| invoice_destinations::OperatingRequest {
-                    reason: reason.to_owned(),
-                })
+    // Every invoice collects into the matter's state IOLTA; earned money then moves IOLTA → Operating. Operating
+    // is the exception: a firm lawyer on the matter asks for it with a reason, recorded as the approval, and never
+    // for a flat fee that may be unearned.
+    let operating = input
+        .operating_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(|reason| invoice_destinations::OperatingRequest {
+            reason: reason.to_owned(),
         });
     let route = invoice_destinations::choose(route, operating.as_ref(), flat_fee_cents.is_some())?;
     let kind = route.as_ref().map_or(

@@ -566,10 +566,6 @@ pub struct GenerateInvoiceView {
     /// Sent invoices still open on the matter: work on one of them must not be billed again.
     #[serde(default)]
     pub open_invoices: Vec<String>,
-    /// The invoice bills earned work (time and reimbursed expenses), so it collects into the Firm's Operating
-    /// account; a flat fee follows the trust rules.
-    #[serde(default)]
-    pub earned: bool,
 }
 
 /// The human word and chip tone for an entry's billing status. `Reserved`
@@ -1701,10 +1697,10 @@ fn advance_deposit_form(code: &str, csrf: &str, advance: &AdvanceDepositView) ->
 fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Element {
     rsx! {
         p { class: "nav-muted",
-            {match (generate.earned, generate.stripe_iolta) {
-                (true, _) => "This creates an unsent Stripe draft collected into the Firm's Operating account: it bills earned work, so the payment belongs to the firm.",
-                (false, Some(true)) => "This creates an unsent Stripe draft collected into the trust account below. Before sending it, verify the payment belongs there.",
-                _ => "No trust account receives this matter's payments. A flat fee that is not yet earned collects into trust: link the state's IOLTA, or, if the fee agreement makes it earned, approve the Firm's Operating account with a reason.",
+            {if generate.stripe_iolta == Some(true) {
+                "This creates an unsent Stripe draft collected into the trust account below. Earned fees then move from trust to Operating."
+            } else {
+                "No trust account receives this matter's payments: link the state's IOLTA, or, by exception, approve the Firm's Operating account for earned work with a reason."
             }}
         }
         if !generate.open_invoices.is_empty() {
@@ -1771,9 +1767,9 @@ fn confirm_step(code: &str, csrf: &str, generate: &GenerateInvoiceView) -> Eleme
             if !generate.held.is_empty() {
                 input { r#type: "hidden", name: "hold", value: "{held_ids(generate, None, None).iter().map(ToString::to_string).collect::<Vec<_>>().join(\",\")}" }
             }
-            if generate.flat_fee && generate.stripe_iolta != Some(true) {
+            if !generate.flat_fee || generate.stripe_iolta != Some(true) {
                 label { class: "matter-billing-operating",
-                    "Collect into Operating instead (earned work only) — reason"
+                    "By exception, collect into Operating instead (earned work only) — reason"
                     textarea {
                         class: "nav-input",
                         name: "operating_reason",
@@ -2398,25 +2394,6 @@ pub(crate) async fn read_generate(
             });
         }
     }
-    // Earned work collects into Operating (as the command decides); check that account's credential.
-    let earned = flat_fee_cents.is_none();
-    if earned
-        && kind != firm_secrets::IntegrationSecretKind::StripeOperatingAppKey
-        && !firm_secrets::stripe_credential_configured(
-            application_store,
-            firm,
-            firm_secrets::IntegrationSecretKind::StripeOperatingAppKey,
-        )
-        .await
-        .map_err(server_error)?
-    {
-        return Ok(GenerateInvoiceView {
-            note: Some(
-                "Configure the Firm's Operating Stripe credential before creating a draft.".into(),
-            ),
-            ..Default::default()
-        });
-    }
     let digest = store::billing_batches::invoice_destination_digest(
         store::billing_batches::preview_digest(&entries, &unbilled_costs, flat_fee_cents),
         Some(route.is_some()),
@@ -2485,12 +2462,11 @@ pub(crate) async fn read_generate(
         flat_fee: flat_fee_cents.is_some(),
         note: None,
         digest,
-        stripe_iolta: if earned { Some(false) } else { stripe_iolta },
-        trust_state: route.filter(|_| !earned).map(|route| route.state),
+        stripe_iolta,
+        trust_state: route.map(|route| route.state),
         advance,
         held: left_off,
         open_invoices,
-        earned,
     })
 }
 
@@ -3413,12 +3389,11 @@ mod tests {
                 resuming: false,
                 flat_fee: false,
                 digest: "digest-of-the-reviewed-compose".to_string(),
-                stripe_iolta: None,
-                trust_state: None,
+                stripe_iolta: Some(true),
+                trust_state: Some("CA".to_string()),
                 advance: None,
                 held: Vec::new(),
                 open_invoices: vec!["WE7DEXVW-0001 ($850.85, $850.85 due)".to_string()],
-                earned: true,
             },
             true,
         );
@@ -3454,14 +3429,18 @@ mod tests {
             "missing [name=\"digest\" value=\"digest-of-the-reviewed-compose\"]"
         );
         assert!(html.contains(r#"href="/app/projects/acme/billing""#));
-        // Earned work collects into Operating with no reason to type.
+        // Earned work collects into the state IOLTA; Operating is an optional, reasoned exception.
         assert!(
-            html.contains("Operating account: it bills earned work"),
-            "missing the Operating explanation"
+            html.contains("collected into the trust account below"),
+            "missing the trust explanation"
         );
         assert!(
-            !html.contains("name=\"operating_reason\""),
-            "an Operating reason field is shown"
+            html.contains("Trust destination: CA"),
+            "missing the trust destination"
+        );
+        assert!(
+            html.contains("name=\"operating_reason\"") && !html.contains("required"),
+            "the Operating exception is missing or required"
         );
     }
 

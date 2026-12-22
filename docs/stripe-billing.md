@@ -14,18 +14,22 @@ ownership, and how the processor handles fees and chargebacks. Keep the bank ver
 Configure `NAVIGATOR_STRIPE_TRUST_ROUTES` in that deployment with a JSON array. Each entry has the Firm UUID in `firm`,
 the two-letter `state`, and the verified Stripe account ID in `account`. Account IDs must be distinct across
 destinations. A Nevada route may list `fallback_states`: states whose matters collect into the Nevada IOLTA while they
-have no trust account of their own, listed only once the Firm has confirmed that state's rules allow it. Billed time and
-reimbursed expenses are earned when invoiced, so their invoice collects into the Firm's Operating account by default,
-with an [Invoice Destination Approval](glossary/invoice-destination-approval.md) recording the firm lawyer and the
-reason (`--reason` overrides the default; `--account trust` keeps an invoice in trust). An advance, a deposit, or an
-unearned flat fee collects into trust: a matter with no route is refused, and a missing route never moves unearned money
-to Operating. A configured destination with an unavailable credential blocks the draft.
+have no trust account of their own, listed only once the Firm has confirmed that state's rules allow it.
 
-Connected accounts use the Firm's platform credential (`STRIPE_OPERATING_APP_KEY`). Every customer, draft, and invoice
-item request targets the selected connected account. Trust drafts require an account distinct from the platform. A
-dedicated Nevada credential uses `dedicated_nevada: true` in its route and the Firm's `STRIPE_NEVADA_APP_KEY`. Its
-authenticated account ID must match the registered destination. Staging accepts sandbox credentials. Production accepts
-live credentials.
+Every invoice collects into the matter's state IOLTA. A retainer invoice holds the client's money there until it is
+earned; a work invoice is drawn against that retainer, and the earned money moves from the IOLTA to Operating. Billing
+straight to Operating is an exception: a firm lawyer on the matter asks for it (`--account operating`, or the reason on
+the Billing tab), and an [Invoice Destination Approval](glossary/invoice-destination-approval.md) records the lawyer and
+the reason. An advance, a deposit, or an unearned flat fee never collects into Operating. A matter with no route is
+refused, and a missing route never moves money to Operating. A configured destination with an unavailable credential
+blocks the draft. The matter's **Details** card shows its jurisdiction and the IOLTA its invoices collect into.
+
+Nevada, California, and Washington each have their own Stripe account in the Firm's Stripe organization. Their route
+sets `dedicated: true` (deployed Nevada routes may still spell it `dedicated_nevada`) and bills with that account's own
+Firm key: `STRIPE_NEVADA_APP_KEY`, `STRIPE_CALIFORNIA_APP_KEY`, or `STRIPE_WASHINGTON_APP_KEY`. The key's authenticated
+account ID must match the route's `account`. Any other state uses a connected account on the Firm's platform credential
+(`STRIPE_OPERATING_APP_KEY`), and every request targets that connected account. Staging accepts sandbox credentials.
+Production accepts live credentials.
 
 Store each account's provider key through Firm integration secrets: a stored key makes that account usable, with no
 deployment switch. On GKE, the deployment-owned `navigator-stripe-routing` ConfigMap supplies the `trust-routes` entry

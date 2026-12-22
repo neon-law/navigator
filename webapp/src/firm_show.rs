@@ -60,8 +60,8 @@ pub struct SecretMetadataRow {
 pub struct TrustRouteRow {
     pub state: String,
     pub account: String,
-    /// Billed with the Nevada key; every other route uses the Operating key.
-    pub dedicated_nevada: bool,
+    /// Billed with the state account's own key; otherwise the Operating key.
+    pub dedicated: bool,
     /// States that collect into this IOLTA while they have none of their own.
     pub fallback_states: Vec<String>,
 }
@@ -289,6 +289,8 @@ fn secret_kind_choices() -> Vec<Choice> {
         Choice::new("twilio_auth_token", "Twilio auth token"),
         Choice::new("docusign_connection", "DocuSign connection"),
         Choice::new("stripe_nevada_app_key", "STRIPE_NEVADA_APP_KEY"),
+        Choice::new("stripe_california_app_key", "STRIPE_CALIFORNIA_APP_KEY"),
+        Choice::new("stripe_washington_app_key", "STRIPE_WASHINGTON_APP_KEY"),
         Choice::new("stripe_operating_app_key", "STRIPE_OPERATING_APP_KEY"),
     ]
 }
@@ -612,7 +614,7 @@ pub async fn get_firm_show() -> Result<FirmShowView, ServerFnError> {
         .map(|route| TrustRouteRow {
             state: route.state,
             account: route.account,
-            dedicated_nevada: route.dedicated_nevada,
+            dedicated: route.dedicated,
             fallback_states: route.fallback_states,
         })
         .collect();
@@ -1220,11 +1222,20 @@ fn stripe_billing(fields: &FirmFields) -> Element {
             .iter()
             .any(|row| row.kind == kind && row.status == "active")
     };
-    let (operating, nevada) = (
-        key_on("stripe_operating_app_key"),
-        key_on("stripe_nevada_app_key"),
-    );
-    let accounts = [("Operating", operating), ("Nevada IOLTA", nevada)];
+    let operating = key_on("stripe_operating_app_key");
+    let accounts = [
+        ("Operating", operating),
+        ("Nevada IOLTA", key_on("stripe_nevada_app_key")),
+        ("California IOLTA", key_on("stripe_california_app_key")),
+        ("Washington IOLTA", key_on("stripe_washington_app_key")),
+    ];
+    // A dedicated route bills with its state account's own key.
+    let route_on = |route: &TrustRouteRow| match (route.dedicated, route.state.as_str()) {
+        (true, "NV") => key_on("stripe_nevada_app_key"),
+        (true, "CA") => key_on("stripe_california_app_key"),
+        (true, "WA") => key_on("stripe_washington_app_key"),
+        _ => operating,
+    };
     let status = |on: bool| if on { "On" } else { "Off: no secret key" };
     rsx! {
         section { id: "firm-stripe-billing",
@@ -1261,7 +1272,7 @@ fn stripe_billing(fields: &FirmFields) -> Element {
                             for route in fields.trust_routes.iter() {
                                 tr { key: "{route.state}",
                                     td { "{route.state}" }
-                                    td { {status(if route.dedicated_nevada { nevada } else { operating })} }
+                                    td { {status(route_on(route))} }
                                     td { "{route.account}" }
                                     td { "{route.fallback_states.join(\", \")}" }
                                 }
@@ -1844,18 +1855,27 @@ mod tests {
         let html = render(Some(FirmFields {
             can_view_secrets: true,
             stripe_mode: "live".to_string(),
-            secrets: vec![key("stripe_operating_app_key")],
+            secrets: vec![
+                key("stripe_operating_app_key"),
+                key("stripe_washington_app_key"),
+            ],
             trust_routes: vec![
                 TrustRouteRow {
                     state: "CA".to_string(),
                     account: "acct_State".to_string(),
-                    dedicated_nevada: false,
+                    dedicated: false,
                     fallback_states: vec!["UT".to_string()],
                 },
                 TrustRouteRow {
                     state: "NV".to_string(),
                     account: "acct_Nevada".to_string(),
-                    dedicated_nevada: true,
+                    dedicated: true,
+                    fallback_states: Vec::new(),
+                },
+                TrustRouteRow {
+                    state: "WA".to_string(),
+                    account: "acct_Washington".to_string(),
+                    dedicated: true,
                     fallback_states: Vec::new(),
                 },
             ],
@@ -1864,6 +1884,14 @@ mod tests {
         assert!(html.contains(r#"id="firm-stripe-billing""#), "{html}");
         assert!(html.contains("live mode"), "{html}");
         assert!(html.contains("<td>Operating</td><td>On</td>"), "{html}");
+        assert!(
+            html.contains("<td>Washington IOLTA</td><td>On</td>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<td>WA</td><td>On</td><td>acct_Washington</td>"),
+            "{html}"
+        );
         assert!(
             html.contains("<td>Nevada IOLTA</td><td>Off: no secret key</td>"),
             "{html}"
