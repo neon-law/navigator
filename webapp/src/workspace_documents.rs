@@ -994,6 +994,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_closed_matter_is_one_row_that_opens_its_tree() {
+        let html =
+            dioxus_ssr::render_element(documents_body(&page("matter", DocFilters::default())));
+        assert!(
+            html.contains("Open sample-divorce documents")
+                && html.contains(r#"href="/app/projects/sample-divorce/documents""#),
+            "{html}"
+        );
+        assert!(!html.contains("letter.txt"), "{html}");
+    }
+
     fn page(view: &str, filters: DocFilters) -> DocumentsPage {
         page_with(fixture(), view, filters)
     }

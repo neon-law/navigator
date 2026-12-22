@@ -1104,6 +1104,30 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[tokio::test]
+    async fn a_manifest_attorney_carries_each_bar_license_into_the_chrome() {
+        let manifest: views::brand_bundle::BrandManifest = serde_yaml::from_str(
+            "version: 1\nbrand:\n  firm_attorneys:\n    - name: Aquarius Lumen\n      licenses:\n        \
+             - jurisdiction: Idaho\n          number: \"4242\"\n          license_url: https://bar.example.com/4242\n",
+        )
+        .unwrap();
+        let branding = views::brand::Branding::from_manifest(&manifest);
+        let chrome =
+            views::brand::scope(branding, async { chrome_for(&branding.firm, Vec::new()) }).await;
+        assert_eq!(chrome.attorneys.len(), 1);
+        assert_eq!(chrome.attorneys[0].name, "Aquarius Lumen");
+        let license = &chrome.attorneys[0].licenses[0];
+        assert_eq!(
+            (
+                license.jurisdiction.as_str(),
+                license.number.as_str(),
+                license.license_url.as_str()
+            ),
+            ("Idaho", "4242", "https://bar.example.com/4242")
+        );
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
     async fn every_brand_renders_only_its_firms_jta_standing() {
         let expected = JTA_STANDING.to_string();
 

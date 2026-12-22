@@ -447,4 +447,20 @@ pub(crate) mod tests {
         assert_eq!(rows[0].event, "D.I. 1 · Entry 1");
         assert_eq!(rows[0].date, "");
     }
+
+    #[test]
+    fn a_filed_entry_with_its_document_and_loose_dates_print_as_recorded() {
+        let mut filed = entry("20", "motion", Some("1/2/26"), None);
+        filed.document_asset_id = Some(Uuid::now_v7());
+        let mut undated = deadline("not a date", "open");
+        undated.authority = "  ".to_string();
+        let rows = timeline_events(&[filed], &[undated], "Sample matter", "Sample LLC");
+        let filed = rows.iter().find(|row| row.status == "Filed").unwrap();
+        assert_eq!(filed.date, "2 Jan 26");
+        let undated = rows.iter().find(|row| row.date == "not a date").unwrap();
+        assert_eq!(
+            undated.event,
+            crate::project_deadlines::authority_kind_label("court_order")
+        );
+    }
 }

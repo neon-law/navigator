@@ -947,5 +947,48 @@ mod tests {
             assert_eq!(rows[0].due, "not a date");
             assert!(!rows[0].overdue);
         }
+
+        #[test]
+        fn alaska_hawaii_and_foreign_clocks_name_their_zone() {
+            let zone_of = |tz: &str| {
+                deadline_rows(
+                    &[deadline("2026-12-22T18:00:00Z", "open", None)],
+                    now(),
+                    false,
+                    tz.parse().ok(),
+                )[0]
+                .zone
+                .clone()
+            };
+            assert_eq!(zone_of("America/Anchorage"), "AKT");
+            assert_eq!(zone_of("Pacific/Honolulu"), "HT");
+            assert_eq!(zone_of("Europe/London"), "GMT");
+        }
+
+        #[test]
+        fn an_all_day_date_and_an_unreadable_instant_sort_without_a_clock() {
+            let mut civil = deadline("2026-12-22T18:00:00Z", "open", None);
+            civil.due_on = Some(store::project_deadlines::DueOn {
+                date: chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap(),
+                timezone: "America/Los_Angeles"
+                    .parse::<store::projects::CalendarZone>()
+                    .unwrap(),
+                cutoff: None,
+            });
+            let rows = deadline_rows(
+                &[
+                    deadline("2026-12-23T18:00:00Z", "open", None),
+                    deadline("not a date", "open", None),
+                    civil,
+                ],
+                now(),
+                false,
+                None,
+            );
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].due, "not a date");
+            let all_day = rows.iter().find(|row| row.date == "2026-12-24").unwrap();
+            assert!(all_day.time.is_empty());
+        }
     }
 }

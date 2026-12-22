@@ -366,6 +366,25 @@ mod tests {
     }
 
     #[test]
+    fn unclaimed_exhibits_sort_dated_first_and_show_their_confidence() {
+        let undated = exhibit_asset("b-undated.pdf", Some(evidence(&[], None)));
+        let later = exhibit_asset("c-later.pdf", Some(evidence(&[], Some("2026-02-01"))));
+        let earlier = exhibit_asset("a-earlier.pdf", Some(evidence(&[], Some("2026-01-01"))));
+        let mut view = index(&[undated, later, earlier], "c");
+        let labels: Vec<&str> = view.unclaimed.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["a-earlier.pdf", "c-later.pdf", "b-undated.pdf"]);
+        view.unclaimed[0].confidence = Some("inferred".into());
+        view.unclaimed[1].confidence = Some("reported".into());
+        let html = dioxus_ssr::render_element(super::EvidenceIndexSection(
+            super::EvidenceIndexSectionProps { view },
+        ));
+        assert!(
+            html.contains("inferred") && html.contains("reported"),
+            "{html}"
+        );
+    }
+
+    #[test]
     fn an_empty_matter_indexes_empty() {
         let view = index(&[], "c");
         assert_eq!(view, EvidenceIndexView::default());

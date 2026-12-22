@@ -545,6 +545,28 @@ mod server {
             })
             .await;
         }
+
+        /// A matter whose repository sits on the configured forge, but whose Firm projects no forge
+        /// identity, cannot verify its published Drafts: the overview says so rather than reading stale bodies.
+        #[tokio::test]
+        async fn a_forge_matter_without_a_projected_identity_is_unverified() {
+            store::test_support::with_native_application_fixture(|db, _| async move {
+                let storage: Arc<dyn cloud::StorageService> =
+                    Arc::new(store::test_support::MemoryStorage::default());
+                let mut project =
+                    store::test_support::seed_project(&db, "Synthetic forge overview").await;
+                project.firm_id = None;
+                project.repository_url = Some("https://forge.example.com/synthetic/matter".into());
+                std::env::set_var(
+                    cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV,
+                    "https://forge.example.com",
+                );
+                let overview = load(&db, &storage, &project).await.unwrap();
+                std::env::remove_var(cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV);
+                assert!(overview.unavailable);
+            })
+            .await;
+        }
     }
 }
 

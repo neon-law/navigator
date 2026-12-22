@@ -401,6 +401,42 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[test]
+    fn every_source_role_reads_in_words() {
+        let source = |role: &str| serde_json::json!({"role": role, "id": uuid::Uuid::nil(), "sha256_hex": "ab", "page": 1});
+        let ordered = proposal(
+            "signed_order",
+            "pending",
+            serde_json::json!({
+                "due_on": "2030-03-04",
+                "evidence": [
+                    source("signed_order"), source("trigger"),
+                    source("proof_of_service"), source("court_calendar"),
+                ],
+            }),
+        );
+        let available = (0..4)
+            .map(|index| ((uuid::Uuid::nil(), 2, index), true))
+            .collect();
+        let lawyer = row(
+            &ordered,
+            uuid::Uuid::nil(),
+            true,
+            &store::deadline_proposals::SourceLabels::default(),
+            &available,
+        );
+        let roles: Vec<_> = lawyer.sources.iter().map(|s| s.role.as_str()).collect();
+        assert_eq!(
+            roles,
+            [
+                "Signed order",
+                "Trigger",
+                "Proof of service",
+                "Court calendar"
+            ]
+        );
+    }
+
+    #[test]
     fn a_queue_row_hides_lawyer_only_sources_from_a_clerk_and_names_the_local_date() {
         let project = uuid::Uuid::nil();
         let labels = [(

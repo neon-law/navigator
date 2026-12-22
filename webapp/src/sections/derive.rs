@@ -1196,4 +1196,57 @@ mod tests {
             "no client-visible document"
         );
     }
+
+    #[test]
+    fn a_filed_document_links_through_the_lens_and_names_its_file() {
+        let shared: store::assets::Asset = serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(), "storage_key": "blobs/example", "content_type": "application/pdf",
+            "byte_size": 1, "sha256_hex": "0".repeat(64), "filename": "Order.pdf", "visibility": "client",
+            "inserted_at": "2026-03-05T20:00:00Z", "updated_at": "2026-03-05T20:00:00Z",
+        }))
+        .unwrap();
+        let mut filed = entry("40", "order", None);
+        filed.document_asset_id = Some(shared.id);
+        let mut missing = entry("41", "motion", Some(""));
+        missing.document_asset_id = Some(Uuid::now_v7());
+        missing.filed_or_served_on = Some("early spring".to_string());
+        let cases = [case("plaintiff")];
+        let assets = [shared.clone()];
+        let entries = [filed, missing];
+        let inputs = |client_lens| DocketInputs {
+            cases: &cases,
+            entries: &entries,
+            deadlines: &[],
+            assets: &assets,
+            our_names: &[],
+            code: "m",
+            client_lens,
+            now: now(),
+            zone: None,
+        };
+        let lawyer = docket(&inputs(false)).items;
+        let link = |number: &str| {
+            lawyer
+                .iter()
+                .find(|item| item.number == number)
+                .and_then(|item| item.document.clone())
+                .unwrap()
+        };
+        assert_eq!(link("40").label, "Order.pdf");
+        assert_eq!(
+            link("40").href,
+            format!("/app/projects/m/documents/{}", shared.id)
+        );
+        assert_eq!(link("41").label, "Document on file");
+        assert_eq!(
+            lawyer.iter().find(|item| item.number == "41").unwrap().date,
+            "early spring"
+        );
+        let client = docket(&inputs(true)).items;
+        assert_eq!(client.len(), 1);
+        assert_eq!(
+            client[0].document.as_ref().unwrap().href,
+            format!("/portal/projects/m/documents/{}", shared.id)
+        );
+    }
 }

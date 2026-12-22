@@ -1734,6 +1734,56 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_deadlines_list_groups_later_weeks_and_narrows_to_one_matter() {
+        let mut view = sample_agenda();
+        let detail = |effort_minutes| DeadlineDetails {
+            owner: "Example Lawyer".into(),
+            effort_minutes,
+            authority: "Synthetic briefing order".into(),
+            authority_kind: "Court order".into(),
+            source_href: None,
+            cutoff: String::new(),
+            awaiting_review: false,
+            complete_href: None,
+            internal_lead_days: None,
+            client_lead_days: None,
+        };
+        let mut next_week = view.entries[0].clone();
+        next_week.overdue = false;
+        next_week.date = view.today.checked_add_days(chrono::Days::new(8));
+        next_week.title = "Next week fixture reply".into();
+        next_week.deadline = Some(detail(90));
+        let mut later = next_week.clone();
+        later.date = view.today.checked_add_days(chrono::Days::new(30));
+        later.title = "Later fixture brief".into();
+        later.deadline = Some(detail(120));
+        view.entries = vec![next_week, later, view.entries[1].clone()];
+        view.filters.status = Some("bogus".into());
+        view.filters.term = Some("FIXTURE".into());
+        view.filters.matter = Some("sample-litigation".into());
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        for expected in [
+            "Next week",
+            "Later",
+            "Next week fixture reply",
+            "Later fixture brief",
+            "90 min est.",
+            "2 h est.",
+            "Showing sample-litigation only.",
+        ] {
+            assert!(html.contains(expected), "missing {expected}: {html}");
+        }
+        assert!(!html.contains("Completed fixture filing"), "{html}");
+        view.filters.status = Some("complete".into());
+        view.filters.term = None;
+        let completed = dioxus_ssr::render_element(agenda_body(&view, Surface::Deadlines));
+        assert!(
+            completed.contains("Completed fixture filing"),
+            "{completed}"
+        );
+    }
+
+    #[test]
     fn deadline_review_shows_the_owner_estimate_and_document_behind_the_cutoff() {
         let mut view = sample_agenda();
         view.entries[0].deadline = Some(DeadlineDetails {
@@ -2323,6 +2373,16 @@ pub(super) mod tests {
             )
             .await
             .unwrap();
+            let proposal: store::deadline_proposals::Draft =
+                serde_json::from_value(serde_json::json!({
+                    "kind": "signed_order", "title": "Synthetic proposed deadline",
+                    "timezone": "America/Los_Angeles", "due_on": "2099-03-10", "evidence": [],
+                }))
+                .unwrap();
+            let proposal_id = Uuid::now_v7();
+            store::deadline_proposals::stage(&pg, matter.id, proposal_id, None, &proposal)
+                .await
+                .unwrap();
 
             let view = server_harness::serve(
                 ViewerRole::Admin,
@@ -2334,6 +2394,15 @@ pub(super) mod tests {
             .await
             .unwrap();
             assert_eq!(view.person, Some(lawyer));
+            assert_eq!(
+                view.review,
+                vec![(
+                    matter.code.clone(),
+                    matter.name.clone(),
+                    "Synthetic proposed deadline".to_string(),
+                    proposal_id
+                )]
+            );
             assert_eq!(view.matters.len(), 2);
             assert_eq!(view.matter_rows.len(), 2);
             assert!(view.shell_person.is_some());

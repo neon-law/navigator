@@ -700,6 +700,14 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "server")]
+    #[test]
+    fn the_country_options_come_from_the_offline_index() {
+        let names = country_names();
+        assert!(names.iter().any(|name| name == "Ireland"));
+        assert_eq!(names.len(), geotime::countries().len());
+    }
+
+    #[cfg(feature = "server")]
     #[tokio::test]
     async fn the_world_view_is_matched_only_on_the_world_route() {
         let view = crate::public_chrome::in_public_request(

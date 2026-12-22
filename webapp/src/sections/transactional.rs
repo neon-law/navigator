@@ -1163,6 +1163,36 @@ pub mod derive {
                 0
             );
         }
+
+        #[test]
+        fn each_deliverable_reads_its_standing_and_a_lawyer_sees_its_holds() {
+            use store::signatures::SignatureState;
+            let mut signed = agreement("client_signature");
+            signed.signatures = vec![signature(SignatureState::Completed)];
+            let approved = agreement("generate_pdf");
+            let drafting = agreement("lawyer_review");
+            let statuses: Vec<String> = checklist(&[&signed, &approved, &drafting], "m", true)
+                .into_iter()
+                .map(|item| item.status)
+                .collect();
+            assert_eq!(statuses, ["Signed", "Approved", "Drafting"]);
+
+            let mut held = agreement("generate_pdf");
+            held.holds.push(Hold {
+                text: "Confirm the synthetic board consent.".into(),
+                fragment: "section-ii-p2".into(),
+            });
+            let rows = open_terms(&[&held], "m", true);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].kind, "Hold");
+            assert!(rows[0].href.ends_with("#section-ii-p2"));
+            assert!(open_terms(&[&held], "m", false).is_empty());
+
+            let mut sent = agreement("client_signature");
+            sent.signatures = vec![signature(SignatureState::Requested)];
+            sent.signer_names = vec![String::new()];
+            assert_eq!(signatures(&[&sent])[0].detail, "Sent 2026-10-08");
+        }
     }
 }
 
@@ -1176,6 +1206,7 @@ mod tests {
     fn numbers_read_grouped_and_as_percentages() {
         assert_eq!(grouped(6_200_000), "6,200,000");
         assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(-1_250_000), "-1,250,000");
         assert_eq!(percent(6250), "62.50%");
         assert_eq!(percent(5), "0.05%");
     }
