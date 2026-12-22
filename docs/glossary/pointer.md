@@ -13,7 +13,11 @@ document's extension and its path below that Matter Folder. With `kind: pleading
 
 Code: `model::document_pointers::DocumentPointer`.
 
-`navigator project sync` uploads or downloads those bytes. Navigator writes `.yaml` and also reads `.yml`.
+`navigator project sync` uploads or downloads those bytes. Navigator writes `.yaml` and also reads `.yml`. A matching
+live reslug can move its Pointer locally during `navigator project gate --check`. A soft-deleted chain still raises a
+finding and keeps its Pointer for review. From a Project checkout, document reslug and retirement land the associated
+Pointer change through Project review.
+
 `navigator project gate --check` reports a Pointer whose path Git ignores.
 
 A Pointer is reviewed in a pull request like any other source: changing its `visibility` to `client` is a client-release

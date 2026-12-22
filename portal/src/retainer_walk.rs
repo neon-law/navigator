@@ -911,14 +911,16 @@ pub async fn send_intake_post(
 /// `custom_text`), so keying on the question alone would bleed one field's
 /// answer into another. Surfaces a batch-coverage proposal (`source =
 /// extracted`) the same way, so the walk can offer it as a default to confirm.
-async fn prior_answer_row(
+/// A Project Answer from another Notation on this Project fills the same
+/// slot when this Notation has no row yet.
+async fn prior_for_walk(
     application_store: &store::application_store::ApplicationStore,
     notation_id: Uuid,
     question_id: Uuid,
     state_name: &str,
     person_id: Uuid,
-) -> Option<store::answers::Answer> {
-    store::answers::latest_for_state(
+) -> Option<store::answers::WalkPrior> {
+    store::answers::prior_for_walk(
         application_store,
         question_id,
         state_name,
@@ -1011,17 +1013,21 @@ pub(crate) async fn resolve_walker_step(
     };
 
     // Pre-fill any prior answer for this (state, person) pair so navigating back
-    // re-displays without mutating durable state.
-    let prior_answer = prior_answer_row(
+    // re-displays without mutating durable state. A Project Answer from another
+    // Notation on this Project is the confirm default when this Notation has none.
+    let prior = prior_for_walk(
         &state.application_store,
         notation_id,
         question.id,
         &question.code,
         person_id,
     )
-    .await
-    .map(|a| store::answers::display_value(&a.value))
-    .unwrap_or_default();
+    .await;
+    let prior_answer = prior
+        .as_ref()
+        .map(|a| store::answers::display_value(&a.answer.value))
+        .unwrap_or_default();
+    let reused_from_notation = prior.and_then(|a| a.source_notation);
 
     // The chrome names the actual template (e.g. "Retainer Agreement",
     // "Closing Letter") rather than hard-coding the retainer.
@@ -1066,6 +1072,7 @@ pub(crate) async fn resolve_walker_step(
         answer_type: question.answer_type,
         help_text: question.help_text,
         prior_answer,
+        reused_from_notation,
         country_options,
         choices,
         person_candidates,
@@ -1119,7 +1126,7 @@ async fn step_json(
                 .ok()
                 .flatten()
                 .map_or_else(Uuid::nil, |n| n.person_id);
-            let prior = prior_answer_row(
+            let prior = prior_for_walk(
                 &state.application_store,
                 notation_id,
                 question.id,
@@ -1129,8 +1136,9 @@ async fn step_json(
             .await;
             let prior_answer = prior
                 .as_ref()
-                .map(|a| store::answers::display_value(&a.value));
-            let prior_source = prior.as_ref().map(|a| a.source.clone());
+                .map(|a| store::answers::display_value(&a.answer.value));
+            let prior_source = prior.as_ref().map(|a| a.answer.source.clone());
+            let reused_from = prior.as_ref().and_then(|a| a.source_notation.clone());
             axum::Json(serde_json::json!({
                 "notation_id": notation_id,
                 "complete": false,
@@ -1143,6 +1151,7 @@ async fn step_json(
                     "candidates": candidates,
                     "prior_answer": prior_answer,
                     "prior_source": prior_source,
+                    "reused_from": reused_from,
                 },
             }))
             .into_response()
@@ -4634,6 +4643,7 @@ mod tests {
             value,
             source: store::answers::SOURCE_LAWYER.to_string(),
             authored_by_person_id: None,
+            expires_at: None,
             inserted_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         }

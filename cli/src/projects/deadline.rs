@@ -948,6 +948,29 @@ async fn create_confirmed(
     )
 }
 
+/// `--owner` takes a Person email or Person UUID.
+pub(crate) fn owner_person(input: &str) -> std::result::Result<String, String> {
+    let input = input.trim();
+    if Uuid::parse_str(input).is_ok() || input.contains('@') {
+        return Ok(input.to_string());
+    }
+    Err("pass a Person email or Person id".into())
+}
+
+async fn resolve_owner(base: &str, token: &str, owner: Option<&str>) -> Result<Option<Uuid>> {
+    let Some(owner) = owner.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if let Ok(id) = Uuid::parse_str(owner) {
+        return Ok(Some(id));
+    }
+    remote::find_visible_person(&reqwest::Client::new(), base, token, owner)
+        .await?
+        .map(|person| person.id)
+        .ok_or_else(|| anyhow!("no Person with email `{owner}` — pass a Person email or Person id"))
+        .map(Some)
+}
+
 pub(crate) fn effort_minutes(input: &str) -> std::result::Result<i32, String> {
     if input == "0" {
         return Ok(0);
@@ -1052,7 +1075,7 @@ pub async fn create(
     authority: Option<String>,
     source: Option<String>,
     source_document: Option<Uuid>,
-    owner: Option<Uuid>,
+    owner: Option<String>,
     calendar_role: String,
     category: Option<String>,
     internal_lead_days: Option<i64>,
@@ -1076,6 +1099,7 @@ pub async fn create(
                 return Ok(preview);
             }
             let (base, token, id, code) = coordinates_with_code(host, project).await?;
+            let owner = resolve_owner(&base, &token, owner.as_deref()).await?;
             let mut body = serde_json::Map::new();
             let object = &mut body;
             insert(object, "due_at", due_at);
@@ -1182,7 +1206,7 @@ pub async fn update(
     authority: Option<String>,
     source: Option<String>,
     source_document: Option<Uuid>,
-    owner: Option<Uuid>,
+    owner: Option<String>,
     calendar_role: Option<String>,
     category: Option<String>,
     internal_lead_days: Option<i64>,
@@ -1194,6 +1218,7 @@ pub async fn update(
     finish(
         async {
             let (base, token, project_id, code) = coordinates_with_code(host, project).await?;
+            let owner = resolve_owner(&base, &token, owner.as_deref()).await?;
             let mut body = serde_json::Map::new();
             let object = &mut body;
             insert(object, "title", title);
@@ -1665,7 +1690,7 @@ mod tests {
     use crate::projects::test_login::{answer, site};
     use serde_json::json;
     use std::process::ExitCode;
-    use wiremock::matchers::body_json;
+    use wiremock::matchers::{body_json, query_param};
 
     const CODE: &str = "sample-matter";
 
@@ -1900,7 +1925,7 @@ mod tests {
                 Some("Synthetic agreement".into()),
                 Some("lawyer".into()),
                 Some(document),
-                Some(owner),
+                Some(owner.to_string()),
                 "firm".into(),
                 Some(category.into()),
                 Some(7),
@@ -1981,7 +2006,7 @@ mod tests {
                 Some("Local rule 7".into()),
                 Some("lawyer".into()),
                 Some(document),
-                Some(owner),
+                Some(owner.to_string()),
                 Some("client".into()),
                 Some(category.into()),
                 Some(5),
@@ -1993,6 +2018,130 @@ mod tests {
         };
         assert_eq!(update("").await, ExitCode::SUCCESS);
         assert_eq!(update("nonsense").await, ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn owner_person_accepts_an_email_or_id() {
+        let id = Uuid::new_v4().to_string();
+        assert_eq!(
+            super::owner_person("lawyer@example.test").unwrap(),
+            "lawyer@example.test"
+        );
+        assert_eq!(super::owner_person(&id).unwrap(), id);
+        let refused = super::owner_person("not-an-id").unwrap_err();
+        assert!(
+            refused.contains("Person email") && refused.contains("Person id"),
+            "{refused}"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_owner_looks_up_a_person_email() {
+        let server = MockServer::start().await;
+        let owner = Uuid::new_v4();
+        Mock::given(method("GET"))
+            .and(path("/app/api/people"))
+            .and(query_param("filter[email]", "lawyer@example.test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": owner,
+                "email": "lawyer@example.test",
+                "name": "Synthetic Lawyer",
+                "role": "lawyer",
+            }])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/people"))
+            .and(query_param("filter[email]", "missing@example.test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            super::resolve_owner(&server.uri(), "token", Some("lawyer@example.test"))
+                .await
+                .unwrap(),
+            Some(owner)
+        );
+        assert_eq!(
+            super::resolve_owner(&server.uri(), "token", Some(&owner.to_string()))
+                .await
+                .unwrap(),
+            Some(owner)
+        );
+        assert_eq!(
+            super::resolve_owner(&server.uri(), "token", None)
+                .await
+                .unwrap(),
+            None
+        );
+        let missing = super::resolve_owner(&server.uri(), "token", Some("missing@example.test"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing.contains("no Person with email `missing@example.test`"),
+            "{missing}"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_resolves_an_owner_email_to_the_person_id() {
+        let (server, _login, door) = matter().await;
+        let owner = Uuid::new_v4();
+        Mock::given(method("GET"))
+            .and(path("/app/api/people"))
+            .and(query_param("filter[email]", "lawyer@example.test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": owner,
+                "email": "lawyer@example.test",
+                "name": "Synthetic Lawyer",
+                "role": "lawyer",
+            }])))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(door))
+            .and(body_json(json!({
+                "authority_kind": "internal",
+                "calendar_role": "firm",
+                "title": "Follow up",
+                "owner_person_id": owner,
+                "replay_key": "owner-email",
+                "client_lead_days": null,
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "deadline-1"})))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            super::create(
+                Some(&server.uri()),
+                Some(CODE),
+                Some("Follow up".into()),
+                None,
+                None,
+                None,
+                None,
+                None,
+                super::DepositionOptions::default(),
+                None,
+                super::FilingOpts::default(),
+                "internal".into(),
+                None,
+                None,
+                None,
+                Some("lawyer@example.test".into()),
+                "firm".into(),
+                None,
+                None,
+                None,
+                None,
+                Some("owner-email".into()),
+                None,
+                None,
+            )
+            .await,
+            ExitCode::SUCCESS
+        );
     }
 
     #[tokio::test]

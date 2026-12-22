@@ -439,8 +439,9 @@ deletion. Bytes left behind by a removed pointer are reported, never uploaded as
 
 A mistaken chain that never had a Pointer has no removal commit for `project sync` to act on. Retire it with `navigator
 site document retire <asset_id> --project <code> --yes-retire`; `--dry-run` reports its slug and revision count. This
-applies the same 180-day soft deletion and can be undone with `navigator site document restore`. Remove the local
-pointer and byte copy for that slug before the next project sync.
+applies the same 180-day soft deletion and can be undone with `navigator site document restore`. From a clean Project
+checkout at `origin/main`, retirement removes the Pointer and lands the change through Project review. Outside the
+checkout, `--no-checkout` acknowledges the separate Pointer removal and prints the follow-up.
 
 An inbound email thread files each attachment under `mail/<message id>/<YYYY.MM.DD>_<name>-<part>.<ext>`, skips
 signature logos and inline images, and does not file bytes the matter already holds. Rows it filed without a slug fail
@@ -457,15 +458,16 @@ destination already holds different bytes; for one release `project gate` warns 
 `documents/mail/`.
 
 A confirmed deletion calls `POST /app/api/projects/{id}/documents/{asset_id}/delete` with the commit that removed the
-pointer. The server stamps every revision of the slug chain with `deleted_at`, `purge_after` (180 days later), the
+pointer. Project sync lands confirmed Pointer removals that are still owed to `origin/main` through an isolated Project
+review. The server stamps every revision of the slug chain with `deleted_at`, `purge_after` (180 days later), the
 deleting person, and that commit. Direct retirement records the deleting person without a source commit. A soft-deleted
 document leaves the matter page and the default lists; a lawyer can still read it with the `include_deleted=true` option
 or `navigator site document log`. `navigator site document restore <asset_id> --project <code>` clears the stamps and
 returns the document with its whole revision history; the next `project sync` writes the pointer again without asking
 about the deletion a second time. The retention purge, `POST /app/api/documents/purge` (admin), runs the governed
-expunge with the `retention` category on every chain past `purge_after`. It skips a chain under a Legal Hold (`navigator
-site document hold`, `--release` to lift it) and a Project that is closed but has no `closed_repository` archive yet,
-and a purged document cannot be restored. `navigator project gate --check` never deletes.
+expunge with the `retention` category on every chain past `purge_after`. It skips a chain under a Legal Hold
+(`navigator site document hold`, `--release` to lift it) and a Project that is closed but has no `closed_repository`
+archive yet, and a purged document cannot be restored. `navigator project gate --check` never deletes.
 
 Authority captures hydrate the same way. `project sync` also reads every committed pointer under `blobs/cases/` and
 `blobs/rules/` that carries an `authority_id` and fetches its bytes from the Authority archive door, `GET
@@ -563,7 +565,10 @@ reports the move and writes neither the row nor the checkout. After a real move 
 (`--dir`, default `.`). It checks both destination paths before changing the live identity. If the live response is
 interrupted, it checks the current inventory and completes the local move when the live slug changed. If the local move
 fails after the live change, it attempts to restore the old live slug. `navigator project gate --check` reconciles a
-pointer when that recovery cannot complete.
+pointer when that recovery cannot complete. Reslug lands the Pointer move through Project review from a clean checkout
+at `origin/main`. Outside the checkout, `--no-checkout` acknowledges the separate Pointer move and prints the follow-up.
+`navigator project gate --check` can move a Pointer locally when its operative asset ID and digest match the live
+reslug. A soft-deleted chain still reports a finding and its Pointer stays in place.
 
 **A legacy kind is replaced in place.** A row can carry a free-text kind from before the closed asset-lane list, and the
 gate rejects its pointer. Pass `--kind` to `navigator site document slug` while the row is slugless; once it has a slug,

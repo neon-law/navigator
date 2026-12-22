@@ -22,6 +22,7 @@ use super::forge::{ArmOutcome, CheckVerdict, DeploymentRun, Forge, ReviewRef, Re
 use super::forge_forgejo::ForgejoForge;
 use super::lifecycle::{git, git_text};
 use super::manifest;
+use super::release_review::ReleaseForge as _;
 
 /// How often the lane re-reads the required check while it runs.
 pub const CHECK_POLL: Duration = Duration::from_secs(15);
@@ -194,6 +195,89 @@ fn verify_review_pointers(root: &Path, merge: &str, pointers: &[(String, Vec<u8>
 
 fn checkout_forge(dir: &Path) -> Result<Box<dyn Forge>> {
     Ok(Box::new(ForgejoForge::from_checkout(dir)?))
+}
+
+/// Validate the delivery lane before changing a live document.
+pub(crate) async fn prepare_document_edit(dir: &Path) -> Result<()> {
+    anyhow::ensure!(
+        git_text(dir, &["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
+        "finish the checkout's pending changes before editing a live document"
+    );
+    check_signing(dir)?;
+    check_version_pin(require_manifest(dir).as_deref(), env!("CARGO_PKG_VERSION"))?;
+    let origin = git_text(dir, &["remote", "get-url", "origin"])?;
+    super::workspace::verify_checkout_binding(dir, &origin).await?;
+    super::watch::verify_release_remotes(dir, &origin)?;
+    let forge = ForgejoForge::from_remote(&origin)?;
+    forge.source().await?.writable()?;
+    run_forge_preflight(&forge).await?;
+    git_text(dir, &["fetch", "origin", "main"])?;
+    let base = if dir.join(".jj").is_dir() {
+        anyhow::ensure!(
+            super::jj::output(dir, &["diff", "--summary"])?.is_empty(),
+            "finish the working-copy change before editing a live document"
+        );
+        super::jj_changes::change(dir, "@-")?.commit_id
+    } else {
+        git_text(dir, &["rev-parse", "HEAD"])?
+    };
+    anyhow::ensure!(
+        base == git_text(dir, &["rev-parse", "refs/remotes/origin/main"])?,
+        "update the checkout to origin/main before editing a live document"
+    );
+    Ok(())
+}
+
+/// Land the Pointer edit through the Project's normal review and deployment lane.
+pub(crate) async fn land_document_edit(dir: &Path, title: &str) -> Result<()> {
+    if git_text(dir, &["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
+        return Ok(());
+    }
+    if dir.join(".jj").is_dir() {
+        super::jj::output(dir, &["describe", "-m", title])?;
+        dispatch_jj(dir, "@", &[], false).await
+    } else {
+        let branch = commit_document_edit(dir, title)?;
+        dispatch(dir, "main", Some(&branch), title, None, false)
+            .await
+            .with_context(|| format!("resume repository push with --branch {branch}"))
+    }
+    .context("live document changed; finish landing the Pointer change from this checkout")
+}
+
+/// Keep the signed Pointer edit in the checkout even if the forge is unavailable.
+pub(crate) fn commit_document_edit(dir: &Path, title: &str) -> Result<String> {
+    let changed = git(
+        dir,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ],
+    )?;
+    anyhow::ensure!(changed.status.success(), "could not read checkout changes");
+    let paths: Vec<_> = std::str::from_utf8(&changed.stdout)?
+        .split_terminator('\0')
+        .map(|entry| entry.get(3..).context("invalid Git status record"))
+        .collect::<Result<_>>()?;
+    anyhow::ensure!(
+        !paths.is_empty() && paths.iter().all(|path| document_pointer_path(path)),
+        "the live document changed; review checkout edits before committing the Pointer"
+    );
+    let branch = format!("push/document-{}", uuid::Uuid::now_v7());
+    git_text(dir, &["checkout", "-b", &branch])?;
+    let mut add = vec!["--literal-pathspecs", "add", "--"];
+    add.extend(paths);
+    git_text(dir, &add)?;
+    git_text(dir, &["commit", "-S", "-m", title])?;
+    Ok(branch)
+}
+
+fn document_pointer_path(path: &str) -> bool {
+    crate::document_sync::slug_for_pointer(Path::new(path)).is_some()
+        && Path::new(path).starts_with("blobs")
 }
 
 /// Deliver exactly one selected Jujutsu head and the changes it introduces.

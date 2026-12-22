@@ -74,6 +74,23 @@ pub struct ProfileQuery {
     /// `updated` after the avatar form's redirect back here.
     #[serde(default)]
     pub avatar: Option<String>,
+    /// Why the avatar form's image was refused.
+    #[serde(default)]
+    pub avatar_error: Option<String>,
+}
+
+/// The sentence for an `?avatar_error=` outcome code.
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+fn avatar_error_notice(code: Option<&str>) -> Option<String> {
+    let notice = match code? {
+        "too_large" => "That image is larger than 5 MB. Choose a smaller one.",
+        "dimensions" => {
+            "That image is larger than 1024 × 1024 pixels. Resize it, then upload it again."
+        }
+        "unreadable" => "That file could not be read as one of the image types listed below.",
+        _ => return None,
+    };
+    Some(notice.to_string())
 }
 
 /// The calendar invitation card: whether the person gets invitations to every event on their matters.
@@ -279,6 +296,9 @@ pub struct ProfileFields {
     /// The avatar form's redirect landed here after a save.
     #[serde(default)]
     pub avatar_updated: bool,
+    /// Why the image just submitted was refused.
+    #[serde(default)]
+    pub avatar_error: Option<String>,
     /// The SSH key card, for a Firm-tier viewer only.
     #[serde(default)]
     pub ssh_keys: Option<SshKeysCard>,
@@ -497,14 +517,34 @@ async fn load_signature(
     }
 }
 
-/// The person's demo-matter choice, offered only on a simulated-matters deployment.
+/// The calendar invitation card for a Firm-tier viewer.
 #[cfg(feature = "server")]
-async fn load_demo_matters_hidden(person: uuid::Uuid) -> Option<bool> {
-    if !store::config::simulated_matters() {
-        return None;
+async fn load_calendar_invites(
+    person_id: uuid::Uuid,
+    outcome: Option<&str>,
+) -> CalendarInvitesCard {
+    let every_event = match store::postgres::PostgresDb::application().await {
+        Ok(db) => store::project_calendar::matter_invites(&db, person_id)
+            .await
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    let demo_matters_hidden = if store::config::simulated_matters() {
+        Some(
+            store::persons::simulated_matters_hidden(person_id)
+                .await
+                .unwrap_or(false),
+        )
+    } else {
+        None
+    };
+    CalendarInvitesCard {
+        every_event,
+        demo_matters_hidden,
+        notice: outcome
+            .and_then(calendar_invites_notice)
+            .map(str::to_string),
     }
-    let hidden = store::persons::simulated_matters_hidden(person).await;
-    Some(hidden.unwrap_or(false))
 }
 
 #[cfg(feature = "server")]
@@ -559,22 +599,7 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
             .unwrap_or_default();
     let birth_details = load_birth_details(&application_store, query.birth_details.clone()).await;
     let calendar_invites = if firm_tier {
-        let every_event = match store::postgres::PostgresDb::application().await {
-            Ok(db) => store::project_calendar::matter_invites(&db, person_id)
-                .await
-                .unwrap_or(false),
-            Err(_) => false,
-        };
-        let demo_matters_hidden = load_demo_matters_hidden(person_id).await;
-        Some(CalendarInvitesCard {
-            every_event,
-            demo_matters_hidden,
-            notice: query
-                .calendar_invites
-                .as_deref()
-                .and_then(calendar_invites_notice)
-                .map(str::to_string),
-        })
+        Some(load_calendar_invites(person_id, query.calendar_invites.as_deref()).await)
     } else {
         None
     };
@@ -600,6 +625,7 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
         avatar_is_public: firm_tier,
         avatar_version: avatar_version(person.profile_image_url.as_deref()),
         avatar_updated: query.avatar.as_deref() == Some("updated"),
+        avatar_error: avatar_error_notice(query.avatar_error.as_deref()),
         ssh_keys,
         signature,
         birth_details,
@@ -675,6 +701,9 @@ fn avatar_upload_card(fields: &ProfileFields, role: ViewerRole) -> Element {
             }
             if fields.avatar_updated {
                 p { class: "nav-muted", role: "status", "Avatar updated." }
+            }
+            if let Some(error) = &fields.avatar_error {
+                p { class: "nav-form-error", role: "alert", "{error}" }
             }
             if avatar_is_public {
                 p { class: "form-help", "Your avatar will be publicly available." }
@@ -1023,6 +1052,7 @@ mod tests {
             avatar_is_public: false,
             avatar_version: None,
             avatar_updated: false,
+            avatar_error: None,
             ssh_keys: None,
             signature: None,
             birth_details: None,
@@ -1237,6 +1267,27 @@ mod tests {
             csrf_pos.is_some() && file_pos.is_some() && csrf_pos < file_pos,
             "CSRF must be the first field, before the file input: {out}"
         );
+    }
+
+    #[test]
+    fn a_refused_avatar_says_why_and_an_unknown_code_says_nothing() {
+        fn app() -> Element {
+            let fields = ProfileFields {
+                avatar_error: avatar_error_notice(Some("too_large")),
+                ..sample_fields()
+            };
+            avatar_upload_card(&fields, ViewerRole::Lawyer)
+        }
+        let out = ssr(app);
+        assert!(
+            out.contains(r#"role="alert""#) && out.contains("larger than 5 MB"),
+            "{out}"
+        );
+        assert!(!ssr(avatar_app).contains(r#"role="alert""#));
+        assert!(avatar_error_notice(Some("dimensions"))
+            .is_some_and(|text| text.contains("1024 × 1024")));
+        assert!(avatar_error_notice(Some("unreadable")).is_some());
+        assert_eq!(avatar_error_notice(Some("<script>")), None);
     }
 
     #[test]

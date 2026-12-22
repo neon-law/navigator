@@ -535,7 +535,7 @@ fn fill_firm_office(
                 crate::letterhead::office_for_project(
                     manifest.brand.as_deref(),
                     manifest.host.as_deref(),
-                    &jurisdiction,
+                    manifest.office_selector(&jurisdiction),
                 )
                 .ok()
                 .flatten()
@@ -645,13 +645,11 @@ fn resolve_firm_identity(
                 letterhead::resolve_brand(manifest.brand.as_deref(), manifest.host.as_deref())
                     .map_err(|error| error.to_string())?;
             let mut rendered = attempt_runtime_letterhead(key, manifest.host.as_deref(), ci)?;
+            let template_jurisdiction = projects::matter::jurisdiction_of(contents);
+            let selector = manifest.office_selector(&template_jurisdiction);
+            crate::letterhead::address_office(&mut rendered.letterhead, key, selector);
             if key == views::brand::BrandKey::GuiebShook {
-                let template_jurisdiction = projects::matter::jurisdiction_of(contents);
-                let jurisdiction = manifest
-                    .jurisdiction
-                    .as_deref()
-                    .unwrap_or(&template_jurisdiction);
-                letterhead::address_guieb_shook_letterhead(&mut rendered.letterhead, jurisdiction);
+                letterhead::address_guieb_shook_letterhead(&mut rendered.letterhead, selector);
             }
             FirmIdentity {
                 legal_name: compiled_legal_name(&rendered.letterhead),
@@ -1678,6 +1676,19 @@ mod tests {
             elsewhere.contains_key("firm.office.address"),
             "{elsewhere:?}"
         );
+
+        let manifest = notice.parent().unwrap().join("navigator.yaml");
+        let text = std::fs::read_to_string(&manifest).unwrap().replacen(
+            "  name:",
+            "  firm_office: NV\n  name:",
+            1,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let mut named = std::collections::BTreeMap::new();
+        fill_firm_office(&notice, template, &mut named);
+        let address = named.get("firm.office.address").expect("filled");
+        assert!(address.contains("NV"), "{named:?}");
+        assert!(!address.contains("WA"), "{named:?}");
     }
 
     #[test]

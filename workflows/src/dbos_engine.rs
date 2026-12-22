@@ -900,19 +900,24 @@ pub(crate) async fn post_once_keyed(
     key: &str,
     oldest: chrono::DateTime<chrono::Utc>,
 ) -> bool {
-    let receipt = match slack
+    let found = slack
         .message_receipt_by_correlation_since(channel, key, oldest)
-        .await
-    {
-        Ok(Some(receipt)) => receipt,
-        Ok(None) => match slack
-            .post_message_with_receipt(channel, text, Some(key))
-            .await
-        {
-            Ok(receipt) => receipt,
-            Err(_) => return false,
-        },
-        Err(_) => return false,
+        .await;
+    let receipt = match found {
+        Ok(None) => {
+            slack
+                .post_message_with_receipt(channel, text, Some(key))
+                .await
+        }
+        Ok(Some(receipt)) => Ok(receipt),
+        Err(error) => Err(error),
+    };
+    let receipt = match receipt {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            crate::notify::log_undelivered(channel, &error);
+            return false;
+        }
     };
     receipt.channel_id == channel
         && receipt.correlation_id.as_deref() == Some(key)

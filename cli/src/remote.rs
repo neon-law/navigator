@@ -22,7 +22,7 @@
 
 use std::io::{IsTerminal, Write};
 use std::net::ToSocketAddrs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{anyhow, Context, Result};
@@ -3602,6 +3602,7 @@ pub async fn document_visibility(
 /// `navigator site document reslug <asset_id> --project <code> --slug …`
 /// — move a document identity to another valid slug across the row's whole
 /// chain, then move the checkout's committed pointer to follow it.
+#[allow(clippy::too_many_arguments)] // The command's flags are independent.
 pub async fn document_reslug(
     host: Option<&str>,
     project_code: &str,
@@ -3609,39 +3610,87 @@ pub async fn document_reslug(
     slug: &str,
     dir: &Path,
     dry_run: bool,
+    no_checkout: bool,
 ) -> ExitCode {
     run(async {
         let client = DocumentClient::connect(host, project_code).await?;
-        let body = reslug_with_local(&client, asset_id, slug, dir, dry_run).await?;
-        println!("{}", serde_json::to_string_pretty(&body)?);
-        Ok(())
-    })
-    .await
-}
-
-/// `navigator site document retire <asset_id> --project <code> --yes-retire`
-/// — soft-delete a mistaken chain that has no pointer-removal commit.
-pub async fn document_retire(
-    host: Option<&str>,
-    project_code: &str,
-    asset_id: Uuid,
-    dry_run: bool,
-    yes_retire: bool,
-) -> ExitCode {
-    run(async {
-        let client = DocumentClient::connect(host, project_code).await?;
-        let body = retire_document(&client, asset_id, dry_run, yes_retire).await?;
+        let checkout = document_edit_checkout(dir, project_code, &client, dry_run, no_checkout).await?;
+        let body = reslug_document(&client, asset_id, slug, checkout.as_deref(), dry_run, true).await?;
         println!("{}", serde_json::to_string_pretty(&body)?);
         if !dry_run {
-            if let Some(slug) = body["slug"].as_str() {
+            if let Some(root) = checkout {
+                crate::projects::push::land_document_edit(&root, "Move Project document Pointer").await?;
+            } else if let (Some(from), Some(to)) = (body["previous_slug"].as_str(), body["slug"].as_str()) {
                 eprintln!(
-                    "remove the local pointer blobs/{slug}.yaml and byte copy documents/{slug} before the next project sync"
+                    "In the Project checkout, run `navigator project gate --check` to move blobs/{from}.yaml to blobs/{to}.yaml, then run `jj describe -m 'Move Project document Pointer'` and `navigator jj push`."
                 );
             }
         }
         Ok(())
     })
     .await
+}
+
+/// Soft-delete a document chain and land the corresponding Pointer removal.
+pub async fn document_retire(
+    host: Option<&str>,
+    project_code: &str,
+    asset_id: Uuid,
+    dry_run: bool,
+    yes_retire: bool,
+    no_checkout: bool,
+) -> ExitCode {
+    run(async {
+        let client = DocumentClient::connect(host, project_code).await?;
+        let checkout = document_edit_checkout(Path::new("."), project_code, &client, dry_run, no_checkout).await?;
+        let body = retire_document(&client, asset_id, dry_run, yes_retire, checkout.as_deref()).await?;
+        println!("{}", serde_json::to_string_pretty(&body)?);
+        if !dry_run {
+            if let Some(root) = checkout {
+                crate::projects::push::land_document_edit(&root, "Remove retired Project document Pointer").await?;
+            } else if let Some(slug) = body["slug"].as_str() {
+                eprintln!(
+                    "In the Project checkout, remove blobs/{slug}.yaml and any downloaded copy, then run `jj describe -m 'Remove retired Project document Pointer'` and `navigator jj push`."
+                );
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+async fn document_edit_checkout(
+    dir: &Path,
+    project: &str,
+    client: &DocumentClient,
+    dry_run: bool,
+    no_checkout: bool,
+) -> Result<Option<PathBuf>> {
+    let checkout = crate::projects::lifecycle::git_text(dir, &["rev-parse", "--show-toplevel"])
+        .ok()
+        .map(PathBuf::from)
+        .and_then(|root| crate::projects::manifest::read(&root).map(|manifest| (root, manifest)));
+    let Some((root, manifest)) = checkout else {
+        anyhow::ensure!(
+            dry_run || no_checkout,
+            "run in the Project checkout or pass --no-checkout to acknowledge the separate Pointer change"
+        );
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        manifest.project.as_deref() == Some(project)
+            && manifest
+                .host
+                .as_deref()
+                .map(crate::credentials::base_url)
+                .as_deref()
+                == Some(client.base()),
+        "the command must target the Project and site named by this checkout"
+    );
+    if !dry_run {
+        crate::projects::push::prepare_document_edit(&root).await?;
+    }
+    Ok(Some(root))
 }
 
 /// `navigator site document slugless --project <code> --dry-run` — slug or
@@ -3669,6 +3718,7 @@ async fn retire_document(
     asset_id: Uuid,
     dry_run: bool,
     yes_retire: bool,
+    checkout: Option<&Path>,
 ) -> Result<serde_json::Value> {
     let documents = client.list_documents().await?;
     let selected = documents
@@ -3698,7 +3748,48 @@ async fn retire_document(
             "retiring {slug} needs an explicit confirmation; pass --yes-retire"
         ));
     }
-    client.retire(asset_id).await
+    let pointer_path = if let Some(root) = checkout {
+        retirement_pointer(root, selected, &documents)?
+    } else {
+        None
+    };
+    let mut body = client.retire(asset_id).await?;
+    body["slug"] = serde_json::json!(slug);
+    if let Some(path) = pointer_path {
+        std::fs::remove_file(&path).with_context(|| {
+            format!(
+                "live chain retired; remove the Pointer at {}",
+                path.display()
+            )
+        })?;
+    }
+    Ok(body)
+}
+
+fn retirement_pointer(
+    root: &Path,
+    selected: &LiveDocumentSummary,
+    documents: &[LiveDocumentSummary],
+) -> Result<Option<PathBuf>> {
+    let slug = selected.slug.as_deref().context("document has no slug")?;
+    crate::document_sync::ensure_documents_tree_is_safe(&root.join("blobs"))?;
+    let mut matched = None;
+    for path in crate::document_read::discover_pointers(root)? {
+        let path = root.join(path);
+        let Some(pointer) = crate::document_sync::read_pointer(&path)? else {
+            continue;
+        };
+        if documents.iter().any(|row| {
+            row.slug.as_deref() == Some(slug) && row.id == pointer.current_version.asset_id
+        }) {
+            anyhow::ensure!(
+                matched.is_none(),
+                "more than one Pointer names the chain at {slug}"
+            );
+            matched = Some(path);
+        }
+    }
+    Ok(matched)
 }
 
 /// Validate the live move first, preflight both local destinations, then
@@ -3712,6 +3803,17 @@ pub async fn reslug_with_local(
     dir: &Path,
     dry_run: bool,
 ) -> Result<serde_json::Value> {
+    reslug_document(client, asset_id, new_slug, Some(dir), dry_run, false).await
+}
+
+async fn reslug_document(
+    client: &DocumentClient,
+    asset_id: Uuid,
+    new_slug: &str,
+    checkout: Option<&Path>,
+    dry_run: bool,
+    require_pointer: bool,
+) -> Result<serde_json::Value> {
     let preview = client.reslug(asset_id, new_slug, true).await?;
     let previous = preview["previous_slug"]
         .as_str()
@@ -3719,7 +3821,12 @@ pub async fn reslug_with_local(
     let target = preview["slug"]
         .as_str()
         .ok_or_else(|| anyhow!("document reslug preview omitted slug"))?;
-    validate_local_pointer_move(dir, previous, target)?;
+    if let Some(dir) = checkout {
+        validate_local_pointer_move(dir, previous, target)?;
+        if require_pointer && !dry_run {
+            verify_reslug_source(dir, client, previous, target).await?;
+        }
+    }
     if dry_run {
         return Ok(preview);
     }
@@ -3761,6 +3868,33 @@ pub async fn reslug_with_local(
         ));
     }
 
+    complete_reslug_checkout(client, asset_id, previous, target, checkout).await?;
+    Ok(moved_live)
+}
+
+async fn complete_reslug_checkout(
+    client: &DocumentClient,
+    asset_id: Uuid,
+    previous: &str,
+    target: &str,
+    checkout: Option<&Path>,
+) -> Result<()> {
+    let Some(dir) = checkout else {
+        let target_path = Path::new(target);
+        if target_path.components().count() > 1 {
+            let live = client.list_revisions(target).await?;
+            let current = live
+                .revisions
+                .iter()
+                .find(|revision| revision.operative)
+                .context("the moved document has no operative revision")?;
+            let folder = reslug_folder(&live.kind, target_path)?;
+            client
+                .set_folder(current.asset_id, folder.as_ref().map(Folder::as_str))
+                .await?;
+        }
+        return Ok(());
+    };
     let moved = match move_local_pointer(dir, previous, target) {
         Ok(moved) => moved,
         Err(error) => {
@@ -3798,7 +3932,33 @@ pub async fn reslug_with_local(
             )?;
         }
     }
-    Ok(moved_live)
+    Ok(())
+}
+
+async fn verify_reslug_source(
+    dir: &Path,
+    client: &DocumentClient,
+    previous: &str,
+    target: &str,
+) -> Result<()> {
+    let path = pointer_candidates(previous, target)
+        .into_iter()
+        .map(|key| dir.join(blob_relative(&key)))
+        .find(|path| path.is_file())
+        .context(
+            "run `navigator project gate --check` and land the source Pointer before reslugging",
+        )?;
+    let pointer = crate::document_sync::read_pointer(&path)?.context("invalid source Pointer")?;
+    let chain = client.list_revisions(previous).await?;
+    anyhow::ensure!(
+        chain.revisions.iter().any(|row| {
+            row.asset_id == pointer.current_version.asset_id
+                && row.sha256 == pointer.current_version.sha256
+                && row.deleted_at.is_none()
+        }),
+        "the source Pointer does not match the live document; run `navigator project gate --check`"
+    );
+    Ok(())
 }
 
 /// What [`move_local_pointer`] renamed under the checkout.
@@ -3849,9 +4009,7 @@ struct CheckoutPlacement {
 /// takes precedence over the old placement; a provider path is independent
 /// of the slug.
 fn checkout_move_placement(dir: &Path, source: &str, target: &str) -> Result<CheckoutPlacement> {
-    use crate::document_layout::{
-        document_path, folder_of, is_sibling, recorded_folder, MAIL_DIRECTORY,
-    };
+    use crate::document_layout::document_path;
 
     let pointer = crate::document_sync::read_pointer(&dir.join(blob_relative(source)))
         .ok()
@@ -3873,13 +4031,7 @@ fn checkout_move_placement(dir: &Path, source: &str, target: &str) -> Result<Che
     let target_slug = Path::new(target);
     let old_folder = pointer.folder.clone();
     if pointer.checkout_path.is_none() && target_slug.components().count() > 1 {
-        pointer.folder = if is_sibling(target_slug) || target_slug.starts_with(MAIL_DIRECTORY) {
-            None
-        } else {
-            let folder = folder_of(target_slug)
-                .with_context(|| format!("the new slug {target} does not name a matter folder"))?;
-            recorded_folder(&pointer.kind, folder)
-        };
+        pointer.folder = reslug_folder(&pointer.kind, target_slug)?;
     }
     let destination = document_path(Path::new(""), target_slug, &pointer);
     Ok(CheckoutPlacement {
@@ -3887,6 +4039,21 @@ fn checkout_move_placement(dir: &Path, source: &str, target: &str) -> Result<Che
         target: destination.to_string_lossy().into_owned(),
         pointer_update: (pointer.folder != old_folder).then_some(pointer),
     })
+}
+
+fn reslug_folder(kind: &str, target: &Path) -> Result<Option<Folder>> {
+    use crate::document_layout::{folder_of, is_sibling, recorded_folder, MAIL_DIRECTORY};
+
+    if is_sibling(target) || target.starts_with(MAIL_DIRECTORY) {
+        return Ok(None);
+    }
+    let folder = folder_of(target).with_context(|| {
+        format!(
+            "the new slug {} does not name a matter folder",
+            target.display()
+        )
+    })?;
+    Ok(recorded_folder(kind, folder))
 }
 
 /// A case-insensitive checkout can resolve the new spelling to the source entry.
@@ -3941,6 +4108,18 @@ fn rename_local_file(source: &Path, target: &Path) -> Result<()> {
 
 /// Refuse local destinations before the live Document Identity changes.
 fn validate_local_pointer_move(dir: &Path, previous: &str, new_slug: &str) -> Result<()> {
+    for slug in [previous, new_slug] {
+        anyhow::ensure!(
+            !slug.is_empty()
+                && Path::new(slug)
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "invalid checkout Pointer path"
+        );
+    }
+    for tree in ["blobs", "documents", "mail"] {
+        crate::document_sync::ensure_documents_tree_is_safe(&dir.join(tree))?;
+    }
     let Some(source) = pointer_candidates(previous, new_slug)
         .into_iter()
         .find(|key| dir.join(blob_relative(key)).is_file())
@@ -3961,6 +4140,16 @@ fn validate_local_pointer_move(dir: &Path, previous: &str, new_slug: &str) -> Re
         }
     }
     Ok(())
+}
+
+/// Apply the checkout side of an already verified live reslug.
+pub(crate) fn move_reslugged_pointer(
+    dir: &Path,
+    previous: &str,
+    new_slug: &str,
+) -> Result<Option<String>> {
+    validate_local_pointer_move(dir, previous, new_slug)?;
+    Ok(move_local_pointer(dir, previous, new_slug)?.map(|moved| moved.pointer))
 }
 
 /// Move the committed pointer for `previous` to `blobs/<new_slug>.yaml`
@@ -4482,8 +4671,8 @@ async fn post_project_transition(
 }
 
 #[derive(Debug, Deserialize)]
-struct VisiblePerson {
-    id: Uuid,
+pub(crate) struct VisiblePerson {
+    pub(crate) id: Uuid,
     email: String,
     name: String,
     role: String,
@@ -4504,7 +4693,7 @@ struct PeopleLinks {
     next: Option<String>,
 }
 
-async fn find_visible_person(
+pub(crate) async fn find_visible_person(
     client: &reqwest::Client,
     base: &str,
     token: &str,
@@ -13404,6 +13593,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_reslug_leaves_a_signed_pointer_move_in_the_checkout() {
+        use crate::projects::lifecycle::{git, git_text};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let key = tempfile::tempdir().unwrap();
+        let key = key.path().join("test-signing-key");
+        assert!(std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap()
+            .success());
+        git_text(root, &["init", "-q", "-b", "main"]).unwrap();
+        for (setting, value) in [
+            ("user.name", "Synthetic Author"),
+            ("user.email", "synthetic@example.com"),
+            ("gpg.format", "ssh"),
+            ("user.signingkey", key.to_str().unwrap()),
+            ("commit.gpgsign", "false"),
+        ] {
+            git_text(root, &["config", setting, value]).unwrap();
+        }
+        let server = MockServer::start().await;
+        let project = Uuid::from_u128(1);
+        let asset = Uuid::from_u128(2);
+        std::fs::create_dir(root.join("blobs")).unwrap();
+        std::fs::write(root.join("blobs/old.pdf.yaml"), format!(
+            "kind: memo\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {asset}\n  created_at: '2026-12-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 18\n",
+            "a".repeat(64)
+        )).unwrap();
+        git_text(root, &["add", "blobs"]).unwrap();
+        git_text(root, &["commit", "-m", "File synthetic Pointer"]).unwrap();
+        for dry_run in [true, false] {
+            Mock::given(method("PATCH"))
+                .and(path(format!(
+                    "/app/api/projects/{project}/documents/{asset}"
+                )))
+                .and(body_json(
+                    serde_json::json!({"slug": "new.pdf", "reslug": true, "dry_run": dry_run}),
+                ))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "previous_slug": "old.pdf", "slug": "new.pdf",
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let client = DocumentClient::for_check_tests(server.uri(), project);
+        super::reslug_with_local(&client, asset, "new.pdf", root, false)
+            .await
+            .unwrap();
+        crate::projects::push::commit_document_edit(root, "Move Project document Pointer").unwrap();
+        let pointer = git_text(root, &["show", "HEAD:blobs/new.pdf.yaml"]).unwrap();
+        assert_eq!(
+            model::document_pointers::DocumentPointer::from_yaml(&pointer)
+                .unwrap()
+                .current_version
+                .asset_id,
+            asset
+        );
+        assert!(!git(root, &["cat-file", "-e", "HEAD:blobs/old.pdf.yaml"])
+            .unwrap()
+            .status
+            .success());
+    }
+
+    #[tokio::test]
     async fn an_interrupted_reslug_response_is_resolved_from_the_live_inventory() {
         let server = MockServer::start().await;
         let project_id = Uuid::now_v7();
@@ -13659,11 +13916,11 @@ mod tests {
             ExitCode::SUCCESS
         );
         assert_eq!(
-            super::document_retire(host, "acme", asset_id, true, false).await,
+            super::document_retire(host, "acme", asset_id, true, false, false).await,
             ExitCode::SUCCESS
         );
         assert_eq!(
-            super::document_retire(host, "acme", asset_id, false, true).await,
+            super::document_retire(host, "acme", asset_id, false, true, true).await,
             ExitCode::SUCCESS
         );
         assert_eq!(
@@ -13680,7 +13937,7 @@ mod tests {
         );
         // An asset the matter does not hold is refused before any write.
         assert_eq!(
-            super::document_retire(host, "acme", Uuid::now_v7(), false, true).await,
+            super::document_retire(host, "acme", Uuid::now_v7(), false, true, true).await,
             ExitCode::from(2)
         );
     }
@@ -13717,17 +13974,17 @@ mod tests {
             .await;
 
         let client = DocumentClient::for_check_tests(server.uri(), project_id);
-        let preview = retire_document(&client, asset_id, true, false)
+        let preview = retire_document(&client, asset_id, true, false, None)
             .await
             .unwrap();
         assert_eq!(preview["slug"], "notes/note.txt");
         assert_eq!(preview["revisions"], 2);
-        assert!(retire_document(&client, asset_id, false, false)
+        assert!(retire_document(&client, asset_id, false, false, None)
             .await
             .is_err());
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
 
-        let retired = retire_document(&client, asset_id, false, true)
+        let retired = retire_document(&client, asset_id, false, true, None)
             .await
             .unwrap();
         assert_eq!(retired["changed"], true);
@@ -16890,7 +17147,8 @@ mod tests {
                 Uuid::now_v7(),
                 "notes/a.txt",
                 dir.path(),
-                true
+                true,
+                false,
             )
             .await,
             ExitCode::SUCCESS
