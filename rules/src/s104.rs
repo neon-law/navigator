@@ -331,10 +331,10 @@ mod tests {
             "---\ntitle: E\nstarts_at: \"2026-07-02T11:00:00\"\n---\n",
         ));
         assert_eq!(v.len(), 1);
+        let message = &v[0].message;
         assert!(
-            v[0].message.contains("kind: event"),
-            "should point authors at kind: event, got {}",
-            v[0].message
+            message.contains("kind: event"),
+            "should point authors at kind: event, got {message}"
         );
     }
 
@@ -361,11 +361,8 @@ mod tests {
                 "---\nkind: {kind}\ntitle: T\nquestionnaire:\n  BEGIN:\n    _: END\n---\n"
             )));
             assert_eq!(v.len(), 1, "kind `{kind}` should be flagged, got {v:?}");
-            assert!(
-                v[0].message.contains("must not declare"),
-                "got {}",
-                v[0].message
-            );
+            let message = &v[0].message;
+            assert!(message.contains("must not declare"), "got {message}");
         }
         // A clean content page (no notation structure) is fine.
         assert!(S104MissingKind
@@ -407,10 +404,10 @@ mod tests {
             ));
             assert_eq!(v.len(), 1, "`{path}` should be flagged, got {v:?}");
             assert_eq!(v[0].code, "S104");
+            let message = &v[0].message;
             assert!(
-                v[0].message.contains("under `templates/`"),
-                "the message must name the lane, got {}",
-                v[0].message
+                message.contains("under `templates/`"),
+                "the message must name the lane, got {message}"
             );
         }
     }
@@ -558,11 +555,8 @@ mod tests {
         let violations = lint_at(&root, "drafts/will.md");
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert_eq!(violations[0].code, "S104");
-        assert!(
-            violations[0].message.contains("under `drafts/`"),
-            "{}",
-            violations[0].message
-        );
+        let message = &violations[0].message;
+        assert!(message.contains("under `drafts/`"), "{message}");
     }
 
     #[test]
@@ -570,11 +564,8 @@ mod tests {
         let root = project_repository_with(&["templates/will.md"]);
         let violations = lint_at(&root, "templates/will.md");
         assert_eq!(violations.len(), 1, "{violations:?}");
-        assert!(
-            violations[0].message.contains("under `templates/`"),
-            "{}",
-            violations[0].message
-        );
+        let message = &violations[0].message;
+        assert!(message.contains("under `templates/`"), "{message}");
     }
 
     #[test]

@@ -599,11 +599,8 @@ lawyer: [engagement_letter, invoice, boundary_note, provenance_statement]\n";
 
     #[test]
     fn a_valid_block_has_no_shape_problems() {
-        assert!(
-            shape_problems(VALID).is_empty(),
-            "{:?}",
-            shape_problems(VALID)
-        );
+        let found = shape_problems(VALID);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -712,12 +709,10 @@ lenses:\n      lawyer: [whatsapp_timeline, boundary_note, provenance_statement]\
             let yaml = VALID.replace("title: Engagement", &format!("title: {title}"));
             let problems = shape_problems(&yaml);
             assert_eq!(problems.len(), 1, "{problems:?}");
+            let shown = &problems[0].1;
             assert!(
-                problems[0]
-                    .1
-                    .contains(&format!("built-in tab, `{reserved}`")),
-                "{}",
-                problems[0].1
+                shown.contains(&format!("built-in tab, `{reserved}`")),
+                "{shown}"
             );
         }
     }

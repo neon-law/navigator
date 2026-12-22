@@ -1098,11 +1098,11 @@ mod tests {
         let body = "## I. Fees\n\n> **A. Costs.** Text.\n\n> **C. Invoices.** Text.\n";
         let found = lint("offboarding", body);
         assert_eq!(found.len(), 1, "{found:?}");
+        let message = &found[0].message;
         assert!(
-            found[0].message.contains("is subsection C.")
-                && found[0].message.contains("expected `> **B. Invoices.**`"),
-            "{:?}",
-            found[0].message
+            message.contains("is subsection C.")
+                && message.contains("expected `> **B. Invoices.**`"),
+            "{message:?}"
         );
     }
 
@@ -1110,11 +1110,8 @@ mod tests {
     fn lettered_block_quote_subsections_restart_beneath_each_section() {
         let body = "## I. Fees\n\n> **A. Costs.** Text.\n\n> **B. Invoices.** Text.\n\n\
                     ## II. Contacts\n\n> **A. Ours.** Text.\n\n> **B. Yours.** Text.\n";
-        assert!(
-            lint("offboarding", body).is_empty(),
-            "{:?}",
-            lint("offboarding", body)
-        );
+        let found = lint("offboarding", body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1122,21 +1119,15 @@ mod tests {
         // A block quote that does not lead with a bold letter marker is a
         // pull quote, not a lettered subsection, and carries no sequence.
         let body = "## I. Fees\n\n> Plain quoted prose.\n\n> **Bold but unlettered.** Text.\n";
-        assert!(
-            lint("offboarding", body).is_empty(),
-            "{:?}",
-            lint("offboarding", body)
-        );
+        let found = lint("offboarding", body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
     fn a_roman_agreement_outline_passes() {
         let body = titled("## I. Scope\n\nText.\n\n## II. Fees\n\nText.\n");
-        assert!(
-            lint("agreement", &body).is_empty(),
-            "{:?}",
-            lint("agreement", &body)
-        );
+        let found = lint("agreement", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1147,11 +1138,8 @@ mod tests {
              ## 1.2 Payment\n\nText.\n\n> **(a) Amount.** The fee is stated above.\n\n\
              ## 2.1 Term\n\nText.\n",
         );
-        assert!(
-            lint("agreement", &body).is_empty(),
-            "{:?}",
-            lint("agreement", &body)
-        );
+        let found = lint("agreement", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1160,11 +1148,8 @@ mod tests {
             "## 1. Grant\n\n> **(a) Scope.** Text.\n\n> **(b) Limits.** Text.\n\n\
              ## 2. Payment\n\n### (a) Amount\n\nText.\n",
         );
-        assert!(
-            lint("agreement", &body).is_empty(),
-            "{:?}",
-            lint("agreement", &body)
-        );
+        let found = lint("agreement", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1174,11 +1159,8 @@ mod tests {
              ## Section 1.02 Payment\n\n> **(a) Amount.** Text.\n\n\
              ## Section 2.01 Term\n\nText.\n",
         );
-        assert!(
-            lint("agreement", &body).is_empty(),
-            "{:?}",
-            lint("agreement", &body)
-        );
+        let found = lint("agreement", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1189,17 +1171,11 @@ mod tests {
             "## I\n\nThe Parties agree.\n\n### A\n\nSubject to the above.\n\n### B.\n\nText.\n\n\
              ## II.\n\nThe Parties will.\n\n## III\n\nText.\n\n## IV. Governing Law\n\nText.\n",
         );
-        assert!(
-            lint("agreement", &body).is_empty(),
-            "{:?}",
-            lint("agreement", &body)
-        );
+        let found = lint("agreement", &body);
+        assert!(found.is_empty(), "{found:?}");
         let pleading = titled("## 1\n\nText.\n\n## 2. Argument\n\nText.\n");
-        assert!(
-            lint("pleading", &pleading).is_empty(),
-            "{:?}",
-            lint("pleading", &pleading)
-        );
+        let found = lint("pleading", &pleading);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1219,11 +1195,8 @@ mod tests {
         // `CIVIL` spells only roman digits but is no canonical numeral, so a
         // court-paper title line stays preamble rather than becoming a section.
         let body = titled("## CIVIL\n\nText.\n\n## 1. Introduction\n\nText.\n");
-        assert!(
-            lint("pleading", &body).is_empty(),
-            "{:?}",
-            lint("pleading", &body)
-        );
+        let found = lint("pleading", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1239,21 +1212,15 @@ mod tests {
     #[test]
     fn a_decimal_clause_paragraph_is_not_rewritten_by_the_outline_rule() {
         let body = titled("## 1. Grant\n\n2.4 Consideration. The buyer pays.\n");
-        assert!(
-            lint("agreement", &body).is_empty(),
-            "{:?}",
-            lint("agreement", &body)
-        );
+        let found = lint("agreement", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
     fn an_arabic_pleading_outline_passes() {
         let body = titled("## 1. Introduction\n\nText.\n\n## 2. Argument\n\nText.\n");
-        assert!(
-            lint("pleading", &body).is_empty(),
-            "{:?}",
-            lint("pleading", &body)
-        );
+        let found = lint("pleading", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1276,12 +1243,10 @@ mod tests {
         // marker being replaced, pasted back in front of its replacement.
         let violations = lint("offboarding", "## 1. Client and scope\n\nText.\n");
         assert_eq!(violations.len(), 1, "{violations:?}");
+        let message_now = &violations[0].message;
         assert!(
-            violations[0]
-                .message
-                .contains("expected `## I. Client and scope`"),
-            "{}",
-            violations[0].message
+            message_now.contains("expected `## I. Client and scope`"),
+            "{message_now}"
         );
     }
 
@@ -1290,11 +1255,8 @@ mod tests {
         let body = titled("## I. Scope\n\nText.\n\n## III. Fees\n\nText.\n");
         let violations = lint("agreement", &body);
         assert_eq!(violations.len(), 1, "{violations:?}");
-        assert!(
-            violations[0].message.contains("expected `## II. Fees`"),
-            "{}",
-            violations[0].message
-        );
+        let message = &violations[0].message;
+        assert!(message.contains("expected `## II. Fees`"), "{message}");
     }
 
     #[test]
@@ -1341,11 +1303,8 @@ mod tests {
             "## SUMMONS — CIVIL\n\nText.\n\n## 1. You must respond\n\nText.\n\n\
              ## 2. What happens next\n\nText.\n",
         );
-        assert!(
-            lint("pleading", &body).is_empty(),
-            "{:?}",
-            lint("pleading", &body)
-        );
+        let found = lint("pleading", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1417,21 +1376,15 @@ mod tests {
         // Depth 2 stopped being theirs with LAW-16, so a correctly lettered
         // `### A.` passes here and a deeper level is still untouched.
         let body = titled("## I. Scope\n\n### A. Detail\n\n#### (1) Deeper\n\nText.\n");
-        assert!(
-            lint("agreement", &body).is_empty(),
-            "{:?}",
-            lint("agreement", &body)
-        );
+        let found = lint("agreement", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
     fn a_heading_inside_a_fence_is_not_a_section() {
         let body = titled("## I. Scope\n\n```\n## 2. not a section\n```\n\nText.\n");
-        assert!(
-            lint("agreement", &body).is_empty(),
-            "{:?}",
-            lint("agreement", &body)
-        );
+        let found = lint("agreement", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1482,11 +1435,8 @@ mod tests {
         let body = titled("## I. Revocation\n\n### A. One\n\n### C. Three\n\nText.\n");
         let violations = lint("will", &body);
         assert_eq!(violations.len(), 1, "{violations:?}");
-        assert!(
-            violations[0].message.contains("expected `### B. Three`"),
-            "{}",
-            violations[0].message
-        );
+        let message = &violations[0].message;
+        assert!(message.contains("expected `### B. Three`"), "{message}");
     }
 
     #[test]
@@ -1521,11 +1471,8 @@ mod tests {
             "## SUMMONS — CIVIL\n\n### To the defendant named above\n\nText.\n\n\
              ## 1. You must respond\n\nText.\n",
         );
-        assert!(
-            lint("pleading", &body).is_empty(),
-            "{:?}",
-            lint("pleading", &body)
-        );
+        let found = lint("pleading", &body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1621,11 +1568,8 @@ mod tests {
     #[test]
     fn an_untitled_letterhead_kind_passes() {
         let body = "## I. Client and scope\n\nText.\n\n## II. Fees\n\nText.\n";
-        assert!(
-            lint("offboarding", body).is_empty(),
-            "{:?}",
-            lint("offboarding", body)
-        );
+        let found = lint("offboarding", body);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

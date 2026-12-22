@@ -88,10 +88,10 @@ mod tests {
         assert_eq!(v.len(), 1, "got {v:?}");
         assert_eq!(v[0].code, "D001");
         assert!(v[0].message.contains("`vibe_chart`"), "{}", v[0].message);
+        let message_now = &v[0].message;
         assert!(
-            v[0].message.contains("authority_table"),
-            "the message must name the vocabulary: {}",
-            v[0].message,
+            message_now.contains("authority_table"),
+            "the message must name the vocabulary: {message_now}"
         );
         assert_eq!(v[0].line, 6, "underlines the offending lens line");
     }

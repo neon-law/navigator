@@ -267,21 +267,15 @@ mod tests {
     #[test]
     fn a_bare_token_counts_as_a_read() {
         let source = tmpl(CLIENT_CHAIN, "Signed by {{person__client}}.");
-        assert!(
-            F122QuestionnaireStateIsRead.lint(&file(&source)).is_empty(),
-            "{:?}",
-            F122QuestionnaireStateIsRead.lint(&file(&source))
-        );
+        let found = F122QuestionnaireStateIsRead.lint(&file(&source));
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
     fn a_dotted_field_counts_as_a_read() {
         let source = tmpl(CLIENT_CHAIN, "Attn: {{person__client.name}}.");
-        assert!(
-            F122QuestionnaireStateIsRead.lint(&file(&source)).is_empty(),
-            "{:?}",
-            F122QuestionnaireStateIsRead.lint(&file(&source))
-        );
+        let found = F122QuestionnaireStateIsRead.lint(&file(&source));
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -290,11 +284,8 @@ mod tests {
             "  BEGIN:\n    _: people__members\n  people__members:\n    _: END\n  END: {}\n",
             "{{#for m in people__members}}{{m.name}}\n{{/for}}",
         );
-        assert!(
-            F122QuestionnaireStateIsRead.lint(&file(&source)).is_empty(),
-            "{:?}",
-            F122QuestionnaireStateIsRead.lint(&file(&source))
-        );
+        let found = F122QuestionnaireStateIsRead.lint(&file(&source));
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -313,11 +304,8 @@ mod tests {
             "  BEGIN:\n    _: custom_yes_no__approved\n  custom_yes_no__approved:\n    _: END\n  END: {}\n",
             "{{#if custom_yes_no__approved}}Approved.{{/if}}",
         );
-        assert!(
-            F122QuestionnaireStateIsRead.lint(&file(&source)).is_empty(),
-            "{:?}",
-            F122QuestionnaireStateIsRead.lint(&file(&source))
-        );
+        let found = F122QuestionnaireStateIsRead.lint(&file(&source));
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -335,10 +323,10 @@ mod tests {
             CLIENT_CHAIN,
             "Sign here: {{client.signature}} {{client.date}}",
         );
+        let found = F122QuestionnaireStateIsRead.lint(&file(&source));
         assert!(
-            F122QuestionnaireStateIsRead.lint(&file(&source)).is_empty(),
-            "a signer's person state is read by its signature block; got {:?}",
-            F122QuestionnaireStateIsRead.lint(&file(&source))
+            found.is_empty(),
+            "a signer's person state is read by its signature block; got {found:?}"
         );
     }
 
@@ -359,10 +347,10 @@ mod tests {
         let source = format!(
             "---\ntitle: T\noutput: form\nform: us__naturalization\nquestionnaire:\n{CLIENT_CHAIN}---\n\nIntake summary.\n"
         );
+        let found = F122QuestionnaireStateIsRead.lint(&file(&source));
         assert!(
-            F122QuestionnaireStateIsRead.lint(&file(&source)).is_empty(),
-            "a form notation's questionnaire feeds the field map, not the body; got {:?}",
-            F122QuestionnaireStateIsRead.lint(&file(&source))
+            found.is_empty(),
+            "a form notation's questionnaire feeds the field map, not the body; got {found:?}"
         );
     }
 
@@ -407,11 +395,8 @@ mod tests {
     #[test]
     fn the_shipped_onboarding_letter_reads_every_state_it_asks() {
         let body = include_str!("../../templates/notations/neon_law/onboarding__letter.md");
-        assert!(
-            F122QuestionnaireStateIsRead.lint(&file(body)).is_empty(),
-            "{:?}",
-            F122QuestionnaireStateIsRead.lint(&file(body))
-        );
+        let found = F122QuestionnaireStateIsRead.lint(&file(body));
+        assert!(found.is_empty(), "{found:?}");
     }
     #[test]
     fn a_form_notation_is_not_held_to_body_reads() {
@@ -425,11 +410,8 @@ mod tests {
         let violations = F122QuestionnaireStateIsRead.lint(&file(source));
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert_eq!(violations[0].line, 1);
-        assert!(
-            violations[0].message.contains("`ready` is never read"),
-            "{}",
-            violations[0].message
-        );
+        let message = &violations[0].message;
+        assert!(message.contains("`ready` is never read"), "{message}");
     }
 
     #[test]

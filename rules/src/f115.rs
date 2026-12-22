@@ -1045,10 +1045,10 @@ mod tests {
             "  BEGIN:\n    _: person__client\n  person__client:\n    _: person__confirming_assignor\n  \
              person__confirming_assignor:\n    _: END\n  END: {}\n",
         );
+        let found = F115PathResolution.lint(&file(&body));
         assert!(
-            F115PathResolution.lint(&file(&body)).is_empty(),
-            "client and confirming_assignor are person states with name and email: {:?}",
-            F115PathResolution.lint(&file(&body)),
+            found.is_empty(),
+            "client and confirming_assignor are person states with name and email: {found:?}"
         );
     }
 
@@ -1094,21 +1094,15 @@ mod tests {
     #[test]
     fn shipped_onboarding_letter_needs_no_signers_key() {
         let body = include_str!("../../templates/notations/neon_law/onboarding__letter.md");
-        assert!(
-            F115PathResolution.lint(&file(body)).is_empty(),
-            "{:?}",
-            F115PathResolution.lint(&file(body)),
-        );
+        let found = F115PathResolution.lint(&file(body));
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
     fn shipped_offboarding_letter_needs_no_signers_key() {
         let body = include_str!("../../templates/notations/neon_law/offboarding__letter.md");
-        assert!(
-            F115PathResolution.lint(&file(body)).is_empty(),
-            "{:?}",
-            F115PathResolution.lint(&file(body)),
-        );
+        let found = F115PathResolution.lint(&file(body));
+        assert!(found.is_empty(), "{found:?}");
     }
 }
 

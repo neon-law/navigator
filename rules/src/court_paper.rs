@@ -616,4 +616,12 @@ mod tests {
         assert_eq!(cites.len(), 1, "{cites:?}");
         assert_eq!(cites[0].label, "B");
     }
+
+    #[test]
+    fn an_exhibit_reference_range_starts_at_its_abbreviation() {
+        let text = "See Ex. B at 4.";
+        let ranges = exhibit_cite_ranges(text);
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        assert!(text[ranges[0].clone()].starts_with("Ex. B"));
+    }
 }

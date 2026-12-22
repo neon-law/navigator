@@ -252,11 +252,8 @@ mod tests {
              {yes: custom_text__read, no: custom_text__read, _: END}\n  custom_text__read: \
              {_: END}\n  END: {}\n---\n{{custom_text__read}}\n",
         );
-        assert!(
-            F120BodyStateGrounding.lint(&source).is_empty(),
-            "{:?}",
-            F120BodyStateGrounding.lint(&source)
-        );
+        let found = F120BodyStateGrounding.lint(&source);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -276,22 +273,14 @@ mod tests {
                 .filter(|finding| finding.message.contains("questionnaire route"))
                 .count()
         };
-        assert_eq!(
-            route_findings(&source),
-            1,
-            "{:?}",
-            F115PathResolution.lint(&source)
-        );
+        let shown = F115PathResolution.lint(&source);
+        assert_eq!(route_findings(&source), 1, "{shown:?}");
         let guarded = file(&source.contents.replace(
             "{{#for m in people__members}}{{m.name}}{{/for}}",
             "{{#if custom_single_choice__path=a}}{{#for m in people__members}}{{m.name}}{{/for}}{{/if}}",
         ));
-        assert_eq!(
-            route_findings(&guarded),
-            0,
-            "{:?}",
-            F115PathResolution.lint(&guarded)
-        );
+        let shown = F115PathResolution.lint(&guarded);
+        assert_eq!(route_findings(&guarded), 0, "{shown:?}");
     }
 
     #[test]

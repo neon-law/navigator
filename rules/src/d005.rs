@@ -91,11 +91,8 @@ mod tests {
         assert_eq!(v.len(), 1, "got {v:?}");
         assert_eq!(v[0].code, "D005");
         assert!(v[0].message.contains("`client`"), "{}", v[0].message);
-        assert!(
-            v[0].message.contains("`prebill_review`"),
-            "{}",
-            v[0].message
-        );
+        let message_now = &v[0].message;
+        assert!(message_now.contains("`prebill_review`"), "{message_now}");
     }
 
     #[test]
@@ -143,6 +140,19 @@ mod tests {
                 "client",
                 "engagement_letter, invoice, boundary_note, provenance_statement",
             )],
+        );
+        assert!(D005LensSection.lint(&file).is_empty());
+    }
+
+    #[test]
+    fn an_unknown_lens_or_section_is_left_to_its_own_rule() {
+        let file = one_page(
+            "engagement_billing_records",
+            &[
+                ("lawyer", LAWYER),
+                ("visitor", "invoice"),
+                ("client", "not_a_section"),
+            ],
         );
         assert!(D005LensSection.lint(&file).is_empty());
     }

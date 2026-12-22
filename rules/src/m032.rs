@@ -92,4 +92,10 @@ mod tests {
         let v = M032BlanksAroundLists.lint(&f("para\n- a\n- b\n"));
         assert_eq!(v.len(), 1);
     }
+
+    #[test]
+    fn an_ordered_list_ends_at_the_next_paragraph() {
+        let v = M032BlanksAroundLists.lint(&f("para\n1. a\nnext\n- c\n"));
+        assert_eq!(v.iter().map(|v| v.line).collect::<Vec<_>>(), vec![2, 4]);
+    }
 }

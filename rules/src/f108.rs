@@ -127,4 +127,12 @@ mod tests {
         assert!(after_compatibility_release("26.9.30"));
         assert!(after_compatibility_release("26.9.30-rc.1"));
     }
+
+    #[test]
+    fn a_file_without_frontmatter_and_an_unparseable_version_are_left_alone() {
+        assert!(F108TemplateCodeRequired
+            .lint(&file("# Body only\n"))
+            .is_empty());
+        assert!(!after_compatibility_release("not-a-version"));
+    }
 }

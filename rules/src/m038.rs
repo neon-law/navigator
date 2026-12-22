@@ -306,11 +306,8 @@ mod tests {
         // `it,`--host``. Nothing on either line is actually padded.
         let body = "an operator who has just run `site\n\
                     document upload` can confirm this — before it, `--host` was\n";
-        assert!(
-            M038NoSpaceInCode.lint(&f(body)).is_empty(),
-            "no span here is padded, got: {:?}",
-            M038NoSpaceInCode.lint(&f(body)),
-        );
+        let found = M038NoSpaceInCode.lint(&f(body));
+        assert!(found.is_empty(), "no span here is padded, got: {found:?}");
     }
 
     #[test]

@@ -310,11 +310,8 @@ mod tests {
                 .flat_map(|(low, high)| (*low..=*high).filter_map(char::from_u32))
                 .collect::<String>();
         contents.push('\n');
-        assert!(
-            lint(&contents).is_empty(),
-            "allowed typography tripped: {:#?}",
-            lint(&contents)
-        );
+        let found = lint(&contents);
+        assert!(found.is_empty(), "allowed typography tripped: {found:#?}");
     }
 
     #[test]

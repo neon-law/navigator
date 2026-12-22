@@ -478,10 +478,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(7, &Marker::Service)]
         );
+        let shown = &found[0];
         assert!(
-            found[0].to_string().contains("certificate of service"),
-            "{}",
-            found[0]
+            shown.to_string().contains("certificate of service"),
+            "{shown}"
         );
 
         let served = text.replace(
