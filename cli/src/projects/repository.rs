@@ -3530,6 +3530,7 @@ mod tests {
             "navigator project docket list",
             "navigator project docket add",
             "navigator project docket link-document",
+            "navigator project docket retitle",
             "navigator project docket supersede",
             "navigator project docket ingest",
             "navigator glossary show \"Docket Entry\"",

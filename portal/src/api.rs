@@ -1270,6 +1270,11 @@ fn api_operation_table() -> Vec<(&'static str, &'static str, MethodRouter<ApiSta
             post(crate::docket_api::record_entry),
         ),
         (
+            "PATCH",
+            "/app/api/projects/{id}/docket/{entry_id}",
+            patch(crate::docket_api::retitle_entry),
+        ),
+        (
             "POST",
             "/app/api/projects/{id}/docket/{entry_id}/link-document",
             post(crate::docket_api::link_document),

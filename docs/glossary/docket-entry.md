@@ -10,7 +10,8 @@ new instrument type is one value in the closed, code-extended `kind` set, never 
 exists; [Deadlines](deadline.md) answer what is due (litigators' *docketing* and corporate lawyers' *compliance
 calendar* both map to Deadline).
 
-Code: `store::cases::DocketEntry`, `store::cases::EntryKind`, `store::cases::record_entry`, `cli::projects::docket`.
+Code: `store::cases::DocketEntry`, `store::cases::EntryKind`, `store::cases::record_entry`, `store::cases::retitle`,
+`cli::projects::docket`.
 
 - **Numbering.** An entry the court dockets (a filing, an order, a notice, a hearing or trial it set) carries the
   court's own entry number exactly as the court shows it and renders as `D.I. n`. What the court does not docket
@@ -18,6 +19,8 @@ Code: `store::cases::DocketEntry`, `store::cases::EntryKind`, `store::cases::rec
   meet-and-confer) numbers `E1`, `E2`, ... so it never collides with a court number. The number is **text, not an
   integer**, because real dockets use attachment sub-numbers such as `29-1`. A filed document is named for the entry's
   [DKT Number](dkt-number.md).
+- **Title.** A lawyer can retitle a numbered entry; its number, document, and dates stay. An entry whose number is
+  pending keeps its title, because a repeated court notice finds it by that title.
 - **A register without entry numbers.** A Nevada district court's register of actions lists entries by date. The
   Project numbers them itself in register order: the oldest is `1`, and same-day entries keep the register's order. A
   filed date or case number is never an entry number.

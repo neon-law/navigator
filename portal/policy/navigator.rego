@@ -839,8 +839,9 @@ route_allow if {
 	input.method == "POST"
 }
 
-# Record a Docket Entry (LAW-133): POST /app/api/projects/{id}/docket, and
-# POST .../docket/{entry_id}/{link-document,supersede}. Lawyer tier, the same
+# Record a Docket Entry (LAW-133): POST /app/api/projects/{id}/docket, PATCH
+# .../docket/{entry_id} to retitle one, and POST
+# .../docket/{entry_id}/{link-document,supersede}. Lawyer tier, the same
 # gate the `LawyerSession` extractor applies; the handler repeats the
 # matter-scope check and collapses an out-of-scope Project or entry to 404.
 # The read (GET .../docket) rides the five-segment matter read rule above.
@@ -851,6 +852,16 @@ route_allow if {
     input.path[4] == "docket"
     count(input.path) == 5
     input.method == "POST"
+    is_lawyer(input.session)
+}
+
+route_allow if {
+    input.path[0] == "app"
+    input.path[1] == "api"
+    input.path[2] == "projects"
+    input.path[4] == "docket"
+    count(input.path) == 6
+    input.method == "PATCH"
     is_lawyer(input.session)
 }
 

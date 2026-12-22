@@ -2509,6 +2509,23 @@ pub enum DocketCmd {
         #[command(flatten)]
         host: HostOpt,
     },
+    /// Change a numbered entry's title, name its linked document to match,
+    /// and print the stored row.
+    Retitle {
+        /// Docket entry id from project docket list.
+        id: uuid::Uuid,
+        /// The entry's new title.
+        #[arg(long)]
+        title: String,
+        /// Print the request and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Project code. Defaults to project.name in navigator.yaml.
+        #[arg(long)]
+        project: Option<String>,
+        #[command(flatten)]
+        host: HostOpt,
+    },
     /// Continue a hearing or trial: record a new entry carrying the new date
     /// and a supersedes link to this one, and print the new row.
     Supersede {
@@ -4064,6 +4081,25 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
                 id,
                 document,
                 slug.as_deref(),
+                dry_run,
+            )
+            .await
+        }
+        ProjectsCmd::Docket {
+            action:
+                DocketCmd::Retitle {
+                    id,
+                    title,
+                    dry_run,
+                    project,
+                    host,
+                },
+        } => {
+            projects::docket::entries::retitle(
+                host.host.as_deref(),
+                project.as_deref(),
+                id,
+                &title,
                 dry_run,
             )
             .await
@@ -9354,6 +9390,10 @@ mod signed_out_dispatch_tests {
                 &[&["--title", "Motion"][..], &p].concat(),
             ),
             with(&["project", "docket", "link-document", ID], &p),
+            with(
+                &["project", "docket", "retitle", ID, "--title", "Order"],
+                &p,
+            ),
             with(
                 &["project", "docket", "supersede", ID, "--entry-number", "4"],
                 &[&["--scheduled-on", "2026-12-20"][..], &p].concat(),

@@ -574,9 +574,10 @@ fn regorus_matches_every_checked_in_policy_decision() {
     // Private-term screening admits signed-in Firm CLI roles.
     // A lawyer previews one client Inbox conversation read-only; `/app/chat` only redirects (GET).
     // The purchase page and its four tests are gone.
+    // Retitling a Docket Entry admits Lawyer and denies Clerk, Client, and anonymous.
     assert_eq!(
         test_names.len(),
-        769,
+        773,
         "the policy decision inventory changed; review every new or removed rule"
     );
 

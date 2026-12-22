@@ -1,4 +1,4 @@
-//! `navigator project docket list|add|link-document|supersede` — a Project's
+//! `navigator project docket list|add|link-document|retitle|supersede` — a Project's
 //! Docket Entries through the portal API. Each write prints the row the
 //! store read back; `--dry-run` prints the request it would send and sends
 //! nothing.
@@ -353,6 +353,40 @@ pub async fn link_document(
             let c = coordinates(host, project).await?;
             let row = post_link(&c, entry, &body).await?;
             super::renumber::settle_linked_document(&c, &row, Path::new(".")).await?;
+            super::timeline_write::write_after(Path::new("."), &c.project_code, &row)?;
+            Ok(row)
+        }
+        .await,
+    )
+}
+
+/// Retitle an entry, then give its linked document the name the title makes.
+pub async fn retitle(
+    host: Option<&str>,
+    project: Option<&str>,
+    entry: Uuid,
+    title: &str,
+    dry: bool,
+) -> ExitCode {
+    finish(
+        async {
+            let body = json!({ "title": title });
+            if dry {
+                return Ok(dry_run("retitle", &body));
+            }
+            let c = coordinates(host, project).await?;
+            let row = call(
+                reqwest::Client::new()
+                    .patch(format!(
+                        "{}/app/api/projects/{}/docket/{entry}",
+                        c.base, c.project_id
+                    ))
+                    .bearer_auth(&c.token)
+                    .json(&body),
+                "retitle",
+            )
+            .await?;
+            super::renumber::name_linked_document(&c, &row, Path::new(".")).await?;
             super::timeline_write::write_after(Path::new("."), &c.project_code, &row)?;
             Ok(row)
         }
