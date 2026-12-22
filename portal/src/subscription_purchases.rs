@@ -1,25 +1,17 @@
-//! Hosted recurring purchases. Card details stay at Stripe; every mutation is
-//! bound to the signed-in Person's Purchase and the Firm's stored account.
+//! Reconciles plans already sold through hosted Stripe Checkout. Every read is
+//! bound to the Firm and Stripe account recorded on the Purchase.
 
-use billing::stripe::{StripeInvoiceClient, Subscription, SubscriptionCheckout};
+use billing::stripe::{StripeInvoiceClient, Subscription};
 use billing::BillingError;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use store::application_store::ApplicationStore;
 use store::firm_secrets::{IntegrationProvider, IntegrationSecretKind, ResolvedCredential};
 use store::postgres::PostgresDb;
-use store::purchases::{self, Purchase, StripeAdmission, StripeObservation};
+use store::purchases::{self, Purchase, StripeObservation};
 use uuid::Uuid;
 
 fn refused() -> BillingError {
     BillingError::Provider("subscription billing unavailable or requires reconciliation".into())
-}
-
-fn checkout_enabled(activation: Option<&str>) -> bool {
-    activation == Some("1")
-}
-
-pub(crate) fn enabled() -> bool {
-    checkout_enabled(std::env::var("STRIPE_SUBSCRIPTIONS").ok().as_deref())
 }
 
 pub(crate) async fn credential(
@@ -44,104 +36,6 @@ pub(crate) fn client(key: &ResolvedCredential) -> Result<StripeInvoiceClient<'_>
         key.expose_for_provider_call().map_err(|_| refused())?,
         mode == store::firm_secrets::Mode::Live,
     )
-}
-
-pub(crate) async fn current_firm(
-    application_store: &ApplicationStore,
-) -> Result<Uuid, BillingError> {
-    store::firms::firm_id_for_brand_key(application_store, views::brand::brand_key().as_str())
-        .await
-        .map_err(|_| refused())?
-        .ok_or_else(refused)
-}
-
-pub(crate) fn unsettled_renewal(purchase: &Purchase) -> bool {
-    purchase.state == purchases::PurchaseState::Active
-        && purchase.renewal_cancelled_at.is_none()
-        && purchase
-            .stripe
-            .as_ref()
-            .is_some_and(|s| s.subscription_id.is_some())
-}
-
-fn conflicts_with_checkout(purchase: &Purchase, now: DateTime<Utc>) -> bool {
-    purchase.cadence != purchases::Cadence::Once
-        && (purchase.is_active(now)
-            || unsettled_renewal(purchase)
-            || (purchase.stripe.is_none()
-                && matches!(
-                    purchase.state,
-                    purchases::PurchaseState::Invoicing | purchases::PurchaseState::Invoiced
-                )))
-}
-
-pub(crate) async fn checkout(
-    application_store: &ApplicationStore,
-    pg: &PostgresDb,
-    new: &purchases::NewPurchase,
-    terms: &str,
-) -> Result<String, BillingError> {
-    if !enabled() {
-        return Err(refused());
-    }
-    let firm = current_firm(application_store).await?;
-    let key = credential(application_store, firm).await?;
-    let stripe = client(&key)?;
-    let account = stripe.account_id().await?;
-    let now = Utc::now();
-    // A new plan cannot charge while an existing recurring period still
-    // grants access, even after renewal was stopped. This prevents overlap.
-    let own = purchases::for_person(pg, new.person_id)
-        .await
-        .map_err(|_| refused())?;
-    if own.iter().any(|p| conflicts_with_checkout(p, now)) {
-        return Err(refused());
-    }
-    let purchase = purchases::open_stripe(
-        pg,
-        new,
-        now,
-        StripeAdmission {
-            firm_id: firm,
-            account_id: &account,
-            terms: Some(terms),
-        },
-    )
-    .await
-    .map_err(|_| refused())?;
-    let binding = purchase.stripe.as_ref().ok_or_else(refused)?;
-    if binding.firm_id != firm || binding.account_id != account {
-        return Err(refused());
-    }
-    if let Some(id) = &binding.checkout_session_id {
-        let session = stripe.checkout_session(id).await?;
-        return session
-            .payment_url()
-            .filter(|_| session.status == "open")
-            .map(str::to_owned)
-            .ok_or_else(refused);
-    }
-    // Stripe retains idempotency keys for at least 24 hours. An uncertain
-    // first attempt older than that window requires reconciliation, never a charge retry.
-    if now >= purchase.inserted_at + TimeDelta::hours(23) {
-        return Err(refused());
-    }
-    let session = stripe
-        .create_subscription_checkout(&SubscriptionCheckout {
-            purchase_id: purchase.id,
-            email: &purchase.email,
-            name: &purchase.offering_name,
-            amount_cents: purchase.amount_cents,
-            interval: purchase.cadence.as_str(),
-            terms: &binding.renewal_terms,
-            site_url: views::brand::base_url(),
-        })
-        .await?;
-    let url = session.payment_url().ok_or_else(refused)?;
-    purchases::record_stripe_checkout(pg, purchase.id, &session.id, url, now)
-        .await
-        .map_err(|_| refused())?;
-    Ok(url.to_owned())
 }
 
 fn observation<'a>(
@@ -243,77 +137,11 @@ pub(crate) async fn sync(
     .map_err(|_| refused())
 }
 
-fn cancellation_observation<'a>(
-    purchase: &Purchase,
-    subscription: &'a Subscription,
-    now: DateTime<Utc>,
-) -> Result<StripeObservation<'a>, BillingError> {
-    let binding = purchase.stripe.as_ref().ok_or_else(refused)?;
-    if binding.customer_id.as_deref() != Some(subscription.customer.as_str())
-        || binding.subscription_id.as_deref() != Some(subscription.id.as_str())
-        || !subscription.cancel_at_period_end
-    {
-        return Err(refused());
-    }
-    let end = binding.period_end.ok_or_else(refused)?;
-    Ok(StripeObservation {
-        customer: &subscription.customer,
-        subscription: &subscription.id,
-        paid_through: if subscription.status == "canceled" {
-            end.min(now)
-        } else {
-            end
-        },
-        cancelling: true,
-    })
-}
-
-pub(crate) async fn cancel(
-    application_store: &ApplicationStore,
-    pg: &PostgresDb,
-    purchase: &Purchase,
-) -> Result<(), BillingError> {
-    let binding = purchase.stripe.as_ref().ok_or_else(refused)?;
-    if current_firm(application_store).await? != binding.firm_id {
-        return Err(refused());
-    }
-    let key = credential(application_store, binding.firm_id).await?;
-    let stripe = client(&key)?;
-    if stripe.account_id().await? != binding.account_id {
-        return Err(refused());
-    }
-    let sub = stripe
-        .cancel_subscription(
-            purchase.id,
-            binding.subscription_id.as_deref().ok_or_else(refused)?,
-        )
-        .await?;
-    purchases::sync_stripe(
-        pg,
-        purchase.id,
-        cancellation_observation(purchase, &sub, Utc::now())?,
-        Utc::now(),
-    )
-    .await
-    .map_err(|_| refused())?;
-    purchases::record_renewal_cancelled(pg, purchase.id, Utc::now())
-        .await
-        .map_err(|_| refused())?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeDelta;
     use purchases::{Cadence, PurchaseState, StripePurchase};
-
-    #[test]
-    fn draft_billing_configuration_does_not_implicitly_enable_recurring_charges() {
-        for activation in [None, Some(""), Some("0"), Some("false"), Some("true")] {
-            assert!(!checkout_enabled(activation));
-        }
-        assert!(checkout_enabled(Some("1")));
-    }
 
     fn purchase(now: DateTime<Utc>) -> Purchase {
         Purchase {
@@ -355,23 +183,6 @@ mod tests {
     }
 
     #[test]
-    fn pending_legacy_and_expired_but_renewable_plans_block_a_second_checkout() {
-        let now = Utc::now();
-        let mut existing = purchase(now);
-        existing.stripe.as_mut().unwrap().period_end = Some(now - TimeDelta::days(1));
-        assert!(!existing.is_active(now));
-        assert!(conflicts_with_checkout(&existing, now));
-        existing.renewal_cancelled_at = Some(now);
-        assert!(!conflicts_with_checkout(&existing, now));
-        existing.stripe = None;
-        existing.renewal_cancelled_at = None;
-        existing.state = PurchaseState::Invoiced;
-        assert!(conflicts_with_checkout(&existing, now));
-        existing.cadence = Cadence::Once;
-        assert!(!conflicts_with_checkout(&existing, now));
-    }
-
-    #[test]
     fn an_unpaid_unconsented_or_foreign_checkout_cannot_activate_a_purchase() {
         let purchase = purchase(Utc::now());
         let response = serde_json::json!({"id":"cs_test_synthetic", "livemode":false, "status":"complete", "payment_status":"paid",
@@ -399,19 +210,6 @@ mod tests {
                 confirmed_checkout(&purchase, &serde_json::from_value(invalid).unwrap()).is_err()
             );
         }
-    }
-
-    #[test]
-    fn a_price_change_does_not_trap_a_purchaser_in_renewal_or_extend_paid_time() {
-        let now = Utc::now();
-        let purchase = purchase(now);
-        let mut sub = subscription(now);
-        sub.cancel_at_period_end = true;
-        sub.items.data[0].price.unit_amount = Some(9900);
-        let result = cancellation_observation(&purchase, &sub, now).unwrap();
-        assert_eq!(result.paid_through, now + TimeDelta::days(10));
-        sub.customer = "cus_other".into();
-        assert!(cancellation_observation(&purchase, &sub, now).is_err());
     }
 
     #[test]

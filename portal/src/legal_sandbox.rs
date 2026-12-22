@@ -58,13 +58,6 @@ pub const SANDBOX_PATH: &str = "/portal/sandbox";
 /// a reload never re-submits an exchange.
 pub const MESSAGES_PATH: &str = "/portal/sandbox/messages";
 
-/// The offerings whose active Purchase is a Delete Your Data subscription. Neon sells
-/// the one subscription under two names — DeleteYourData.com and Delete Your Data —
-/// and the services catalog records both as offerings of the same price pair,
-/// so a gate keyed on either name would drift when a third name is published.
-pub const DELETE_YOUR_DATA_OFFERINGS: [&str; 2] =
-    ["delete-your-data-monthly", "delete-your-data-annual"];
-
 /// The bounded number of tool passes one exchange may spend before the loop
 /// stops and says so. A search that keeps asking for more searches is a loop,
 /// not a session; the bound keeps one prompt from spinning on the subscriber's
@@ -87,22 +80,16 @@ pub enum SandboxAccess {
 #[derive(Debug, Clone, Copy)]
 pub struct SandboxPerson(pub Option<uuid::Uuid>);
 
-/// Whether an offering id is one of the Delete Your Data subscription's own.
-#[must_use]
-pub fn is_delete_your_data_offering(offering: &str) -> bool {
-    DELETE_YOUR_DATA_OFFERINGS.contains(&offering)
-}
-
 /// The gate's decision over a caller's Purchases: the active Purchase of a
 /// Delete Your Data offering is the whole test. An `invoiced`-but-unpaid subscription
 /// is not in force. Provider-verified payment activates it; a Stripe plan also
 /// requires an unexpired verified paid period. Otherwise the preview renders.
 #[must_use]
 pub fn access_for(purchases: &[Purchase]) -> SandboxAccess {
-    if purchases
-        .iter()
-        .any(|p| p.is_active(chrono::Utc::now()) && is_delete_your_data_offering(&p.offering))
-    {
+    if purchases.iter().any(|p| {
+        p.is_active(chrono::Utc::now())
+            && purchases::DELETE_YOUR_DATA_OFFERINGS.contains(&p.offering.as_str())
+    }) {
         SandboxAccess::Subscribed
     } else {
         SandboxAccess::Preview
@@ -762,9 +749,7 @@ async fn execute_tool(search: &SearchBackends, call: &gateway::ToolCall) -> Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        access_for, is_delete_your_data_offering, request_messages, DELETE_YOUR_DATA_OFFERINGS,
-    };
+    use super::{access_for, request_messages};
     use crate::legal_sandbox::SandboxAccess;
     use gateway::Role;
     use store::assistant_turns::{AssistantTurn, TurnKind};
@@ -794,41 +779,41 @@ mod tests {
     }
 
     #[test]
-    fn the_published_subscription_offerings_are_the_gate() {
-        assert_eq!(
-            DELETE_YOUR_DATA_OFFERINGS,
-            ["delete-your-data-monthly", "delete-your-data-annual"]
-        );
-        assert!(is_delete_your_data_offering("delete-your-data-monthly"));
-        assert!(is_delete_your_data_offering("delete-your-data-annual"));
-        // A lookalike id, and an unrelated offering, are not the subscription.
-        assert!(!is_delete_your_data_offering("delete-your-data"));
-        assert!(!is_delete_your_data_offering("consultation"));
-    }
-
-    #[test]
-    fn no_purchases_preview() {
+    fn only_an_active_plan_opens_the_composer() {
+        for (offering, state, access) in [
+            (
+                "delete-your-data-monthly",
+                PurchaseState::Active,
+                SandboxAccess::Subscribed,
+            ),
+            (
+                "delete-your-data-annual",
+                PurchaseState::Active,
+                SandboxAccess::Subscribed,
+            ),
+            (
+                "delete-your-data-monthly",
+                PurchaseState::Invoicing,
+                SandboxAccess::Preview,
+            ),
+            (
+                "delete-your-data-annual",
+                PurchaseState::Invoiced,
+                SandboxAccess::Preview,
+            ),
+            (
+                "consultation",
+                PurchaseState::Active,
+                SandboxAccess::Preview,
+            ),
+        ] {
+            assert_eq!(
+                access_for(&[purchase(offering, state)]),
+                access,
+                "{offering} {state:?}"
+            );
+        }
         assert_eq!(access_for(&[]), SandboxAccess::Preview);
-    }
-
-    #[test]
-    fn an_unpaid_subscription_previews() {
-        // Invoicing and invoiced both precede Stripe's confirmed payment.
-        let invoicing = purchase("delete-your-data-monthly", PurchaseState::Invoicing);
-        let invoiced = purchase("delete-your-data-annual", PurchaseState::Invoiced);
-        assert_eq!(access_for(&[invoicing, invoiced]), SandboxAccess::Preview);
-    }
-
-    #[test]
-    fn an_active_subscription_opens_the_composer() {
-        let active = purchase("delete-your-data-monthly", PurchaseState::Active);
-        assert_eq!(access_for(&[active]), SandboxAccess::Subscribed);
-    }
-
-    #[test]
-    fn an_unrelated_active_offering_previews() {
-        let active = purchase("consultation", PurchaseState::Active);
-        assert_eq!(access_for(&[active]), SandboxAccess::Preview);
     }
 
     fn turn(kind: TurnKind, content: &str, tool: Option<&str>) -> AssistantTurn {

@@ -54,9 +54,6 @@ and description and confirm the matter's state trust destination. The resulting 
 deposit line and consumes no time or expenses. The draft stays unsent, and any eventual deposit remains trust money
 until properly earned and withdrawn.
 
-Recurring Offerings use a separate hosted Checkout path with renewal consent and online cancellation. Its activation,
-fee-handling prerequisites, and verification are in [privacy and recurring purchases](privacy-and-purchases.md).
-
 ## Customer identity and drift
 
 Navigator keeps one Stripe Customer for each billed Person in each of the Firm's Stripe accounts. It copies the Person's
@@ -79,27 +76,15 @@ pooled trust account. What connects the two is the **withdrawal**: when the firm
 allocation lines name the Matter Invoices it settles, and each matter's share posts against that matter's trust ledger.
 See [`trust-accounting.md`](trust-accounting.md).
 
-## A Client's self-serve Purchase is collected through Stripe
+## Billing belongs to a Project
 
-A signed-in Client may buy an [Offering](glossary/offering.md) at its published price from `/purchases`: a consultation,
-or a Delete Your Data plan billed monthly or yearly. That [Purchase](glossary/purchase.md) belongs to the client. It
-lives in the PostgreSQL `purchase` table and collects into the Firm's Stripe Operating account. Whether Purchases stay
-outside trust-first collection is open in LAW-362.
+A client pays a Matter Invoice or a [Credit Top-Up](glossary/credit-top-up.md), and both belong to a Project. The DBOS
+`PurchaseActivation` schedule confirms top-ups every five minutes. It also reconciles the consultations and plans
+already sold directly to a Person; see [Purchase](glossary/purchase.md).
 
-1. `portal::purchases::buy` reserves the Purchase on the Firm's Stripe account, then creates, finalizes, and sends a
-   Stripe invoice due in 14 days. Every write carries the Purchase id as its `Idempotency-Key`; an interrupted attempt
-   older than Stripe's 24-hour key window needs reconciliation instead of a second invoice. The Client pays on the
-   hosted invoice page.
-2. `portal::purchases::activate_if_paid` turns the Purchase active once Stripe reports the invoice `paid` in full.
-3. A monthly or yearly plan uses Stripe Checkout and a Stripe subscription; see [privacy and recurring
-   purchases](privacy-and-purchases.md).
-
-The DBOS `PurchaseActivation` schedule runs step 2 every five minutes; the purchase page also runs it for the viewer's
-open invoices. The page refuses to sell a consultation unless the deployment enables the Operating Stripe route.
-
-The monthly Legal Sandbox reset bills each subscriber's closed-month overage the same way: one sent Stripe invoice on
-the account and Customer of their Stripe subscription. A subscriber whose plan predates Stripe has no Stripe account to
-bill and is reported as skipped.
+The monthly Legal Sandbox reset bills each remaining subscriber's closed-month overage as one sent Stripe invoice on the
+account and Customer of their Stripe subscription. A subscriber whose plan predates Stripe has no Stripe account to bill
+and is reported as skipped.
 
 ## Where the price comes from: the matter, agreed per client
 

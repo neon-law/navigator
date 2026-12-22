@@ -21,7 +21,8 @@ offboarding document on file. See [Project lifecycle commands](../project-reposi
 **Opening.** A firm matter needs an attesting attorney on the lawyer tier (`owner`, `admin`, or `lawyer`) as its lawyer
 DRI; an Admin also needs Admin membership on the owning [Firm](firm.md). Opening creates an empty matter: no door
 auto-creates a retainer. A self-serve founder's personal Project is `navigator-<person-id>` on Neon Law, with each
-Nevada LLC as its own Notation; the owner files with Nevada and can request attorney help separately.
+Nevada LLC as its own Notation; the owner files with Nevada and can request attorney help separately. A client's Profile
+always links their personal Project and creates it the first time they open it.
 
 **`project.code`** is lowercase letters, digits, and single hyphens, alphanumeric at both ends, at most 80 characters.
 It is required at matter-open and stored exactly as supplied (after `store::projects::normalize_code`), because the

@@ -12,8 +12,7 @@
 //! so their link confirms the lead and sends them to the sign-in page.
 //!
 //! A session opened here records the `email` door, so it is never mistaken
-//! for a Google sign-in: only Google earns the complimentary consultation
-//! (`crate::purchases`).
+//! for a provider sign-in. It lands where any Client sign-in does.
 
 use axum::{
     extract::{Query, State},
@@ -170,7 +169,7 @@ async fn confirm(
         crate::secure_cookies(&state),
     ));
     audit(lead.id, Some(person.id), "signed_in");
-    Redirect::to(crate::purchases::PURCHASES_PATH).into_response()
+    Redirect::to(&crate::oauth::post_login_landing(Role::Client, "")).into_response()
 }
 
 fn server_error(error: &dyn std::fmt::Display, lead_id: Uuid) -> Response {

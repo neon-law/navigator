@@ -1,4 +1,4 @@
-# Privacy and recurring purchases
+# Privacy and purchases
 
 Navigator treats applicable privacy, consumer-protection, professional, and contractual duties as
 [Covenants](glossary/covenant.md). These controls support those duties; they do not certify legal compliance.
@@ -32,44 +32,15 @@ draft-only for lawyer review under `AGENTS.md`.
 Chats expire 30 days after they start. Restricted disaster recovery backups can temporarily retain copies. The
 [Assistant Chat retention policy](glossary/assistant-chat.md) describes deletion and recovery.
 
-## Recurring purchases
+## Purchases
 
-Recurring [Offerings](glossary/offering.md) use Stripe's hosted Checkout. Stripe invoices one-time consultations.
-Navigator supplies price and cadence from the catalog, shows renewal and cancellation terms beside its purchase control,
-and requires a separate agreement. Stripe also displays those terms beside payment and requires terms acceptance. Its
-customer invoice footer carries the same terms. The Purchase retains the accepted terms, consent time, Firm, and Stripe
-account before Checkout starts.
+Billing belongs to a [Project](glossary/project.md). A client pays online through a [Matter
+Invoice](glossary/matter-invoice.md) or a [Credit Top-Up](glossary/credit-top-up.md). Navigator sells no subscription.
 
-One Person cannot open concurrent monthly and yearly Stripe subscriptions. Retries use the Purchase's idempotency key.
-An overdue plan keeps its reservation until Stripe confirms renewal has stopped, and its online cancellation control
-remains available. An uncertain attempt outside the safe retry window requires reconciliation. A provider redirect alone
-never activates access: server- side checks confirm the Purchase reference, account, customer, payment, consent, price,
-and cadence. Access ends at the last verified paid period. The durable payment schedule and the purchase and
-subscription pages refresh Stripe status; a provider outage does not extend access.
-
-The authenticated purchase page offers online cancellation. Cancellation requires the session's own Purchase, CSRF, and
-provider confirmation. Stripe stops future renewals and preserves the paid period. Cancellation of billing does not end
-an attorney-client relationship.
-
-### Configure and verify hosted subscriptions
-
-New Checkout requires `STRIPE_SUBSCRIPTIONS=1` in addition to the Firm's `STRIPE_OPERATING_APP_KEY`. The switch does not
-disable reconciliation or cancellation of existing purchases. Apply the [PostgreSQL migrations](postgres-tooling.md)
-before enabling it.
-
-The catalog includes legal services and an annual prepayment. This operating-account integration does not allocate
-unearned fees to trust or determine when fees are earned. Before live activation, the responsible lawyer approves the
-account destination, applicable engagement terms and disclosures, and refund handling. Do not enable it for fees that
-require trust handling this integration does not provide. Cancellation preserves any refund rights under applicable law
-or the engagement agreement. See [California Rule
-1.15](https://www.calbar.ca.gov/sites/default/files/portals/0/documents/rules/Rule_1.15.pdf) for one jurisdiction's
-advance flat-fee conditions; that example does not resolve another jurisdiction's duties.
-
-Configure the public terms and privacy URLs on the intended Stripe account. Stripe's [policy
-settings](https://docs.stripe.com/payments/checkout/customization/policies) describe its required terms acceptance.
-Verify a synthetic purchase in Stripe's sandbox: confirm the server grants only paid access, renewal terms appear at
-payment and on invoices, cancellation stops renewal while preserving the paid period, and overdue access still permits
-cancellation. Development and staging accept test keys; live production requires a live key.
+A plan sold earlier stays bound to its Firm, Stripe account, and accepted terms. The payment schedule and the Legal
+Sandbox read its status from Stripe, and access ends at the last verified paid period; a provider outage does not extend
+it. The Firm stops a plan's renewal in Stripe, which preserves the paid period, and Navigator records the change at the
+next refresh. Ending a plan does not end an attorney-client relationship.
 
 ## Copyright notices
 

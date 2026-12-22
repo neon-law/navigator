@@ -270,7 +270,7 @@ pub(crate) async fn dioxus_document_head(req: Request, next: Next) -> Response {
         captcha,
         tiles,
     );
-    if let Ok(csp) = HeaderValue::from_str(&purchase_form_policy(&path, policy)) {
+    if let Ok(csp) = HeaderValue::from_str(&checkout_form_policy(&path, policy)) {
         parts.headers.insert(header::CONTENT_SECURITY_POLICY, csp);
     }
     // The body length changed; drop any stale content-length so axum recomputes.
@@ -291,9 +291,10 @@ fn viewport_if_missing(rendered: &str) -> &'static str {
 }
 
 /// Browsers apply form-action to payment redirects as well as the initial
-/// same-origin POST. Only the purchase document may continue to payment hosts.
-fn purchase_form_policy(path: &str, policy: String) -> String {
-    if path == crate::purchases::PURCHASES_PATH {
+/// same-origin POST. Only Profile, where a client tops up Project credit, may
+/// continue to Stripe Checkout.
+fn checkout_form_policy(path: &str, policy: String) -> String {
+    if matches!(path, webapp::profile::PROFILE_PATH | "/portal/profile") {
         policy.replacen(
             "form-action 'self'",
             "form-action 'self' https://checkout.stripe.com",
@@ -6084,23 +6085,16 @@ mod tests {
         );
     }
 
-    /// Only the purchase document permits form redirects to payment hosts.
+    /// Only Profile, which hosts the credit top-up, permits form redirects to Stripe.
     #[test]
-    fn purchase_form_redirects_admit_only_payment_hosts_on_the_purchase_document() {
-        let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let base = super::csp_with_nonce(&nonce, None, false, false, false);
-        let purchase = super::purchase_form_policy("/purchases", base.clone());
-        assert!(purchase.contains("form-action 'self' https://checkout.stripe.com"));
-        assert!(purchase.contains(&format!(
-            "script-src 'self' 'nonce-{nonce}' 'wasm-unsafe-eval';"
-        )));
-        for path in [
-            "/auth/signup",
-            "/auth/login",
-            "/app/profile",
-            "/purchases/other",
-        ] {
-            assert_eq!(super::purchase_form_policy(path, base.clone()), base);
+    fn checkout_form_redirects_are_admitted_only_from_profile() {
+        let base = super::csp_with_nonce("nonce", None, false, false, false);
+        for path in ["/portal/profile", "/app/profile"] {
+            let policy = super::checkout_form_policy(path, base.clone());
+            assert!(policy.contains("form-action 'self' https://checkout.stripe.com"));
+        }
+        for path in ["/auth/login", "/portal/profile/other", "/portal/projects"] {
+            assert_eq!(super::checkout_form_policy(path, base.clone()), base);
         }
     }
 

@@ -105,9 +105,7 @@ pub fn AppNavbar(
     let (account, workspace): (Vec<_>, Vec<_>) = destinations.into_iter().partition(|link| {
         matches!(
             link.href.as_str(),
-            crate::app_chrome::APP_PROFILE_HREF
-                | crate::app_chrome::PURCHASES_HREF
-                | crate::app_chrome::APP_SIGN_OUT_HREF
+            crate::app_chrome::APP_PROFILE_HREF | crate::app_chrome::APP_SIGN_OUT_HREF
         )
     });
     let (mobile, more): (Vec<_>, Vec<_>) = workspace.iter().partition(|link| {
