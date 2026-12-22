@@ -103,7 +103,6 @@ pub async fn create_project_notation(
                     contents,
                     commit_sha,
                 }),
-                Err(TemplateSourceError::TemplateNotFound { .. }) if checkout.is_none() => None,
                 Err(error) => return Err(CreateProjectNotationError::Session(error.into())),
             },
             Ok(None) => checkout,
@@ -325,7 +324,7 @@ impl CreateProjectNotationError {
             // the catalog has no such code either.)
             Self::Session(NotationSessionError::TemplateNotFound(code)) => (
                 StatusCode::NOT_FOUND,
-                format!("no template `{code}` in this project's repo or the firm catalog"),
+                missing_template_message(&code),
             )
                 .into_response(),
             // The matter has no notation yet and this template is not an
@@ -341,12 +340,20 @@ impl CreateProjectNotationError {
                 .into_response(),
             Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::PublicationUnavailable)) => (
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Published Drafts could not be read from the Project's authoritative Forgejo repository. Check Project source access and retry navigator site notation create.",
+                publication_unavailable_message(),
             ).into_response(),
             Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::TemplateNotFound { code })) => (
                 StatusCode::NOT_FOUND,
-                format!("no Draft `{code}` on the Project's authoritative main; publish the Draft and retry navigator site notation create"),
+                missing_forgejo_draft_message(&code),
             ).into_response(),
+            Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::UnsupportedKind {
+                code,
+                kind,
+            })) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                unsupported_kind_message(&code, &kind),
+            )
+                .into_response(),
             Self::Session(NotationSessionError::TemplateSource(TemplateSourceError::Invalid {
                 code,
                 violations,
@@ -412,6 +419,33 @@ impl CreateProjectNotationError {
     }
 }
 
+pub(crate) const SITE_NOTATION_CREATE: &str = "navigator site notation create";
+
+/// Catalog and hosted-repo miss: name the register command.
+pub(crate) fn missing_template_message(code: &str) -> String {
+    format!(
+        "no template `{code}` in this project's repo or the firm catalog; publish the Draft on the Project's authoritative Forgejo main and retry {SITE_NOTATION_CREATE}"
+    )
+}
+
+pub(crate) fn missing_forgejo_draft_message(code: &str) -> String {
+    format!(
+        "no Draft `{code}` on the Project's authoritative Forgejo main; publish the Draft and retry {SITE_NOTATION_CREATE}"
+    )
+}
+
+pub(crate) fn publication_unavailable_message() -> String {
+    format!(
+        "Draft sync from the Project's authoritative Forgejo repository is pending or unavailable. Check Project source access and retry {SITE_NOTATION_CREATE} once the merge's cd run is green."
+    )
+}
+
+pub(crate) fn unsupported_kind_message(code: &str, kind: &str) -> String {
+    format!(
+        "Draft `{code}` is kind `{kind}`, which cannot open a Notation. Use a notation-family kind and retry {SITE_NOTATION_CREATE}"
+    )
+}
+
 /// First line of a refused Draft: the rule code and message, plus how many
 /// other violations the CLI's one-line report would otherwise hide.
 pub(crate) fn invalid_template_message(code: &str, violations: &[rules::Violation]) -> String {
@@ -425,7 +459,9 @@ pub(crate) fn invalid_template_message(code: &str, violations: &[rules::Violatio
     } else {
         String::new()
     };
-    format!("template `{code}` is invalid: {detail}{suffix}")
+    format!(
+        "template `{code}` is invalid: {detail}{suffix}; fix the Draft and retry {SITE_NOTATION_CREATE}"
+    )
 }
 
 pub async fn project_notation_new_post(
@@ -544,8 +580,60 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let text = body_text(response).await;
         assert!(
-            text.contains("no template `onboarding`"),
-            "the cause must name the missed code: {text}"
+            text.contains("no template `onboarding`")
+                && text.contains("navigator site notation create"),
+            "the cause must name the missed code and the register command: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forgejo_draft_miss_names_publication_and_the_register_command() {
+        let response = CreateProjectNotationError::Session(NotationSessionError::TemplateSource(
+            TemplateSourceError::TemplateNotFound {
+                code: "declaration".into(),
+            },
+        ))
+        .into_lawyer_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let text = body_text(response).await;
+        assert!(
+            text.contains("no Draft `declaration`")
+                && text.contains("authoritative")
+                && text.contains("navigator site notation create"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unsupported_kind_names_the_kind_and_the_register_command() {
+        let response = CreateProjectNotationError::Session(NotationSessionError::TemplateSource(
+            TemplateSourceError::UnsupportedKind {
+                code: "blog".into(),
+                kind: "post".into(),
+            },
+        ))
+        .into_lawyer_response();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let text = body_text(response).await;
+        assert!(
+            text.contains("`blog`")
+                && text.contains("`post`")
+                && text.contains("navigator site notation create"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_forgejo_sync_names_the_reason_and_the_register_command() {
+        let response = CreateProjectNotationError::Session(NotationSessionError::TemplateSource(
+            TemplateSourceError::PublicationUnavailable,
+        ))
+        .into_lawyer_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let text = body_text(response).await;
+        assert!(
+            text.contains("pending") && text.contains("navigator site notation create"),
+            "{text}"
         );
     }
 
@@ -588,7 +676,9 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let text = body_text(response).await;
         assert!(
-            text.contains("N123") && text.contains("Harvard outline"),
+            text.contains("N123")
+                && text.contains("Harvard outline")
+                && text.contains("navigator site notation create"),
             "the cause must name the rule: {text}"
         );
         assert!(!text.contains("internal"), "{text}");
