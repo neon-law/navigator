@@ -37,7 +37,7 @@ fn filing_evidence(
 ) -> Result<Option<cm_ecf_stamp::CmEcfStamp>, &'static str> {
     pdf::validate_pdf(bytes).map_err(|_| "the linked court copy fails PDF validation")?;
     let text = pdf::passage::read_text(bytes).map_err(|_| "the court copy has no readable text")?;
-    if let Some(stamp) = cm_ecf_stamp::extract(&text) {
+    if let Some(stamp) = crate::docket_api::court_stamp(bytes, &text) {
         // Chrono's four-digit format also accepts two digits as an absolute year.
         let date = ["%m/%d/%y", "%m/%d/%Y"]
             .iter()
@@ -188,7 +188,8 @@ pub(super) async fn link(
     }
     let entry = crate::docket_api::capture_stamp(state, filing.project_id, entry).await?;
     if !already_linked {
-        crate::docket_api::share_verified_court_copy(state, filing.project_id, &entry).await?;
+        crate::docket_api::share_verified_court_copy(state, filing.project_id, &entry, true)
+            .await?;
     }
     Ok(describe(&entry))
 }

@@ -331,7 +331,16 @@ async fn court_copy(
     filename: &str,
     text: &str,
 ) -> uuid::Uuid {
-    let bytes = pdf::render(text).unwrap();
+    file_copy(state, project, kind, filename, &pdf::render(text).unwrap()).await
+}
+
+async fn file_copy(
+    state: &portal::AppState,
+    project: uuid::Uuid,
+    kind: &str,
+    filename: &str,
+    bytes: &[u8],
+) -> uuid::Uuid {
     store::documents::ingest_bytes(
         &state.application_store,
         &state.storage,
@@ -345,7 +354,7 @@ async fn court_copy(
             visibility: store::documents::visibility::INTERNAL,
             secondary_storage_key: None,
         },
-        &bytes,
+        bytes,
     )
     .await
     .unwrap()
@@ -682,6 +691,7 @@ async fn assert_lawyer_withhold_survives_replay(
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["client_sharing"]["reason"], "already_linked");
     assert_eq!(
         asset_visibility(&fixture.source, verified).await,
         store::documents::visibility::INTERNAL
@@ -795,6 +805,172 @@ async fn a_verified_court_copy_is_shared_with_the_assigned_client_by_default() {
         assert_lawyer_withhold_survives_replay(&fixture, verified, entry).await;
         assert_unverified_copy_stays_internal(&fixture, unverified).await;
         assert_accepted_efiling_is_shared(&fixture).await;
+    })
+    .await;
+}
+
+/// A synthetic scan: one page holding a JPEG, with `overlay` as its only text.
+fn scanned_page(overlay: &str) -> Vec<u8> {
+    let drawn = format!("q 612 0 0 792 0 0 cm /Im0 Do Q {overlay}");
+    format!(
+        "%PDF-1.7\n\
+         1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> >> >>\nendobj\n\
+         4 0 obj\n<< /Length {} >>\nstream\n{drawn}\nendstream\nendobj\n\
+         5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n\
+         6 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+         /ColorSpace /DeviceGray /Filter /DCTDecode /Length 4 >>\nstream\nzzzz\nendstream\nendobj\n\
+         trailer\n<< /Root 1 0 R /Size 7 >>\n%%EOF\n",
+        drawn.len()
+    )
+    .into_bytes()
+}
+
+fn overlay(stamp: &str) -> String {
+    format!("BT /F1 10 Tf 60 780 Td ({stamp}) Tj ET")
+}
+
+/// The stamp of entry `number`, drawn in pieces up the side of the page.
+fn sideways_overlay(number: u32) -> String {
+    format!(
+        "BT /F1 10 Tf 0 1 -1 0 20 60 Tm (Case SAMPLE-42) Tj 0 1 -1 0 20 200 Tm (Doc {number}) Tj \
+         0 1 -1 0 20 280 Tm (Filed 12/04/26) Tj ET"
+    )
+}
+
+/// A stamp drawn over a scan is captured and verified, and every linked copy
+/// that stays internal says why.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn a_scanned_court_copy_is_shared_only_on_its_own_stamp_and_says_why_not() {
+    with_postgres(async {
+        let fixture = shared_filing_fixture().await;
+        let mut altered =
+            scanned_page(&overlay("Case SAMPLE-42 Doc 36 Filed 12/04/26 Page 1 of 1"));
+        altered.extend_from_slice(b"<< /OpenAction 1 0 R >>\n%%EOF\n");
+        let cases = [
+            (
+                30,
+                "filing",
+                scanned_page(&overlay("Case SAMPLE-42 Doc 30 Filed 12/04/26 Page 1 of 1")),
+                Some("30"),
+                "shared",
+                Value::Null,
+            ),
+            (
+                31,
+                "filing",
+                scanned_page(&sideways_overlay(31)),
+                Some("31"),
+                "shared",
+                Value::Null,
+            ),
+            (
+                32,
+                "filing",
+                scanned_page(&overlay("Case OTHER-42 Doc 32 Filed 12/04/26 Page 1 of 1")),
+                Some("32"),
+                "withheld",
+                json!("stamp_mismatch"),
+            ),
+            (
+                33,
+                "filing",
+                scanned_page(&overlay("Case SAMPLE-42 Doc 99 Filed 12/04/26 Page 1 of 1")),
+                Some("99"),
+                "withheld",
+                json!("stamp_mismatch"),
+            ),
+            (
+                34,
+                "filing",
+                scanned_page(""),
+                None,
+                "withheld",
+                json!("no_stamp_found"),
+            ),
+            (
+                35,
+                "letter",
+                scanned_page(&overlay("Case SAMPLE-42 Doc 35 Filed 12/04/26 Page 1 of 1")),
+                Some("35"),
+                "withheld",
+                json!("ineligible_document"),
+            ),
+            (
+                36,
+                "filing",
+                altered,
+                None,
+                "withheld",
+                json!("ineligible_document"),
+            ),
+        ];
+        for (number, kind, bytes, stamped, outcome, reason) in cases {
+            let document = file_copy(
+                &fixture.state,
+                fixture.project_id,
+                kind,
+                &format!("2026.12.04_scan-{number}.pdf"),
+                &bytes,
+            )
+            .await;
+            let entry = json!({
+                "docket_number": fixture.case_number,
+                "entry_number": number.to_string(),
+                "kind": "motion",
+                "title": format!("Synthetic scan {number}"),
+                "filed_or_served_on": "2026-12-04",
+            });
+            let (status, pending) = docket(
+                &fixture.app,
+                &fixture.lawyer_session,
+                fixture.project_id,
+                "POST",
+                entry,
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "{pending}");
+            assert!(pending.get("client_sharing").is_none(), "{pending}");
+            let link = format!(
+                "/app/api/projects/{}/docket/{}/link-document",
+                fixture.project_id,
+                pending["id"].as_str().unwrap()
+            );
+            let body = json!({ "document_id": document });
+            let (status, linked) = project_request(
+                &fixture.app,
+                &fixture.lawyer_session,
+                &link,
+                "POST",
+                body.clone(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{linked}");
+            assert_eq!(linked["stamp_entry_number"].as_str(), stamped, "{linked}");
+            assert_eq!(linked["client_sharing"]["outcome"], outcome, "{linked}");
+            assert_eq!(linked["client_sharing"]["reason"], reason, "{linked}");
+            let visibility = asset_visibility(&fixture.source, document).await;
+            assert_eq!(
+                visibility == "client",
+                outcome == "shared",
+                "{number}: {visibility}"
+            );
+
+            if number == 30 {
+                assert_eq!(linked["stamp_case_number"], "SAMPLE-42");
+                assert_eq!(linked["stamp_filed_on"], "12/04/26");
+                let (_, again) =
+                    project_request(&fixture.app, &fixture.lawyer_session, &link, "POST", body)
+                        .await;
+                assert_eq!(
+                    again["client_sharing"]["outcome"], "already_shared",
+                    "{again}"
+                );
+            }
+        }
     })
     .await;
 }

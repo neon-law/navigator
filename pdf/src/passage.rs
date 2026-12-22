@@ -61,8 +61,7 @@
 //!
 //! # What it does not model
 //!
-//! Text drawn inside a form `XObject`, vertical writing mode, and
-//! multi-column reading order. Runs are ordered top-to-bottom then
+//! Vertical writing mode and multi-column reading order. Runs are ordered top-to-bottom then
 //! left-to-right within a line, which is right for single-column court
 //! paper and wrong for a two-column brief. Only whitespace is
 //! normalised when matching — a quote whose words drift from the source
@@ -71,7 +70,7 @@
 use std::collections::BTreeMap;
 
 use lopdf::content::Content;
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 /// Everything [`locate`] and [`page_render`] refuse to guess at.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -175,6 +174,23 @@ pub fn page_count(pdf: &[u8]) -> Result<usize, PassageError> {
 /// Returns a PDF parse failure.
 pub fn read_text(pdf: &[u8]) -> Result<String, PassageError> {
     Ok(extract(&load(pdf)?).chars.into_iter().collect())
+}
+
+/// Read the decoded text layer in the order the pages draw it, with
+/// normalized whitespace.
+///
+/// A header stamped on a rotated page, or level with a line of body text, is
+/// scattered by [`read_text`], which orders text by position. A stamp is drawn
+/// in one go, so this order keeps it together.
+///
+/// # Errors
+/// Returns a PDF parse failure.
+pub fn drawn_text(pdf: &[u8]) -> Result<String, PassageError> {
+    let drawn = |runs: Vec<Run>| runs.into_iter().map(|run| run.glyphs).collect();
+    Ok(extract_ordered(&load(pdf)?, drawn)
+        .chars
+        .into_iter()
+        .collect())
 }
 
 /// How many times `quote` appears in the document's text layer.
@@ -717,6 +733,11 @@ fn normalise(text: &str) -> String {
 }
 
 fn extract(doc: &Document) -> ExtractedText {
+    extract_ordered(doc, into_lines)
+}
+
+/// Extract the text layer with each page's runs arranged by `order`.
+fn extract_ordered(doc: &Document, order: impl Fn(Vec<Run>) -> Vec<Vec<Glyph>>) -> ExtractedText {
     let mut glyphs: Vec<Glyph> = Vec::new();
     let mut boxes: Vec<PageBox> = Vec::new();
     let mut unmeasurable_fonts: Vec<String> = Vec::new();
@@ -724,8 +745,7 @@ fn extract(doc: &Document) -> ExtractedText {
 
     for (page_index, page_id) in doc.get_pages().into_values().enumerate() {
         boxes.push(media_box(doc, page_id));
-        let fonts = page_fonts(doc, page_id);
-        let runs = walk_page(doc, page_id, &fonts);
+        let runs = walk_page(doc, page_id);
         for run in &runs {
             if let Some(font) = &run.unmeasurable_font {
                 if !unmeasurable_fonts.contains(font) {
@@ -733,7 +753,7 @@ fn extract(doc: &Document) -> ExtractedText {
                 }
             }
         }
-        for line in into_lines(runs) {
+        for line in order(runs) {
             line_counter += 1;
             for mut g in line {
                 g.page = page_index;
@@ -951,126 +971,267 @@ impl Default for TextState {
     }
 }
 
-#[allow(clippy::too_many_lines)]
-fn walk_page(doc: &Document, page_id: ObjectId, fonts: &BTreeMap<String, Font>) -> Vec<Run> {
-    let data = doc.get_page_content(page_id);
-    let Ok(content) = Content::decode(&data) else {
-        return Vec::new();
-    };
+/// How deep one form `XObject` may draw another, and how many a page may draw
+/// in all. A court's stamp is one form; a file past either bound is hostile.
+const MAX_FORM_DEPTH: usize = 8;
+const MAX_FORMS_PER_PAGE: usize = 1_000;
 
-    let mut runs: Vec<Run> = Vec::new();
-    let mut ctm = Matrix::IDENTITY;
-    let mut stack: Vec<(Matrix, TextState)> = Vec::new();
-    let mut ts = TextState::default();
-    let mut position = TextPosition {
-        matrix: Matrix::IDENTITY,
-        measurable: true,
-    };
-    let mut tlm = Matrix::IDENTITY;
+/// What the names in a content stream refer to.
+struct Resources<'a> {
+    fonts: BTreeMap<String, Font>,
+    forms: BTreeMap<Vec<u8>, &'a Stream>,
+}
 
-    for op in content.operations {
-        let nums: Vec<f64> = op.operands.iter().filter_map(number).collect();
-        match op.operator.as_str() {
-            "q" => stack.push((ctm, ts.clone())),
-            "Q" => {
-                if let Some((matrix, state)) = stack.pop() {
-                    ctm = matrix;
-                    ts = state;
+impl<'a> Resources<'a> {
+    fn of_page(doc: &'a Document, page_id: ObjectId) -> Self {
+        let mut forms = BTreeMap::new();
+        if let Ok((direct, inherited)) = doc.get_page_resources(page_id) {
+            let inherited = inherited
+                .into_iter()
+                .filter_map(|id| doc.get_dictionary(id).ok());
+            for dict in direct.into_iter().chain(inherited) {
+                for (name, form) in forms_in(doc, dict) {
+                    forms.entry(name).or_insert(form);
                 }
             }
-            "cm" if nums.len() >= 6 => {
-                ctm = Matrix([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]).then(ctm);
-            }
-            "BT" => {
-                position.reset(Matrix::IDENTITY);
-                tlm = Matrix::IDENTITY;
-            }
-            "Tf" => {
-                if let Some(Object::Name(name)) = op.operands.first() {
-                    ts.font = Some(String::from_utf8_lossy(name).into_owned());
-                }
-                ts.size = nums.last().copied().unwrap_or(ts.size);
-            }
-            "Tc" if !nums.is_empty() => ts.char_spacing = nums[0],
-            "Tw" if !nums.is_empty() => ts.word_spacing = nums[0],
-            "Tz" if !nums.is_empty() => ts.h_scale = nums[0] / 100.0,
-            "TL" if !nums.is_empty() => ts.leading = nums[0],
-            "Ts" if !nums.is_empty() => ts.rise = nums[0],
-            "Td" if nums.len() >= 2 => {
-                tlm = Matrix::translate(nums[0], nums[1]).then(tlm);
-                position.reset(tlm);
-            }
-            "TD" if nums.len() >= 2 => {
-                ts.leading = -nums[1];
-                tlm = Matrix::translate(nums[0], nums[1]).then(tlm);
-                position.reset(tlm);
-            }
-            "Tm" if nums.len() >= 6 => {
-                tlm = Matrix([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]);
-                position.reset(tlm);
-            }
-            "T*" => {
-                tlm = Matrix::translate(0.0, -ts.leading).then(tlm);
-                position.reset(tlm);
-            }
-            "Tj" | "'" | "\"" => {
-                if op.operator != "Tj" {
-                    if op.operator == "\"" && nums.len() >= 2 {
-                        ts.word_spacing = nums[0];
-                        ts.char_spacing = nums[1];
+        }
+        Self {
+            fonts: page_fonts(doc, page_id),
+            forms,
+        }
+    }
+
+    /// A form's own resources, or `None` when it borrows its caller's.
+    fn of_form(doc: &'a Document, form: &'a Stream) -> Option<Self> {
+        let dict = dictionary(doc, form.dict.get(b"Resources").ok()?)?;
+        let fonts = dict
+            .get(b"Font")
+            .ok()
+            .and_then(|fonts| dictionary(doc, fonts))
+            .into_iter()
+            .flat_map(Dictionary::iter)
+            .filter_map(|(name, font)| {
+                let key = String::from_utf8_lossy(name).into_owned();
+                let font = read_font(doc, &key, dictionary(doc, font)?);
+                Some((key, font))
+            })
+            .collect();
+        Some(Self {
+            fonts,
+            forms: forms_in(doc, dict),
+        })
+    }
+}
+
+fn dictionary<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Dictionary> {
+    resolve(doc, object)?.as_dict().ok()
+}
+
+fn forms_in<'a>(doc: &'a Document, resources: &'a Dictionary) -> BTreeMap<Vec<u8>, &'a Stream> {
+    resources
+        .get(b"XObject")
+        .ok()
+        .and_then(|objects| dictionary(doc, objects))
+        .into_iter()
+        .flat_map(Dictionary::iter)
+        .filter_map(|(name, object)| {
+            let stream = resolve(doc, object)?.as_stream().ok()?;
+            let is_form = matches!(
+                stream.dict.get(b"Subtype").and_then(Object::as_name),
+                Ok(b"Form")
+            );
+            is_form.then(|| (name.clone(), stream))
+        })
+        .collect()
+}
+
+fn walk_page(doc: &Document, page_id: ObjectId) -> Vec<Run> {
+    let mut walk = Walk {
+        doc,
+        runs: Vec::new(),
+        forms_left: MAX_FORMS_PER_PAGE,
+    };
+    walk.content(
+        &doc.get_page_content(page_id),
+        &Resources::of_page(doc, page_id),
+        Matrix::IDENTITY,
+        TextState::default(),
+        0,
+    );
+    walk.runs
+}
+
+/// One page's text-showing operations, gathered through the forms it draws.
+struct Walk<'a> {
+    doc: &'a Document,
+    runs: Vec<Run>,
+    forms_left: usize,
+}
+
+impl Walk<'_> {
+    /// Draw one form in the caller's graphics state.
+    fn form(
+        &mut self,
+        form: &Stream,
+        caller: &Resources<'_>,
+        ctm: Matrix,
+        ts: TextState,
+        depth: usize,
+    ) {
+        if depth >= MAX_FORM_DEPTH || self.forms_left == 0 {
+            return;
+        }
+        self.forms_left -= 1;
+        let Ok(data) = form.decompressed_content() else {
+            return;
+        };
+        let matrix = form
+            .dict
+            .get(b"Matrix")
+            .ok()
+            .and_then(|matrix| numbers(self.doc, matrix))
+            .and_then(|matrix| matrix.try_into().ok())
+            .map_or(Matrix::IDENTITY, Matrix);
+        let own = Resources::of_form(self.doc, form);
+        let resources = own.as_ref().unwrap_or(caller);
+        self.content(&data, resources, matrix.then(ctm), ts, depth + 1);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn content(
+        &mut self,
+        data: &[u8],
+        resources: &Resources<'_>,
+        mut ctm: Matrix,
+        mut ts: TextState,
+        depth: usize,
+    ) {
+        let Ok(content) = Content::decode(data) else {
+            return;
+        };
+        let fonts = &resources.fonts;
+
+        let mut stack: Vec<(Matrix, TextState)> = Vec::new();
+        let mut position = TextPosition {
+            matrix: Matrix::IDENTITY,
+            measurable: true,
+        };
+        let mut tlm = Matrix::IDENTITY;
+
+        for op in content.operations {
+            let nums: Vec<f64> = op.operands.iter().filter_map(number).collect();
+            match op.operator.as_str() {
+                "q" => stack.push((ctm, ts.clone())),
+                "Q" => {
+                    if let Some((matrix, state)) = stack.pop() {
+                        ctm = matrix;
+                        ts = state;
                     }
+                }
+                "cm" if nums.len() >= 6 => {
+                    ctm = Matrix([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]).then(ctm);
+                }
+                "BT" => {
+                    position.reset(Matrix::IDENTITY);
+                    tlm = Matrix::IDENTITY;
+                }
+                "Tf" => {
+                    if let Some(Object::Name(name)) = op.operands.first() {
+                        ts.font = Some(String::from_utf8_lossy(name).into_owned());
+                    }
+                    ts.size = nums.last().copied().unwrap_or(ts.size);
+                }
+                "Tc" if !nums.is_empty() => ts.char_spacing = nums[0],
+                "Tw" if !nums.is_empty() => ts.word_spacing = nums[0],
+                "Tz" if !nums.is_empty() => ts.h_scale = nums[0] / 100.0,
+                "TL" if !nums.is_empty() => ts.leading = nums[0],
+                "Ts" if !nums.is_empty() => ts.rise = nums[0],
+                "Td" if nums.len() >= 2 => {
+                    tlm = Matrix::translate(nums[0], nums[1]).then(tlm);
+                    position.reset(tlm);
+                }
+                "TD" if nums.len() >= 2 => {
+                    ts.leading = -nums[1];
+                    tlm = Matrix::translate(nums[0], nums[1]).then(tlm);
+                    position.reset(tlm);
+                }
+                "Tm" if nums.len() >= 6 => {
+                    tlm = Matrix([nums[0], nums[1], nums[2], nums[3], nums[4], nums[5]]);
+                    position.reset(tlm);
+                }
+                "T*" => {
                     tlm = Matrix::translate(0.0, -ts.leading).then(tlm);
                     position.reset(tlm);
                 }
-                if let Some(Object::String(bytes, _)) =
-                    op.operands.iter().find(|o| matches!(o, Object::String(..)))
-                {
-                    let run = show(bytes, &ts, fonts, &mut position, ctm);
-                    push_run(&mut runs, run);
-                }
-            }
-            "TJ" => {
-                let Some(Object::Array(items)) = op.operands.first() else {
-                    continue;
-                };
-                let mut glyphs: Vec<Glyph> = Vec::new();
-                let mut unmeasurable: Option<String> = None;
-                let mut start: Option<(f64, f64, f64)> = None;
-                for item in items {
-                    match item {
-                        Object::String(bytes, _) => {
-                            let run = show(bytes, &ts, fonts, &mut position, ctm);
-                            if start.is_none() {
-                                start = Some((run.baseline, run.x0, run.tolerance));
-                            }
-                            unmeasurable = unmeasurable.or(run.unmeasurable_font);
-                            glyphs.extend(run.glyphs);
+                "Tj" | "'" | "\"" => {
+                    if op.operator != "Tj" {
+                        if op.operator == "\"" && nums.len() >= 2 {
+                            ts.word_spacing = nums[0];
+                            ts.char_spacing = nums[1];
                         }
-                        other => {
-                            if let Some(adj) = number(other) {
-                                let tx = -adj / 1000.0 * ts.size * ts.h_scale;
-                                position.matrix = Matrix::translate(tx, 0.0).then(position.matrix);
+                        tlm = Matrix::translate(0.0, -ts.leading).then(tlm);
+                        position.reset(tlm);
+                    }
+                    if let Some(Object::String(bytes, _)) =
+                        op.operands.iter().find(|o| matches!(o, Object::String(..)))
+                    {
+                        let run = show(bytes, &ts, fonts, &mut position, ctm);
+                        push_run(&mut self.runs, run);
+                    }
+                }
+                "TJ" => {
+                    let Some(Object::Array(items)) = op.operands.first() else {
+                        continue;
+                    };
+                    let mut glyphs: Vec<Glyph> = Vec::new();
+                    let mut unmeasurable: Option<String> = None;
+                    let mut start: Option<(f64, f64, f64)> = None;
+                    for item in items {
+                        match item {
+                            Object::String(bytes, _) => {
+                                let run = show(bytes, &ts, fonts, &mut position, ctm);
+                                if start.is_none() {
+                                    start = Some((run.baseline, run.x0, run.tolerance));
+                                }
+                                unmeasurable = unmeasurable.or(run.unmeasurable_font);
+                                glyphs.extend(run.glyphs);
+                            }
+                            other => {
+                                if let Some(adj) = number(other) {
+                                    let tx = -adj / 1000.0 * ts.size * ts.h_scale;
+                                    position.matrix =
+                                        Matrix::translate(tx, 0.0).then(position.matrix);
+                                }
                             }
                         }
                     }
+                    if let Some((baseline, x0, tolerance)) = start {
+                        push_run(
+                            &mut self.runs,
+                            Run {
+                                baseline,
+                                x0,
+                                tolerance,
+                                glyphs,
+                                unmeasurable_font: unmeasurable,
+                            },
+                        );
+                    }
                 }
-                if let Some((baseline, x0, tolerance)) = start {
-                    push_run(
-                        &mut runs,
-                        Run {
-                            baseline,
-                            x0,
-                            tolerance,
-                            glyphs,
-                            unmeasurable_font: unmeasurable,
-                        },
-                    );
+                "Do" => {
+                    let form = op
+                        .operands
+                        .first()
+                        .and_then(|name| name.as_name().ok())
+                        .and_then(|name| resources.forms.get(name));
+                    if let Some(form) = form {
+                        self.form(form, resources, ctm, ts.clone(), depth);
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
-    runs
 }
 
 fn push_run(runs: &mut Vec<Run>, run: Run) {
@@ -1704,8 +1865,9 @@ pub(crate) fn copy_object(
 #[cfg(test)]
 mod tests {
     use super::{
-        hex_text, normalise, occurrence_count, page_count, page_render, parse_cid_widths,
-        parse_to_unicode, read_text, record_passage, tokens, Matrix, PassageError, RecordPosition,
+        drawn_text, hex_text, normalise, occurrence_count, page_count, page_render,
+        parse_cid_widths, parse_to_unicode, read_text, record_passage, tokens, Matrix,
+        PassageError, RecordPosition,
     };
     use lopdf::{dictionary, Dictionary, Document, Object, Stream};
 
@@ -1775,6 +1937,120 @@ mod tests {
         assert!(read_text(&lifted).unwrap().contains("Alpha"));
         // Text in a font the page never declared is not in the text layer.
         assert!(!text.contains("Ghost"), "{text}");
+    }
+
+    const STAMP: &str = "Case 9:26-cv-00042 Doc 17 Filed 03/04/26 Page 1 of 3";
+
+    const BODY: &str = "BT /F1 12 Tf 72 700 Td (UNITED STATES DISTRICT COURT) Tj ET";
+
+    fn helvetica() -> Dictionary {
+        dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" }
+    }
+
+    /// A page whose `contents` are drawn in order over `resources`.
+    fn stamped_page(contents: &[&str], rotate: i64, form: Option<(&str, Dictionary)>) -> Vec<u8> {
+        let mut doc = Document::with_version("1.7");
+        let font = doc.add_object(helvetica());
+        let mut resources = dictionary! { "Font" => dictionary! { "F1" => font } };
+        if let Some((content, extra)) = form {
+            let mut dict = dictionary! {
+                "Type" => "XObject", "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            };
+            dict.extend(&extra);
+            if !dict.has(b"Resources") {
+                dict.set(
+                    "Resources",
+                    dictionary! { "Font" => dictionary! { "S1" => font } },
+                );
+            }
+            let form = doc.add_object(Stream::new(dict, content.as_bytes().to_vec()));
+            resources.set("XObject", dictionary! { "Fm0" => form });
+        }
+        let streams: Vec<Object> = contents
+            .iter()
+            .map(|content| {
+                doc.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()))
+                    .into()
+            })
+            .collect();
+        let tree_id = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => tree_id, "Contents" => streams, "Rotate" => rotate,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => resources,
+        });
+        doc.objects.insert(
+            tree_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1,
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree_id });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn text_in_a_form_xobject_is_in_the_text_layer_where_the_page_draws_it() {
+        let form = format!("BT /S1 10 Tf 0 0 Td ({STAMP}) Tj ET");
+        let shifted = dictionary! {
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 60.into(), 780.into()],
+        };
+        let bytes = stamped_page(&[BODY, "q /Fm0 Do Q"], 0, Some((&form, shifted)));
+        assert_eq!(
+            read_text(&bytes).unwrap(),
+            format!("{STAMP} UNITED STATES DISTRICT COURT")
+        );
+        // A form with no resources of its own borrows the page's.
+        let form = format!("BT /F1 10 Tf 60 780 Td ({STAMP}) Tj ET");
+        let bare = dictionary! { "Resources" => Object::Null };
+        let bytes = stamped_page(&["/Fm0 Do"], 0, Some((&form, bare)));
+        assert_eq!(read_text(&bytes).unwrap(), STAMP);
+    }
+
+    /// A form that draws itself ends at the nesting limit.
+    #[test]
+    fn a_form_that_draws_itself_terminates() {
+        let form = "BT /F1 10 Tf 60 780 Td (Again) Tj ET /Fm0 Do /Fm0 Do";
+        let bare = dictionary! { "Resources" => Object::Null };
+        let bytes = stamped_page(&["/Fm0 Do"], 0, Some((form, bare)));
+        assert!(occurrence_count(&bytes, "Again").unwrap() <= super::MAX_FORMS_PER_PAGE);
+    }
+
+    /// Positions cannot restore the reading order of a stamp drawn in pieces
+    /// up the side of a page, or level with body text. The order it was drawn
+    /// in still does.
+    #[test]
+    fn drawn_text_keeps_a_stamp_whole_where_reading_order_cannot() {
+        let pieces = |matrices: [&str; 3]| {
+            let [case, number, filed] = matrices;
+            format!(
+                "q BT /F1 10 Tf {case} Tm (Case 9:26-cv-00042) Tj {number} Tm (Doc 17) Tj \
+                 {filed} Tm (Filed 03/04/26) Tj ET Q"
+            )
+        };
+        let upward = pieces(["0 1 -1 0 20 60", "0 1 -1 0 20 200", "0 1 -1 0 20 280"]);
+        let inverted = pieces(["-1 0 0 -1 550 12", "-1 0 0 -1 400 12", "-1 0 0 -1 300 12"]);
+        let level = pieces(["1 0 0 1 60 780", "1 0 0 1 200 780", "1 0 0 1 280 780"]);
+        let heading = "BT /F1 12 Tf 150 779 Td (Counsel for a party) Tj ET";
+        // One unit is 0.24 points, so the body line sits 12 points below.
+        let scaled = "q 0.24 0 0 0.24 0 0 cm BT /F1 42 Tf 1 0 0 1 250 3215 Tm \
+                      (Case 9:26-cv-00042) Tj 1 0 0 1 830 3215 Tm (Doc 17) Tj 1 0 0 1 1160 3215 Tm \
+                      (Filed 03/04/26) Tj ET BT /F1 42 Tf 300 3200 Td (Counsel for a party) Tj ET Q";
+        let stamp = "Case 9:26-cv-00042 Doc 17 Filed 03/04/26";
+        for (name, bytes) in [
+            ("upward", stamped_page(&[BODY, &upward], 90, None)),
+            ("inverted", stamped_page(&[BODY, &inverted], 180, None)),
+            ("level", stamped_page(&[heading, &level], 0, None)),
+            ("scaled", stamped_page(&[scaled], 0, None)),
+        ] {
+            assert!(!read_text(&bytes).unwrap().contains(stamp), "{name}");
+            let drawn = drawn_text(&bytes).unwrap();
+            assert!(drawn.contains(stamp), "{name}: {drawn}");
+        }
     }
 
     #[test]

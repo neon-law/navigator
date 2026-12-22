@@ -279,10 +279,10 @@ pub(crate) async fn capture_stamp(
     if pdf::validate_pdf(&object.bytes).is_err() {
         return Ok(entry);
     }
-    let stamp = pdf::passage::read_text(&object.bytes)
+    let Some(stamp) = pdf::passage::read_text(&object.bytes)
         .ok()
-        .and_then(|text| store::cm_ecf_stamp::extract(&text));
-    let Some(stamp) = stamp else {
+        .and_then(|text| court_stamp(&object.bytes, &text))
+    else {
         return Ok(entry);
     };
     Ok(
@@ -291,6 +291,16 @@ pub(crate) async fn capture_stamp(
             .map_err(map_case)?
             .unwrap_or(entry),
     )
+}
+
+/// The CM/ECF stamp on a PDF whose text in reading order is `text`. A stamp
+/// drawn in pieces up a rotated page, or level with body text, is whole only
+/// in the order the page draws it.
+pub(crate) fn court_stamp(bytes: &[u8], text: &str) -> Option<store::cm_ecf_stamp::CmEcfStamp> {
+    store::cm_ecf_stamp::extract(text).or_else(|| {
+        let drawn = pdf::passage::drawn_text(bytes).ok()?;
+        store::cm_ecf_stamp::extract(&drawn)
+    })
 }
 
 const COURT_COPY_KINDS: [&str; 5] = ["filing", "pleading", "order", "exhibit", "transcript"];
@@ -336,68 +346,153 @@ fn text_identifies_case(text: &str, case_number: &str) -> bool {
     })
 }
 
-/// Share a verified court copy with the client after its Docket Entry links it.
+/// Why a linked document was not shared with the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Withheld {
+    NoStampFound,
+    StampMismatch,
+    Ineligible(&'static str),
+    AlreadyLinked,
+}
+
+/// Whether the client can open the document an entry links, and why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct ClientSharing {
+    outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<&'static str>,
+}
+
+impl ClientSharing {
+    const fn visible(outcome: &'static str) -> Self {
+        Self {
+            outcome,
+            reason: None,
+            detail: None,
+        }
+    }
+}
+
+impl From<Withheld> for ClientSharing {
+    fn from(withheld: Withheld) -> Self {
+        let (reason, detail) = match withheld {
+            Withheld::NoStampFound => (
+                "no_stamp_found",
+                "no court stamp was found and the text does not name the case number",
+            ),
+            Withheld::StampMismatch => (
+                "stamp_mismatch",
+                "the court stamp names another case, entry number or filing date",
+            ),
+            Withheld::Ineligible(detail) => ("ineligible_document", detail),
+            Withheld::AlreadyLinked => (
+                "already_linked",
+                "the entry already linked this document, so its visibility was left as it was",
+            ),
+        };
+        Self {
+            outcome: "withheld",
+            reason: Some(reason),
+            detail: Some(detail),
+        }
+    }
+}
+
+/// A written Docket Entry and what linking its document did for the client.
+#[derive(Serialize)]
+struct LinkedEntry {
+    #[serde(flatten)]
+    entry: DocketEntry,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_sharing: Option<ClientSharing>,
+}
+
+/// Check that a linked document is the court's copy of this very entry.
+async fn verify_court_copy(
+    state: &ApiState,
+    project_id: Uuid,
+    entry: &DocketEntry,
+    asset: &store::assets::Asset,
+) -> Result<Option<Withheld>, ApiError> {
+    let ineligible = |detail| Ok(Some(Withheld::Ineligible(detail)));
+    if !store::cases::is_on_court_docket(entry) {
+        return ineligible("the entry is not a filing on the court's docket");
+    }
+    if entry.integrity_matched == Some(false) {
+        return ineligible("the document differs from the copy fetched from the court");
+    }
+    if asset.content_type != "application/pdf" {
+        return ineligible("the document is not a PDF");
+    }
+    if !asset
+        .kind
+        .as_deref()
+        .is_some_and(|kind| COURT_COPY_KINDS.contains(&kind))
+    {
+        return ineligible("the document's kind is not a court filing");
+    }
+    let case = store::cases::for_project(&state.application_store, project_id)
+        .await
+        .map_err(map_case)?
+        .into_iter()
+        .find(|case| case.id == entry.case_id);
+    let Some(case_number) = case.as_ref().and_then(|case| case.docket_number.as_deref()) else {
+        return ineligible("the case has no case number to check the document against");
+    };
+    let Ok(object) = state.storage.get(&asset.storage_key).await else {
+        return ineligible("the stored file could not be read");
+    };
+    if !store::documents::verify_independent_copy(&asset.sha256_hex, &object.bytes) {
+        return ineligible("the stored file does not match its recorded digest");
+    }
+    if pdf::validate_pdf(&object.bytes).is_err() {
+        return ineligible("the PDF fails the safety check for client-facing files");
+    }
+    let Ok(text) = pdf::passage::read_text(&object.bytes) else {
+        return ineligible("the PDF could not be read");
+    };
+    Ok(match court_stamp(&object.bytes, &text) {
+        Some(stamp) if stamp_matches_entry(&stamp, entry, case_number) => None,
+        Some(_) => Some(Withheld::StampMismatch),
+        None if text_identifies_case(&text, case_number) => None,
+        None => Some(Withheld::NoStampFound),
+    })
+}
+
+/// Share a verified court copy with the client after its Docket Entry links
+/// it, and say what happened. `None` when the entry links no document.
 ///
 /// Raw email, drafts, rejected submissions, and unverified uploads stay
-/// internal. A later lawyer withhold is left in place by callers that skip
-/// this write on replay.
+/// internal. `newly_linked` is false on a replay, which shares nothing: a
+/// lawyer may have withheld the document since.
 pub(crate) async fn share_verified_court_copy(
     state: &ApiState,
     project_id: Uuid,
     entry: &DocketEntry,
-) -> Result<(), ApiError> {
+    newly_linked: bool,
+) -> Result<Option<ClientSharing>, ApiError> {
     let Some(asset_id) = entry.document_asset_id else {
-        return Ok(());
+        return Ok(None);
     };
-    if !store::cases::is_on_court_docket(entry) || entry.integrity_matched == Some(false) {
-        return Ok(());
-    }
     let Some(asset) = store::assets::find_by_id(&state.application_store, asset_id)
         .await
         .map_err(ApiError::Asset)?
-        .filter(|asset| {
-            asset.project_id == Some(project_id)
-                && asset.deleted_at.is_none()
-                && asset.content_type == "application/pdf"
-                && asset
-                    .kind
-                    .as_deref()
-                    .is_some_and(|kind| COURT_COPY_KINDS.contains(&kind))
-        })
+        .filter(|asset| asset.project_id == Some(project_id) && asset.deleted_at.is_none())
     else {
-        return Ok(());
+        return Ok(Some(
+            Withheld::Ineligible("the document is not on file in this Project").into(),
+        ));
     };
     if asset.visibility == store::documents::visibility::CLIENT {
-        return Ok(());
+        return Ok(Some(ClientSharing::visible("already_shared")));
     }
-    let Some(case) = store::cases::for_project(&state.application_store, project_id)
-        .await
-        .map_err(map_case)?
-        .into_iter()
-        .find(|case| case.id == entry.case_id)
-    else {
-        return Ok(());
-    };
-    let Some(case_number) = case.docket_number.as_deref() else {
-        return Ok(());
-    };
-    let Ok(object) = state.storage.get(&asset.storage_key).await else {
-        return Ok(());
-    };
-    if pdf::validate_pdf(&object.bytes).is_err()
-        || !store::documents::verify_independent_copy(&asset.sha256_hex, &object.bytes)
-    {
-        return Ok(());
+    if let Some(withheld) = verify_court_copy(state, project_id, entry, &asset).await? {
+        return Ok(Some(withheld.into()));
     }
-    let Ok(text) = pdf::passage::read_text(&object.bytes) else {
-        return Ok(());
-    };
-    let verified = match store::cm_ecf_stamp::extract(&text) {
-        Some(stamp) => stamp_matches_entry(&stamp, entry, case_number),
-        None => text_identifies_case(&text, case_number),
-    };
-    if !verified {
-        return Ok(());
+    if !newly_linked {
+        return Ok(Some(Withheld::AlreadyLinked.into()));
     }
     store::assets::set_visibility(
         &state.application_store,
@@ -407,7 +502,27 @@ pub(crate) async fn share_verified_court_copy(
     )
     .await
     .map_err(ApiError::Asset)?;
-    Ok(())
+    Ok(Some(ClientSharing::visible("shared")))
+}
+
+/// Capture the stamp, share the copy when it verifies, and answer the write.
+async fn respond_linked(
+    state: &ApiState,
+    project_id: Uuid,
+    status: StatusCode,
+    entry: DocketEntry,
+    newly_linked: bool,
+) -> Result<Response, ApiError> {
+    let entry = capture_stamp(state, project_id, entry).await?;
+    let client_sharing = share_verified_court_copy(state, project_id, &entry, newly_linked).await?;
+    Ok((
+        status,
+        Json(LinkedEntry {
+            entry,
+            client_sharing,
+        }),
+    )
+        .into_response())
 }
 
 /// `GET /app/api/projects/{id}/docket`
@@ -490,8 +605,7 @@ pub(crate) async fn record_entry(
         });
     if let Some(existing) = existing.as_ref() {
         if existing.document_asset_id.is_some() || document_asset_id.is_none() {
-            let saved = capture_stamp(&state, id, existing.clone()).await?;
-            return Ok((StatusCode::OK, Json(saved)).into_response());
+            return respond_linked(&state, id, StatusCode::OK, existing.clone(), false).await;
         }
     }
     let row = store::cases::ensure_entry(
@@ -516,9 +630,7 @@ pub(crate) async fn record_entry(
     } else {
         StatusCode::CREATED
     };
-    let saved = capture_stamp(&state, id, row).await?;
-    share_verified_court_copy(&state, id, &saved).await?;
-    Ok((status, Json(saved)).into_response())
+    respond_linked(&state, id, status, row, true).await
 }
 
 /// `POST /app/api/projects/{id}/docket/{entry_id}/link-document`
@@ -538,11 +650,8 @@ pub(crate) async fn link_document(
     let row = store::cases::link_document(&state.application_store, entry_id, document)
         .await
         .map_err(map_case)?;
-    let saved = capture_stamp(&state, id, row).await?;
-    if prior.document_asset_id != Some(document) {
-        share_verified_court_copy(&state, id, &saved).await?;
-    }
-    Ok(Json(saved).into_response())
+    let newly_linked = prior.document_asset_id != Some(document);
+    respond_linked(&state, id, StatusCode::OK, row, newly_linked).await
 }
 
 /// `POST /app/api/projects/{id}/docket/{entry_id}/supersede`
@@ -572,7 +681,5 @@ pub(crate) async fn supersede_entry(
     )
     .await
     .map_err(map_case)?;
-    let saved = capture_stamp(&state, id, row).await?;
-    share_verified_court_copy(&state, id, &saved).await?;
-    Ok((StatusCode::CREATED, Json(saved)).into_response())
+    respond_linked(&state, id, StatusCode::CREATED, row, true).await
 }

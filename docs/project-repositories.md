@@ -706,6 +706,13 @@ Entries](glossary/docket-entry.md) through `GET`/`POST /app/api/projects/{id}/do
 participant; `docket ingest` records one entry per court notice through the same door. The synced `case-timeline` Agent
 Skill is how a Project keeps its timeline here rather than in a memo.
 
+Linking a filed document shares it with the client only when the PDF is the court's copy of that entry. A court stamp
+must name the entry's case, number and filing date; a copy with no stamp must name the case number in its text. `add`,
+`link-document` and `supersede` answer with `client_sharing`, and print the reason when a document stays internal:
+`no_stamp_found`, `stamp_mismatch`, `ineligible_document`, or `already_linked` when the entry already linked it and its
+visibility was left alone. A lawyer who has read the document can still share it with `navigator site document
+visibility`.
+
 An eFileNV service notice can link a filed PDF while its court entry number is pending. Use `navigator project docket
 add --number-pending` when the number is missing and supply the date the court set for a hearing. A pending entry
 retains its filing and remains visible on the timeline. Renumber leaves its filename in place until a known number is

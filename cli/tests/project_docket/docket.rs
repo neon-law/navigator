@@ -365,7 +365,7 @@ mod verbs {
     ) -> Value {
         let mut full = args.to_vec();
         full.extend(["--project", "acme", "--host", host]);
-        let stdout = Command::cargo_bin("navigator")
+        let output = Command::cargo_bin("navigator")
             .unwrap()
             .current_dir(root)
             .env("NAVIGATOR_CREDENTIALS_FILE", credentials)
@@ -373,9 +373,16 @@ mod verbs {
             .assert()
             .success()
             .get_output()
-            .stdout
             .clone();
-        serde_json::from_slice(&stdout).unwrap()
+        let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let withheld = printed["client_sharing"]["outcome"] == "withheld";
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr.contains("stays internal (no_stamp_found): no court stamp was found"),
+            withheld,
+            "{stderr}"
+        );
+        printed
     }
 
     #[tokio::test]
@@ -435,7 +442,9 @@ mod verbs {
             .mount(&server)
             .await;
         let linked = json!({ "id": entry_id, "document_asset_id": document_id,
-            "entry_number": "12", "title": "MOTION to Dismiss" });
+            "entry_number": "12", "title": "MOTION to Dismiss",
+            "client_sharing": { "outcome": "withheld", "reason": "no_stamp_found",
+                "detail": "no court stamp was found" } });
         let previous_slug = "docket/9-26-cv-00042/di-12-motion.pdf";
         let target_slug = "DKT 0012 - MOTION to Dismiss.pdf";
         Mock::given(method("GET"))

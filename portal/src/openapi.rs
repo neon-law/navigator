@@ -5117,8 +5117,8 @@ fn canonical_document(base: &str) -> Value {
               { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
             "responses": {
-              "200": { "description": "The entry number was already recorded; the existing row", "content": { "application/json": { "schema": { "type": "object" } } } },
-              "201": { "description": "The stored docket entry", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "200": { "description": "The entry number was already recorded; the existing row", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LinkedDocketEntry" } } } },
+              "201": { "description": "The stored docket entry", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LinkedDocketEntry" } } } },
               "400": { "description": "The entry is not valid", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such Project, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
@@ -5178,7 +5178,7 @@ fn canonical_document(base: &str) -> Value {
               { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
             "responses": {
-              "200": { "description": "The stored docket entry", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "200": { "description": "The stored docket entry", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LinkedDocketEntry" } } } },
               "400": { "description": "The document is not valid", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such entry, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
@@ -5194,7 +5194,7 @@ fn canonical_document(base: &str) -> Value {
               { "name": "entry_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
             ],
             "responses": {
-              "201": { "description": "The new docket entry", "content": { "application/json": { "schema": { "type": "object" } } } },
+              "201": { "description": "The new docket entry", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LinkedDocketEntry" } } } },
               "400": { "description": "The continuance is not valid", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "401": { "description": "No authenticated session", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } },
               "404": { "description": "No such entry, or the caller does not participate", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiError" } } } }
@@ -8339,6 +8339,22 @@ fn canonical_document(base: &str) -> Value {
           }
         },
         "schemas": {
+          "LinkedDocketEntry": {
+            "type": "object",
+            "description": "The stored Docket Entry, with what linking its document did for the client.",
+            "properties": {
+              "client_sharing": {
+                "type": "object",
+                "description": "Whether the client can open the linked document. Omitted when the entry links none.",
+                "required": ["outcome"],
+                "properties": {
+                  "outcome": { "type": "string", "enum": ["shared", "already_shared", "withheld"] },
+                  "reason": { "type": "string", "enum": ["no_stamp_found", "stamp_mismatch", "ineligible_document", "already_linked"], "description": "Why the document stays internal. Present only when withheld." },
+                  "detail": { "type": "string", "description": "The reason in a sentence. Present only when withheld." }
+                }
+              }
+            }
+          },
           "FiledFile": {
             "type": "object",
             "required": ["filename", "content_type", "content_base64"],

@@ -82,6 +82,9 @@ Link a document to an entry recorded before the document was on file:
 navigator project docket link-document <entry id> --slug motion-to-dismiss.pdf
 ```
 
+Read what the command prints. A verified court copy becomes visible to the client. One that stays internal prints why;
+open the PDF before changing its visibility.
+
 ## 4. A hearing is a Docket Entry
 
 The docket owns an appearance date. Record a hearing or trial as an entry of that kind with the date the court set:

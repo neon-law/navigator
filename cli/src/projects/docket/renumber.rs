@@ -329,12 +329,14 @@ pub async fn record_live_visibility(
     Ok(())
 }
 
-/// Bring this checkout in line with the document a write linked.
+/// Say what linking did for the client, then bring this checkout in line with
+/// the document a write linked.
 pub async fn settle_linked_document(
     c: &entries::Coordinates,
     row: &Value,
     root: &Path,
 ) -> Result<()> {
+    entries::report_withheld(row);
     record_live_visibility(c, row, root).await?;
     name_linked_document(c, row, root).await
 }

@@ -143,6 +143,25 @@ async fn call(request: reqwest::RequestBuilder, action: &str) -> Result<Value> {
     serde_json::from_str(&body).context("parse docket response")
 }
 
+/// Why the document `row` links was not shared with the client, as the site
+/// reports it. `None` when it was shared, or the row links no document.
+fn withheld_notice(row: &Value) -> Option<String> {
+    let sharing = row.get("client_sharing")?;
+    let reason = sharing["reason"].as_str()?;
+    let detail = sharing["detail"].as_str().unwrap_or(reason);
+    Some(format!(
+        "the linked document stays internal ({reason}): {detail}"
+    ))
+}
+
+/// Say on stderr when a linked document was not shared, so the row on stdout
+/// stays the only output a script reads.
+pub fn report_withheld(row: &Value) {
+    if let Some(notice) = withheld_notice(row) {
+        eprintln!("navigator project docket: {notice}");
+    }
+}
+
 /// Record an entry and attach an upload that arrived after a source-pending row.
 pub async fn post_entry(coordinates: &Coordinates, body: &Value) -> Result<Value> {
     let row = call(
@@ -395,6 +414,7 @@ pub async fn supersede(
                 "supersede",
             )
             .await?;
+            report_withheld(&row);
             super::renumber::record_live_visibility(&c, &row, Path::new(".")).await?;
             super::timeline_write::write_after(Path::new("."), &c.project_code, &row)?;
             Ok(row)
@@ -405,12 +425,29 @@ pub async fn supersede(
 
 #[cfg(test)]
 mod tests {
-    use super::{case_coordinates, entry_body, NewEntry};
+    use super::{case_coordinates, entry_body, withheld_notice, NewEntry};
+    use serde_json::json;
 
     fn checkout(manifest: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_withheld_document_is_named_with_its_reason_and_a_shared_one_is_not() {
+        let withheld = json!({"client_sharing": {
+            "outcome": "withheld", "reason": "no_stamp_found", "detail": "no court stamp was found"
+        }});
+        assert_eq!(
+            withheld_notice(&withheld).unwrap(),
+            "the linked document stays internal (no_stamp_found): no court stamp was found"
+        );
+        assert_eq!(
+            withheld_notice(&json!({"client_sharing": {"outcome": "shared"}})),
+            None
+        );
+        assert_eq!(withheld_notice(&json!({"document_asset_id": null})), None);
     }
 
     #[test]
