@@ -72,6 +72,22 @@ pub struct ProfileQuery {
     /// `updated` after the avatar form's redirect back here.
     #[serde(default)]
     pub avatar: Option<String>,
+    /// Why the avatar form's image was refused.
+    #[serde(default)]
+    pub avatar_error: Option<String>,
+}
+
+/// The sentence for an `?avatar_error=` outcome code.
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+fn avatar_error_notice(code: &str) -> Option<&'static str> {
+    match code {
+        "too_large" => Some("That image is larger than 5 MB. Choose a smaller one."),
+        "dimensions" => {
+            Some("That image is larger than 1024 × 1024 pixels. Resize it, then upload it again.")
+        }
+        "unreadable" => Some("That file could not be read as one of the image types listed below."),
+        _ => None,
+    }
 }
 
 /// The calendar invitation card: whether the person gets invitations to every event on their matters.
@@ -277,6 +293,9 @@ pub struct ProfileFields {
     /// The avatar form's redirect landed here after a save.
     #[serde(default)]
     pub avatar_updated: bool,
+    /// Why the image just submitted was refused.
+    #[serde(default)]
+    pub avatar_error: Option<String>,
     /// The SSH key card, for a Firm-tier viewer only.
     #[serde(default)]
     pub ssh_keys: Option<SshKeysCard>,
@@ -537,6 +556,11 @@ async fn load_profile(role: ViewerRole) -> Result<ProfileView, ServerFnError> {
         avatar_is_public: firm_tier,
         avatar_version: avatar_version(person.profile_image_url.as_deref()),
         avatar_updated: query.avatar.as_deref() == Some("updated"),
+        avatar_error: query
+            .avatar_error
+            .as_deref()
+            .and_then(avatar_error_notice)
+            .map(str::to_string),
         ssh_keys,
         signature,
         birth_details,
@@ -611,6 +635,9 @@ fn avatar_upload_card(fields: &ProfileFields, role: ViewerRole) -> Element {
             }
             if fields.avatar_updated {
                 p { class: "nav-muted", role: "status", "Avatar updated." }
+            }
+            if let Some(error) = &fields.avatar_error {
+                p { class: "nav-form-error", role: "alert", "{error}" }
             }
             if avatar_is_public {
                 p { class: "form-help", "Your avatar will be publicly available." }
@@ -956,6 +983,7 @@ mod tests {
             avatar_is_public: false,
             avatar_version: None,
             avatar_updated: false,
+            avatar_error: None,
             ssh_keys: None,
             signature: None,
             birth_details: None,
@@ -1155,6 +1183,26 @@ mod tests {
             csrf_pos.is_some() && file_pos.is_some() && csrf_pos < file_pos,
             "CSRF must be the first field, before the file input: {out}"
         );
+    }
+
+    #[test]
+    fn a_refused_avatar_says_why_and_an_unknown_code_says_nothing() {
+        fn app() -> Element {
+            let fields = ProfileFields {
+                avatar_error: avatar_error_notice("too_large").map(str::to_string),
+                ..sample_fields()
+            };
+            avatar_upload_card(&fields, ViewerRole::Lawyer)
+        }
+        let out = ssr(app);
+        assert!(
+            out.contains(r#"role="alert""#) && out.contains("larger than 5 MB"),
+            "{out}"
+        );
+        assert!(!ssr(avatar_app).contains(r#"role="alert""#));
+        assert!(avatar_error_notice("dimensions").is_some_and(|text| text.contains("1024 × 1024")));
+        assert!(avatar_error_notice("unreadable").is_some());
+        assert_eq!(avatar_error_notice("<script>"), None);
     }
 
     #[test]

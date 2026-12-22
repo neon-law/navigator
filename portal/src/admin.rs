@@ -228,9 +228,10 @@ pub fn routes(
         .route("/portal/me/avatar", get(current_viewer_avatar))
         .route(
             "/portal/avatar",
-            post(profile_avatar_upload)
+            get(current_viewer_avatar)
+                .post(profile_avatar_upload)
                 .delete(profile_avatar_clear)
-                .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES)),
+                .layer(DefaultBodyLimit::max(MAX_PROFILE_AVATAR_REQUEST_BYTES)),
         )
         .route(
             "/app/avatar",
@@ -241,18 +242,20 @@ pub fn routes(
             // so a native form on that page and the browser's relative
             // resolution of a nested `avatar` action both land here.
             // Same body-limit reasoning.
-            post(profile_avatar_upload)
+            get(current_viewer_avatar)
+                .post(profile_avatar_upload)
                 .delete(profile_avatar_clear)
-                .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES)),
+                .layer(DefaultBodyLimit::max(MAX_PROFILE_AVATAR_REQUEST_BYTES)),
         )
         .route(
             "/app/profile/avatar",
             // Same handler as `/app/avatar`. An absolute nested action on
             // `/app/profile` posts here; a relative `avatar` action posts
             // to `/app/avatar`. Both write the caller's row.
-            post(profile_avatar_upload)
+            get(current_viewer_avatar)
+                .post(profile_avatar_upload)
                 .delete(profile_avatar_clear)
-                .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES)),
+                .layer(DefaultBodyLimit::max(MAX_PROFILE_AVATAR_REQUEST_BYTES)),
         )
         .route(
             "/app/people/{id}/avatar",
@@ -1933,6 +1936,10 @@ const ENTITY_AVATAR_CONTENT_TYPES: [(&str, &str); 3] = [
 /// Most bytes one avatar upload may carry. Generous for a profile photo,
 /// nowhere near the document-batch ceiling.
 const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
+/// Most bytes the self-service form reads before giving up on a request. Reading an ordinary oversized photo to its end
+/// lets the browser follow the redirect that explains the limit; answering mid-upload resets the connection. Only
+/// [`MAX_AVATAR_BYTES`] of it is ever held in memory.
+const MAX_PROFILE_AVATAR_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 const MAX_BLOG_VIDEO_BYTES: usize = crate::assets_api::MAX_VIDEO_UPLOAD_BYTES;
 const MAX_BLOG_VIDEO_REQUEST_BYTES: usize = MAX_BLOG_VIDEO_BYTES + 1024 * 1024;
 
@@ -2035,11 +2042,26 @@ async fn read_avatar_upload(
         return Err(status.into_response());
     }
 
-    let field = match multipart.next_field().await {
+    let mut field = match multipart.next_field().await {
         Ok(Some(field)) if field.name() == Some("file") => field,
-        Ok(_) | Err(_) => return Err(StatusCode::BAD_REQUEST.into_response()),
+        Ok(_) => return Err(StatusCode::BAD_REQUEST.into_response()),
+        Err(error) => return Err(error.status().into_response()),
     };
     let content_type = field.content_type().map(str::to_string);
+    let mut bytes = Vec::new();
+    let mut oversized = false;
+    loop {
+        match field.chunk().await {
+            Ok(Some(chunk)) => {
+                oversized = oversized || bytes.len() + chunk.len() > MAX_AVATAR_BYTES;
+                if !oversized {
+                    bytes.extend_from_slice(&chunk);
+                }
+            }
+            Ok(None) => break,
+            Err(error) => return Err(error.status().into_response()),
+        }
+    }
     let is_allowed = content_type.as_deref().is_some_and(|ct| {
         allowed_content_types
             .iter()
@@ -2048,18 +2070,15 @@ async fn read_avatar_upload(
     if !is_allowed {
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
-    let Ok(bytes) = field.bytes().await else {
-        return Err(StatusCode::BAD_REQUEST.into_response());
-    };
+    if oversized {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+    }
     if bytes.is_empty() {
         return Err(StatusCode::BAD_REQUEST.into_response());
     }
-    if bytes.len() > MAX_AVATAR_BYTES {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE.into_response());
-    }
     Ok((
         content_type.unwrap_or_else(|| "application/octet-stream".to_string()),
-        bytes,
+        bytes.into(),
     ))
 }
 
@@ -2387,8 +2406,9 @@ async fn contact_avatar(
     }
 }
 
-/// `GET /app/me/avatar` — stream only the authenticated viewer's avatar for
-/// the shared `/app` profile menu. The person id comes from the signed session,
+/// `GET /app/me/avatar` and `GET /app/avatar` — stream only the authenticated
+/// viewer's avatar, or their initials when no photo is stored or its object is
+/// gone. The person id comes from the signed session,
 /// never from the URL, so this is not an alternative people-directory read.
 async fn current_viewer_avatar(
     State(s): State<AdminState>,
@@ -2410,10 +2430,16 @@ async fn current_viewer_avatar(
     let Some(person) = person else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match person.profile_image_url {
-        Some(stored) => stream_avatar(&s.storage, Some(stored)).await,
-        None => initials_avatar_response(&person.name),
+    if let Some(key) = public_person_avatar_key(person.id, person.profile_image_url.as_deref()) {
+        if matches!(s.assets_storage.exists(&key).await, Ok(false)) {
+            return initials_avatar_response(&person.name);
+        }
     }
+    let response = stream_avatar(&s.storage, person.profile_image_url).await;
+    if response.status() == StatusCode::NOT_FOUND {
+        return initials_avatar_response(&person.name);
+    }
+    response
 }
 
 /// Render the same initials fallback as the Dioxus avatar component for the
@@ -2443,7 +2469,8 @@ fn initials_avatar_response(name: &str) -> Response {
 /// never a person id supplied in the request. The row's role selects the
 /// public firm-tier lane or the private client lane.
 ///
-/// The form navigation receives `303` back to the profile page.
+/// The form navigation receives `303` back to the profile page, whether the
+/// image was saved or refused.
 async fn profile_avatar_upload(
     State(s): State<AdminState>,
     cookies: tower_cookies::Cookies,
@@ -2473,15 +2500,17 @@ async fn profile_avatar_upload(
     .await
     {
         Ok(pair) => pair,
-        Err(response) => return response,
+        Err(response) => {
+            return profile_avatar_refused(session_data.role, response, "too_large");
+        }
     };
     if person_avatar_is_public(person.role) {
         if let Err(response) = validate_person_avatar_dimensions(&bytes, &content_type) {
-            return response;
+            return profile_avatar_refused(session_data.role, response, "dimensions");
         }
     }
     match persist_person_avatar(&s, &person, &content_type, &bytes).await {
-        Ok(()) => profile_avatar_upload_accepted(session_data.role),
+        Ok(()) => profile_avatar_redirect(session_data.role, "avatar=updated"),
         Err(response) => response,
     }
 }
@@ -2508,19 +2537,34 @@ async fn profile_avatar_clear(
         }
     };
     match clear_person_avatar(&s, &person).await {
-        Ok(()) => profile_avatar_upload_accepted(session_data.role),
+        Ok(()) => profile_avatar_redirect(session_data.role, "avatar=updated"),
         Err(response) => response,
     }
 }
 
-/// `303` back to the caller's profile page, which says the avatar was updated.
-fn profile_avatar_upload_accepted(role: store::persons::Role) -> Response {
+/// Send a refused image back to the profile page, which says why. `oversized`
+/// is the code for a `413`; a refusal that is not about the image passes through.
+fn profile_avatar_refused(
+    role: store::persons::Role,
+    refusal: Response,
+    oversized: &str,
+) -> Response {
+    let code = match refusal.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => oversized,
+        StatusCode::BAD_REQUEST => "unreadable",
+        _ => return refusal,
+    };
+    profile_avatar_redirect(role, &format!("avatar_error={code}"))
+}
+
+/// `303` back to the caller's profile page with the outcome it reports.
+fn profile_avatar_redirect(role: store::persons::Role, outcome: &str) -> Response {
     let profile = if role == store::persons::Role::Client {
         "/portal/profile"
     } else {
         webapp::profile::PROFILE_PATH
     };
-    Redirect::to(&format!("{profile}?avatar=updated")).into_response()
+    Redirect::to(&format!("{profile}?{outcome}")).into_response()
 }
 
 /// `GET /app/people/{id}/avatar` — stream another person's avatar, gated by
@@ -5605,6 +5649,125 @@ mod tests {
         for bad in ["", "//evil.example", "Tansy", "a/b", "new"] {
             assert_eq!(go(bad, "").await, "/app/projects", "{bad:?}");
         }
+    }
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_luma8(width, height)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    /// A refused image returns to the profile page with a reason, and the avatar address answers with the viewer's
+    /// initials until a photo is stored, and again when the stored object is gone.
+    #[tokio::test]
+    async fn the_avatar_address_defaults_to_initials_and_explains_a_refused_upload() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::{header, Request, StatusCode};
+        use tower::ServiceExt as _;
+        store::test_support::with_postgres(async {
+            let db = store::postgres::PostgresDb::application().await.unwrap();
+            let mut state = crate::test_support::app_state(
+                store::application_store::ApplicationStore::uninitialized(),
+            )
+            .await;
+            state.policy = crate::policy::PolicyClient::embedded().unwrap();
+            let sessions = state.sessions.clone();
+            let assets = state.assets_storage.clone();
+            let documents = state.storage.clone();
+            let router = crate::router(state);
+            for (role, name, path, profile) in [
+                (Role::Lawyer, "lawyer", "/app/avatar", "/app/profile"),
+                (Role::Client, "client", "/portal/avatar", "/portal/profile"),
+            ] {
+                let id: Uuid = sqlx::query_scalar(
+                    "INSERT INTO person (name,email,role) VALUES ('Libra Scales',$1,$2) RETURNING id",
+                )
+                .bind(format!("{name}@example.test"))
+                .bind(name)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+                let mut session = SessionData::fresh("synthetic-subject", role);
+                session.person_id = Some(id);
+                session.source = crate::session::SessionSource::Cli;
+                let bearer = format!("Bearer {}", sessions.encode(&session));
+                let read = async || {
+                    let response = router
+                        .clone()
+                        .oneshot(
+                            Request::get(path)
+                                .header(header::AUTHORIZATION, &bearer)
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                    (status, String::from_utf8_lossy(&body).into_owned())
+                };
+                let upload = async |content_type: &str, image: Vec<u8>| {
+                    let mut body = format!(
+                        "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"me\"\r\nContent-Type: {content_type}\r\n\r\n"
+                    )
+                    .into_bytes();
+                    body.extend(image);
+                    body.extend(b"\r\n--b--\r\n");
+                    let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+                        body.chunks(64 * 1024).map(|chunk| Ok(chunk.to_vec())).collect();
+                    let response = router
+                        .clone()
+                        .oneshot(
+                            Request::post(path)
+                                .header(header::AUTHORIZATION, &bearer)
+                                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+                                .body(Body::from_stream(futures::stream::iter(chunks)))
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+                    response.headers()[header::LOCATION].to_str().unwrap().to_owned()
+                };
+
+                let (status, body) = read().await;
+                assert_eq!(status, StatusCode::OK);
+                assert!(body.contains(">LS</text>"), "{body}");
+
+                for size in [super::MAX_AVATAR_BYTES + 1, super::MAX_PROFILE_AVATAR_REQUEST_BYTES] {
+                    assert_eq!(
+                        upload("image/png", vec![0; size]).await,
+                        format!("{profile}?avatar_error=too_large")
+                    );
+                }
+                assert_eq!(
+                    upload("text/plain", b"synthetic".to_vec()).await,
+                    format!("{profile}?avatar_error=unreadable")
+                );
+                if role == Role::Lawyer {
+                    assert_eq!(
+                        upload("image/png", png(1025, 1)).await,
+                        format!("{profile}?avatar_error=dimensions")
+                    );
+                }
+                assert!(read().await.1.contains(">LS</text>"), "nothing was stored");
+
+                assert_eq!(
+                    upload("image/png", png(2, 2)).await,
+                    format!("{profile}?avatar=updated")
+                );
+                assert!(!read().await.1.contains(">LS</text>"));
+                if role == Role::Lawyer {
+                    assets.delete(&format!("people/{id}/avatar.png")).await.unwrap();
+                } else {
+                    documents.delete(&format!("people/{id}/avatars/{id}.png")).await.unwrap();
+                }
+                assert!(read().await.1.contains(">LS</text>"), "the object is gone");
+            }
+        })
+        .await;
     }
 
     #[test]
