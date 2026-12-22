@@ -214,14 +214,14 @@ pub fn routes(
         .route(
             "/app/admin/people/{id}/avatar",
             // Axum's own default body limit (~2 MB) sits in front of this
-            // handler's own `MAX_AVATAR_BYTES` check, same reasoning as the
+            // handler's own size check, same reasoning as the
             // project-documents upload route below. Person avatars are stored
             // in the public-assets lane; this authenticated URL remains for
             // old private keys and redirects public ones to their asset URL.
             get(admin_person_avatar_download)
                 .post(admin_person_avatar_upload)
                 .delete(admin_person_avatar_clear)
-                .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES)),
+                .layer(DefaultBodyLimit::max(MAX_PERSON_AVATAR_REQUEST_BYTES)),
         )
         .route("/app/contacts/{id}/avatar", get(contact_avatar))
         .route("/app/me/avatar", get(current_viewer_avatar))
@@ -231,7 +231,7 @@ pub fn routes(
             get(current_viewer_avatar)
                 .post(profile_avatar_upload)
                 .delete(profile_avatar_clear)
-                .layer(DefaultBodyLimit::max(MAX_PROFILE_AVATAR_REQUEST_BYTES)),
+                .layer(DefaultBodyLimit::max(MAX_PERSON_AVATAR_REQUEST_BYTES)),
         )
         .route(
             "/app/avatar",
@@ -245,7 +245,7 @@ pub fn routes(
             get(current_viewer_avatar)
                 .post(profile_avatar_upload)
                 .delete(profile_avatar_clear)
-                .layer(DefaultBodyLimit::max(MAX_PROFILE_AVATAR_REQUEST_BYTES)),
+                .layer(DefaultBodyLimit::max(MAX_PERSON_AVATAR_REQUEST_BYTES)),
         )
         .route(
             "/app/profile/avatar",
@@ -255,7 +255,7 @@ pub fn routes(
             get(current_viewer_avatar)
                 .post(profile_avatar_upload)
                 .delete(profile_avatar_clear)
-                .layer(DefaultBodyLimit::max(MAX_PROFILE_AVATAR_REQUEST_BYTES)),
+                .layer(DefaultBodyLimit::max(MAX_PERSON_AVATAR_REQUEST_BYTES)),
         )
         .route(
             "/app/people/{id}/avatar",
@@ -921,7 +921,8 @@ fn register_project_routes(r: Router<AdminState>) -> Router<AdminState> {
         )
         .route(
             "/app/admin/projects/{project_code}/people/{person_id}/avatar",
-            post(admin_project_person_avatar_upload).layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES)),
+            post(admin_project_person_avatar_upload)
+                .layer(DefaultBodyLimit::max(MAX_PERSON_AVATAR_REQUEST_BYTES)),
         )
         .route(
             "/app/admin/projects/{project_code}/people/{person_id}/avatar/clear",
@@ -1547,22 +1548,11 @@ async fn admin_project_person_avatar_upload(
     let Some(person) = admin_matter_person(&state, &session_data, &code, person_id).await else {
         return not_found_response();
     };
-    let (content_type, bytes) = match read_avatar_upload(
-        &cookies,
-        &session_data,
-        &mut multipart,
-        person_avatar_content_types(person.role),
-    )
-    .await
-    {
-        Ok(pair) => pair,
-        Err(response) => return response,
-    };
-    if person_avatar_is_public(person.role) {
-        if let Err(response) = validate_person_avatar_dimensions(&bytes, &content_type) {
-            return response;
-        }
-    }
+    let (content_type, bytes) =
+        match read_person_avatar(&cookies, &session_data, &mut multipart, person.role).await {
+            Ok(pair) => pair,
+            Err(response) => return response,
+        };
     match persist_person_avatar(&state, &person, &content_type, &bytes).await {
         Ok(()) => Redirect::to(&format!("/app/projects/{code}")).into_response(),
         Err(response) => response,
@@ -1936,10 +1926,17 @@ const ENTITY_AVATAR_CONTENT_TYPES: [(&str, &str); 3] = [
 /// Most bytes one avatar upload may carry. Generous for a profile photo,
 /// nowhere near the document-batch ceiling.
 const MAX_AVATAR_BYTES: usize = 5 * 1024 * 1024;
-/// Most bytes the self-service form reads before giving up on a request. Reading an ordinary oversized photo to its end
+/// Most bytes a person's original photo may carry before it is shrunk to fit. Roomy enough for a full-resolution phone
+/// photo.
+const MAX_PERSON_AVATAR_SOURCE_BYTES: usize = 25 * 1024 * 1024;
+/// Most bytes a person avatar form reads before giving up on a request. Reading an ordinary oversized photo to its end
 /// lets the browser follow the redirect that explains the limit; answering mid-upload resets the connection. Only
-/// [`MAX_AVATAR_BYTES`] of it is ever held in memory.
-const MAX_PROFILE_AVATAR_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+/// [`MAX_PERSON_AVATAR_SOURCE_BYTES`] of it is ever held in memory.
+const MAX_PERSON_AVATAR_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+/// Most memory one decoded photo may take: a 48-megapixel phone photo at three bytes a pixel, with room to spare.
+const MAX_PERSON_AVATAR_DECODED_BYTES: u64 = 160 * 1024 * 1024;
+/// Photos shrink one at a time, so concurrent uploads never hold two decoded rasters.
+static PERSON_AVATAR_WORKER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 const MAX_BLOG_VIDEO_BYTES: usize = crate::assets_api::MAX_VIDEO_UPLOAD_BYTES;
 const MAX_BLOG_VIDEO_REQUEST_BYTES: usize = MAX_BLOG_VIDEO_BYTES + 1024 * 1024;
 
@@ -2017,15 +2014,14 @@ pub(crate) fn mp4_display_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
     None
 }
-/// Neither dimension of a publicly available profile image may exceed this
-/// bound. Reading only image metadata before upload avoids allocating an
-/// attacker-controlled decoded raster.
+/// Neither dimension of a stored PNG or JPEG profile image exceeds this bound;
+/// a larger photo is shrunk to fit it.
 const MAX_PERSON_AVATAR_DIMENSION: u32 = 1024;
 
 /// Read and validate the one `file` field a multipart avatar upload carries:
 /// the CSRF check, field name, allowed content type, and size ceiling. Shared
-/// by person and entity handlers; the public person lane additionally checks
-/// decoded dimensions before writing.
+/// by person and entity handlers; [`read_person_avatar`] additionally shrinks a
+/// large photo before it is written.
 ///
 /// # Errors
 ///
@@ -2036,6 +2032,7 @@ async fn read_avatar_upload(
     session_data: &SessionData,
     multipart: &mut Multipart,
     allowed_content_types: &[(&str, &str)],
+    max_bytes: usize,
 ) -> Result<(String, axum::body::Bytes), Response> {
     if let Err(status) = crate::csrf::require_multipart_csrf(cookies, session_data, multipart).await
     {
@@ -2053,7 +2050,7 @@ async fn read_avatar_upload(
     loop {
         match field.chunk().await {
             Ok(Some(chunk)) => {
-                oversized = oversized || bytes.len() + chunk.len() > MAX_AVATAR_BYTES;
+                oversized = oversized || bytes.len() + chunk.len() > max_bytes;
                 if !oversized {
                     bytes.extend_from_slice(&chunk);
                 }
@@ -2082,24 +2079,99 @@ async fn read_avatar_upload(
     ))
 }
 
-/// Refuse malformed public-image bytes and any public avatar wider or taller
-/// than [`MAX_PERSON_AVATAR_DIMENSION`]. The MIME type chose the decoder, so
-/// a JPEG body mislabeled as PNG cannot pass by merely having image-like data.
-fn validate_person_avatar_dimensions(bytes: &[u8], content_type: &str) -> Result<(), Response> {
-    let format = match content_type {
+/// Read one person's avatar upload, shrinking a PNG or JPEG that is larger than
+/// the stored bounds. A client's WebP is stored as sent, within
+/// [`MAX_AVATAR_BYTES`].
+///
+/// # Errors
+///
+/// As [`read_avatar_upload`], plus `422` for a photo with too many pixels to
+/// decode.
+async fn read_person_avatar(
+    cookies: &tower_cookies::Cookies,
+    session_data: &SessionData,
+    multipart: &mut Multipart,
+    role: store::persons::Role,
+) -> Result<(String, axum::body::Bytes), Response> {
+    let (content_type, bytes) = read_avatar_upload(
+        cookies,
+        session_data,
+        multipart,
+        person_avatar_content_types(role),
+        MAX_PERSON_AVATAR_SOURCE_BYTES,
+    )
+    .await?;
+    let format = match content_type.as_str() {
         "image/png" => image::ImageFormat::Png,
         "image/jpeg" => image::ImageFormat::Jpeg,
-        _ => return Err(StatusCode::BAD_REQUEST.into_response()),
+        _ if bytes.len() > MAX_AVATAR_BYTES => {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+        }
+        _ => return Ok((content_type, bytes)),
     };
-    let Ok((width, height)) =
-        image::ImageReader::with_format(Cursor::new(bytes), format).into_dimensions()
-    else {
-        return Err(StatusCode::BAD_REQUEST.into_response());
-    };
-    if width > MAX_PERSON_AVATAR_DIMENSION || height > MAX_PERSON_AVATAR_DIMENSION {
-        return Err(StatusCode::PAYLOAD_TOO_LARGE.into_response());
+    let fitted = async {
+        let _permit = PERSON_AVATAR_WORKER.acquire().await.ok()?;
+        tokio::task::spawn_blocking(move || fit_person_avatar(bytes, format))
+            .await
+            .ok()
     }
-    Ok(())
+    .await
+    .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR));
+    match fitted {
+        Ok(bytes) => Ok((content_type, bytes)),
+        Err(status) => Err(status.into_response()),
+    }
+}
+
+/// `bytes` unchanged when the image already fits the stored bounds, otherwise
+/// the image shrunk to fit them, upright, in the same format and color space.
+/// The MIME type chose the decoder, so a JPEG body mislabeled as PNG is
+/// refused.
+fn fit_person_avatar(
+    bytes: axum::body::Bytes,
+    format: image::ImageFormat,
+) -> Result<axum::body::Bytes, StatusCode> {
+    use image::{ImageDecoder as _, ImageEncoder as _};
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes.clone()), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_PERSON_AVATAR_DECODED_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(|error| match error {
+        image::ImageError::Limits(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        _ => StatusCode::BAD_REQUEST,
+    })?;
+    let (width, height) = decoder.dimensions();
+    let oversized = width.max(height) > MAX_PERSON_AVATAR_DIMENSION;
+    if !oversized && bytes.len() <= MAX_AVATAR_BYTES {
+        return Ok(bytes);
+    }
+    if decoder.total_bytes() > MAX_PERSON_AVATAR_DECODED_BYTES {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let unreadable = |_| StatusCode::BAD_REQUEST;
+    let orientation = decoder.orientation().map_err(unreadable)?;
+    let color_profile = decoder.icc_profile().map_err(unreadable)?;
+    let mut photo = image::DynamicImage::from_decoder(decoder).map_err(unreadable)?;
+    if oversized {
+        photo = photo.thumbnail(MAX_PERSON_AVATAR_DIMENSION, MAX_PERSON_AVATAR_DIMENSION);
+    }
+    photo.apply_orientation(orientation);
+    let mut out = Vec::new();
+    let encoded = if format == image::ImageFormat::Png {
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
+        if let Some(profile) = color_profile {
+            let _ = encoder.set_icc_profile(profile);
+        }
+        photo.write_with_encoder(encoder)
+    } else {
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85);
+        if let Some(profile) = color_profile {
+            let _ = encoder.set_icc_profile(profile);
+        }
+        photo.write_with_encoder(encoder)
+    };
+    encoded.map_err(unreadable)?;
+    Ok(out.into())
 }
 
 /// The public representation is reserved for firm-tier people. `Client` is
@@ -2309,22 +2381,11 @@ async fn admin_person_avatar_upload(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let (content_type, bytes) = match read_avatar_upload(
-        &cookies,
-        &session_data,
-        &mut multipart,
-        person_avatar_content_types(person.role),
-    )
-    .await
-    {
-        Ok(pair) => pair,
-        Err(response) => return response,
-    };
-    if person_avatar_is_public(person.role) {
-        if let Err(response) = validate_person_avatar_dimensions(&bytes, &content_type) {
-            return response;
-        }
-    }
+    let (content_type, bytes) =
+        match read_person_avatar(&cookies, &session_data, &mut multipart, person.role).await {
+            Ok(pair) => pair,
+            Err(response) => return response,
+        };
     match persist_person_avatar(&s, &person, &content_type, &bytes).await {
         Ok(()) => Redirect::to(&format!("/app/admin/people/{id}")).into_response(),
         Err(response) => response,
@@ -2491,24 +2552,11 @@ async fn profile_avatar_upload(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    let (content_type, bytes) = match read_avatar_upload(
-        &cookies,
-        &session_data,
-        &mut multipart,
-        person_avatar_content_types(person.role),
-    )
-    .await
-    {
-        Ok(pair) => pair,
-        Err(response) => {
-            return profile_avatar_refused(session_data.role, response, "too_large");
-        }
-    };
-    if person_avatar_is_public(person.role) {
-        if let Err(response) = validate_person_avatar_dimensions(&bytes, &content_type) {
-            return profile_avatar_refused(session_data.role, response, "dimensions");
-        }
-    }
+    let (content_type, bytes) =
+        match read_person_avatar(&cookies, &session_data, &mut multipart, person.role).await {
+            Ok(pair) => pair,
+            Err(response) => return profile_avatar_refused(session_data.role, response),
+        };
     match persist_person_avatar(&s, &person, &content_type, &bytes).await {
         Ok(()) => profile_avatar_redirect(session_data.role, "avatar=updated"),
         Err(response) => response,
@@ -2542,15 +2590,12 @@ async fn profile_avatar_clear(
     }
 }
 
-/// Send a refused image back to the profile page, which says why. `oversized`
-/// is the code for a `413`; a refusal that is not about the image passes through.
-fn profile_avatar_refused(
-    role: store::persons::Role,
-    refusal: Response,
-    oversized: &str,
-) -> Response {
+/// Send a refused image back to the profile page, which says why. A
+/// refusal that is not about the image passes through.
+fn profile_avatar_refused(role: store::persons::Role, refusal: Response) -> Response {
     let code = match refusal.status() {
-        StatusCode::PAYLOAD_TOO_LARGE => oversized,
+        StatusCode::PAYLOAD_TOO_LARGE => "too_large",
+        StatusCode::UNPROCESSABLE_ENTITY => "dimensions",
         StatusCode::BAD_REQUEST => "unreadable",
         _ => return refusal,
     };
@@ -2852,6 +2897,7 @@ async fn entities_avatar_upload(
         &session_data,
         &mut multipart,
         &ENTITY_AVATAR_CONTENT_TYPES,
+        MAX_AVATAR_BYTES,
     )
     .await
     {
@@ -5659,6 +5705,63 @@ mod tests {
         out.into_inner()
     }
 
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_luma8(width, height)
+            .write_to(&mut out, image::ImageFormat::Jpeg)
+            .unwrap();
+        out.into_inner()
+    }
+
+    /// A small JPEG whose header claims `edge` pixels a side.
+    fn jpeg_claiming(edge: u16) -> Vec<u8> {
+        let mut bytes = jpeg(8, 8);
+        let frame = bytes
+            .windows(2)
+            .position(|pair| pair == [0xff, 0xc0])
+            .unwrap();
+        bytes[frame + 5..frame + 7].copy_from_slice(&edge.to_be_bytes());
+        bytes[frame + 7..frame + 9].copy_from_slice(&edge.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn a_large_photo_is_shrunk_upright_and_a_fitting_one_is_kept_as_sent() {
+        use axum::body::Bytes;
+        use axum::http::StatusCode;
+        use image::ImageFormat::{Jpeg, Png};
+        let fit =
+            |bytes: &[u8], format| super::fit_person_avatar(Bytes::copy_from_slice(bytes), format);
+        let size = |bytes: &[u8]| {
+            let image = image::load_from_memory(bytes).unwrap();
+            (image.width(), image.height())
+        };
+        for small in [png(1024, 1024), png(1, 2)] {
+            assert_eq!(fit(&small, Png).unwrap(), small);
+        }
+        assert_eq!(size(&fit(&png(1000, 4000), Png).unwrap()), (256, 1024));
+        assert_eq!(size(&fit(&jpeg(2048, 1000), Jpeg).unwrap()), (1024, 500));
+
+        // A phone held upright records a sideways photo and an EXIF quarter turn.
+        let mut turned = jpeg(2048, 1000);
+        let exif = b"\xff\xe1\x00\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        turned.splice(2..2, exif.iter().copied());
+        assert_eq!(size(&fit(&turned, Jpeg).unwrap()), (500, 1024));
+
+        // Trailing bytes stand in for a small but heavy file.
+        let mut heavy = png(8, 8);
+        heavy.resize(super::MAX_AVATAR_BYTES + 1, 0);
+        let light = fit(&heavy, Png).unwrap();
+        assert!(light.len() < 1024 && size(&light) == (8, 8));
+
+        assert_eq!(fit(&jpeg(8, 8), Png), Err(StatusCode::BAD_REQUEST));
+        assert_eq!(fit(b"synthetic", Jpeg), Err(StatusCode::BAD_REQUEST));
+        assert_eq!(
+            fit(&jpeg_claiming(16_000), Jpeg),
+            Err(StatusCode::UNPROCESSABLE_ENTITY)
+        );
+    }
+
     /// The status and body the avatar address answers `bearer` with.
     async fn read_avatar(router: &axum::Router, bearer: &str) -> (axum::http::StatusCode, String) {
         use tower::ServiceExt as _;
@@ -5747,7 +5850,10 @@ mod tests {
                 assert_eq!(status, StatusCode::OK);
                 assert!(body.contains(">LS</text>"), "{body}");
 
-                for size in [super::MAX_AVATAR_BYTES + 1, super::MAX_PROFILE_AVATAR_REQUEST_BYTES] {
+                for size in [
+                    super::MAX_PERSON_AVATAR_SOURCE_BYTES + 1,
+                    super::MAX_PERSON_AVATAR_REQUEST_BYTES,
+                ] {
                     assert_eq!(
                         upload("image/png", vec![0; size]).await,
                         format!("{profile}?avatar_error=too_large")
@@ -5757,24 +5863,26 @@ mod tests {
                     upload("text/plain", b"synthetic".to_vec()).await,
                     format!("{profile}?avatar_error=unreadable")
                 );
-                if role == Role::Lawyer {
-                    assert_eq!(
-                        upload("image/png", png(1025, 1)).await,
-                        format!("{profile}?avatar_error=dimensions")
-                    );
-                }
+                assert_eq!(
+                    upload("image/jpeg", jpeg_claiming(16_000)).await,
+                    format!("{profile}?avatar_error=dimensions")
+                );
                 assert!(read().await.1.contains(">LS</text>"), "nothing was stored");
 
                 assert_eq!(
-                    upload("image/png", png(2, 2)).await,
+                    upload("image/png", png(2048, 1000)).await,
                     format!("{profile}?avatar=updated")
                 );
                 assert!(!read().await.1.contains(">LS</text>"));
-                if role == Role::Lawyer {
-                    assets.delete(&format!("people/{id}/avatar.png")).await.unwrap();
+                let (storage, key) = if role == Role::Lawyer {
+                    (&assets, format!("people/{id}/avatar.png"))
                 } else {
-                    documents.delete(&format!("people/{id}/avatars/{id}.png")).await.unwrap();
-                }
+                    (&documents, format!("people/{id}/avatars/{id}.png"))
+                };
+                let stored = image::load_from_memory(&storage.get(&key).await.unwrap().bytes);
+                let stored = stored.unwrap();
+                assert_eq!((stored.width(), stored.height()), (1024, 500));
+                storage.delete(&key).await.unwrap();
                 assert!(read().await.1.contains(">LS</text>"), "the object is gone");
             }
         })

@@ -81,10 +81,8 @@ pub struct ProfileQuery {
 #[cfg_attr(not(feature = "server"), allow(dead_code))]
 fn avatar_error_notice(code: Option<&str>) -> Option<String> {
     let notice = match code? {
-        "too_large" => "That image is larger than 5 MB. Choose a smaller one.",
-        "dimensions" => {
-            "That image is larger than 1024 × 1024 pixels. Resize it, then upload it again."
-        }
+        "too_large" => "That image is too large to upload. Choose a smaller one.",
+        "dimensions" => "That image has too many pixels to shrink. Choose a smaller one.",
         "unreadable" => "That file could not be read as one of the image types listed below.",
         _ => return None,
     };
@@ -623,9 +621,9 @@ fn avatar_upload_card(fields: &ProfileFields, role: ViewerRole) -> Element {
         |version| format!("{route}?v={version}"),
     );
     let help = if avatar_is_public {
-        "PNG or JPEG, up to 5 MB and 1024 × 1024 pixels. Replaces any existing avatar."
+        "PNG or JPEG, up to 25 MB. A large photo is shrunk to fit. Replaces any existing avatar."
     } else {
-        "PNG, JPEG, or WebP, up to 5 MB. Replaces any existing avatar."
+        "PNG or JPEG, up to 25 MB, or WebP, up to 5 MB. A large photo is shrunk to fit. Replaces any existing avatar."
     };
     rsx! {
         section { id: "profile-avatar", class: "person-avatar",
@@ -1178,8 +1176,8 @@ mod tests {
             "the upload card must disclose public availability: {out}"
         );
         assert!(
-            out.contains("1024 × 1024 pixels"),
-            "the upload card must state the dimension limits: {out}"
+            out.contains("A large photo is shrunk to fit."),
+            "the upload card must say what happens to a large photo: {out}"
         );
         let csrf_pos = out.find(r#"name="_csrf""#);
         let file_pos = out.find(r#"type="file""#);
@@ -1200,12 +1198,11 @@ mod tests {
         }
         let out = ssr(app);
         assert!(
-            out.contains(r#"role="alert""#) && out.contains("larger than 5 MB"),
+            out.contains(r#"role="alert""#) && out.contains("too large to upload"),
             "{out}"
         );
         assert!(!ssr(avatar_app).contains(r#"role="alert""#));
-        assert!(avatar_error_notice(Some("dimensions"))
-            .is_some_and(|text| text.contains("1024 × 1024")));
+        assert!(avatar_error_notice(Some("dimensions")).is_some());
         assert!(avatar_error_notice(Some("unreadable")).is_some());
         assert_eq!(avatar_error_notice(Some("<script>")), None);
     }
@@ -1217,7 +1214,7 @@ mod tests {
             !out.contains("publicly available"),
             "client avatars must not claim public availability: {out}"
         );
-        assert!(out.contains("PNG, JPEG, or WebP, up to 5 MB"), "{out}");
+        assert!(out.contains("WebP, up to 5 MB"), "{out}");
     }
 
     /// The contact card renders every field disabled and offers no Save — an
