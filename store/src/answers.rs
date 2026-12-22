@@ -383,27 +383,20 @@ pub async fn current_for_notation(
     current_answers(project_id, Some(notation_id), None).await
 }
 
-async fn current_answers(
-    project_id: Uuid,
-    notation_id: Option<Uuid>,
-    respondent: Option<Uuid>,
-) -> Result<Vec<MatterAnswer>, AnswerError> {
-    type Row = (
-        Uuid,
-        String,
-        String,
-        String,
-        Option<String>,
-        Json,
-        String,
-        Option<String>,
-        DateTime<Utc>,
-        Option<String>,
-    );
+type CurrentAnswerRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    Option<String>,
+    Json,
+    String,
+    Option<String>,
+    DateTime<Utc>,
+    Option<String>,
+);
 
-    let pg = matter::authority_for(TABLE).await?;
-    let rows = sqlx::query_as::<_, Row>(
-        "WITH scoped_notations AS (
+const CURRENT_ANSWERS_SQL: &str = "WITH scoped_notations AS (
            SELECT n.id, n.person_id, n.questionnaire_snapshot, n.inserted_at, t.title
            FROM notation n JOIN template t ON t.id = n.template_id
            WHERE n.project_id = $1 AND ($2::uuid IS NULL OR n.id = $2)
@@ -453,42 +446,53 @@ async fn current_answers(
          )
          SELECT notation_id, notation, respondent, question, step, value, source, author, recorded_at, reused_from
          FROM review_rows
-         ORDER BY notation, notation_id, question, question_id, step",
-    )
-    .bind(project_id)
-    .bind(notation_id)
-    .bind(respondent)
-    .bind(crate::templates::COUNSEL_PREVIEW_PREFIX)
-    .fetch_all(pg.pool())
-    .await
-    .map_err(matter::MatterAuthorityError::from)?;
+         ORDER BY notation, notation_id, question, question_id, step";
+
+fn matter_answer_from_current_row(
+    (
+        notation_id,
+        notation,
+        respondent,
+        question,
+        step,
+        value,
+        source,
+        author,
+        recorded_at,
+        reused_from,
+    ): CurrentAnswerRow,
+) -> MatterAnswer {
+    MatterAnswer {
+        notation_id,
+        notation,
+        respondent,
+        question,
+        step,
+        value: display_value(&value),
+        source,
+        author,
+        recorded_at,
+        reused_from,
+    }
+}
+
+async fn current_answers(
+    project_id: Uuid,
+    notation_id: Option<Uuid>,
+    respondent: Option<Uuid>,
+) -> Result<Vec<MatterAnswer>, AnswerError> {
+    let pg = matter::authority_for(TABLE).await?;
+    let rows = sqlx::query_as::<_, CurrentAnswerRow>(CURRENT_ANSWERS_SQL)
+        .bind(project_id)
+        .bind(notation_id)
+        .bind(respondent)
+        .bind(crate::templates::COUNSEL_PREVIEW_PREFIX)
+        .fetch_all(pg.pool())
+        .await
+        .map_err(matter::MatterAuthorityError::from)?;
     Ok(rows
         .into_iter()
-        .map(
-            |(
-                notation_id,
-                notation,
-                respondent,
-                question,
-                step,
-                value,
-                source,
-                author,
-                recorded_at,
-                reused_from,
-            )| MatterAnswer {
-                notation_id,
-                notation,
-                respondent,
-                question,
-                step,
-                value: display_value(&value),
-                source,
-                author,
-                recorded_at,
-                reused_from,
-            },
-        )
+        .map(matter_answer_from_current_row)
         .collect())
 }
 
