@@ -601,6 +601,40 @@ mod tests {
             && row.detail.as_deref() == Some("surfaces unavailable")));
     }
 
+    /// A verified Forgejo team and a refused team read each become the
+    /// `forgejo_project_team` resource; neither alone completes setup.
+    #[tokio::test]
+    async fn the_forgejo_team_read_is_reported_as_verified_or_failed() {
+        for (status, body) in [
+            (
+                200,
+                serde_json::json!({"team": "sample-team", "missing_member": false}),
+            ),
+            (400, serde_json::json!({"error": "refused"})),
+        ] {
+            let server = wiremock::MockServer::start().await;
+            let id = uuid::Uuid::now_v7();
+            crate::projects::test_login::answer(
+                &server,
+                "POST",
+                &format!("/app/api/project-forgejo-team/{id}"),
+                status,
+                body,
+            )
+            .await;
+            assert!(
+                !super::after_create(
+                    &server.uri(),
+                    "fixture-token",
+                    id,
+                    "sample-matter",
+                    super::WorkspaceMode::Deferred,
+                )
+                .await
+            );
+        }
+    }
+
     #[tokio::test]
     async fn setup_refuses_a_missing_invalid_or_unknown_project_before_any_provider_work() {
         use std::process::ExitCode;

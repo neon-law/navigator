@@ -1425,6 +1425,17 @@ mod tests {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[tokio::test]
+    async fn only_a_request_timeout_counts_as_a_lost_sync_response() {
+        assert!(!super::timed_out(&anyhow::anyhow!("refused")));
+        let refused = reqwest::Client::new()
+            .get("http://127.0.0.1:9/")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(!super::timed_out(&refused.into()));
+    }
+
     #[test]
     fn a_scripted_close_names_open_deadlines_until_a_choice_is_given() {
         let id = Uuid::now_v7();

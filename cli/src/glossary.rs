@@ -41,29 +41,37 @@ pub fn run(action: GlossaryCmd) -> ExitCode {
 /// `navigator glossary list`: one reader-facing title and summary per term.
 #[must_use]
 pub fn list() -> ExitCode {
-    let mut entries: Vec<_> = terms().iter().collect();
-    entries.sort_by(|a, b| a.title.cmp(&b.title));
-    if std::io::stdout().is_terminal() {
-        let title_width = entries
-            .iter()
-            .map(|term| term.title.chars().count())
-            .max()
-            .unwrap_or_default();
-        for term in entries {
-            let padding = " ".repeat(title_width.saturating_sub(term.title.chars().count()));
-            println!(
-                "{}{}  {}",
-                palette::header(&term.title),
-                padding,
-                term.description
-            );
-        }
-    } else {
-        for term in entries {
-            println!("{} — {}", term.title, term.description);
-        }
+    for line in list_lines(std::io::stdout().is_terminal()) {
+        println!("{line}");
     }
     ExitCode::SUCCESS
+}
+
+/// The `list` lines: aligned, highlighted titles on a terminal, and
+/// `title — description` when piped.
+fn list_lines(terminal: bool) -> Vec<String> {
+    let mut entries: Vec<_> = terms().iter().collect();
+    entries.sort_by(|a, b| a.title.cmp(&b.title));
+    let title_width = entries
+        .iter()
+        .map(|term| term.title.chars().count())
+        .max()
+        .unwrap_or_default();
+    entries
+        .into_iter()
+        .map(|term| {
+            if terminal {
+                let padding = " ".repeat(title_width - term.title.chars().count());
+                format!(
+                    "{}{padding}  {}",
+                    palette::header(&term.title),
+                    term.description
+                )
+            } else {
+                format!("{} — {}", term.title, term.description)
+            }
+        })
+        .collect()
 }
 
 /// `navigator glossary show <term>`: the one term its title names.
@@ -366,6 +374,19 @@ mod tests {
             super::notion_link("../notation.md#template").as_deref(),
             Some(expected.as_str())
         );
+    }
+
+    #[test]
+    fn list_lines_align_titles_on_a_terminal_and_dash_them_when_piped() {
+        let piped = super::list_lines(false);
+        let terminal = super::list_lines(true);
+        assert_eq!(piped.len(), terms().len());
+        assert_eq!(terminal.len(), piped.len());
+        assert!(piped.iter().all(|line| line.contains(" — ")));
+        for (piped, terminal) in piped.iter().zip(&terminal) {
+            assert_ne!(piped, terminal);
+            assert!(terminal.contains("  "), "{terminal}");
+        }
     }
 
     #[test]

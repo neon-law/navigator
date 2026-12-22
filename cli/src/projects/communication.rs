@@ -840,6 +840,67 @@ mod tests {
         assert!(message.contains("403"), "{message}");
     }
 
+    /// Each revision, meeting and note verb posts to its own route and maps
+    /// the site's answer to an exit code.
+    #[tokio::test]
+    async fn revision_meeting_and_note_verbs_post_to_their_routes() {
+        let project = uuid::Uuid::now_v7();
+        let communication = uuid::Uuid::now_v7();
+        let meeting = uuid::Uuid::now_v7();
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": project, "code": "sample-matter"}
+        ]))
+        .await;
+        let routes = format!("/app/api/projects/{project}/communications");
+        for suffix in [
+            format!("/{communication}/retire"),
+            format!("/{communication}/correct"),
+            "/import-meetings".to_owned(),
+            "/share-summary".to_owned(),
+            String::new(),
+        ] {
+            crate::projects::test_login::answer(
+                &server,
+                "POST",
+                &format!("{routes}{suffix}"),
+                200,
+                serde_json::json!({"ok": true}),
+            )
+            .await;
+        }
+        let host = Some(server.uri());
+        let host = host.as_deref();
+        let matter = Some("sample-matter");
+        let success = std::process::ExitCode::SUCCESS;
+        assert_eq!(
+            super::retire(host, matter, communication, "duplicate").await,
+            success
+        );
+        assert_eq!(
+            super::correct(host, matter, communication, "outbound", None, "typo").await,
+            success
+        );
+        assert_eq!(super::meeting_command(host, matter, None).await, success);
+        let dir = tempfile::tempdir().unwrap();
+        let summary = dir.path().join("summary.md");
+        std::fs::write(&summary, "Synthetic reviewed summary.").unwrap();
+        assert_eq!(
+            super::meeting_command(host, matter, Some((meeting, summary.as_path()))).await,
+            success
+        );
+        assert_ne!(
+            super::meeting_command(host, matter, Some((meeting, &dir.path().join("absent")))).await,
+            success
+        );
+        let body_file = dir.path().join("note.md");
+        std::fs::write(&body_file, "Synthetic internal note.").unwrap();
+        let note = super::NewNote {
+            body_file,
+            subject: None,
+        };
+        assert_eq!(super::note(host, matter, note, false).await, success);
+    }
+
     #[tokio::test]
     async fn a_note_previews_without_a_session_and_refuses_a_host_without_one() {
         let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;

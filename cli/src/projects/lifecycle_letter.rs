@@ -366,6 +366,37 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_source_removal_restores_the_new_destination() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("navigator.yaml"),
+            "project: sample-matter\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.path().join("drafts")).unwrap();
+        let source = root.path().join("drafts/old.md");
+        std::fs::write(&source, "Letter.").unwrap();
+        let target = root.path().join("drafts/onboarding__letter.md");
+        let error = apply(
+            root.path(),
+            &source,
+            &target,
+            "Letter.",
+            "Migrated.",
+            refuse_removal,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("remove the migrated source letter"),
+            "{error:#}"
+        );
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "Letter.");
+    }
+
+    #[test]
     fn a_stale_source_snapshot_refuses_before_replacing_files() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("drafts")).unwrap();

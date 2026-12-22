@@ -780,6 +780,8 @@ mod tests {
         let due = Utc::now() + chrono::Days::new(2);
         let upcoming = json!({"id": Uuid::new_v4(), "project_id": open,
             "due_at": due, "status": "open", "title": "Review supporting order"});
+        let sooner = json!({"id": Uuid::new_v4(), "project_id": open,
+            "due_at": due - chrono::Days::new(1), "status": "open", "title": "File the sooner notice"});
         let notation_rows = json!([
             {"template_code":"second-scope","notation_id":proposed,"current_state":"lawyer_review",
              "workflow_states":["lawyer_review"],"state_entered_at":{},
@@ -805,7 +807,7 @@ mod tests {
             (format!("/app/api/projects/{open}/billing"), json!({})),
             (
                 format!("/app/api/projects/{open}/deadlines"),
-                json!([upcoming]),
+                json!([sooner, upcoming]),
             ),
         ] {
             Mock::given(method("GET"))
@@ -849,7 +851,7 @@ mod tests {
             );
             assert_eq!(report["blockers"]["billing unavailable"], 1);
             assert_eq!(
-                report["week_deadlines"][0]["title"],
+                report["week_deadlines"][1]["title"],
                 "Review supporting order"
             );
             assert_eq!(report["week_deadlines"], report["projects"][1]["deadlines"]);

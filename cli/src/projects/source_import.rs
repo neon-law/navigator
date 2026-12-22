@@ -186,15 +186,14 @@ mod tests {
             "client@example.com",
         )
         .unwrap();
-        if !directory.join(".git").exists() {
-            assert!(Command::new("git")
-                .arg("init")
-                .arg("-q")
-                .current_dir(&directory)
-                .status()
-                .unwrap()
-                .success());
-        }
+        // Reinitializing a scaffold that already holds `.git` is harmless.
+        assert!(Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .current_dir(&directory)
+            .status()
+            .unwrap()
+            .success());
         let tree = tree_from_checkout(&directory).unwrap();
         for license in ["LICENSE", "LICENSE.md", "LICENSE-MIT", "LICENSE-APACHE-2"] {
             assert!(
