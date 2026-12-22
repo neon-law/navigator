@@ -1,9 +1,28 @@
 load("@rules_rust//rust:rustfmt_test.bzl", "rustfmt_test")
 load("//bazel:crate.bzl", "VERSION", "navigator_bin", "navigator_lib")
+load("//bazel:release_version.bzl", "release_version_env")
+
+config_setting(
+    name = "stamp_release",
+    values = {"stamp": "true"},
+)
+
+# Build a release with --stamp --embed_label="$NAVIGATOR_RELEASE_TAG".
+release_version_env(
+    name = "release_version",
+    fallback_version = VERSION,
+)
 
 navigator_lib(
     crate_name = "cli",
-    rustc_env = {"NAVIGATOR_CLI_VERSION": VERSION},
+    rustc_env = select({
+        ":stamp_release": {},
+        "//conditions:default": {"NAVIGATOR_CLI_VERSION": VERSION},
+    }),
+    rustc_env_files = select({
+        ":stamp_release": [":release_version"],
+        "//conditions:default": [],
+    }),
     deps = ["//cloud", "//forms", "//model", "//pdf", "//project-scaffold", "//rules", "//views", "//word"],
     compile_data = ["//:cross_package_data", "//model:fixtures", "//project-scaffold:skills"],
 )

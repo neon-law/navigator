@@ -50,6 +50,11 @@ digest, page and highlights. The `calculation` object carries `trigger`, `trigge
 and `authority_kind`. Select `case_law`, `court_rule` or `statute` according to the filed source. Calendar-day offsets
 must agree with the proposed date. A lawyer supplies a date that depends on court days or holidays.
 
+For a period measured forward in calendar days, add `"roll": "next_court_day"` when the governing Authority moves the
+last day forward past a weekend or court holiday. Include `"court_holidays"` with the applicable court's holiday dates
+in ISO format, or an empty array if no holidays apply. The review checks the rolled date against the proposal. The
+reviewing lawyer verifies the counting basis, the holiday dates and the result against the cited Authority.
+
 ### Hearings set without an order
 
 For a timed hearing, use `kind: "court_setting"`, `category: "hearing"` and `calendar_role: "hearing"`. Cite a filed

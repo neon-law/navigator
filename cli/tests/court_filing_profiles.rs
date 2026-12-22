@@ -132,6 +132,7 @@ fn report_uncataloged_court_filing_skills() {
             "clark_county_district_court",
         ),
         ("clark-county-nv-efiling", "eighth_judicial_district_court"),
+        ("king-county-wa-efiling", "king_county_superior_court"),
         ("las-vegas-justice-court-filing", "las_vegas_justice_court"),
         ("los-angeles-superior-efiling", "los_angeles_superior_court"),
         ("washoe-county-nv-efiling", "second_judicial_district_court"),

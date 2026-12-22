@@ -239,6 +239,13 @@ pub enum DocumentAction {
         /// Approved current letterhead PDF for the Project Brand.
         #[arg(long)]
         letterhead: PathBuf,
+        /// Private JSON with the exact PDF's `source_sha256` and an array of `regions`.
+        ///
+        /// Each region has a one-based `page` and `left`, `top`, `right` and `bottom` edges.
+        /// Measure from the top-left corner of the displayed page crop. Use 0 for its origin
+        /// and 10000 for its full width or height. Keep regions clear of first-page letterhead.
+        #[arg(long, conflicts_with = "record")]
+        regions: Option<PathBuf>,
         /// Record a separate internal Document after local checks pass.
         #[arg(long)]
         record: bool,
@@ -999,8 +1006,9 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
             file,
             out,
             letterhead,
+            regions,
             record,
-        } => crate::document_sanitize::run(project, file, out, letterhead, record).await,
+        } => crate::document_sanitize::run(project, file, out, letterhead, regions, record).await,
         DocumentAction::TranscribeMedia { file, model, out } => {
             crate::media_transcribe::run(file, model, out).await
         }
@@ -1515,6 +1523,7 @@ mod tests {
                 file: missing.clone(),
                 out: missing.clone(),
                 letterhead: missing.clone(),
+                regions: None,
                 record: false,
             },
             DocumentAction::TranscribeMedia {

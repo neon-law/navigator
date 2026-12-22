@@ -49,31 +49,7 @@ jobs:
           shared-key: gate-cli
           save-if: false
       - name: Install pinned Dioxus CLI
-        run: |
-          tools="$(mktemp -d "$RUNNER_TEMP/navigator-dx-0.7.10.XXXXXX")"
-          trap 'rm -f "$tools/dx.tar.gz"' EXIT
-          curl --fail --show-error --silent --location --retry 5 --retry-delay 2 --retry-all-errors \
-            https://github.com/DioxusLabs/dioxus/releases/download/v0.7.10/dx-x86_64-unknown-linux-gnu.tar.gz \
-            --output "$tools/dx.tar.gz"
-          echo '4363e4ed2a3f1eb7f4d38d2d59aed59ce43271c44c16b425e92c89a64761fbe7'"  $tools/dx.tar.gz" | sha256sum --check --strict
-          python3 - "$tools" <<'PYTHON'
-          import pathlib, sys, tarfile
-          tools = pathlib.Path(sys.argv[1])
-          with tarfile.open(tools / 'dx.tar.gz', 'r:gz') as archive:
-              members = archive.getmembers()
-              if len(members) != 1 or members[0].name != 'dx' or not members[0].isfile():
-                  raise SystemExit('unexpected Dioxus CLI archive layout')
-              with (tools / 'dx').open('xb') as binary:
-                  binary.write(archive.extractfile(members[0]).read())
-          (tools / 'dx').chmod(0o700)
-          PYTHON
-          version="$("$tools/dx" --version)"
-          test "${version%% (*}" = 'dioxus 0.7.10'
-          "$tools/dx" build --help > "$tools/build-help.txt"
-          grep -Fq -- '--force-sequential' "$tools/build-help.txt"
-          echo "$version"
-          sha256sum "$tools/dx"
-          echo "$tools" >> "$GITHUB_PATH"
+        run: bash .github/actions/setup-native-browser/install-dioxus.sh
       - name: build navigator CLI
         run: cargo build --locked -p hudson --quiet
       - name: hudson quickstart
@@ -111,18 +87,45 @@ jobs:
         run: |
           set -a; source .devx/env; set +a
           export KUBECONFIG="$PWD/.devx/kubeconfig"
-          python3 - <<'PYTHON'
-          import json, os, pathlib, urllib.request, uuid
-          machine = str(uuid.uuid4())
-          pathlib.Path('/tmp/quickstart-machine').write_text(machine)
-          url = os.environ['NAVIGATOR_DBOS_INGRESS_URL'] + '/notation/' + machine + '/workflow_start'
-          request = urllib.request.Request(url, data=json.dumps({
-              'spec_yaml': 'BEGIN:\n  _: END\nEND: {}\n', 'ephemeral': True,
-          }).encode(), headers={'Authorization': 'Bearer ' + os.environ['NAVIGATOR_DBOS_INGRESS_TOKEN'],
-                               'Content-Type': 'application/json'})
-          with urllib.request.urlopen(request, timeout=120) as response:
-              assert json.load(response)['next_state'] == 'BEGIN'
-          PYTHON
+          prove_workflow() {
+            ruby -rjson -rnet/http -rsecurerandom -rtimeout - "$1" <<'RUBY'
+          def verify(base, suffix, field, expected, body = nil)
+            uri = URI(base + suffix)
+            request = Net::HTTP::Post.new(uri)
+            request['Authorization'] = 'Bearer ' + ENV.fetch('NAVIGATOR_DBOS_INGRESS_TOKEN')
+            if body
+              request['Content-Type'] = 'application/json'
+              request.body = JSON.generate(body)
+            end
+            response = Timeout.timeout(120) do
+              Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https',
+                              open_timeout: 120, read_timeout: 120, write_timeout: 120) do |http|
+                http.request(request)
+              end
+            end
+            abort "workflow check #{suffix} returned HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
+            result = JSON.parse(response.body)
+            abort "workflow check #{suffix} expected #{field}=#{expected}" unless result.is_a?(Hash) && result[field] == expected
+          rescue StandardError => error
+            abort "workflow check #{suffix} failed (#{error.class})"
+          end
+
+          machine_file = '/tmp/quickstart-machine'
+          starting = ARGV.fetch(0) == 'start'
+          machine = starting ? SecureRandom.uuid : File.read(machine_file)
+          base = ENV.fetch('NAVIGATOR_DBOS_INGRESS_URL') + '/notation/' + machine
+          if starting
+            File.write(machine_file, machine)
+            verify(base, '/workflow_start', 'next_state', 'BEGIN',
+                   {'spec_yaml' => "BEGIN:\n  _: END\nEND: {}\n", 'ephemeral' => true})
+          else
+            verify(base, '/workflow_current_state', 'state', 'BEGIN')
+            verify(base, '/workflow_signal', 'next_state', 'END', {'condition' => '_', 'ephemeral' => true})
+            verify(base, '/workflow_current_state', 'state', 'END')
+          end
+          RUBY
+          }
+          prove_workflow start
           # Pinned DBOS 0.6 native step serialization encodes the UUID as a JSON string.
           # Bind that checkpoint to this probe's actual completed transition, not any successful run.
           kubectl -n navigator exec -i navigator-postgres-0 -c postgres -- \
@@ -154,39 +157,24 @@ jobs:
             sleep 1
           done
           curl -fsS "http://localhost:$PORT/app/readyz" >/dev/null
-          python3 - <<'PYTHON'
-          import json, os, pathlib, urllib.request
-          base = os.environ['NAVIGATOR_DBOS_INGRESS_URL'] + '/notation/' + pathlib.Path('/tmp/quickstart-machine').read_text()
-          def request(suffix, body=None):
-              headers = {'Authorization': 'Bearer ' + os.environ['NAVIGATOR_DBOS_INGRESS_TOKEN']}
-              data = None
-              if body is not None:
-                  data = json.dumps(body).encode()
-                  headers['Content-Type'] = 'application/json'
-              request = urllib.request.Request(base + suffix, data=data, headers=headers, method='POST')
-              with urllib.request.urlopen(request, timeout=120) as response:
-                  result = json.load(response)
-                  return result['state'] if suffix == '/workflow_current_state' else result['next_state']
-          assert request('/workflow_current_state') == 'BEGIN'
-          assert request('/workflow_signal', {'condition': '_', 'ephemeral': True}) == 'END'
-          assert request('/workflow_current_state') == 'END'
-          PYTHON
+          prove_workflow restart
       - name: Legacy engines are absent
         run: |
           test ! -e /tmp/navigator-legacy-engine-invoked
           set -a; source .devx/env; set +a
           export KUBECONFIG="$PWD/.devx/kubeconfig"
           kubectl get deployments,statefulsets,pods --all-namespaces -o json > /tmp/quickstart-workloads.json
-          python3 - <<'PY'
-          import json
-          data = json.load(open('/tmp/quickstart-workloads.json'))
-          for item in data['items']:
-              spec = item.get('spec', {})
-              spec = spec.get('template', {}).get('spec', spec)
-              assert not any(word in item['metadata']['name'].lower() for word in ['surreal', 'restate', 'workflows-service'])
-              for container in spec.get('containers', []):
-                  assert not any(word in container['image'].lower() for word in ['surreal', 'restate', 'workflows-service'])
-          PY
+          ruby -rjson <<'RUBY'
+          legacy = /surreal|restate|workflows-service/i
+          JSON.parse(File.read('/tmp/quickstart-workloads.json')).fetch('items').each do |item|
+            abort 'a legacy workload is present' if item.fetch('metadata').fetch('name').match?(legacy)
+            spec = item.fetch('spec', {})
+            spec = spec.fetch('template', {}).fetch('spec', spec)
+            if spec.fetch('containers', []).any? { |container| container.fetch('image').match?(legacy) }
+              abort 'a legacy container image is present'
+            end
+          end
+          RUBY
           slot=$((PORT - 20600))
           for port in "$((20100 + slot))" "$((20200 + slot))" "$((21200 + slot))"; do
             if timeout 1 bash -c "</dev/tcp/127.0.0.1/$port" 2>/dev/null; then
@@ -239,5 +227,6 @@ jobs:
       - deploy/src/devx/serve.rs
       - deploy/src/devx/worktree_env.rs
       - deploy/src/devx/forgejo/**
+      - .github/actions/setup-native-browser/install-dioxus.sh
       - .github/workflows/quickstart.yml
   workflow_dispatch: null

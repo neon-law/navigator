@@ -1,8 +1,9 @@
 //! Versioned court dates and the source regions a lawyer reviews before publication.
 use crate::project_deadlines::{AuthorityKind, CalendarRole, Category, Due, DueOn, Hearing};
-use chrono::{DateTime, FixedOffset, NaiveDate, NaiveTime};
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, NaiveTime, Weekday};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -119,6 +120,12 @@ pub enum CountingBasis {
     Holidays,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndDateRoll {
+    NextCourtDay,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Calculation {
@@ -127,6 +134,10 @@ pub struct Calculation {
     pub offset_days: i32,
     pub counting_basis: CountingBasis,
     pub authority_kind: AuthorityKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll: Option<EndDateRoll>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub court_holidays: Option<BTreeSet<NaiveDate>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -201,6 +212,9 @@ impl Draft {
         {
             return Err("a court setting requires a timed hearing");
         }
+        if let Some(calculation) = &self.calculation {
+            calculation.validate_roll()?;
+        }
         for source in &self.evidence {
             let court_setting = source.role.hearing_setting_label().is_some()
                 || source.role == Role::ProofOfService;
@@ -223,7 +237,7 @@ impl Draft {
         roles.all(|role| role == primary).then_some(primary)
     }
 
-    /// Required only at confirmation. A human supplies dates counted with court days or holidays.
+    /// Required only at confirmation. A human supplies dates whose offsets count court days or holidays.
     pub fn reviewed_due(&self) -> Result<Due, &'static str> {
         self.validate()?;
         if self.kind == Kind::Reported {
@@ -252,7 +266,9 @@ impl Draft {
                 if setting.is_none()
                     || (setting == Some(Role::HearingNotice)) != has(Role::ProofOfService)
                 {
-                    return Err("cite one verified hearing setting and include proof of service for a notice");
+                    return Err(
+                        "cite one verified hearing setting and include proof of service for a notice",
+                    );
                 }
             }
             (Kind::Calculated, Some(rule))
@@ -265,10 +281,7 @@ impl Draft {
                     ) =>
             {
                 if rule.counting_basis == CountingBasis::CalendarDays
-                    && rule
-                        .trigger_on
-                        .checked_add_signed(chrono::Duration::days(i64::from(rule.offset_days)))
-                        != date
+                    && Some(rule.calendar_date()?) != date
                 {
                     return Err("reviewed date disagrees with the calendar-day calculation");
                 }
@@ -276,7 +289,7 @@ impl Draft {
             _ => {
                 return Err(
                     "cite a signed order or a triggering document and filed governing authority",
-                )
+                );
             }
         }
         if self.due_on.is_none() && self.cutoff.is_some() {
@@ -392,6 +405,40 @@ impl Evidence {
 }
 
 impl Calculation {
+    fn validate_roll(&self) -> Result<(), &'static str> {
+        match (self.roll, &self.court_holidays) {
+            (None, None) => Ok(()),
+            (None, Some(_)) => Err("court holidays require a last-day rolling rule"),
+            (Some(EndDateRoll::NextCourtDay), None) => {
+                Err("next-court-day rolling requires the court holidays")
+            }
+            (Some(EndDateRoll::NextCourtDay), Some(_))
+                if self.counting_basis == CountingBasis::CalendarDays && self.offset_days >= 0 =>
+            {
+                Ok(())
+            }
+            (Some(EndDateRoll::NextCourtDay), Some(_)) => {
+                Err("next-court-day rolling requires a forward calendar-day offset")
+            }
+        }
+    }
+
+    fn calendar_date(&self) -> Result<NaiveDate, &'static str> {
+        const OUT_OF_RANGE: &str = "calendar-day calculation is out of range";
+        let mut date = self
+            .trigger_on
+            .checked_add_signed(chrono::Duration::days(i64::from(self.offset_days)))
+            .ok_or(OUT_OF_RANGE)?;
+        if let (Some(EndDateRoll::NextCourtDay), Some(holidays)) = (self.roll, &self.court_holidays)
+        {
+            while matches!(date.weekday(), Weekday::Sat | Weekday::Sun) || holidays.contains(&date)
+            {
+                date = date.succ_opt().ok_or(OUT_OF_RANGE)?;
+            }
+        }
+        Ok(date)
+    }
+
     #[must_use]
     pub fn authority_class(&self) -> Option<&'static str> {
         match self.authority_kind {
@@ -552,6 +599,61 @@ mod tests {
         assert!(draft.validate().is_err());
     }
     #[test]
+    fn a_calendar_day_proposal_rolls_forward_only_with_supplied_court_holidays() {
+        let evidence = |role| {
+            json!({
+                "role": role, "id": Uuid::from_u128(1), "sha256_hex": "a".repeat(64),
+                "page": 2, "rects": [{"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.2}]
+            })
+        };
+        let mut submitted = json!({
+            "kind": "calculated", "title": "Synthetic response", "timezone": "America/Chicago",
+            "due_on": "2028-04-04", "evidence": [evidence("trigger"), evidence("authority")],
+            "calculation": {
+                "trigger": "Filed synthetic notice", "trigger_on": "2028-03-28", "offset_days": 4,
+                "counting_basis": "calendar_days", "authority_kind": "court_rule",
+                "roll": "next_court_day", "court_holidays": ["2028-04-03"]
+            }
+        });
+        let review = |data| {
+            serde_json::from_value::<Draft>(data)
+                .unwrap()
+                .reviewed_due()
+        };
+        assert!(review(submitted.clone()).is_ok());
+        submitted["due_on"] = json!("2028-04-03");
+        assert!(review(submitted.clone()).is_err());
+        submitted["calculation"]["court_holidays"] = json!([]);
+        assert!(review(submitted.clone()).is_ok());
+        submitted["calculation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("court_holidays");
+        assert!(review(submitted.clone()).is_err());
+        submitted["calculation"]["court_holidays"] = json!([]);
+        submitted["calculation"]["counting_basis"] = json!("court_days");
+        assert!(review(submitted.clone()).is_err());
+        submitted["calculation"]["counting_basis"] = json!("calendar_days");
+        submitted["calculation"]["offset_days"] = json!(-4);
+        assert!(review(submitted.clone()).is_err());
+        submitted["calculation"]["offset_days"] = json!(4);
+        submitted["calculation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("roll");
+        assert!(review(submitted.clone()).is_err());
+        submitted["calculation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("court_holidays");
+        submitted["calculation"]["offset_days"] = json!(i32::MAX);
+        assert_eq!(
+            review(submitted),
+            Err("calendar-day calculation is out of range")
+        );
+    }
+
+    #[test]
     fn each_review_refusal_names_what_the_draft_is_missing() {
         let order = json!({"role":"signed_order","id":Uuid::from_u128(2),"sha256_hex":"b".repeat(64),"page":1,"rects":[{"x":0.1,"y":0.1,"width":0.5,"height":0.1}]});
         let base: Draft = serde_json::from_value(json!({"kind":"signed_order","title":"Synthetic order","timezone":"America/Chicago","due_on":"2030-02-01","evidence":[order]})).unwrap();
@@ -625,6 +727,8 @@ mod tests {
             offset_days: 21,
             counting_basis: CountingBasis::CourtDays,
             authority_kind,
+            roll: None,
+            court_holidays: None,
         };
         assert_eq!(
             calculation(AuthorityKind::CaseLaw).authority_class(),
