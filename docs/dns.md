@@ -426,8 +426,9 @@ cargo run -p hudson -- ops brand-readiness --deployment neon-production
 For every host the release inventory names on that deployment's environment, it performs a real TLS handshake through
 the host's ordinary trust store — **never `-k`/insecure** — and checks the actual response:
 
-- a **live** brand must answer `200` with its own `og:site_name` (the same marker
+- on production, a **live** brand must answer `200` with its own `og:site_name` (the same marker
   [`features/brand_routing.feature`](../features/tests/features/brand_routing.feature) already asserts on every route);
+- on **staging**, which has no public home page, `/` must answer `303` to `/auth/login`;
 - a **held-out** brand must answer `404` — a `200` there is a host-admission regression, not a pass;
 - on the production run only, every **live, unmoved** brand's apex must redirect to its own canonical `www` host (apex
   checks are skipped on staging, which carries no apex at all — see [The apex redirect is not done when the `URL` record
