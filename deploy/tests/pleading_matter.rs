@@ -650,6 +650,12 @@ fn every_shipped_pleading_renders_against_a_fixture_matter() {
                 format!("{key}.name=SAMPLE SYNTHETIC NAME"),
             ]);
         }
+        for key in question_codes("schedule__") {
+            args.extend([
+                "--answer".to_string(),
+                format!("{key}={}", schedule_sample_row(&text, &key)),
+            ]);
+        }
         let out = work.path().join("out.pdf");
         let result = Command::new(cargo_bin("hudson"))
             .args(["notation", "pdf"])
@@ -664,6 +670,48 @@ fn every_shipped_pleading_renders_against_a_fixture_matter() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// One synthetic schedule row whose cells match the template's declared columns.
+fn schedule_sample_row(text: &str, code: &str) -> String {
+    let mut columns = Vec::new();
+    let mut in_state = false;
+    let mut in_columns = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with(code) && trimmed[code.len()..].starts_with(':') {
+            in_state = true;
+            in_columns = false;
+            continue;
+        }
+        if in_state && !line.starts_with(' ') && !line.starts_with('\t') && !trimmed.is_empty() {
+            break;
+        }
+        if in_state && trimmed == "columns:" {
+            in_columns = true;
+            continue;
+        }
+        if in_columns {
+            if let Some(name) = trimmed.strip_prefix("- name:") {
+                columns.push(name.trim().to_string());
+            } else if !(trimmed.starts_with("label:") || trimmed.starts_with("type:")) {
+                break;
+            }
+        }
+    }
+    let fields = columns
+        .iter()
+        .map(|name| {
+            let value = if name.contains("date") {
+                "1 July 2026"
+            } else {
+                "SAMPLE SYNTHETIC TEXT"
+            };
+            format!("\"{name}\":\"{value}\"")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{{{fields}}}]")
 }
 
 fn docx_part(bytes: &[u8], name: &str) -> String {

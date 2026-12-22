@@ -2396,6 +2396,23 @@ mod notation_catalog_tests {
                     "people" => {
                         r#"[{"name":"Sample party","title":"Contact","email":"sample@example.com","street":"1 Example Street","city":"Example","state":"CA","zip":"00000","country":"US"}]"#
                     }
+                    "schedule" => {
+                        let cells = question
+                            .columns
+                            .iter()
+                            .map(|column| {
+                                let cell = match column.value_type.as_str() {
+                                    "date" => "2026-09-24",
+                                    "number" => "1",
+                                    _ => "Sample answer",
+                                };
+                                format!("\"{}\":\"{cell}\"", column.name)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        answers.insert(question.code.clone(), format!("[{{{cells}}}]"));
+                        continue;
+                    }
                     "custom_datetime" => "2026-09-24",
                     _ => "Sample answer",
                 };
