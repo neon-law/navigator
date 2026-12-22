@@ -5601,11 +5601,43 @@ fn smoke_check(cfg: &ShipConfig, dry_run: bool) {
         Ok(out) => eprintln!("WARN: smoke check non-2xx for {url}: {}", out.status),
         Err(err) => eprintln!("WARN: smoke check could not reach {url}: {err}"),
     }
+    check_forgejo_audience(&cfg.public_host);
     eprintln!("==> workflows-service has no public /; confirm it is ready:");
     eprintln!(
         "    kubectl --context {} -n {} get pods -l app={WEB_DEPLOYMENT}",
         cfg.context, cfg.namespace
     );
+}
+
+/// Ask the live site whether its Forgejo Actions audience is its own host.
+/// An operator keeps that setting in a `ConfigMap` apart from the record, so a
+/// host change can leave it behind.
+fn check_forgejo_audience(public_host: &str) {
+    let origin = format!("https://{public_host}");
+    let status = Command::new("curl")
+        .args(["-sS", "--max-time", "20", "-o", "/dev/null"])
+        .args(["-w", "%{http_code}", "-H", "content-type: application/json"])
+        .args(["-d", &serde_json::json!({ "audience": origin }).to_string()])
+        .arg(format!("{origin}/auth/ci/forgejo/audience"))
+        .output();
+    let status = status.map_or_else(
+        |error| error.to_string(),
+        |out| String::from_utf8_lossy(&out.stdout).trim().to_owned(),
+    );
+    eprintln!("{}", forgejo_audience_report(&origin, &status));
+}
+
+/// What one answer from `/auth/ci/forgejo/audience` means for the operator.
+fn forgejo_audience_report(origin: &str, status: &str) -> String {
+    match status {
+        "204" => format!("==> Forgejo Actions audience OK ({origin})"),
+        "404" => "==> Forgejo Actions trust is not configured; no Project gate mints here".into(),
+        "409" => format!(
+            "WARN: Project gates cannot mint at {origin}: set `audience` in the \
+             navigator-forgejo-actions-oidc ConfigMap to {origin} and restart navigator-web"
+        ),
+        other => format!("WARN: the Forgejo Actions audience at {origin} is unverified ({other})"),
+    }
 }
 
 // ---------- small shared helpers ----------
@@ -6757,6 +6789,23 @@ mod tests {
         })
         .expect("all release barriers pass");
         assert_eq!(observed, ordered_release_steps());
+    }
+
+    #[test]
+    fn a_forgejo_audience_left_on_another_host_names_the_setting_to_change() {
+        let report = |status| super::forgejo_audience_report("https://www.example.com", status);
+        let mismatch = report("409");
+        assert!(mismatch.starts_with("WARN:"), "{mismatch}");
+        assert!(
+            mismatch
+                .contains("navigator-forgejo-actions-oidc ConfigMap to https://www.example.com"),
+            "{mismatch}"
+        );
+        assert!(!report("204").contains("WARN"));
+        assert!(!report("404").contains("WARN"));
+        for unverified in ["000", "503"] {
+            assert!(report(unverified).contains(&format!("unverified ({unverified})")));
+        }
     }
 
     #[test]

@@ -177,8 +177,8 @@ pub enum CaseError {
     /// The item named by [`answer_item`] does not exist.
     #[error("no discovery item with id {0}")]
     ItemNotFound(Uuid),
-    /// The docket entry named by [`link_document`] or [`supersede`] does
-    /// not exist.
+    /// The docket entry named by [`link_document`], [`retitle`], or
+    /// [`supersede`] does not exist.
     #[error("no docket entry with id {0}")]
     EntryNotFound(Uuid),
     /// [`supersede`] was asked to continue an entry that is not a hearing
@@ -634,6 +634,34 @@ pub async fn link_document(
 ) -> Result<DocketEntry, CaseError> {
     let pg = authority::authority().await?;
     pg_link_document(&pg, entry_id, document_asset_id).await
+}
+
+/// Change what an entry is called. The number, the document, and every date
+/// stay as they are.
+///
+/// # Errors
+/// [`CaseError::EntryNotFound`] when no entry carries `entry_id`, or any
+/// database error.
+pub async fn retitle(
+    _db: &ApplicationStore,
+    entry_id: Uuid,
+    title: &str,
+    actor: Uuid,
+) -> Result<DocketEntry, CaseError> {
+    let pg = authority::authority().await?;
+    let query = sqlx::query(
+        "UPDATE case_docket_entry SET title = $2, updated_at = now() \
+         WHERE id = $1 RETURNING to_jsonb(case_docket_entry) AS row",
+    )
+    .bind(entry_id)
+    .bind(title);
+    let entry: DocketEntry = authority::maybe::<PgDocketEntryRow>(&pg, query)
+        .await?
+        .map(Into::into)
+        .ok_or(CaseError::EntryNotFound(entry_id))?;
+    tracing::info!(target: "audit", event = "docket.entry.retitled", actor = %actor,
+        case_id = %entry.case_id, entry_id = %entry.id, "Docket Entry retitled");
+    Ok(entry)
 }
 
 /// What a continuance needs: the new entry number the court gave it and

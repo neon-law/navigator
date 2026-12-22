@@ -974,3 +974,115 @@ async fn a_scanned_court_copy_is_shared_only_on_its_own_stamp_and_says_why_not()
     })
     .await;
 }
+
+#[tokio::test]
+async fn retitling_a_numbered_entry_makes_its_clean_document_name_match() {
+    with_postgres(async {
+        let fixture = shared_filing_fixture().await;
+        let project = fixture.project_id;
+        let asset = store::documents::ingest_bytes(
+            &fixture.source,
+            &fixture.state.storage,
+            &IngestArgs {
+                project_id: project,
+                source: "upload",
+                filename: "DKT 0012 - Order on motion.pdf",
+                kind: "pleading",
+                content_type: "application/pdf",
+                description: None,
+                visibility: store::documents::visibility::INTERNAL,
+                secondary_storage_key: None,
+            },
+            &pdf::render("Synthetic order").unwrap(),
+        )
+        .await
+        .unwrap();
+        let lawyer = &fixture.lawyer_session;
+        let document = format!("{}/{}", fixture.documents, asset.asset_id);
+        for change in [
+            json!({"slug": "DKT 0012 - Order on motion.pdf"}),
+            json!({"folder": "Docket Filings"}),
+        ] {
+            let (status, body) =
+                project_request(&fixture.app, lawyer, &document, "PATCH", change).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let entry = json!({
+            "docket_number": fixture.case_number, "entry_number": "12", "kind": "order",
+            "title": "Order on [10] motion. (Filed on 12/10/2026)", "document_id": asset.asset_id,
+        });
+        let (status, row) = docket(&fixture.app, lawyer, project, "POST", entry).await;
+        assert_eq!(status, StatusCode::CREATED, "{row}");
+        assert_eq!(name_matches(&fixture).await, json!(false));
+
+        let uri = format!(
+            "/app/api/projects/{project}/docket/{}",
+            row["id"].as_str().unwrap()
+        );
+        let title = json!({"title": " Order on motion "});
+        for (session, expected) in [
+            (&fixture.client_session, StatusCode::FORBIDDEN),
+            (lawyer, StatusCode::OK),
+        ] {
+            let (status, body) =
+                project_request(&fixture.app, session, &uri, "PATCH", title.clone()).await;
+            assert_eq!(status, expected, "{body}");
+        }
+        assert_eq!(name_matches(&fixture).await, json!(true));
+
+        let (_, read) = docket(&fixture.app, lawyer, project, "GET", Value::Null).await;
+        assert_eq!(read["entries"][0]["title"], "Order on motion");
+        assert_eq!(read["entries"][0]["entry_number"], "12");
+        assert_eq!(
+            read["entries"][0]["document_asset_id"],
+            json!(asset.asset_id)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_retitle_needs_a_title_a_court_number_and_an_entry_on_the_project() {
+    with_postgres(async {
+        let fixture = shared_filing_fixture().await;
+        let project = fixture.project_id;
+        let lawyer = &fixture.lawyer_session;
+        let mut entry = json!({
+            "docket_number": fixture.case_number, "number_pending": true,
+            "kind": "notice", "title": "Synthetic pending notice",
+        });
+        let (_, pending) = docket(&fixture.app, lawyer, project, "POST", entry.clone()).await;
+        entry["number_pending"] = json!(false);
+        entry["entry_number"] = json!("7");
+        let (_, numbered) = docket(&fixture.app, lawyer, project, "POST", entry).await;
+        let absent = json!(uuid::Uuid::now_v7());
+        for (id, title, expected) in [
+            (&pending["id"], "Clean notice", StatusCode::BAD_REQUEST),
+            (&numbered["id"], "  ", StatusCode::BAD_REQUEST),
+            (&absent, "Clean notice", StatusCode::NOT_FOUND),
+        ] {
+            let uri = format!(
+                "/app/api/projects/{project}/docket/{}",
+                id.as_str().unwrap()
+            );
+            let (status, body) =
+                project_request(&fixture.app, lawyer, &uri, "PATCH", json!({"title": title})).await;
+            assert_eq!(status, expected, "{body}");
+        }
+    })
+    .await;
+}
+
+/// Whether the fixture's one document carries its Docket Entry's DKT name.
+async fn name_matches(fixture: &SharedFilingFixture) -> Value {
+    let (status, rows) = project_request(
+        &fixture.app,
+        &fixture.lawyer_session,
+        &format!("{}/integrity", fixture.documents),
+        "GET",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    rows["assets"][0]["docket_name_matches"].clone()
+}

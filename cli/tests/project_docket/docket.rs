@@ -387,7 +387,7 @@ mod verbs {
 
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
-    async fn list_add_link_and_supersede_print_the_stored_row_and_dry_run_sends_nothing() {
+    async fn list_add_link_retitle_and_supersede_print_the_stored_row_and_dry_run_sends_nothing() {
         let server = MockServer::start().await;
         let root = TempDir::new().unwrap();
         std::fs::write(
@@ -481,6 +481,18 @@ mod verbs {
             .expect(1)
             .mount(&server)
             .await;
+        // No document is linked here, so the retitle renames nothing.
+        let retitled =
+            json!({ "id": hearing_id, "entry_number": "13", "title": "Hearing on motion" });
+        Mock::given(method("PATCH"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/docket/{hearing_id}"
+            )))
+            .and(body_json(json!({ "title": "Hearing on motion" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&retitled))
+            .expect(1)
+            .mount(&server)
+            .await;
         let continued =
             json!({ "id": Uuid::now_v7(), "entry_number": "14", "supersedes": hearing_id });
         Mock::given(method("POST"))
@@ -557,6 +569,16 @@ mod verbs {
             ),
             continued
         );
+        let hearing = hearing_id.to_string();
+        let mut retitle = vec!["project", "docket", "retitle", &hearing];
+        retitle.extend(["--title", "Hearing on motion"]);
+        let mut dry = retitle.clone();
+        dry.push("--dry-run");
+        assert_eq!(
+            run(root, &credentials, &host, &dry),
+            json!({ "title": "Hearing on motion" })
+        );
+        assert_eq!(run(root, &credentials, &host, &retitle), retitled);
         // One POST per write: the dry run added none.
         server.verify().await;
         let posts = server

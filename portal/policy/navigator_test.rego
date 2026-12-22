@@ -1721,6 +1721,22 @@ test_anonymous_denied_record_a_docket_entry if {
 	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "docket"], "method": "POST", "session": null}
 }
 
+test_lawyer_can_retitle_a_docket_entry if {
+	authz.allow with input as {"path": ["app", "api", "projects", "p1", "docket", "e1"], "method": "PATCH", "session": lawyer_session}
+}
+
+test_clerk_denied_retitle_a_docket_entry if {
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "docket", "e1"], "method": "PATCH", "session": clerk_session}
+}
+
+test_client_denied_retitle_a_docket_entry if {
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "docket", "e1"], "method": "PATCH", "session": client_session}
+}
+
+test_anonymous_denied_retitle_a_docket_entry if {
+	not authz.allow with input as {"path": ["app", "api", "projects", "p1", "docket", "e1"], "method": "PATCH", "session": null}
+}
+
 test_lawyer_can_link_a_docket_document if {
 	authz.allow with input as {"path": ["app", "api", "projects", "p1", "docket", "e1", "link-document"], "method": "POST", "session": lawyer_session}
 }

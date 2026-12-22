@@ -694,17 +694,18 @@ transcript; `--kind` overrides it. A free-look link is single-use, so bytes are 
 failed upload leaves them there, and the next run uses them without spending another free look. An entry already filed
 is skipped by its DKT identity or an existing Pointer matching the notice's original filename. Distinct docket numbers
 keep distinct Document Identities even when their bytes match. Each numbered attachment gets its own linked Docket
-Entry. `docket add --slug` and `docket link-document` apply the linked entry's DKT name too. They also record the linked
-document's live visibility on its Pointer and say so when that changed: linking a verified court copy shares it with the
-client. `docket renumber --apply` reconciles existing names; ambiguous links and colliding names stop it. An unresolved
-docket link is left as filed: the command invents no entry number and does not rewrite those bytes.
+Entry. `docket add --slug`, `docket link-document`, and `docket retitle` apply the linked entry's DKT name too. Adding
+and linking also record the linked document's live visibility on its Pointer and say so when that changed: linking a
+verified court copy shares it with the client. `docket renumber --apply` reconciles existing names; ambiguous links and
+colliding names stop it. An unresolved docket link is left as filed: the command invents no entry number and does not
+rewrite those bytes.
 
 ### Docket entries by hand
 
-`navigator project docket list`, `add`, `link-document`, and `supersede` read and write a Project's [Docket
-Entries](glossary/docket-entry.md) through `GET`/`POST /app/api/projects/{id}/docket` at Lawyer tier, scoped to a
-participant; `docket ingest` records one entry per court notice through the same door. The synced `case-timeline` Agent
-Skill is how a Project keeps its timeline here rather than in a memo.
+`navigator project docket list`, `add`, `link-document`, `retitle`, and `supersede` read and write a Project's [Docket
+Entries](glossary/docket-entry.md) under `/app/api/projects/{id}/docket` at Lawyer tier, scoped to a participant;
+`docket ingest` records one entry per court notice through the same door. The synced `case-timeline` Agent Skill is how
+a Project keeps its timeline here rather than in a memo.
 
 Linking a filed document shares it with the client only when the PDF is the court's copy of that entry. A court stamp
 must name the entry's case, number and filing date; a copy with no stamp must name the case number in its text. `add`,
