@@ -1371,6 +1371,9 @@ mod tests {
         )
         .await;
         assert_eq!(partial, ExitCode::from(2));
+        let signed_out = Some("http://127.0.0.1:9");
+        let refused = run_as(draft("Wrong rule.\n"), &[], &one, false, signed_out, firm).await;
+        assert_ne!(refused, ExitCode::SUCCESS);
         // An outside contributor holds no matter data: no screening request.
         for outside in [
             "dev@example.com",

@@ -9682,14 +9682,6 @@ mod signed_out_dispatch_tests {
             ],
             vec![
                 "project",
-                "feedback-check",
-                "--project",
-                "sample-estate",
-                "--host",
-                HOST,
-            ],
-            vec![
-                "project",
                 "packet",
                 "clark",
                 "status",
@@ -9715,6 +9707,19 @@ mod signed_out_dispatch_tests {
             };
             assert_ne!(run_projects(action).await, ExitCode::SUCCESS, "{args:?}");
         }
+        // Project screening follows the Git identity; an unchecked range
+        // reports incomplete coverage for every identity.
+        let check = vec![
+            "project",
+            "feedback-check",
+            "--range",
+            "HEAD..HEAD",
+            "--git-private-terms-only",
+        ];
+        let Some(Command::Projects { action }) = parse_all(&[check]).remove(0).command else {
+            panic!("feedback-check is not a project verb");
+        };
+        assert_eq!(run_projects(action).await, ExitCode::from(2));
     }
 
     /// `site import` and the notation verbs refuse before writing when the
