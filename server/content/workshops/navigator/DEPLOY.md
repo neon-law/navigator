@@ -875,6 +875,8 @@ context, unless it says otherwise. Each check proves its setting took effect.
   ssh-keys sync --dry-run` lists outstanding revocations and writes nothing.
 - `NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS` (record coordinate): after `navigator project setup <code>` for a synthetic
   Project, the Firm's team lists its repository.
+- `NAVIGATOR_FORGEJO_NON_PROJECT_REPOSITORIES` (record coordinate): the next daily Forgejo backup check reports no
+  unexpected repository for a listed name.
 - `NAVIGATOR_FORGEJO_RULES_IDENTITIES` (record coordinate): after `navigator sync`, the synced Firm skills match the
   rules repository's `main`.
 - `NAVIGATOR_FORGEJO_RUNNER_OWNER` and `NAVIGATOR_FORGEJO_RUNNER_AUDIENCE` (record coordinates): `kubectl --context

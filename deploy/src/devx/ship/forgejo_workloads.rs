@@ -1,6 +1,10 @@
 //! Materialize the deployment's opt-in Forgejo workloads and rotating credentials.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use anyhow::{ensure, Context, Result};
 use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
@@ -8,7 +12,9 @@ use cloud::forgejo_operator::{
     NAVIGATOR_FORGEJO_OPERATOR_IDENTITY_DIR_ENV, NAVIGATOR_FORGEJO_OPERATOR_LOGIN_ENV,
     OPERATOR_DUTY,
 };
-use cloud::forgejo_organization::{FORGEJO_IDENTITY_DIR, FORGEJO_PROJECT_TEAM_IDS};
+use cloud::forgejo_organization::{
+    FORGEJO_IDENTITY_DIR, FORGEJO_NON_PROJECT_REPOSITORIES, FORGEJO_PROJECT_TEAM_IDS,
+};
 use cloud::forgejo_projection::{Binding, RulesBinding, RULES_IDENTITY_DIR};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -68,22 +74,19 @@ pub(super) fn render(
         "Forgejo operator login requires a workload identity"
     );
     let teams = coordinate(FORGEJO_PROJECT_TEAM_IDS);
-    if runner == (None, None, None) && rules.is_none() && workloads.is_none() && teams.is_none() {
+    let non_project = coordinate(FORGEJO_NON_PROJECT_REPOSITORIES);
+    if runner == (None, None, None)
+        && rules.is_none()
+        && workloads.is_none()
+        && teams.is_none()
+        && non_project.is_none()
+    {
         return Ok(());
     }
 
     let path = root.join("kustomization.yaml");
     let mut kustomization = fs::read_to_string(&path)?;
-    if let Some(teams) = teams {
-        render_project_teams(root, namespace, teams)?;
-        kustomization = kustomization.replace(
-            "patches:\n",
-            &format!(
-                "patches:\n{}",
-                super::web_patch_entry("patches/forgejo-project-teams.yaml")
-            ),
-        );
-    }
+    kustomization = with_firm_maps(root, namespace, kustomization, teams, non_project)?;
     if let Some(rules) = rules {
         let origin = coordinate(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
             .context("a Forgejo rules identity requires NAVIGATOR_FORGEJO_ROOT_URL")?;
@@ -151,23 +154,66 @@ fn with_binding_overlay(kustomization: &str, manifest: &str, patch: &str) -> Str
         )
 }
 
-fn render_project_teams(root: &Path, namespace: &str, teams: &str) -> Result<()> {
-    let ids: BTreeMap<Uuid, i64> =
-        serde_json::from_str(teams).context("invalid NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS")?;
-    ensure!(
-        ids.values().all(|id| *id > 0),
-        "Forgejo Project team IDs must be positive"
-    );
+/// Validate each configured Firm map and pass it to the web container.
+fn with_firm_maps(
+    root: &Path,
+    namespace: &str,
+    mut kustomization: String,
+    teams: Option<&String>,
+    non_project: Option<&String>,
+) -> Result<String> {
+    if let Some(teams) = teams {
+        let ids: BTreeMap<Uuid, i64> =
+            serde_json::from_str(teams).context("invalid NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS")?;
+        ensure!(
+            ids.values().all(|id| *id > 0),
+            "Forgejo Project team IDs must be positive"
+        );
+        kustomization = with_web_env(
+            root,
+            namespace,
+            &kustomization,
+            "patches/forgejo-project-teams.yaml",
+            (FORGEJO_PROJECT_TEAM_IDS, teams),
+        )?;
+    }
+    if let Some(repositories) = non_project {
+        serde_json::from_str::<BTreeMap<Uuid, BTreeSet<String>>>(repositories)
+            .context("invalid NAVIGATOR_FORGEJO_NON_PROJECT_REPOSITORIES")?;
+        kustomization = with_web_env(
+            root,
+            namespace,
+            &kustomization,
+            "patches/forgejo-non-project-repositories.yaml",
+            (FORGEJO_NON_PROJECT_REPOSITORIES, repositories),
+        )?;
+    }
+    Ok(kustomization)
+}
+
+/// Write a patch that sets one variable on the web container and add it to
+/// `kustomization`.
+fn with_web_env(
+    root: &Path,
+    namespace: &str,
+    kustomization: &str,
+    patch: &str,
+    (name, value): (&str, &str),
+) -> Result<String> {
     write_yaml(
-        &root.join("patches/forgejo-project-teams.yaml"),
+        &root.join(patch),
         &json!({
             "apiVersion": "apps/v1", "kind": "Deployment",
             "metadata": { "name": "navigator-web", "namespace": namespace },
             "spec": { "template": { "spec": { "containers": [
-                { "name": "web", "env": [{ "name": FORGEJO_PROJECT_TEAM_IDS, "value": teams }] }
+                { "name": "web", "env": [{ "name": name, "value": value }] }
             ] } } }
         }),
-    )
+    )?;
+    Ok(kustomization.replace(
+        "patches:\n",
+        &format!("patches:\n{}", super::web_patch_entry(patch)),
+    ))
 }
 
 fn valid_audience(audience: &str) -> bool {
@@ -391,6 +437,37 @@ mod tests {
             RUNNER.into(),
             " ".into()
         )])));
+    }
+
+    #[test]
+    fn non_project_repositories_reach_the_web_container_and_must_name_firms() {
+        let rendered = super::super::render_manifests_with(&[]).unwrap();
+        let root = rendered.path().join(super::super::GKE_KUSTOMIZE_SUBPATH);
+        let names = json!({ "6e608601-5fd5-4486-8ef1-02484a475d34": ["shared-rules"] }).to_string();
+        let coordinates =
+            |value: &str| BTreeMap::from([(FORGEJO_NON_PROJECT_REPOSITORIES.into(), value.into())]);
+        render(&root, "navigator", &coordinates(&names)).unwrap();
+        let file = "patches/forgejo-non-project-repositories.yaml";
+        let patch: Value =
+            serde_yaml::from_str(&fs::read_to_string(root.join(file)).unwrap()).unwrap();
+        assert_eq!(
+            patch["spec"]["template"]["spec"]["containers"][0]["env"],
+            json!([{ "name": FORGEJO_NON_PROJECT_REPOSITORIES, "value": names }])
+        );
+        assert!(fs::read_to_string(root.join("kustomization.yaml"))
+            .unwrap()
+            .contains(file));
+
+        let error = render(
+            &root,
+            "navigator",
+            &coordinates(r#"{"sample-firm":["shared-rules"]}"#),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("invalid NAVIGATOR_FORGEJO_NON_PROJECT_REPOSITORIES"),
+            "{error:#}"
+        );
     }
 
     #[test]

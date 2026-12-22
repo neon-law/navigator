@@ -386,6 +386,12 @@ organization provisioner grant needs permission to read the organization's repos
 list. Project setup and fleet delivery reconcile the team's repository access from open and pitch Project records. The
 fleet preview reports missing membership and points to Project setup.
 
+The daily Git backup reports every repository that matches no Project of its Firm. Set
+`NAVIGATOR_FORGEJO_NON_PROJECT_REPOSITORIES` in the deployment record to a JSON map from Firm UUIDs to the names of
+repositories that hold no Project, such as a Firm Rules Repository. The backup counts those names separately and raises
+no alert for them. It does not bundle them. The Firm Library needs no entry. A listed name that matches a Project is
+backed up as that Project.
+
 Deployment Actions defaults off. The KIND tier runs one runner (Forgejo Runner 13.3.0, pinned by digest in
 `k8s/forgejo/runner/`) on the `host` executor to prove registration and a workflow run; it is not an isolation boundary.
 Before enabling Actions in a deployment, establish isolated, ephemeral execution for Project workflows, restrict

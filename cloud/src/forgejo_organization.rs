@@ -199,6 +199,10 @@ pub struct ProjectTeamChanges {
 /// Deployment map from immutable Firm ID to the dedicated Forgejo team ID.
 pub const FORGEJO_PROJECT_TEAM_IDS: &str = "NAVIGATOR_FORGEJO_PROJECT_TEAM_IDS";
 
+/// Deployment map from immutable Firm ID to the repositories in its Forgejo
+/// organization that hold no Project.
+pub const FORGEJO_NON_PROJECT_REPOSITORIES: &str = "NAVIGATOR_FORGEJO_NON_PROJECT_REPOSITORIES";
+
 #[derive(Deserialize)]
 struct UserBody {
     login: String,
