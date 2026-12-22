@@ -621,12 +621,12 @@ async fn send_seed(
     } else if let Some(project) = options.project {
         body["project"] = serde_json::json!(project);
     }
-    let response = reqwest::Client::new()
+    let request = reqwest::Client::new()
         .post(format!("{base}/app/api/seed"))
         .bearer_auth(token)
-        .json(&body)
-        .send()
-        .await
+        .json(&body);
+    let response = send_within_rate_limit(request, "POST /app/api/seed")
+        .await?
         .map_err(|error| {
             anyhow::Error::new(SeedRefused {
                 status: None,
@@ -698,7 +698,8 @@ pub async fn resolve_ci_document(host: &str) -> Result<(String, String)> {
 /// One gate remote-call attempt, classified for [`retry_gate_call`]. A
 /// transient outcome (a connect error, a request timeout, or a 500/502-504
 /// status) is retried while attempts remain; a terminal one gives up on the
-/// first attempt — every 4xx is a deterministic refusal and is never retried.
+/// first attempt. A 4xx is a deterministic refusal and is never retried here;
+/// [`send_within_rate_limit`] waits out a `429` before an attempt is classified.
 pub enum AttemptOutcome<T> {
     /// The call succeeded.
     Done(T),
@@ -737,6 +738,77 @@ where
     unreachable!("the final attempt either returns or errors");
 }
 
+/// Waits one request makes on `429` answers before it gives up. The site
+/// counts requests in one-minute windows and names a 60-second wait, so this
+/// outlasts several windows other CI runs share.
+const RATE_LIMIT_WAITS: u32 = 5;
+/// The longest single wait a `429` may ask for.
+const RATE_LIMIT_MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The deployment kept answering `429 Too Many Requests`. It says nothing
+/// about the record a request names, so a caller reports the limit, never a
+/// missing or refused record.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("rate limited: {request} was refused with 429 Too Many Requests after {waits} wait(s); retry later")]
+pub struct RateLimited {
+    request: String,
+    waits: u32,
+}
+
+/// Whether `error` is a [`RateLimited`].
+#[must_use]
+pub fn is_rate_limited(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<RateLimited>().is_some()
+}
+
+/// How long to wait after the `waited`-th `429`: what `Retry-After` asks, or a
+/// doubling delay when the answer names none. `None` gives up.
+fn rate_limit_wait(
+    retry_after: Option<std::time::Duration>,
+    waited: u32,
+) -> Option<std::time::Duration> {
+    let wait = retry_after.unwrap_or_else(|| std::time::Duration::from_secs(2 << waited.min(5)));
+    (waited < RATE_LIMIT_WAITS && wait <= RATE_LIMIT_MAX_WAIT).then_some(wait)
+}
+
+/// Send `request`, waiting out each `429` within [`RATE_LIMIT_WAITS`]. The
+/// site's limiter answers before any handler runs, so repeating a write is
+/// safe. Every other answer and every transport error is the caller's.
+pub(crate) async fn send_within_rate_limit(
+    request: reqwest::RequestBuilder,
+    name: &str,
+) -> std::result::Result<reqwest::Result<reqwest::Response>, RateLimited> {
+    let mut waits = 0;
+    loop {
+        // Only a streamed body cannot be repeated, and no caller sends one.
+        let Some(attempt) = request.try_clone() else {
+            return Ok(request.send().await);
+        };
+        let response = match attempt.send().await {
+            Ok(response) if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => response,
+            other => return Ok(other),
+        };
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse().ok())
+            .map(std::time::Duration::from_secs);
+        let Some(wait) = rate_limit_wait(retry_after, waits) else {
+            return Err(RateLimited {
+                request: name.to_string(),
+                waits,
+            });
+        };
+        eprintln!(
+            "rate limited: waiting {}s before repeating {name}",
+            wait.as_secs()
+        );
+        tokio::time::sleep(wait).await;
+        waits += 1;
+    }
+}
+
 /// Tries per gate mint or OIDC token fetch before the run gives up.
 const GATE_MINT_ATTEMPTS: u32 = 4;
 /// Wait before the nth retry of a gate mint or OIDC token fetch.
@@ -746,7 +818,7 @@ const GATE_MINT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_mil
 const GATE_MINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether a response status is safe to repeat — a plain `500` and the
-/// gateway errors. Every 4xx is a deterministic refusal and never retried.
+/// gateway errors. A 4xx is a deterministic refusal and never retried here.
 #[must_use]
 pub fn transient_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 500 | 502..=504)
@@ -876,15 +948,14 @@ async fn exchange_ci_token(
     mint_path: &str,
     token: &str,
 ) -> AttemptOutcome<CiSeedTokenResponse> {
-    let response = match client
+    let request = client
         .post(format!("{base}{mint_path}"))
         .json(&serde_json::json!({ "token": token }))
-        .timeout(GATE_MINT_TIMEOUT)
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(error) => {
+        .timeout(GATE_MINT_TIMEOUT);
+    let response = match send_within_rate_limit(request, &format!("POST {mint_path}")).await {
+        Err(limited) => return AttemptOutcome::Terminal(limited.into()),
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
             let transient =
                 !is_dns_failure(&error) && (transient_transport(&error) || error.is_request());
             let error = unreachable_host_error(base, &format!("POST {mint_path}"), error);
@@ -1620,7 +1691,8 @@ impl DocumentClient {
     /// 502-504, a timeout, a dropped connection — is retried before one
     /// slug's read becomes a `CheckFailure`. A 401 is never retried here:
     /// it means the session lapsed, and renewal above this layer (`LiveSession`)
-    /// stays the one path that answers it.
+    /// stays the one path that answers it. A 429 is waited out, then a
+    /// [`RateLimited`].
     pub async fn list_revisions(&self, slug: &str) -> Result<RevisionsResponse> {
         let url = format!(
             "{}/app/api/projects/{}/documents/revisions",
@@ -1635,14 +1707,16 @@ impl DocumentClient {
                 .bearer_auth(&self.token)
                 .timeout(INTEGRITY_REQUEST_TIMEOUT);
             async move {
-                let response = match request.send().await {
-                    Ok(response) => response,
-                    Err(error) if transient_transport(&error) => {
+                let sent = send_within_rate_limit(request, "GET documents/revisions").await;
+                let response = match sent {
+                    Err(limited) => return AttemptOutcome::Terminal(limited.into()),
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) if transient_transport(&error) => {
                         return AttemptOutcome::Transient(
                             anyhow::Error::new(error).context(format!("GET {url}")),
                         );
                     }
-                    Err(error) => {
+                    Ok(Err(error)) => {
                         return AttemptOutcome::Terminal(
                             anyhow::Error::new(error).context(format!("GET {url}")),
                         );
@@ -1744,7 +1818,8 @@ impl DocumentClient {
             if deep {
                 request = request.query(&[("deep", "true")]);
             }
-            let retryable = match request.send().await {
+            let sent = send_within_rate_limit(request, "GET documents/integrity").await?;
+            let retryable = match sent {
                 Ok(response) => {
                     let status = response.status();
                     let text = response.text().await.unwrap_or_default();
@@ -7709,12 +7784,10 @@ async fn fetch_project_list_with(
     for attempt in 1..=attempts {
         let failure;
         let mut transport_error = None;
-        let retryable = match client
+        let request = client
             .get(format!("{base}/app/api/projects"))
-            .bearer_auth(token)
-            .send()
-            .await
-        {
+            .bearer_auth(token);
+        let retryable = match send_within_rate_limit(request, "GET /app/api/projects").await? {
             Ok(response) => {
                 let status = response.status();
                 let body = response.text().await.unwrap_or_default();
@@ -8929,6 +9002,79 @@ mod tests {
                 .is_some_and(reqwest::Error::is_timeout)
         });
         assert!(timed_out, "{error:#}");
+    }
+
+    /// ENG-1595: every request the CI jobs make waits out a `429`, and a
+    /// limit that holds is a `RateLimited` error, not a refusal of the record.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_429_is_waited_out_on_every_ci_request() {
+        let limited = || ResponseTemplate::new(429).insert_header("retry-after", "0");
+        for held in [false, true] {
+            let server = MockServer::start().await;
+            let refusals = Mock::given(wiremock::matchers::any()).respond_with(limited());
+            if held {
+                refusals.mount(&server).await;
+            } else {
+                // The first request of each path is refused.
+                for route in ["/app/api/seed", "/app/api/projects", "/mint"] {
+                    Mock::given(path(route))
+                        .respond_with(limited())
+                        .up_to_n_times(1)
+                        .expect(1)
+                        .mount(&server)
+                        .await;
+                }
+            }
+            Mock::given(path("/app/api/seed"))
+                .respond_with(seed_report(1, 0))
+                .mount(&server)
+                .await;
+            Mock::given(path("/app/api/projects"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                .mount(&server)
+                .await;
+            Mock::given(path("/mint"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({ "token": "ci-session" })),
+                )
+                .mount(&server)
+                .await;
+            let client = reqwest::Client::new();
+            let session = (server.uri(), "ci-session".to_string());
+            let seed =
+                super::send_seed(&session, "person", "records: []", SeedOptions::default()).await;
+            let projects = super::fetch_project_list(&client, &server.uri(), "ci-session").await;
+            let minted = super::mint_ci_token(&client, &server.uri(), "/mint", || {
+                std::future::ready(Ok("synthetic-id".to_owned()))
+            })
+            .await
+            .map(|minted| minted.token);
+            for result in [seed, projects, minted] {
+                match result {
+                    Ok(_) => assert!(!held),
+                    Err(error) => {
+                        assert!(held, "{error:#}");
+                        assert!(super::is_rate_limited(&error), "{error:#}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A wait longer than the bound is refused at once: retrying sooner than
+    /// the server asked would only be refused again. With no `Retry-After`
+    /// the waits grow until they outlast a one-minute window.
+    #[test]
+    fn rate_limit_waits_are_bounded_and_outlast_the_window() {
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(super::rate_limit_wait(Some(secs(60)), 0), Some(secs(60)));
+        assert_eq!(super::rate_limit_wait(Some(secs(3600)), 0), None);
+        assert_eq!(super::rate_limit_wait(Some(secs(1)), 5), None);
+        let backoff: std::time::Duration = (0..5)
+            .map(|waited| super::rate_limit_wait(None, waited).unwrap())
+            .sum();
+        assert!(backoff > secs(60), "{backoff:?}");
     }
 
     /// A plain 500 on a revision read recovers — the read is idempotent, so

@@ -199,8 +199,10 @@ pub(crate) async fn read_pointer_chain(
             let Some(alternate) = alternate else {
                 return Err(error);
             };
-            let Ok(live) = client.list_revisions(&alternate).await else {
-                return Err(error);
+            let live = match client.list_revisions(&alternate).await {
+                Ok(live) => live,
+                Err(limited) if crate::remote::is_rate_limited(&limited) => return Err(limited),
+                Err(_) => return Err(error),
             };
             if !live
                 .revisions

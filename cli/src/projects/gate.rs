@@ -327,11 +327,11 @@ fn section_line(contents: &str, page: &rules::pages::DeclaredPage, section: &str
 /// Content-free cardinalities for the live matter, read with one `GET`.
 async fn live_counts(base: &str, token: &str, project_id: uuid::Uuid) -> Result<SectionCounts> {
     let route = format!("/app/api/projects/{project_id}/section-counts");
-    let response = reqwest::Client::new()
+    let request = reqwest::Client::new()
         .get(format!("{base}{route}"))
-        .bearer_auth(token)
-        .send()
-        .await
+        .bearer_auth(token);
+    let response = remote::send_within_rate_limit(request, "GET section-counts")
+        .await?
         .with_context(|| format!("GET {route}"))?;
     let status = response.status();
     if !status.is_success() {
@@ -553,11 +553,11 @@ async fn check_live_with_token(dir: &Path, base: &str, token: &str) -> Result<()
         .filter(|code| !code.is_empty())
         .ok_or_else(|| anyhow!("navigator.yaml has no project:"))?;
     let reason = rowless_reason(&parsed);
-    let response = reqwest::Client::new()
+    let request = reqwest::Client::new()
         .get(format!("{base}/app/api/projects"))
-        .bearer_auth(token)
-        .send()
-        .await
+        .bearer_auth(token);
+    let response = remote::send_within_rate_limit(request, "GET /app/api/projects")
+        .await?
         .map_err(|error| remote::unreachable_host_error(base, "GET /app/api/projects", error))?;
     let status = response.status();
     if status == reqwest::StatusCode::NOT_FOUND {

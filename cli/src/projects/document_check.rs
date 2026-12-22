@@ -30,6 +30,7 @@ const REWRITE: &str = "rewrite the drifted pointer";
 pub(super) const WRITE_POINTER: &str = "write the missing pointer";
 const IGNORED_POINTER: &str = "this Pointer is Git-ignored, so a commit never records it; move the document with `navigator site document reslug` to a path Git tracks";
 const NO_LIVE_DOCUMENT: &str = "no live document for this pointer; run `navigator project sync` to upload it or remove the pointer";
+const INCONCLUSIVE: &str = "live check inconclusive";
 const MOVE_LEGACY_POINTERS: &str = "move the legacy pointers from documents/ to blobs/";
 
 /// The Case Timeline drift gate: every record file in
@@ -230,6 +231,9 @@ async fn check_pointer_changes(
                 eprintln!("documents: verified {}", relative.display());
             }
             Err(error) if is_session_failure(&error) => return Err(error),
+            Err(error) if crate::remote::is_rate_limited(&error) => {
+                return Err(error.context(INCONCLUSIVE));
+            }
             Err(error) => errors.push(CheckFailure {
                 location: relative.display().to_string(),
                 message: format!("{error:#}"),
@@ -445,6 +449,9 @@ struct SessionState {
     renewed: Option<std::sync::Arc<DocumentClient>>,
     /// Set once a renewal fails or a renewed session is refused too.
     exhausted: Option<String>,
+    /// Set once a read exhausts its waits on the site's rate limit, so the
+    /// reads behind it fail the same way without spending more of the budget.
+    rate_limited: Option<crate::remote::RateLimited>,
     /// When the current session was minted, so renewal can fire ahead of
     /// its expiry instead of after a refused read.
     minted_at: Option<tokio::time::Instant>,
@@ -527,6 +534,22 @@ impl<'a> LiveSession<'a> {
     /// marks the session exhausted — a `401` never reads as a missing
     /// document.
     async fn renewing_read<T>(
+        &self,
+        read: impl for<'c> Fn(&'c DocumentClient) -> futures::future::BoxFuture<'c, Result<T>>,
+    ) -> Result<T> {
+        if let Some(limited) = self.state().rate_limited.clone() {
+            return Err(limited.into());
+        }
+        let result = self.read_renewing_once(read).await;
+        if let Err(error) = &result {
+            if let Some(limited) = error.downcast_ref::<crate::remote::RateLimited>() {
+                self.state().rate_limited.get_or_insert(limited.clone());
+            }
+        }
+        result
+    }
+
+    async fn read_renewing_once<T>(
         &self,
         read: impl for<'c> Fn(&'c DocumentClient) -> futures::future::BoxFuture<'c, Result<T>>,
     ) -> Result<T> {
@@ -685,7 +708,7 @@ pub async fn check_with(
     if let Some(outcome) = reconcile_legacy_layout(dir, write, &mut fixes)? {
         return Ok(outcome);
     }
-    let integrity = session.integrity(deep).await?;
+    let integrity = session.integrity(deep).await.map_err(inconclusive)?;
     let mut errors = Vec::new();
     let mut locals = index_pointers(dir, &mut errors)?;
     let assets_by_id: BTreeMap<_, _> = integrity
@@ -733,7 +756,7 @@ pub async fn check_with(
     let removed = RemovedPointers::scan(dir);
     let mut claimed: BTreeSet<String> = BTreeSet::new();
     let (resolved, colliding, unread) =
-        resolve_live_slugs(&session, &integrity.assets, &locals, deep, &mut errors).await;
+        resolve_live_slugs(&session, &integrity.assets, &locals, &mut errors).await;
     claimed.extend(colliding.iter().cloned());
     if write {
         repair_reslugged_pointers(
@@ -978,13 +1001,32 @@ async fn report_unclaimed_pointers(
                     NO_LIVE_DOCUMENT.to_string()
                 }
             }
-            Err(error) if is_session_failure(&error) => format!("{error:#}"),
+            Err(error) if !error.is::<crate::remote::RevisionNotFound>() => read_failure(&error),
             _ => NO_LIVE_DOCUMENT.to_string(),
         };
         errors.push(CheckFailure {
             location: unclaimed[slug].relative().to_string(),
             message,
         });
+    }
+}
+
+/// Name a rate limit as an inconclusive check; any other error is unchanged.
+fn inconclusive(error: anyhow::Error) -> anyhow::Error {
+    if crate::remote::is_rate_limited(&error) {
+        error.context(INCONCLUSIVE)
+    } else {
+        error
+    }
+}
+
+/// What a chain that could not be read reports. A rate limit says nothing
+/// about the document, so it leaves the pointer unchecked rather than wrong.
+fn read_failure(error: &anyhow::Error) -> String {
+    if crate::remote::is_rate_limited(error) {
+        format!("{INCONCLUSIVE}: {error:#}")
+    } else {
+        format!("{error:#}")
     }
 }
 
@@ -1142,16 +1184,14 @@ fn index_pointers(dir: &Path, errors: &mut Vec<CheckFailure>) -> Result<BTreeMap
     Ok(locals)
 }
 
-/// Reuse a complete, healthy integrity chain only if it proves the pointer
-/// would survive ordinary reconciliation unchanged. Missing rows (including
-/// soft-deleted revisions) and legacy responses go through the revisions door.
-fn matching_integrity_chain(
-    slug: &str,
-    rows: &[&IntegrityAsset],
-    locals: &BTreeMap<String, Local>,
-    deep: bool,
-) -> Option<(RevisionsResponse, String)> {
-    let mut revisions: Vec<_> = rows
+/// The chain the integrity rows of one slug carry, when they are all of it:
+/// versions `1..=n` with only the newest operative. The lawyer lens reports the
+/// same revision summary there as the revisions door, so a complete chain
+/// settles its pointer, drifted or not, without a request of its own. A gap (a
+/// soft-deleted revision), a page torn by a concurrent upload, and a server
+/// that sends no revision detail go through the revisions door.
+fn integrity_chain(slug: &str, rows: &[&IntegrityAsset]) -> Option<(RevisionsResponse, String)> {
+    let mut chain: Vec<_> = rows
         .iter()
         .map(|row| {
             let revision = row.revision.as_ref()?;
@@ -1159,40 +1199,26 @@ fn matching_integrity_chain(
                 && revision.sha256 == row.sha256
                 && revision.size_bytes == row.recorded_size
                 && Some(revision.version) == row.version
+                && row.filename.as_ref() == Some(&revision.filename)
                 && revision.operative == row.operative
                 && revision.deleted_at.is_none())
-            .then_some(revision)
+            .then_some((revision, row.kind.as_deref()))
         })
         .collect::<Option<_>>()?;
-    revisions.sort_unstable_by_key(|revision| std::cmp::Reverse(revision.version));
-    let head = *revisions.first()?;
-    if !revisions.iter().enumerate().all(|(index, revision)| {
-        revision.version == revisions.len() - index && revision.operative == (index == 0)
-    }) {
-        return None;
-    }
-
-    let row = rows.iter().find(|row| row.asset_id == head.asset_id)?;
-    let filename = row.filename.as_deref()?;
-    let kind = row.kind.as_deref()?;
-    let key = local_key(slug, filename);
-    let pointer = local_pointer(locals.get(&key))?;
-    // The pointer encodes its filename in its path, ahead of the YAML suffix.
-    if filename != head.filename
-        || Path::new(&key).file_name()?.to_str()? != filename
-        || storage_problem(row, deep).is_some()
-    {
-        return None;
-    }
+    chain.sort_unstable_by_key(|(revision, _)| std::cmp::Reverse(revision.version));
+    let complete = chain.iter().enumerate().all(|(index, (revision, _))| {
+        revision.version == chain.len() - index && revision.operative == (index == 0)
+    });
+    let kind = chain.first()?.1?.to_string();
     let live = RevisionsResponse {
-        kind: kind.to_string(),
-        revisions: revisions.into_iter().cloned().collect(),
+        kind,
+        revisions: chain
+            .into_iter()
+            .map(|(revision, _)| revision.clone())
+            .collect(),
     };
-    (desired_pointer(Some(pointer), &live.kind, &live.revisions)
-        .ok()
-        .as_ref()
-        == Some(pointer))
-    .then_some((live, key))
+    let key = pointer_key(slug, &live);
+    complete.then_some((live, key))
 }
 
 /// Resolve each live slug from integrity or a bounded parallel read, then group by
@@ -1210,7 +1236,6 @@ async fn resolve_live_slugs(
     session: &LiveSession<'_>,
     assets: &[IntegrityAsset],
     locals: &BTreeMap<String, Local>,
-    deep: bool,
     errors: &mut Vec<CheckFailure>,
 ) -> (
     Vec<(String, RevisionsResponse, String)>,
@@ -1227,7 +1252,7 @@ async fn resolve_live_slugs(
     }
     let mut pending = BTreeSet::new();
     for (slug, rows) in by_slug {
-        if let Some((live, key)) = matching_integrity_chain(slug, &rows, locals, deep) {
+        if let Some((live, key)) = integrity_chain(slug, &rows) {
             resolved.push((slug.to_string(), live, key));
         } else {
             pending.insert(slug.to_string());
@@ -1235,7 +1260,7 @@ async fn resolve_live_slugs(
     }
     if resolved.len() + pending.len() >= 100 {
         eprintln!(
-            "documents: verified {} of {} live chains from integrity",
+            "documents: read {} of {} live chains from integrity",
             resolved.len(),
             resolved.len() + pending.len()
         );
@@ -1249,7 +1274,7 @@ async fn resolve_live_slugs(
             Err(error) => {
                 errors.push(CheckFailure {
                     location: located(locals, slug),
-                    message: format!("{error:#}"),
+                    message: read_failure(&error),
                 });
                 unread.insert(slug.clone());
             }
@@ -2445,6 +2470,22 @@ mod tests {
         value
     }
 
+    /// A one-revision row carrying its whole chain, as the lawyer lens reads it.
+    fn complete_row(asset_id: Uuid, slug: &str, filename: &str) -> serde_json::Value {
+        let mut row = asset(asset_id, Some(slug), true, None);
+        row["kind"] = serde_json::json!("filing");
+        row["sha256"] = serde_json::json!(SHA);
+        row["filename"] = serde_json::json!(filename);
+        row["operative"] = serde_json::json!(true);
+        row["version"] = serde_json::json!(1);
+        row["revision"] = serde_json::json!({
+            "asset_id": asset_id, "sha256": SHA, "filename": filename,
+            "size_bytes": 18, "version": 1, "operative": true,
+            "created_at": "2026-09-05T12:00:00Z", "visibility": "internal"
+        });
+        row
+    }
+
     #[tokio::test]
     async fn a_deleted_chain_names_restore_or_pointer_removal_in_the_gate() {
         let (server, project_id, asset_id) = server().await;
@@ -2507,18 +2548,7 @@ mod tests {
                     &pointer_relative(&slug),
                     &pointer_yaml(asset_id, SHA),
                 );
-                let mut row = asset(asset_id, Some(&slug), true, None);
-                row["kind"] = serde_json::json!("filing");
-                row["sha256"] = serde_json::json!(SHA);
-                row["filename"] = serde_json::json!(filename);
-                row["operative"] = serde_json::json!(true);
-                row["version"] = serde_json::json!(1);
-                row["revision"] = serde_json::json!({
-                    "asset_id": asset_id, "sha256": SHA, "filename": filename,
-                    "size_bytes": 18, "version": 1, "operative": true,
-                    "created_at": "2026-09-05T12:00:00Z", "visibility": "internal"
-                });
-                row
+                complete_row(asset_id, &slug, &filename)
             })
             .collect();
         mount_integrity(&server, project_id, serde_json::json!({ "assets": rows })).await;
@@ -2533,6 +2563,200 @@ mod tests {
 
         assert!(!outcome.rejects(true), "{outcome:?}");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// The production page budget: `budget` requests, then an empty `429`
+    /// that names a 60-second wait, the way the site's limiter answers.
+    struct Metered<R> {
+        budget: usize,
+        served: std::sync::atomic::AtomicUsize,
+        inner: R,
+    }
+
+    impl<R: wiremock::Respond> wiremock::Respond for Metered<R> {
+        fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+            let served = self
+                .served
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if served < self.budget && !request.url.path().ends_with("/integrity") {
+                ResponseTemplate::new(404)
+            } else if served < self.budget {
+                self.inner.respond(request)
+            } else {
+                ResponseTemplate::new(429).insert_header("retry-after", "60")
+            }
+        }
+    }
+
+    /// ENG-1595: a filing renamed for its Docket Entry keeps the filename it
+    /// was uploaded under, and its chain still comes from the integrity pages.
+    /// A 1,500-pointer Project stays inside one minute of the CI page budget.
+    #[tokio::test]
+    async fn a_1500_pointer_docket_passes_inside_the_ci_page_budget() {
+        const PAGES_PER_MINUTE: usize = 300;
+        let (server, project_id, _) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        let rows: Vec<_> = (0..1500)
+            .map(|index| {
+                let slug = format!("Docket Filings/DKT {index:04} - Notice.pdf");
+                let asset_id = Uuid::now_v7();
+                write_tree(
+                    dir.path(),
+                    &pointer_relative(&slug),
+                    &pointer_yaml(asset_id, SHA),
+                );
+                complete_row(asset_id, &slug, &format!("upload-{index}.pdf"))
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .respond_with(Metered {
+                budget: PAGES_PER_MINUTE,
+                served: std::sync::atomic::AtomicUsize::new(0),
+                inner: Paged {
+                    rows,
+                    limits: std::sync::Arc::default(),
+                },
+            })
+            .mount(&server)
+            .await;
+
+        let outcome = check(dir.path(), &client(&server, project_id), false, false)
+            .await
+            .unwrap();
+
+        assert!(
+            !outcome.rejects(true),
+            "{} errors, {} fixes, first: {:?}",
+            outcome.errors.len(),
+            outcome.fixes.len(),
+            outcome.errors.first()
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 30, "one request per 50-row page");
+    }
+
+    /// ENG-1595: a `429` on a revision read is waited out and the read
+    /// repeated; it never reads as an invisible or missing document.
+    #[tokio::test]
+    async fn a_rate_limited_revision_read_is_waited_out() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let slug = "pleadings/summons.pdf";
+        write_tree(
+            dir.path(),
+            &pointer_relative(slug),
+            &pointer_yaml(asset_id, SHA),
+        );
+        gitignore(dir.path());
+        mount_integrity(
+            &server,
+            project_id,
+            serde_json::json!({ "assets": [asset(asset_id, Some(slug), true, None)] }),
+        )
+        .await;
+        Mock::given(method("GET"))
+            .and(path(revisions_route(project_id)))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "1"))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        mount_revisions(&server, project_id, slug, asset_id, SHA).await;
+
+        let started = std::time::Instant::now();
+        let outcome = check(dir.path(), &client(&server, project_id), false, false)
+            .await
+            .unwrap();
+
+        assert!(!outcome.rejects(true), "{outcome:?}");
+        assert!(
+            started.elapsed() >= std::time::Duration::from_secs(1),
+            "Retry-After is honored"
+        );
+    }
+
+    /// ENG-1595: when the limit holds, every unread pointer is inconclusive,
+    /// never missing, and the reads behind the exhausted one are not sent.
+    #[tokio::test]
+    async fn a_persistent_rate_limit_is_inconclusive_and_stops_the_reads() {
+        const POINTERS: usize = 60;
+        let (server, project_id, _) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        let mut rows = Vec::new();
+        for index in 0..POINTERS {
+            let slug = format!("filings/notice-{index:02}.pdf");
+            let asset_id = Uuid::now_v7();
+            write_tree(
+                dir.path(),
+                &pointer_relative(&slug),
+                &pointer_yaml(asset_id, SHA),
+            );
+            // Half are live with no revision detail; half have no live row.
+            if index % 2 == 0 {
+                rows.push(asset(asset_id, Some(&slug), true, None));
+            }
+        }
+        mount_integrity(&server, project_id, serde_json::json!({ "assets": rows })).await;
+        Mock::given(method("GET"))
+            .and(path(revisions_route(project_id)))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+            .mount(&server)
+            .await;
+
+        let outcome = check(dir.path(), &client(&server, project_id), true, false)
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.errors.len(), POINTERS, "{:?}", outcome.errors);
+        for error in &outcome.errors {
+            assert!(
+                error
+                    .message
+                    .starts_with("live check inconclusive: rate limited"),
+                "{error:?}"
+            );
+            assert!(!error.message.contains("no live document"), "{error:?}");
+            assert!(!error.message.contains("no revision"), "{error:?}");
+        }
+        assert!(outcome.fixes.is_empty(), "{:?}", outcome.fixes);
+        let sent = server.received_requests().await.unwrap().len();
+        assert!(
+            sent <= 1 + 2 * REVISION_CONCURRENCY * 6,
+            "{sent} requests for {POINTERS} pointers"
+        );
+    }
+
+    /// ENG-1595: the push preflight and the integrity pages fail as rate
+    /// limited too, instead of naming a pointer or a document.
+    #[tokio::test]
+    async fn a_rate_limited_page_or_preflight_fails_as_rate_limited() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        let relative = pointer_relative("filings/notice.pdf");
+        write_tree(dir.path(), &relative, &pointer_yaml(asset_id, SHA));
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+            .mount(&server)
+            .await;
+        let client = client(&server, project_id);
+        let page = check(dir.path(), &client, false, false).await.unwrap_err();
+        let changes = PointerChanges {
+            present: vec![PathBuf::from(&relative)],
+            removed: Vec::new(),
+        };
+        let preflight = check_pointer_changes(dir.path(), &client, changes)
+            .await
+            .unwrap_err();
+        for error in [page, preflight] {
+            let message = format!("{error:#}");
+            assert!(
+                message.starts_with("live check inconclusive: rate limited"),
+                "{message}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2759,19 +2983,21 @@ mod tests {
         );
     }
 
+    /// A complete chain in the integrity rows settles its pointer with no
+    /// second request, drift included; an incomplete one is read on its own.
     #[tokio::test]
-    async fn integrity_skips_revision_reads_only_when_it_proves_the_pointer() {
+    async fn a_complete_integrity_chain_settles_its_pointer_without_a_revision_read() {
         let slug = "pleadings/summons.pdf";
-        for mismatch in [
-            None,
-            Some("filename"),
-            Some("asset_id"),
-            Some("sha256"),
-            Some("size_bytes"),
-            Some("visibility"),
-            Some("missing filename"),
-            Some("legacy response"),
-            Some("incomplete chain"),
+        for (case, settled, fixed) in [
+            ("match", true, false),
+            ("filename", true, false),
+            ("asset_id", true, true),
+            ("sha256", true, true),
+            ("size_bytes", true, true),
+            ("visibility", true, true),
+            ("missing filename", false, false),
+            ("legacy response", false, false),
+            ("incomplete chain", false, false),
         ] {
             let (server, project_id, asset_id) = server().await;
             let dir = tempfile::tempdir().unwrap();
@@ -2781,67 +3007,53 @@ mod tests {
                 &pointer_yaml(asset_id, SHA),
             );
             gitignore(dir.path());
-            let mut row = asset(asset_id, Some(slug), true, None);
-            row["kind"] = serde_json::json!("filing");
-            row["sha256"] = serde_json::json!(SHA);
-            row["filename"] = serde_json::json!("summons.pdf");
-            row["operative"] = serde_json::json!(true);
-            row["version"] = serde_json::json!(1);
-            row["revision"] = serde_json::json!({
-                "asset_id": asset_id, "sha256": SHA, "filename": "summons.pdf",
-                "size_bytes": 18, "version": 1, "operative": true,
-                "created_at": "2026-09-05T12:00:00Z", "visibility": "internal"
-            });
-            match mismatch {
-                Some("filename") => {
+            let mut row = complete_row(asset_id, slug, "summons.pdf");
+            match case {
+                "filename" => {
                     row["filename"] = serde_json::json!("other.pdf");
                     row["revision"]["filename"] = row["filename"].clone();
                 }
-                Some("asset_id") => {
+                "asset_id" => {
                     row["asset_id"] = serde_json::json!(Uuid::now_v7());
                     row["revision"]["asset_id"] = row["asset_id"].clone();
                 }
-                Some("sha256") => {
-                    row["sha256"] = serde_json::json!("different");
+                "sha256" => {
+                    row["sha256"] = serde_json::json!(OTHER_SHA);
                     row["revision"]["sha256"] = row["sha256"].clone();
                 }
-                Some("size_bytes") => {
+                "size_bytes" => {
                     row["recorded_size"] = serde_json::json!(19);
                     row["size_bytes"] = row["recorded_size"].clone();
                     row["revision"]["size_bytes"] = row["recorded_size"].clone();
                 }
-                Some("visibility") => row["revision"]["visibility"] = serde_json::json!("client"),
-                Some("missing filename") => {
+                "visibility" => row["revision"]["visibility"] = serde_json::json!("client"),
+                "missing filename" => {
                     row.as_object_mut().unwrap().remove("filename");
                 }
-                Some("legacy response") => {
+                "legacy response" => {
                     row.as_object_mut().unwrap().remove("filename");
                     row.as_object_mut().unwrap().remove("revision");
                 }
-                Some("incomplete chain") => {
+                "incomplete chain" => {
                     row["version"] = serde_json::json!(2);
                     row["revision"]["version"] = row["version"].clone();
                 }
                 _ => {}
             }
             mount_integrity(&server, project_id, serde_json::json!({ "assets": [row] })).await;
-            if mismatch.is_some() {
+            if !settled {
                 mount_revisions(&server, project_id, slug, asset_id, SHA).await;
             }
 
             let outcome = check(dir.path(), &client(&server, project_id), false, false)
                 .await
                 .unwrap();
-            if mismatch == Some("asset_id") {
-                assert_eq!(outcome.errors.len(), 1);
-                assert_eq!(
-                    outcome.errors[0].message,
-                    "operative revision is absent from the integrity report"
-                );
-            } else {
-                assert!(!outcome.rejects(true), "{mismatch:?}: {:?}", outcome.errors);
-            }
-            assert!(outcome.fixes.is_empty());
+
+            assert!(outcome.errors.is_empty(), "{case}: {:?}", outcome.errors);
+            let rewrites = outcome.fixes.iter().any(|fix| fix.action == REWRITE);
+            assert_eq!(rewrites, fixed, "{case}: {:?}", outcome.fixes);
+            let requests = server.received_requests().await.unwrap().len();
+            assert_eq!(requests, if settled { 1 } else { 2 }, "{case}");
         }
     }
 

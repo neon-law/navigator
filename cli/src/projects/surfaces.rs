@@ -194,11 +194,9 @@ pub async fn post_reconcile_classified(
 /// Project surface door. The CLI never reads provider credentials.
 pub async fn get_handles(base: &str, token: &str, project_id: Uuid) -> Result<ProjectHandles> {
     let url = format!("{base}/app/api/project-surfaces/{project_id}");
-    let response = reqwest::Client::new()
-        .get(&url)
-        .bearer_auth(token)
-        .send()
-        .await
+    let request = reqwest::Client::new().get(&url).bearer_auth(token);
+    let response = crate::remote::send_within_rate_limit(request, "GET project-surfaces")
+        .await?
         .with_context(|| format!("GET {url}"))?;
     let status = response.status();
     let body = response.text().await.unwrap_or_default();

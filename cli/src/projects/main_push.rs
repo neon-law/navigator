@@ -98,18 +98,22 @@ const NOTIFY_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis
 
 /// One attempt of a notify request: the response body on success, classified
 /// for the shared gate retry otherwise — a connect error, a timeout, or a
-/// 500/502-504 status is transient; every 4xx is a deterministic refusal.
+/// 500/502-504 status is transient; a 429 is waited out first; every other 4xx
+/// is a deterministic refusal.
 async fn attempt_notify(
     request: reqwest::RequestBuilder,
     what: &str,
 ) -> crate::remote::AttemptOutcome<Vec<u8>> {
-    use crate::remote::{transient_status, transient_transport, AttemptOutcome};
-    let response = match request.send().await {
-        Ok(response) => response,
-        Err(error) if transient_transport(&error) => {
+    use crate::remote::{
+        send_within_rate_limit, transient_status, transient_transport, AttemptOutcome,
+    };
+    let response = match send_within_rate_limit(request, what).await {
+        Err(limited) => return AttemptOutcome::Terminal(limited.into()),
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) if transient_transport(&error) => {
             return AttemptOutcome::Transient(anyhow::Error::new(error).context(what.to_owned()));
         }
-        Err(error) => {
+        Ok(Err(error)) => {
             return AttemptOutcome::Terminal(anyhow::Error::new(error).context(what.to_owned()));
         }
     };
@@ -466,6 +470,54 @@ mod tests {
         post(&server.uri(), "ci-session", &json!({"gate": "pass"}))
             .await
             .unwrap();
+    }
+
+    /// ENG-1595: a rate-limited lookup and post are waited out; a limit that
+    /// holds is named as one.
+    #[tokio::test]
+    async fn a_rate_limited_notice_is_waited_out_then_named() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let limited = || ResponseTemplate::new(429).insert_header("retry-after", "0");
+        let server = MockServer::start().await;
+        for (verb, route) in [
+            ("GET", "/app/api/projects"),
+            ("POST", "/app/api/projects/p-1/events/main-push"),
+        ] {
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(limited())
+                .up_to_n_times(4)
+                .expect(4)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": "p-1"}])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/projects/p-1/events/main-push"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&server)
+            .await;
+        post(&server.uri(), "ci-session", &json!({"gate": "pass"}))
+            .await
+            .unwrap();
+
+        let refusing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(limited())
+            .mount(&refusing)
+            .await;
+        let error = post(&refusing.uri(), "ci-session", &json!({}))
+            .await
+            .unwrap_err();
+        assert!(crate::remote::is_rate_limited(&error), "{error:#}");
     }
 
     /// A refused notice is terminal with a visible warning naming what could
