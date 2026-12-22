@@ -360,6 +360,18 @@ async fn review_checkout(dir: &Path, tag: &str, mode: Mode, ledger: &Ledger) -> 
     Ok(row)
 }
 
+/// Check the Project binding and audience before publishing manifest coordinates.
+pub(super) async fn verify_manifest_review_destination(dir: &Path) -> Result<ForgejoForge> {
+    let (code, remotes) = workspace::checkout_remotes(dir).await?;
+    let primary = remotes.origin.context("Project has no recorded primary")?;
+    super::watch::verify_release_remotes(dir, &primary)?;
+    let forge = ForgejoForge::from_remote(&primary)?;
+    let source = forge.source().await?;
+    source.matches_project(&code)?;
+    source.writable()?;
+    Ok(forge)
+}
+
 fn verify_git_destinations(dir: &Path, url: &str) -> Result<()> {
     // A command-line remote is not a repository-defined remote, so
     // `git remote get-url` will not resolve it. Ask Git to resolve a URL
@@ -953,6 +965,14 @@ where
     progress.save()
 }
 
+pub(super) fn manifest_review_diff(diff: &str) -> String {
+    if diff.is_empty() {
+        String::new()
+    } else {
+        format!("## navigator.yaml\n\n````diff\n{diff}\n````")
+    }
+}
+
 #[allow(clippy::too_many_lines)] // Keep the ordered safety checks together.
 async fn review(
     dir: &Path,
@@ -1091,12 +1111,24 @@ async fn review(
         if let Err(error) = verify_forgejo_review_audience(dir, &head).await {
             return Ok(audience_hold_row(&error));
         }
+        let diff = git_text(
+            dir,
+            &[
+                "diff",
+                "--no-ext-diff",
+                &base_sha,
+                &head,
+                "--",
+                manifest::FILE,
+            ],
+        )?;
+        let body = manifest_review_diff(&diff);
         publish(dir, targets, &topic, &head, &base, &base_sha).await?;
         let request = ReviewRequest {
             head_branch: branch.clone(),
             base_branch: source.default_branch.clone(),
             title: format!("Update Navigator to {tag}"),
-            body: String::new(),
+            body,
         };
         // Recheck after topic publication, immediately before opening a ready review.
         if land && mode.prepares() {

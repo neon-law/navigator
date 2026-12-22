@@ -61,29 +61,31 @@ own persistence logic.
   Pointer. When `documents/<slug>` already has a Pointer at `blobs/<slug>.yaml`, the upload files under that pointer's
   slug and refuses a `--slug` that names another (LAW-102, see [Project repositories](project-repositories.md)). From
   inside a Project checkout, `navigator project gate --check` writes the missing `blobs/<slug>.yaml` for every row this
-  login can see. `navigator project sync` uses this same upload door for each staged file, then writes the pointer
-  itself; it never calls object storage or writes the store directly. `navigator site document slug` uses the scoped
-  document `PATCH` door to set `slug` (and optionally `kind`) on a row whose slug is null, `navigator site document
-  kind` sends `kind` alone to replace a legacy kind the asset lane rejects, `navigator site document reclassify` posts
-  to `POST /app/api/projects/{id}/documents/{asset_id}/reclassify` to change a chain from one accepted kind to another,
-  and `navigator site document reslug` sends `slug` with `reslug: true` to move a document identity to another slug
-  valid for its filename, across the row's whole chain, then moves the checkout's `blobs/` pointer and `documents/`
-  bytes under `--dir` to follow it; a target equal to the current slug, or one that already names a chain, is refused.
-  It checks local destinations before the live update, resolves an interrupted response from the live inventory, and
-  attempts to restore the old slug if the local move fails. `navigator site document retire` posts `manual: true` to
-  `.../delete` after `--yes-retire` for a mistaken chain with no pointer-removal commit; `--dry-run` reports its slug
-  and revision count. It preserves the chain for 180 days and leaves local files for the caller to remove. `navigator
-  site document repair` posts to `POST /app/api/projects/{id}/documents/{asset_id}/storage`, an admin door that restores
-  a missing object from a same-hash sibling in the matter. `navigator site document restore` posts to `POST
-  /app/api/projects/{id}/documents/{asset_id}/restore` to bring back a soft-deleted document with its revision history,
-  and `navigator site document hold` posts to `.../hold` to place or release a Legal Hold. `navigator project sync`
-  posts to `.../delete` only after a per-document confirmation. `project sync --only <path>`, below `documents/` or
-  `blobs/`, limits uploads, downloads, pointer reconciliation, and deletion detection to that file or directory. A
-  staged Authority sidecar is consumed after its pointer is written; only the pointer belongs in Git. `navigator
-  validate` always checks pointer shape offline. In a Project checkout with pointers and a current stored session for
-  the exact `navigator.yaml` host, it also reads each live revision chain and fails on missing or drifted pointers. An
-  absent or expired session prints an explicit live-check skip; a rejected session or failed read is an error.
-  Validation never uploads or rewrites a document.
+  login can see. The gate also checks the live Project coordinates and Matter Folders with the same rules as CI. It
+  writes only checkout files. `navigator project sync` uses this same upload door for each staged file, then writes the
+  pointer itself; it never calls object storage or writes the store directly. `navigator site document slug` uses the
+  scoped document `PATCH` door to set `slug` (and optionally `kind`) on a row whose slug is null,
+  `navigator site document kind` sends `kind` alone to replace a legacy kind the asset lane rejects,
+  `navigator site document reclassify` posts to `POST /app/api/projects/{id}/documents/{asset_id}/reclassify` to change
+  a chain from one accepted kind to another, and `navigator site document reslug` sends `slug` with `reslug: true` to
+  move a document identity to another slug valid for its filename, across the row's whole chain, then moves the
+  checkout's `blobs/` pointer and `documents/` bytes under `--dir` to follow it; a target equal to the current slug, or
+  one that already names a chain, is refused. It checks local destinations before the live update, resolves an
+  interrupted response from the live inventory, and attempts to restore the old slug if the local move fails.
+  `navigator site document retire` posts `manual: true` to `.../delete` after `--yes-retire` for a mistaken chain with
+  no pointer-removal commit; `--dry-run` reports its slug and revision count. It preserves the chain for 180 days and
+  leaves local files for the caller to remove. `navigator site document repair` posts to
+  `POST /app/api/projects/{id}/documents/{asset_id}/storage`, an admin door that restores a missing object from a
+  same-hash sibling in the matter. `navigator site document restore` posts to
+  `POST /app/api/projects/{id}/documents/{asset_id}/restore` to bring back a soft-deleted document with its revision
+  history, and `navigator site document hold` posts to `.../hold` to place or release a Legal Hold.
+  `navigator project sync` posts to `.../delete` only after a per-document confirmation. `project sync --only <path>`,
+  below `documents/` or `blobs/`, limits uploads, downloads, pointer reconciliation, and deletion detection to that file
+  or directory. A staged Authority sidecar is consumed after its pointer is written; only the pointer belongs in Git.
+  `navigator validate` always checks pointer shape offline. In a Project checkout with pointers and a current stored
+  session for the exact `navigator.yaml` host, it also reads each live revision chain and fails on missing or drifted
+  pointers. An absent or expired session prints an explicit live-check skip; a rejected session or failed read is an
+  error. Validation never uploads or rewrites a document.
 - **Checkout catch-up.** Run `navigator project catch-up` from an existing Project checkout, or pass `--workspace <dir>`
   to process local checkouts for the signed-in site's active Projects. It verifies each recorded Forgejo origin, fetches
   `main`, and moves the unnamed working change onto it. For conflicting Pointers, it takes the side with every field

@@ -1297,6 +1297,9 @@ pub(super) async fn prepare(
         ],
     )?;
     git_text(root, &["checkout", "--quiet", "--detach", base])?;
+    if let Ok(origin) = git_text(dir, &["remote", "get-url", "origin"]) {
+        git_text(root, &["remote", "set-url", "origin", &origin])?;
+    }
     release_preflight::check_snapshot_links(root)?;
     // A symlink pointing into the snapshot could still redirect an edit to
     // an unrelated tracked path. Release preparation does not follow links.
@@ -1307,7 +1310,26 @@ pub(super) async fn prepare(
             .any(|entry| entry.is_ok_and(|entry| entry.file_type().is_symlink())),
         "release preparation requires regular repository files"
     );
+    let head = prepare_commit(dir, root, tag).await?;
+    verify_prepared(root, &head).await?;
+    fetch(dir, root_text, "HEAD").await?;
+    git_text(dir, &["update-ref", &reference, &head, ""])?;
+    Ok(head)
+}
+
+async fn prepare_commit(dir: &Path, root: &Path, tag: &str) -> Result<String> {
     update_tree(root, tag)?;
+    super::super::set::refresh_from_live(root).await?;
+    let documents = super::super::document_check::run(root, false, false).await?;
+    ensure!(
+        documents.errors.is_empty(),
+        "live document check: {:?}",
+        documents.errors
+    );
+    ensure!(
+        super::super::gate::live_status(root, false).await == ExitCode::SUCCESS,
+        "live Project check needs attention"
+    );
     copy_signing_configuration(dir, root)?;
     git_text(root, &["add", "-A"])?;
     git_text(
@@ -1319,11 +1341,7 @@ pub(super) async fn prepare(
             &format!("chore: update Navigator to {tag}"),
         ],
     )?;
-    let head = git_text(root, &["rev-parse", "HEAD"])?;
-    verify_prepared(root, &head).await?;
-    fetch(dir, root_text, "HEAD").await?;
-    git_text(dir, &["update-ref", &reference, &head, ""])?;
-    Ok(head)
+    git_text(root, &["rev-parse", "HEAD"])
 }
 
 fn copy_signing_configuration(from: &Path, to: &Path) -> Result<()> {
@@ -1944,8 +1962,16 @@ mod tests {
     }
 
     /// A signing Project checkout of `canary` at its base commit.
-    fn signing_checkout(root: &Path) -> Result<PathBuf> {
-        let dir = checkout(root, "canary", "www.neonlaw.com")?;
+    fn signing_checkout(root: &Path, host: &str) -> Result<PathBuf> {
+        let dir = checkout(root, "canary", host)?;
+        fs::write(
+            dir.join(manifest::FILE),
+            format!(concat!(
+                "version: 26.11.25\nproject:\n  host: {}\n  name: canary\n",
+                "  lawyer_dri: previous@example.com\n  client_dri: client@example.com\n",
+                "  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n",
+            ), host),
+        )?;
         fs::write(dir.join("README.md"), "# Canary\n")?;
         let key = root.join("key");
         ensure!(std::process::Command::new("ssh-keygen")
@@ -1967,12 +1993,105 @@ mod tests {
         Ok(dir)
     }
 
+    async fn release_site_with_missing_pointer(
+        host: &str,
+    ) -> Result<(
+        wiremock::MockServer,
+        crate::projects::test_login::Login,
+        uuid::Uuid,
+    )> {
+        use crate::projects::test_login::answer;
+
+        let id = uuid::Uuid::from_u128(7);
+        let firm = uuid::Uuid::from_u128(8);
+        let asset = uuid::Uuid::from_u128(9);
+        let digest = "a".repeat(64);
+        let (site, login) = crate::projects::test_login::site(json!([
+            {"id": id, "code": "canary", "status": "open", "firm_id": firm, "brand": "neon"}
+        ]))
+        .await;
+        answer(
+            &site,
+            "GET",
+            &format!("/app/api/project-surfaces/{id}"),
+            200,
+            json!({"code": "canary", "lawyer_dri": ["current@example.com"],
+                   "client_dri": ["client@example.com"]}),
+        )
+        .await;
+        answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}/documents/integrity"),
+            200,
+            json!({"assets": [{"asset_id": asset, "slug": "memo.pdf",
+                             "exists": true, "recorded_size": 18, "size_bytes": 18, "matter_folder": "Filed Records"}]}),
+        )
+        .await;
+        answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}/documents/revisions"),
+            200,
+            json!({"kind": "memo", "revisions": [{"version": 1, "asset_id": asset,
+                    "created_at": "2026-09-05T12:00:00Z", "sha256": digest, "size_bytes": 18,
+                    "filename": "memo.pdf", "visibility": "internal", "operative": true}]}),
+        )
+        .await;
+        let path = credentials::default_credentials_path();
+        let mut sessions = credentials::load(&path)?;
+        sessions.served_by.insert(
+            credentials::origin(host),
+            credentials::ServedBy {
+                base: site.uri(),
+                checked_at: chrono::Utc::now().timestamp(),
+            },
+        );
+        credentials::save(&path, &sessions)?;
+        Ok((site, login, asset))
+    }
+
     #[tokio::test]
     async fn preparation_signs_a_pinned_snapshot_and_keeps_only_a_gated_one() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
-        let dir = signing_checkout(&root)?;
+        let host = "firm.example.test";
+        let (site, _login, asset) = release_site_with_missing_pointer(host).await?;
+        let dir = signing_checkout(&root, host)?;
         let base = git_text(&dir, &["rev-parse", "HEAD"])?;
+        let snapshot = tempfile::tempdir()?;
+        release_preflight::checkout(&dir, &base, snapshot.path())?;
+        let prepared = prepare_commit(&dir, snapshot.path(), "26.12.3").await?;
+        let tracked_manifest = git_text(
+            snapshot.path(),
+            &["show", &format!("{prepared}:navigator.yaml")],
+        )?;
+        assert_eq!(
+            manifest::parse(&tracked_manifest)
+                .unwrap()
+                .lawyer_dri
+                .as_deref(),
+            Some("current@example.com")
+        );
+        let tracked_pointer = git_text(
+            snapshot.path(),
+            &["show", &format!("{prepared}:blobs/memo.pdf.yaml")],
+        )?;
+        let pointer = model::document_pointers::DocumentPointer::from_yaml(&tracked_pointer)?;
+        assert_eq!(pointer.current_version.asset_id, asset);
+        assert_eq!(
+            pointer
+                .folder
+                .as_ref()
+                .map(model::document_pointers::Folder::as_str),
+            Some("Filed Records")
+        );
+        assert!(site
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
         // The release gate runs the Navigator binary, which a test harness is
         // not, so the signed proposal is never recorded as prepared.
         let error = prepare(&dir, &base, "26.12.3", None).await.unwrap_err();

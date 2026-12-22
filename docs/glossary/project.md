@@ -39,6 +39,10 @@ names; `jurisdiction_id` governs the matter itself and derives the pooled IOLTA 
 `forge_provisioned_at`, and `git_initialized_at` as `not_enabled`, `unknown`, `attached`, or `initialized`; `pending`
 and `failed` are reserved.
 
+**Checkout coordinates.** `navigator project gate --check` verifies the checkout's declared coordinates against the live
+Project. Release preparation and `navigator project repository push` refresh them from the live Project and include the
+manifest diff in the review.
+
 **Documents.** The Project's one source repository (`<firm-slug>/<code>` on Forgejo) holds templates, the
 [Portal](portal.md), and [Pointers](pointer.md), never legal files; see [Project
 repositories](../project-repositories.md). Documents live in the private documents bucket under

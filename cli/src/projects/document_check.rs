@@ -1243,7 +1243,7 @@ fn reconcile_slug(
             return Ok(());
         }
     }
-    let desired =
+    let mut desired =
         match desired_pointer(local_pointer(locals.get(&key)), &live.kind, &live.revisions) {
             Ok(pointer) => pointer,
             Err(message) => {
@@ -1254,6 +1254,12 @@ fn reconcile_slug(
                 return Ok(());
             }
         };
+    if !locals.contains_key(&key) {
+        desired.folder = assets
+            .get(&desired.current_version.asset_id)
+            .and_then(|asset| asset.matter_folder.clone())
+            .and_then(|folder| crate::document_layout::recorded_folder(&desired.kind, folder));
+    }
     let storage_ok = operative_storage_ok(assets, desired.current_version.asset_id, deep, errors);
     match locals.get(&key) {
         Some(Local::Pointer {
