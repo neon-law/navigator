@@ -312,7 +312,7 @@ async fn retired_services_redirects_to_the_brand_homepage() {
         !html.contains(r#"id="how""#),
         "the next-step band is retired"
     );
-    for marker in ["$3,040", "$1,200", "$2,399.20", "Government filing fees"] {
+    for marker in ["$3,040", "$1,200", "$3,000", "Government filing fees"] {
         assert!(html.contains(marker), "Abhaya services missing {marker}");
     }
 }
