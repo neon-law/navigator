@@ -322,6 +322,24 @@ mod tests {
         }
     }
 
+    /// Render the route entry inside a public request, once its server future resolves.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_route_entry_renders_the_injected_content() {
+        let mut dom = VirtualDom::new(TransactionalPageEntry);
+        dom.provide_root_context(InjectedTransactional(content()));
+        let html = crate::public_chrome::in_public_request(|_| {}, async {
+            dom.rebuild_in_place();
+            dom.wait_for_suspense().await;
+            dioxus_ssr::render(&dom)
+        })
+        .await;
+        assert!(
+            html.contains("Company counsel that runs inside your sales cycle."),
+            "{html}"
+        );
+    }
+
     fn html() -> String {
         fn app() -> Element {
             rsx! {

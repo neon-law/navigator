@@ -1440,6 +1440,24 @@ mod tests {
         assert_eq!(out, EnsureOutcome::Created);
     }
 
+    #[test]
+    fn a_member_is_added_to_an_empty_or_malformed_policy_only_where_bindings_can_hold_it() {
+        let role = "roles/artifactregistry.reader";
+        let member = "serviceAccount:example-reader@example-project.iam.gserviceaccount.com";
+        let mut absent = serde_json::Value::Null;
+        upsert_member(&mut absent, role, member);
+        assert_eq!(
+            absent,
+            json!({"bindings": [{"role": role, "members": [member]}]})
+        );
+        assert!(policy_contains_member(&absent, role, member));
+
+        let mut malformed = json!({"bindings": "none"});
+        upsert_member(&mut malformed, role, member);
+        assert_eq!(malformed, json!({"bindings": "none"}));
+        assert!(!policy_contains_member(&malformed, role, member));
+    }
+
     #[tokio::test]
     async fn repo_iam_member_adds_when_absent_and_skips_when_present() {
         // Absent: get returns an empty policy → set fires.

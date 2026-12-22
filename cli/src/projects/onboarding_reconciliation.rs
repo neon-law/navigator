@@ -190,4 +190,74 @@ mod tests {
             ExitCode::FAILURE
         );
     }
+
+    #[tokio::test]
+    async fn a_checkout_that_cannot_be_reconciled_says_what_is_missing() {
+        let project = uuid::Uuid::from_u128(1).to_string();
+        let (server, _login) = site(json!([{ "id": project, "code": "matter" }])).await;
+        let dir = checkout(&server.uri(), true, "onboarding", ENVELOPE);
+        answer(
+            &server,
+            "POST",
+            &route(&project),
+            409,
+            json!({"error": "conflict"}),
+        )
+        .await;
+        let refused = reconcile(None, dir.path(), true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("conflict"), "{refused}");
+
+        let blob = dir
+            .path()
+            .join("blobs/onboarding/engagement-letter_signed.pdf.yaml");
+        std::fs::remove_file(blob).unwrap();
+        let missing = reconcile(None, dir.path(), true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("pointer is missing"), "{missing}");
+        let manifest = dir.path().join("navigator.yaml");
+        for (contents, expected) in [
+            ("- a list\n", "must be a mapping"),
+            (
+                "project:\n  host: site.example.test\n  name: matter\n",
+                "Declare project.esignature_retainer",
+            ),
+        ] {
+            std::fs::write(&manifest, contents).unwrap();
+            let error = reconcile(None, dir.path(), true)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_named_root_reconciles_the_current_directory() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::no_named_root_reconciles_the_current_directory"
+        )) {
+            return;
+        }
+        let project = uuid::Uuid::from_u128(1).to_string();
+        let (server, _login) = site(json!([{ "id": project, "code": "matter" }])).await;
+        answer(
+            &server,
+            "POST",
+            &route(&project),
+            200,
+            json!({"reconciled": true}),
+        )
+        .await;
+        let dir = checkout(&server.uri(), true, "onboarding", ENVELOPE);
+        std::env::set_current_dir(dir.path()).unwrap();
+        assert_eq!(run(None, &[], false).await, ExitCode::SUCCESS);
+        std::fs::remove_file("navigator.yaml").unwrap();
+        assert_eq!(run(None, &[], false).await, ExitCode::FAILURE);
+    }
 }

@@ -789,6 +789,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_publication_reads_back_by_post_and_provider_and_lists_once_confirmed() {
+        test_support::with_required_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let post_id = post(&db).await;
+            assert!(super::find(&db, post_id, "threads")
+                .await
+                .unwrap()
+                .is_none());
+            admit(&db, post_id, "threads").await.unwrap();
+            assert!(matches!(
+                admit(&db, post_id, "threads").await.unwrap(),
+                Admission::AlreadyInFlight(publication) if publication.attempt_count == 1
+            ));
+            let too_long = "t".repeat(257);
+            for task in ["  ", too_long.as_str()] {
+                assert!(matches!(
+                    super::record_provider_task(&db, post_id, "threads", task).await,
+                    Err(super::SocialPublicationError::InvalidConfirmation)
+                ));
+            }
+            let found = super::find(&db, post_id, "THREADS").await.unwrap().unwrap();
+            assert_eq!((found.post_id, found.state.as_str()), (post_id, "sending"));
+            assert_eq!(
+                super::publication_key(post_id, "Threads"),
+                format!("{post_id}_threads")
+            );
+
+            assert!(super::confirmed_links(&db, "threads", 10)
+                .await
+                .unwrap()
+                .is_empty());
+            let link = "https://www.threads.net/@synthetic/post/abc";
+            mark_confirmed(&db, post_id, "threads", "thread-1", Some(link))
+                .await
+                .unwrap();
+            let confirmed = super::confirmed_links(&db, "threads", 10).await.unwrap();
+            assert_eq!(confirmed.len(), 1);
+            assert_eq!(confirmed[0].permalink.as_deref(), Some(link));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn unsupported_provider_and_untrusted_confirmation_are_rejected() {
         test_support::with_required_postgres(async {
             let db = ApplicationStore::uninitialized();

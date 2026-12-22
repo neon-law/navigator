@@ -10,17 +10,6 @@ use crate::postgres::PostgresDb;
 /// The methods the schema admits, in the order a picker lists them.
 pub const METHODS: [&str; 3] = ["phone", "text", "email"];
 
-/// A method as the page names it.
-#[must_use]
-pub fn label(method: &str) -> &str {
-    match method {
-        "phone" => "Phone",
-        "text" => "Text",
-        "email" => "Email",
-        other => other,
-    }
-}
-
 /// The recorded preference of each of `person_ids` that has one.
 ///
 /// # Errors
@@ -68,4 +57,40 @@ pub async fn set(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_preference_is_kept_per_person_and_an_unknown_method_clears_it() {
+        crate::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let (person, other) = (Uuid::now_v7(), Uuid::now_v7());
+            for id in [person, other] {
+                sqlx::query(
+                    "INSERT INTO person (id,name,email) VALUES ($1,'Synthetic Contact',$2)",
+                )
+                .bind(id)
+                .bind(format!("{id}@example.com"))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            let read = || async { for_people(&pg, &[person, other]).await.unwrap() };
+
+            assert!(read().await.is_empty());
+            set(&pg, person, Some("phone")).await.unwrap();
+            set(&pg, person, Some("text")).await.unwrap();
+            assert_eq!(read().await, HashMap::from([(person, "text".to_owned())]));
+
+            set(&pg, person, Some("carrier pigeon")).await.unwrap();
+            assert!(read().await.is_empty());
+            set(&pg, other, Some("email")).await.unwrap();
+            set(&pg, other, None).await.unwrap();
+            assert!(read().await.is_empty());
+        })
+        .await;
+    }
 }

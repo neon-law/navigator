@@ -52,9 +52,7 @@ async fn configured_authority_fails_closed_when_postgres_is_unavailable() {
     reason = "one scenario drives every PostgreSQL People helper and its guard rails"
 )]
 async fn postgres_people_helpers_read_filter_write_and_guard_columns() {
-    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-        return;
-    };
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     Box::pin(PostgresDb::with_test_db(pg.clone(), async {
@@ -353,9 +351,7 @@ async fn postgres_people_helpers_read_filter_write_and_guard_columns() {
 
 #[tokio::test]
 async fn directory_views_join_firm_names_and_scope_to_visible_people() {
-    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-        return;
-    };
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -438,9 +434,7 @@ async fn directory_views_join_firm_names_and_scope_to_visible_people() {
 /// the end lands on the last page.
 #[tokio::test]
 async fn directory_offset_pages_report_the_total_and_the_slice() {
-    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-        return;
-    };
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -490,9 +484,7 @@ async fn directory_offset_pages_report_the_total_and_the_slice() {
 /// repeat — through tied names, under each sort direction.
 #[tokio::test]
 async fn directory_pages_walk_every_row_once_in_both_directions() {
-    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-        return;
-    };
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -557,9 +549,7 @@ async fn directory_pages_walk_every_row_once_in_both_directions() {
 
 #[tokio::test]
 async fn email_is_citext_matching_any_case_and_keeping_the_entered_casing() {
-    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-        return;
-    };
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -626,9 +616,7 @@ async fn email_is_citext_matching_any_case_and_keeping_the_entered_casing() {
 
 #[tokio::test]
 async fn editing_the_email_to_a_secondary_promotes_it_and_keeps_the_old_primary() {
-    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-        return;
-    };
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -682,9 +670,7 @@ async fn editing_the_email_to_a_secondary_promotes_it_and_keeps_the_old_primary(
 
 #[tokio::test]
 async fn firm_scoped_lookups_and_creates_see_only_firm_members() {
-    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-        return;
-    };
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -781,9 +767,7 @@ async fn a_sign_in_subject_already_held_is_refused_by_provider() {
 
 #[tokio::test]
 async fn writes_to_a_missing_person_return_nothing_and_the_directory_searches_former_members() {
-    let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-        return;
-    };
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     PostgresDb::with_test_db(pg.clone(), async {

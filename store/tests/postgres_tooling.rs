@@ -12,9 +12,7 @@ struct Database {
 
 #[tokio::test]
 async fn sandbox_credit_has_one_row_per_person_and_period() {
-    let Some(db) = Database::new().await else {
-        return;
-    };
+    let db = Database::new().await;
     db.pg.migrate_embedded(None).await.unwrap();
     let person = Uuid::new_v4();
     sqlx::query(
@@ -57,9 +55,7 @@ async fn sandbox_credit_has_one_row_per_person_and_period() {
 #[tokio::test]
 async fn deadline_category_upgrade_recovers_defaults_without_guessing_or_overwriting() {
     const RECOVERY: i64 = 20_261_106_120_000;
-    let Some(db) = Database::new().await else {
-        return;
-    };
+    let db = Database::new().await;
     let before_recovery = store::postgres::embedded_migrator()
         .iter()
         .map(|migration| migration.version)
@@ -137,7 +133,7 @@ async fn deadline_category_upgrade_recovers_defaults_without_guessing_or_overwri
 }
 
 impl Database {
-    async fn new() -> Option<Self> {
+    async fn new() -> Self {
         let port = store::test_support::postgres_test_port();
         let options = PgConnectOptions::new()
             .host("127.0.0.1")
@@ -164,12 +160,12 @@ impl Database {
         )
         .await
         .unwrap();
-        Some(Self {
+        Self {
             admin,
             pool,
             name,
             pg,
-        })
+        }
     }
 
     async fn close(self) {
@@ -187,9 +183,7 @@ impl Database {
 
 #[tokio::test]
 async fn concurrent_operator_runs_keep_the_connection_limit() {
-    let Some(db) = Database::new().await else {
-        return;
-    };
+    let db = Database::new().await;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("20261012000000_pause.sql"),
@@ -230,9 +224,7 @@ async fn concurrent_operator_runs_keep_the_connection_limit() {
 
 #[tokio::test]
 async fn driver_preserves_types_rolls_back_and_bounds_the_pool() {
-    let Some(db) = Database::new().await else {
-        return;
-    };
+    let db = Database::new().await;
     sqlx::raw_sql(
         "CREATE TABLE sample (id UUID PRIMARY KEY, at TIMESTAMPTZ NOT NULL, body JSONB NOT NULL)",
     )
@@ -282,9 +274,7 @@ async fn driver_preserves_types_rolls_back_and_bounds_the_pool() {
 
 #[tokio::test]
 async fn timestamped_runner_serializes_checksums_and_recovers_failed_ddl() {
-    let Some(db) = Database::new().await else {
-        return;
-    };
+    let db = Database::new().await;
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("20261012000000_create_sample.sql");
     std::fs::write(&first, "CREATE TABLE sample (id INT PRIMARY KEY);").unwrap();
@@ -375,9 +365,7 @@ async fn timestamped_runner_serializes_checksums_and_recovers_failed_ddl() {
 
 #[tokio::test]
 async fn driver_projects_age_vector_citext_and_full_text_types() {
-    let Some(db) = Database::new().await else {
-        return;
-    };
+    let db = Database::new().await;
     let mut connection = db.pool.acquire().await.unwrap();
     sqlx::raw_sql("CREATE EXTENSION age; CREATE EXTENSION vector; CREATE EXTENSION citext; LOAD 'age'; SET search_path=ag_catalog, public; SELECT create_graph('driver_graph');")
         .execute(&mut *connection).await.unwrap();
@@ -462,9 +450,7 @@ async fn catalog(pool: &PgPool) -> Vec<String> {
 
 #[tokio::test]
 async fn checked_in_migrations_install_fresh_and_rerun_idempotently() {
-    let Some(db) = Database::new().await else {
-        return;
-    };
+    let db = Database::new().await;
     db.pg.migrate_embedded(None).await.unwrap();
     let installed = ledger(&db.pool).await;
     let expected = store::postgres::embedded_migrator()
@@ -511,12 +497,8 @@ async fn checked_in_migrations_install_fresh_and_rerun_idempotently() {
 
 #[tokio::test]
 async fn a_schema_sql_install_runs_current_only_after_verified_adoption() {
-    let Some(target) = Database::new().await else {
-        return;
-    };
-    let Some(reference) = Database::new().await else {
-        return;
-    };
+    let target = Database::new().await;
+    let reference = Database::new().await;
     sqlx::raw_sql(store::postgres_schema::canonical_schema())
         .execute(&target.pool)
         .await
@@ -555,9 +537,7 @@ async fn a_schema_sql_install_runs_current_only_after_verified_adoption() {
 
 #[tokio::test]
 async fn template_pin_upgrade_refuses_orphans_then_preserves_repaired_rows() {
-    let Some(db) = Database::new().await else {
-        return;
-    };
+    let db = Database::new().await;
     db.pg
         .migrate_embedded(Some(20_261_016_123_000))
         .await

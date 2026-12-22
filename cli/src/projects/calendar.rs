@@ -1053,4 +1053,86 @@ mod tests {
             "/app/api/calendars/register refused: 409 Conflict: already registered"
         );
     }
+
+    /// The dated agenda reports each source it could not read and exits non-zero;
+    /// a date beside a subcommand, or one that does not parse, is refused.
+    #[tokio::test]
+    async fn the_dated_agenda_exits_on_what_it_could_not_read() {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        let _login = crate::projects::test_login::signed_in(&uri).await;
+        let dated = ["--host", &uri, "--date", "2030-06-01", "--timezone", "UTC"];
+        assert_eq!(personal(&dated).await, ExitCode::FAILURE);
+        let json = [&dated[..], &["--json"]].concat();
+        assert_eq!(personal(&json).await, ExitCode::FAILURE);
+        let beside = [&dated[..], &["access"]].concat();
+        assert_eq!(personal(&beside).await, ExitCode::FAILURE);
+        assert_eq!(
+            personal(&["--host", &uri, "--date", "someday"]).await,
+            ExitCode::FAILURE
+        );
+        let asked: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| request.url.path().to_owned())
+            .collect();
+        assert!(asked
+            .iter()
+            .any(|route| route.ends_with("/calendars/events")));
+    }
+
+    /// With no subcommand the attorney's own agenda is listed. A search without a
+    /// Project names each source the site refused.
+    #[tokio::test]
+    async fn personal_events_and_search_report_the_signed_in_attorneys_sources() {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        let _login = crate::projects::test_login::signed_in(&uri).await;
+        let window = |day: &str| -> Instant { format!("2030-06-{day}T00:00:00Z").parse().unwrap() };
+        let report = search_window(Some(&uri), None, window("01"), window("02"))
+            .await
+            .unwrap();
+        assert_eq!(report["complete"], false);
+        assert_eq!(report["project"], Value::Null);
+        assert!(report["personal"]["error"].is_string(), "{report}");
+        reply(&server, "/app/api/calendars/events", 200, json!([])).await;
+        assert_eq!(personal(&["--host", &uri]).await, ExitCode::SUCCESS);
+    }
+
+    /// A Project's blocked calendar exits non-zero, a file without an invitation
+    /// is refused, and a Project that cannot be named stops before any request.
+    #[tokio::test]
+    async fn project_verbs_exit_on_blocked_access_and_unusable_targets() {
+        let server = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let blocked = json!({"attorneys": [{"missing": "scope"}]});
+        reply(&server, "/app/api/calendars/access", 200, blocked).await;
+        assert_eq!(project(&server, &["access"]).await, ExitCode::FAILURE);
+        let folder = tempfile::tempdir().unwrap();
+        let empty = folder.path().join("empty.ics");
+        std::fs::write(&empty, "BEGIN:VCALENDAR\nEND:VCALENDAR\n").unwrap();
+        let empty = empty.to_str().unwrap();
+        assert_eq!(
+            project(&server, &["reconcile-invitation", empty]).await,
+            ExitCode::FAILURE
+        );
+        let unnamed = Project::try_parse_from(["calendar", "access"]).unwrap();
+        assert_eq!(unnamed.args.run().await, ExitCode::FAILURE);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_site_names_the_route_it_was_asked_for() {
+        let error = post(
+            "http://127.0.0.1:1",
+            "t",
+            "/app/api/calendars/access",
+            json!({}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "request /app/api/calendars/access");
+    }
 }

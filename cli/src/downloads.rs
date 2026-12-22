@@ -1333,26 +1333,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // No such file.
         let missing = dir.path().join("2026.10.12_complaint.pdf");
-        let missing = match file_preamble(&missing, "filing", None) {
-            Err(error) => error.to_string(),
-            Ok(_) => panic!("a missing file must refuse"),
-        };
+        let missing = file_preamble(&missing, "filing", None)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(missing.contains("no such file"), "{missing}");
         // A credential-shaped file refuses with the keychain message.
         let credential = write_file(dir.path(), "firm-api.pem", b"secret");
-        let refused = match file_preamble(&credential, "filing", None) {
-            Err(error) => error.to_string(),
-            Ok(_) => panic!("a credential must refuse"),
-        };
+        let refused = file_preamble(&credential, "filing", None)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(refused.contains("refusing to file"), "{refused}");
         assert!(refused.contains("keychain"), "{refused}");
         // An extensionless file with no --slug refuses rather than guessing
         // — a proposed document name must carry the source extension.
         let undated = write_file(dir.path(), "complaint", b"complaint bytes");
-        let refused = match file_preamble(&undated, "filing", None) {
-            Err(error) => error.to_string(),
-            Ok(_) => panic!("an extensionless file without --slug must refuse"),
-        };
+        let refused = file_preamble(&undated, "filing", None)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(refused.contains("pass --slug when filing"), "{refused}");
     }
 
@@ -1419,7 +1419,7 @@ mod tests {
             b"complaint",
         );
         let local_sha = model::documents::sha256_hex(b"complaint");
-        let refused = match file_document(
+        let refused = file_document(
             &original,
             "2026.10.12_complaint-annulment.pdf",
             &local_sha,
@@ -1427,10 +1427,8 @@ mod tests {
             &"f".repeat(64),
             false,
             Some(trash.path()),
-        ) {
-            Err(error) => error.to_string(),
-            Ok(_) => panic!("a digest mismatch must refuse"),
-        };
+        );
+        let refused = refused.err().unwrap().to_string();
         assert!(refused.contains("was NOT moved to the Trash"), "{refused}");
         assert!(original.exists(), "the original stays put");
         assert!(std::fs::read_dir(trash.path()).unwrap().next().is_none());
@@ -1661,5 +1659,76 @@ mod tests {
         std::fs::remove_file(dir.path().join("gone.pdf")).unwrap();
         let error = clean_confirmed(dir.path(), &[&gone], Some(trash.path())).unwrap_err();
         assert!(error.to_string().contains("1 confirmed matches"), "{error}");
+    }
+
+    #[test]
+    fn a_verdict_that_never_files_names_what_to_do_instead() {
+        let credential = classify("firm-api.pem");
+        assert_eq!(credential.action(None), "Keep outside matter files");
+        let lock = "~$index.docx";
+        assert_eq!(super::proposed_kind(&classify(lock), lock), "unclassified");
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_read_filed_or_moved_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.pdf");
+        for error in [
+            super::file_sha256(&gone).unwrap_err(),
+            super::file_modified_on(&gone).unwrap_err(),
+            move_to_trash(&gone, Some(&dir.path().join("trash"))).unwrap_err(),
+        ] {
+            assert!(format!("{error:#}").contains("gone.pdf"), "{error:#}");
+        }
+        assert_eq!(super::where_froms(&gone), None);
+        let folder = file_preamble(dir.path(), "filing", None).err().unwrap();
+        assert!(
+            folder.to_string().contains("not a regular file"),
+            "{folder}"
+        );
+        let notice = write_file(dir.path(), "notice.pdf", b"notice");
+        let blocked = move_to_trash(&notice, Some(&notice)).unwrap_err();
+        assert!(blocked.to_string().starts_with("prepare the Trash at"));
+        assert!(notice.is_file());
+    }
+
+    #[test]
+    fn a_sweep_from_a_date_keeps_only_what_changed_since() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "old.pdf", b"old");
+        let past = std::time::UNIX_EPOCH + std::time::Duration::from_hours(24);
+        let old = std::fs::File::options()
+            .write(true)
+            .open(dir.path().join("old.pdf"));
+        old.unwrap().set_modified(past).unwrap();
+        write_file(dir.path(), "new.pdf", b"new");
+        let swept = scan_dir(dir.path(), chrono::NaiveDate::from_ymd_opt(2026, 1, 1)).unwrap();
+        let names: Vec<_> = swept.iter().map(|row| row.filename.as_str()).collect();
+        assert_eq!(names, ["new.pdf"]);
+    }
+
+    #[tokio::test]
+    async fn a_clean_reads_only_the_named_matter() {
+        use crate::projects::test_login::{answer, site};
+        let (named, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let (server, _login) = site(serde_json::json!([
+            {"id": named, "code": "example"}, {"id": other, "code": "other"}
+        ]))
+        .await;
+        let documents = format!("/app/api/projects/{named}/documents");
+        answer(&server, "GET", &documents, 200, serde_json::json!([])).await;
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "loose.pdf", b"loose");
+        let base = server.uri();
+        let project = Some("example");
+        super::clean_already_filed(dir.path(), project, false, &base, "synthetic", None)
+            .await
+            .unwrap();
+        let asked = server.received_requests().await.unwrap();
+        let other = other.to_string();
+        assert!(!asked
+            .iter()
+            .any(|request| request.url.path().contains(&other)));
+        assert!(dir.path().join("loose.pdf").is_file());
     }
 }

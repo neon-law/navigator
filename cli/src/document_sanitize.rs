@@ -1342,10 +1342,7 @@ mod tests {
                 &tools,
             )
         };
-        let refusal = |manifest: Option<&str>| match attempt(manifest) {
-            Ok(_) => panic!("{manifest:?} sanitized"),
-            Err(error) => format!("{error:#}"),
-        };
+        let refusal = |manifest: Option<&str>| format!("{:#}", attempt(manifest).err().unwrap());
         assert!(refusal(None).contains("run from a Project checkout"));
         assert!(refusal(Some(
             "project:\n  name: other-matter\n  host: www.neonlaw.com\n  brand: neon\n"

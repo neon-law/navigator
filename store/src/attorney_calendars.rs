@@ -455,6 +455,50 @@ mod tests {
     }
 
     #[test]
+    fn calendar_kinds_read_back_from_their_stored_names_and_busy_time_sorts_by_start() {
+        use super::{AttorneyCalendarError, CalendarKind};
+        for kind in [
+            CalendarKind::Primary,
+            CalendarKind::FreeBusy,
+            CalendarKind::Booking,
+        ] {
+            assert_eq!(CalendarKind::parse(kind.as_str()), Some(kind));
+        }
+        assert_eq!(CalendarKind::parse("shared"), None);
+        assert!(matches!(
+            AttorneyCalendarError::from(crate::postgres::PostgresError::Configuration),
+            AttorneyCalendarError::NotConfigured
+        ));
+
+        let start = at("2026-11-01T15:00:00Z");
+        let end = at("2026-11-01T16:00:00Z");
+        let block = |source: &str, from: &str| SourceBlock {
+            source: source.into(),
+            role: "lawyer".into(),
+            calendar_id: Some("ada@example.com".into()),
+            start: at(from),
+            end,
+        };
+        let report = schedule(
+            vec![],
+            vec![
+                block("Deposition", "2026-11-01T15:30:00Z"),
+                block("Client call", "2026-11-01T15:30:00Z"),
+                block("Hearing", "2026-11-01T15:10:00Z"),
+            ],
+            &[],
+            start,
+            end,
+        );
+        let order: Vec<_> = report
+            .busy
+            .iter()
+            .map(|busy| busy.source.as_str())
+            .collect();
+        assert_eq!(order, ["Hearing", "Client call", "Deposition"]);
+    }
+
+    #[test]
     fn a_blank_title_is_not_a_duplicate() {
         assert!(duplicate_titles(&["  ".into(), String::new()]).is_empty());
     }
@@ -522,9 +566,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn sign_in_records_one_primary_and_keeps_an_extra_calendar_freebusy() {
-        let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-            return;
-        };
+        let (options, database) = crate::postgres::fixtures::fresh_schema().await;
         let pg = crate::postgres::PostgresDb::connect(options.database(&database))
             .await
             .unwrap();
@@ -653,9 +695,7 @@ mod tests {
 
     #[tokio::test]
     async fn sign_in_records_a_workspace_mailbox_and_skips_consumer_gmail() {
-        let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-            return;
-        };
+        let (options, database) = crate::postgres::fixtures::fresh_schema().await;
         let pg = crate::postgres::PostgresDb::connect(options.database(&database))
             .await
             .unwrap();

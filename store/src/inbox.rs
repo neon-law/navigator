@@ -3584,6 +3584,37 @@ let world = world(&db).await;
         });
     }
 
+    #[tokio::test]
+    async fn authority_checks_refuse_people_projects_and_outcomes_that_do_not_exist() {
+        #[rustfmt::skip]
+        with_native_inbox_fixture!(db, pg, {
+let world = world(&db).await;
+        let gone = Uuid::now_v7();
+        assert!(!participant_still_may_reply(&db, gone, Some(world.project)).await.unwrap());
+        assert!(!participant_still_may_reply(&db, world.client, Some(world.project)).await.unwrap());
+        assert!(!reply_actor_authorized(&db, gone, world.firm, Some(world.project)).await.unwrap());
+        let admin = load_person(&db, world.admin).await.unwrap();
+        assert!(triage_reviewer_may_assign(&db, &admin, world.project).await.unwrap());
+        assert!(!triage_reviewer_may_assign(&db, &admin, gone).await.unwrap());
+
+        let message = inbound(world.firm, channel::EMAIL, "fixture-account", "authority-1", "client@example.com");
+        let ingested = ingest_inbound(&db, &message).await.unwrap();
+        assert!(matches!(
+            mark_processed(&db, ingested.message_id, route::NEF, Utc::now(), Some("shrugged")).await,
+            Err(InboxError::InvalidRoute(spelling)) if spelling == "shrugged"
+        ));
+
+        // A Conversation without a stored association falls back to the address; a channel with no address book has no sender.
+        let mut conversation = conversation_by_id(&db, ingested.conversation_id).await.unwrap().unwrap();
+        conversation.person_id = None;
+        let by_address = sender_identity(&db, &conversation).await.unwrap().unwrap();
+        assert_eq!(by_address.person_id, world.client);
+        conversation.channel = channel::X.into();
+        assert!(sender_identity(&db, &conversation).await.unwrap().is_none());
+
+        });
+    }
+
     /// Counts Person rows holding an exact email — the auto-create dedup
     /// probe for the tests below.
     async fn person_count(pg: &crate::postgres::PostgresDb, email: &str) -> i64 {
@@ -4305,6 +4336,40 @@ let world = world(&db).await;
                 "{actor}"
             );
         }
+
+        });
+    }
+
+    #[tokio::test]
+    async fn notes_and_replies_need_a_body_a_working_role_and_an_assigned_project() {
+        #[rustfmt::skip]
+        with_native_inbox_fixture!(db, pg, {
+let world = world(&db).await;
+        let assigned = assigned_sms(&db, &world).await;
+        let message = inbound(world.firm, channel::SMS, "fixture-account", "sms-unassigned", "sms:another-sender");
+        let unassigned = ingest_inbound(&db, &message).await.unwrap().conversation_id;
+
+        assert!(matches!(post_note(&db, world.lawyer, assigned, "  ").await, Err(InboxError::Empty)));
+        assert!(matches!(queue_reply(&db, world.lawyer, assigned, " ", purpose::MATTER).await, Err(InboxError::Empty)));
+        assert!(matches!(post_note(&db, world.client, assigned, "A note.").await, Err(InboxError::Denied)));
+        assert!(matches!(queue_reply(&db, world.client, assigned, "A reply.", purpose::MATTER).await, Err(InboxError::Denied)));
+        // A conversation no Project holds takes neither a note nor a reply.
+        assert!(matches!(post_note(&db, world.lawyer, unassigned, "A note.").await, Err(InboxError::Denied)));
+        assert!(matches!(queue_reply(&db, world.lawyer, unassigned, "A reply.", purpose::MATTER).await, Err(InboxError::Denied)));
+        assert!(matches!(
+            assign_for_triage_review(&db, world.owner, unassigned, world.foreign_project).await,
+            Err(InboxError::CrossFirm)
+        ));
+        assert!(matches!(
+            assign_for_triage_review(&db, world.owner, unassigned, Uuid::now_v7()).await,
+            Err(InboxError::NotFound)
+        ));
+
+        // Only bytes already held outside any Project earn a Firm's attachment receipt.
+        assert!(matches!(
+            crate::postgres::inbox::record_attachment_receipt_on(&pg, world.firm, Uuid::now_v7(), "sha-missing").await,
+            Err(InboxError::Denied)
+        ));
 
         });
     }
@@ -6313,6 +6378,96 @@ let world = world(&db).await;
                 .unwrap(),
             0
         );
+
+        });
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One Message is walked through each filing state.
+    async fn a_message_is_unfiled_then_on_file_then_a_duplicate_as_filings_land() {
+        use filing::FilingStatus;
+        #[rustfmt::skip]
+        with_native_inbox_fixture!(db, pg, {
+let world = world(&db).await;
+        let file = |project: Uuid, source: String, asset: Option<Uuid>| {
+            let pg = pg.clone();
+            async move {
+                sqlx::query(
+                    "INSERT INTO communication (id, project_id, channel, direction, body, source_ref,
+                     asset_id, occurred_at, inserted_at, updated_at)
+                     VALUES ($1, $2, 'email', 'inbound', 'Synthetic filing', $3, $4, now(), now(), now())",
+                )
+                .bind(Uuid::now_v7())
+                .bind(project)
+                .bind(source)
+                .bind(asset)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+        };
+        let message = inbound(world.firm, channel::EMAIL, "fixture-account", "<filing-status@example.test>", "client@example.com");
+        let ingested = ingest_inbound(&db, &message).await.unwrap();
+        let detail = intake_detail(&db, world.lawyer, ingested.conversation_id).await.unwrap();
+        let (conversation, inbox_message) = (detail.conversation, detail.messages[0].clone());
+        let status = || async {
+            let found = filing::message_filing(&db, world.lawyer, Role::Lawyer, &conversation, &inbox_message).await.unwrap();
+            (found.status, found.evidence.map(|evidence| (evidence.project.id, evidence.original.is_some(), evidence.attachments.len())))
+        };
+
+        assert_eq!(status().await, (FilingStatus::NotFiled, None));
+        let mut stray = inbox_message.clone();
+        stray.conversation_id = Uuid::now_v7();
+        assert!(matches!(
+            filing::message_filing(&db, world.lawyer, Role::Lawyer, &conversation, &stray).await,
+            Err(InboxError::NotFound)
+        ));
+
+        // A filing whose original sits on another Project is not evidence for this one.
+        let elsewhere = Uuid::now_v7();
+        sqlx::query("INSERT INTO asset (id, project_id, storage_key, content_type, byte_size, sha256_hex) VALUES ($1, $2, 'synthetic/filing-status', 'message/rfc822', 1, 'sha-filing-status')")
+            .bind(elsewhere)
+            .bind(world.other_project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        file(world.project, "eml:<filing-status@example.test>".into(), Some(elsewhere)).await;
+        assert_eq!(status().await, (FilingStatus::NotFiled, None));
+        sqlx::query("UPDATE communication SET retired_at = now(), retired_by = $2, retirement_reason = 'Synthetic refiling' WHERE project_id = $1")
+            .bind(world.project)
+            .bind(world.lawyer)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+
+        file(world.project, format!("inbox:{}", inbox_message.id), None).await;
+        assert_eq!(status().await, (FilingStatus::OnFile, Some((world.project, false, 0))));
+        // A lawyer outside the Project is shown no evidence from it.
+        let unseen = filing::message_filing(&db, world.outsider, Role::Lawyer, &conversation, &inbox_message).await.unwrap();
+        assert!(unseen.status == FilingStatus::NotFiled && unseen.evidence.is_none());
+
+        file(world.project, "gmail:fixture-account:<filing-status@example.test>".into(), None).await;
+        assert_eq!(status().await, (FilingStatus::Duplicate, None));
+
+        // Firm intake has no personal mailbox owner, so Gmail holds nothing to archive for it.
+        assert!(matches!(
+            filing::gmail_personal_target(&db, world.lawyer, conversation.id).await,
+            Err(InboxError::NotFound)
+        ));
+        assert!(matches!(
+            filing::record_gmail_archive(world.lawyer, conversation.id, &[inbox_message.id]).await,
+            Err(InboxError::NotFound)
+        ));
+        let labels = [
+            FilingStatus::NotFiled,
+            FilingStatus::AwaitingAttachments,
+            FilingStatus::Duplicate,
+            FilingStatus::OnFile,
+            FilingStatus::Archived,
+        ]
+        .map(FilingStatus::label);
+        assert_eq!(labels[3], "On file");
+        assert_eq!(labels.iter().collect::<std::collections::BTreeSet<_>>().len(), 5);
 
         });
     }

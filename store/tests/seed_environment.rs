@@ -4,10 +4,10 @@
 //! handle, so a seed step that reached `SurrealDB` would fail. They assert the
 //! public project and participation read seams.
 //!
-//! Every test drives [`store::seed::seed_environment_with`] rather than
-//! `seed_environment`, so the deployment profile is an argument instead of a
-//! read of process environment. A sourced `.devx/env` would otherwise decide
-//! what these tests assert.
+//! Tests that seed sample matters drive [`store::seed::seed_environment_with`]
+//! rather than `seed_environment`, so the deployment profile is an argument
+//! instead of a read of process environment. A sourced `.devx/env` would
+//! otherwise decide what these tests assert.
 
 use std::sync::Arc;
 
@@ -1025,6 +1025,82 @@ async fn a_respelled_firm_name_renames_the_existing_anchor_in_place() {
                 "{legal_entities:?}"
             );
         }
+    })
+    .await;
+}
+
+/// The brand binary's entry point applies the production seed, and the sample
+/// portfolio is a separate layer on top of it.
+#[tokio::test]
+async fn the_startup_seed_holds_no_sample_matter_until_the_portfolio_layer_runs() {
+    store::test_support::with_postgres(async {
+        let application_store = store::application_store::ApplicationStore::uninitialized();
+        let storage = storage().await;
+        store::seed::seed_environment(
+            &application_store,
+            &storage,
+            DeploymentEnvironment::Production,
+            store::seed::BrandSeed::Neon,
+        )
+        .await
+        .unwrap();
+        assert!(projects::all(&application_store).await.unwrap().is_empty());
+
+        let report = store::seed::seed_sample_portfolio(&application_store, &storage)
+            .await
+            .unwrap();
+        let seeded = projects::all(&application_store).await.unwrap();
+        for code in store::seed::sample_matter_codes() {
+            assert!(seeded.iter().any(|project| project.code == code), "{code}");
+        }
+        assert_eq!(report.projects_inserted, seeded.len());
+    })
+    .await;
+}
+
+/// A sample participation that drifted in a persisted database is restored on the next boot.
+#[tokio::test]
+async fn a_drifted_sample_participation_is_restored_on_the_next_boot() {
+    store::test_support::with_postgres(async {
+        let application_store = store::application_store::ApplicationStore::uninitialized();
+        let storage = storage().await;
+        let seed = || {
+            store::seed::seed_environment_with(
+                &application_store,
+                &storage,
+                DeploymentEnvironment::Dev,
+                store::seed::BrandSeed::Neon,
+            )
+        };
+        seed().await.unwrap();
+        let clerk = persons::find_by_email_ci(&application_store, "clerk@neonlaw.com")
+            .await
+            .unwrap()
+            .unwrap();
+        let matter =
+            projects::find_by_code(&application_store, store::seed::SAMPLE_LITIGATION_CODE)
+                .await
+                .unwrap()
+                .unwrap();
+        let seeded = projects::participation_for_person(&application_store, clerk.id, matter.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(seeded.participation, "clerk");
+        projects::update_participation(&application_store, seeded.id, clerk.id, "lawyer")
+            .await
+            .unwrap();
+
+        let report = seed().await.unwrap();
+        let restored = projects::participation_for_person(&application_store, clerk.id, matter.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (restored.id, restored.participation.as_str()),
+            (seeded.id, "clerk")
+        );
+        assert_eq!(report.person_project_roles_inserted, 0);
     })
     .await;
 }

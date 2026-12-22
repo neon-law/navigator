@@ -1402,16 +1402,16 @@ mod tests {
                 else {
                     continue;
                 };
-                let page_name = title.strip_prefix("{site_name} | ").unwrap_or_else(|| {
-                    panic!(
-                        "{}/{page}.yaml head_title {title:?} must read `{{site_name}} | Page`",
-                        key.as_str()
-                    )
-                });
+                let key_name = key.as_str();
+                let page_name = title.strip_prefix("{site_name} | ");
+                assert!(
+                    page_name.is_some(),
+                    "{key_name}/{page}.yaml head_title {title:?} must read `{{site_name}} | Page`"
+                );
+                let page_name = page_name.unwrap_or_default();
                 assert!(
                     !page_name.trim().is_empty() && !page_name.contains("{site_name}"),
-                    "{}/{page}.yaml head_title {title:?} names the page once, after the brand",
-                    key.as_str()
+                    "{key_name}/{page}.yaml head_title {title:?} names the page once, after the brand",
                 );
             }
         }
@@ -1505,10 +1505,10 @@ mod tests {
             for page in key.catalog_pages() {
                 let yaml = catalog_yaml(*key, page).expect("shipped catalog");
                 for referenced in views::locales::shared::referenced_keys(yaml) {
+                    let key_name = key.as_str();
                     assert!(
                         catalog.lookup(key.as_str(), &referenced).is_some(),
-                        "{} `{page}` references `{referenced}`, which the shared catalog does not define",
-                        key.as_str()
+                        "{key_name} `{page}` references `{referenced}`, which the shared catalog does not define",
                     );
                 }
                 views::locales::shared::resolve_references(yaml, catalog, key.as_str())
@@ -1583,15 +1583,14 @@ mod tests {
     fn every_registry_key_has_every_required_catalog_file() {
         for key in BrandKey::ALL {
             for page in key.catalog_pages() {
-                let yaml = catalog_yaml(*key, page).unwrap_or_else(|| {
-                    panic!(
-                        "{} is missing locales/en/{}/{page}.yaml",
-                        key.as_str(),
-                        key.as_str()
-                    )
-                });
-                parse_locale_file(page, yaml)
-                    .unwrap_or_else(|err| panic!("{} `{page}`: {err}", key.as_str()));
+                let key_name = key.as_str();
+                let yaml = catalog_yaml(*key, page);
+                assert!(
+                    yaml.is_some(),
+                    "{key_name} is missing locales/en/{key_name}/{page}.yaml"
+                );
+                let parsed = parse_locale_file(page, yaml.unwrap_or_default());
+                assert!(parsed.is_ok(), "{key_name} `{page}`: {:?}", parsed.err());
             }
         }
     }
@@ -1609,11 +1608,11 @@ mod tests {
             let declares_band = catalog_yaml(*key, "services")
                 .expect("a brand shipping `services` ships the file")
                 .contains("kind: services");
+            let key_name = key.as_str();
             assert_eq!(
                 declares_band,
                 services_catalog(branding).is_some(),
-                "{}: a `kind: services` band and a services catalog ship together",
-                key.as_str()
+                "{key_name}: a `kind: services` band and a services catalog ship together",
             );
         }
     }
@@ -1781,10 +1780,10 @@ mod tests {
                         && path.file_name().is_some_and(|name| name == "home.yaml")
                         && include_str!("../../server/sites/guieb-shook/legal/accessibility.html")
                             .contains(&format!(r#"href="{found}""#));
+                    let file = path.display();
                     assert!(
                         found == dial || published_accessibility_line,
-                        "Unexpected phone link in {}",
-                        path.display()
+                        "Unexpected phone link in {file}"
                     );
                 }
             }
@@ -2455,15 +2454,15 @@ mod tests {
                 let yaml = catalog_yaml(*key, stem).expect("declared catalog exists");
                 views::locales::parse_locale_file(stem, yaml).expect("typed catalog");
             }
+            let key_name = key.as_str();
             assert!(
                 !home(branding).heading.is_empty(),
-                "{} home renders",
-                key.as_str()
+                "{key_name} home renders",
             );
+            let key_name = key.as_str();
             assert!(
                 !dyd_page_text(&legal_services(branding)).is_empty(),
-                "{} services renders",
-                key.as_str()
+                "{key_name} services renders",
             );
         }
     }
@@ -2486,10 +2485,10 @@ mod tests {
                 "we always win",
                 "guarantee that",
             ] {
+                let key_name = key.as_str();
                 assert!(
                     !text.contains(promise),
-                    "{} promises an outcome: {promise:?}",
-                    key.as_str()
+                    "{key_name} promises an outcome: {promise:?}",
                 );
             }
         }
@@ -2552,17 +2551,15 @@ mod tests {
         for key in views::brand::BrandKey::ALL {
             let branding = key.resolve_branding(&views::brand::DEFAULT_BRANDING);
             let firm = "Guieb & Shook P.C.";
+            let key_name = key.as_str();
             assert_eq!(
-                branding.firm.legal_entity,
-                firm,
-                "{} names the firm",
-                key.as_str()
+                branding.firm.legal_entity, firm,
+                "{key_name} names the firm",
             );
+            let key_name = key.as_str();
             assert_ne!(
-                branding.firm.site_name,
-                branding.firm.legal_entity,
-                "{} publishes a public brand name distinct from its legal entity",
-                key.as_str()
+                branding.firm.site_name, branding.firm.legal_entity,
+                "{key_name} publishes a public brand name distinct from its legal entity",
             );
         }
     }
@@ -2724,8 +2721,7 @@ mod tests {
         let vesta = render_services(&views::brand::VESTA_BRANDING);
         assert!(
             !vesta.contains("fm-onramp"),
-            "vesta renders no on-ramp markup: {}",
-            &vesta[..vesta.len().min(2000)]
+            "vesta renders no on-ramp markup"
         );
     }
 
@@ -2782,11 +2778,8 @@ mod tests {
             panic!("a photo strip then a figures band");
         };
         assert_eq!(photos[0].alt, "An example office");
-        assert!(
-            photos[0].src.ends_with("img/example.jpg"),
-            "{}",
-            photos[0].src
-        );
+        let src = &photos[0].src;
+        assert!(src.ends_with("img/example.jpg"), "{src}");
         assert_eq!(
             (anchor.as_str(), heading.as_str()),
             ("figures", "By the numbers")

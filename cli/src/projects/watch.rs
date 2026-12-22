@@ -1189,7 +1189,8 @@ exec '{}' "$@"
         std::fs::write(
             seed.join("navigator.yaml"),
             format!("project:\n  name: matter\n  host: {host}\n"),
-        )?;
+        )
+        .unwrap();
         std::fs::create_dir_all(seed.join(".agents/skills/fixture"))?;
         std::fs::write(seed.join(SKILL_PATH), SKILL_BYTES)?;
         command(&seed, "git", &["add", "navigator.yaml", SKILL_PATH]).await?;
@@ -1305,7 +1306,8 @@ exec '{}' "$@"
             std::fs::write(
                 root.join(code).join("navigator.yaml"),
                 format!("project: {code}\nhost: {declared_host}\n"),
-            )?;
+            )
+            .unwrap();
         }
         std::fs::write(root.join("occupied"), b"local work")?;
         let projects = serde_json::from_value(serde_json::json!([
@@ -1316,7 +1318,7 @@ exec '{}' "$@"
             {"code": "closed", "status": "closed", "repository_url": "https://forge.example.test/closed"},
             {"code": "closed-missing", "status": "closed"},
             {"code": "other-host", "status": "open"}
-        ]))?;
+        ])).unwrap();
         let report = checkout_preview(root, host, projects)?;
         assert_eq!(
             report
@@ -1435,6 +1437,26 @@ exec '{}' "$@"
         std::fs::write(root.join(".jj"), "not a store")?;
         assert_eq!(update().await, "jj metadata is not a directory");
         Ok(())
+    }
+
+    /// Only an https or ssh remote with a plain path names a repository: an
+    /// escaped or relative path, another transport, a query, a fragment, and
+    /// an embedded password each identify nothing.
+    #[test]
+    fn a_remote_with_an_ambiguous_path_or_transport_identifies_no_repository() {
+        let plain = "https://forge.example.test/example/sample-matter";
+        assert!(repository_identity(plain).is_some());
+        for remote in [
+            "https://forge.example.test/example/sample%2Dmatter",
+            "https://forge.example.test/example/../sample-matter",
+            "git://forge.example.test/example/sample-matter",
+            "https://forge.example.test/example/sample-matter?ref=main",
+            "https://forge.example.test/example/sample-matter#readme",
+            "https://reader:word@forge.example.test/example/sample-matter",
+        ] {
+            assert_eq!(repository_identity(remote), None, "{remote}");
+            assert!(!same_repository(remote, plain), "{remote}");
+        }
     }
 
     #[test]
@@ -1692,7 +1714,8 @@ exec '{}' "$@"
         std::fs::set_permissions(
             &blocked,
             std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )?;
+        )
+        .unwrap();
         Ok(())
     }
 
@@ -1756,7 +1779,7 @@ exec '{}' "$@"
                  asset_id: {asset}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 4\n",
                 "ab".repeat(32)
             ),
-        )?;
+        ).unwrap();
         Mock::given(method("GET"))
             .and(path(format!("/app/api/authorities/{authority}/archive")))
             .respond_with(ResponseTemplate::new(200).set_body_string("nope"))
@@ -1821,7 +1844,8 @@ exec '{}' "$@"
         std::fs::set_permissions(
             &blocked,
             std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )?;
+        )
+        .unwrap();
         let missing = command(&dir, "navigator-missing-binary", &["--version"])
             .await
             .unwrap_err();
@@ -2108,5 +2132,57 @@ exec '{}' "$@"
             run_sync(&server.uri(), Some(temp.path()), false, false).await,
             ExitCode::FAILURE
         );
+    }
+
+    /// A verified copy is remembered without a download, and Git in a missing folder is named.
+    #[tokio::test]
+    async fn bytes_matching_their_pointer_are_adopted_without_a_download() -> Result<()> {
+        let _jj = jj_stand_in();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let error = git_output(&dir.join("absent"), &["status"])
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "run git status");
+
+        let server = MockServer::start().await;
+        let project = Uuid::new_v4();
+        let inventory = json!([{"id": project, "code": "sample-matter"}]);
+        answer(&server, "GET", "/app/api/projects", 200, inventory).await;
+        let client =
+            DocumentClient::with_credential(server.uri(), "synthetic".into(), "sample-matter")
+                .await?;
+        command(&dir, "git", &["init", "--quiet"]).await?;
+        std::fs::write(dir.join(".gitignore"), "/documents/\n")?;
+        std::fs::create_dir_all(dir.join("documents"))?;
+        std::fs::create_dir_all(dir.join("blobs"))?;
+        std::fs::write(dir.join("documents/note.pdf"), "same bytes")?;
+        let digest = model::documents::sha256_hex(b"same bytes");
+        std::fs::write(
+            dir.join("blobs/note.pdf.yaml"),
+            format!(
+                "kind: unclassified\nvisibility: client\ncurrent_version:\n  version: 1\n  asset_id: {}\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {digest}\n  size_bytes: 10\n",
+                Uuid::new_v4()
+            ),
+        )?;
+        let mut copies = HashMap::new();
+        hydrate(&dir, Path::new("blobs/note.pdf.yaml"), &client, &mut copies).await?;
+        assert_eq!(copies.values().collect::<Vec<_>>(), [&digest]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_checkout_path_below_a_file_is_refused() -> Result<()> {
+        let _jj = jj_stand_in();
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().canonicalize()?;
+        let file = dir.join("file");
+        std::fs::write(&file, "")?;
+        let error =
+            sync_navigator_source(&file.join("below"), "https://forge.example.test/a/b.git").await;
+        assert!(error.is_err());
+        let error = watch(&file.join("below"), Some("http://127.0.0.1:1"), true).await;
+        assert!(error.is_err());
+        Ok(())
     }
 }

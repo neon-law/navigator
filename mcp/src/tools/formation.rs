@@ -414,4 +414,68 @@ mod tests {
             ToolError::Internal(message) if message == "The formation could not be loaded or saved."
         ));
     }
+
+    fn question(answer_type: &str, choices: &[&str]) -> notation_session::QuestionDescriptor {
+        notation_session::QuestionDescriptor {
+            id: Uuid::now_v7(),
+            code: "sample".into(),
+            prompt: "Sample?".into(),
+            answer_type: answer_type.into(),
+            choices: choices
+                .iter()
+                .map(|value| notation_session::QuestionChoice {
+                    value: (*value).into(),
+                    label: (*value).into(),
+                })
+                .collect(),
+            help_text: None,
+        }
+    }
+
+    #[test]
+    fn answers_are_checked_against_the_question_before_they_are_saved() {
+        let refusal = |question: &notation_session::QuestionDescriptor, value: &str| {
+            validate_answer(question, value).unwrap_err().to_string()
+        };
+        let text = question("string", &[]);
+        assert!(validate_answer(&text, "Sample Works LLC").is_ok());
+        assert_eq!(
+            refusal(&text, "  "),
+            "invalid arguments: An answer is required."
+        );
+        let choice = question("custom_single_choice", &["member", "manager"]);
+        assert!(validate_answer(&choice, "manager").is_ok());
+        assert_eq!(
+            refusal(&choice, "board"),
+            "invalid arguments: Choose one of the listed values."
+        );
+        let date = question("datetime", &[]);
+        assert!(validate_answer(&date, "2026-11-02").is_ok());
+        assert!(validate_answer(&date, "2026-11-02T09:00:00Z").is_ok());
+        assert!(refusal(&date, "next week").contains("Supply the formation date"));
+        let people = question("people_list", &[]);
+        assert!(validate_answer(&people, r#"[{"name":"Pat Example","title":"Manager"}]"#).is_ok());
+        for value in [
+            "Pat Example",
+            "[]",
+            r#"[{"name":" "}]"#,
+            r#"[{"name":"Pat Example","shoe":"9"}]"#,
+        ] {
+            let refused = refusal(&people, value);
+            assert!(refused.contains("Supply a JSON array of people"), "{value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_person_who_is_not_admitted_cannot_start_a_formation() {
+        store::test_support::with_postgres(async {
+            let state = McpState::new(
+                crate::test_fixtures::handle(),
+                std::sync::Arc::new(workflows::InMemoryRuntime::new()),
+            );
+            let refused = call(&state, Uuid::now_v7(), None, START, &Value::Null).await;
+            assert!(matches!(refused, Err(ToolError::Forbidden(message)) if message == "Contact Neon Law for access."));
+        })
+        .await;
+    }
 }

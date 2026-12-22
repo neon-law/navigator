@@ -6,9 +6,7 @@ use crate::postgres::history::Family;
 
 #[tokio::test]
 async fn expunge_audit_uses_postgres_without_starting_an_engine() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -91,9 +89,7 @@ async fn a_closed_postgres_pool_does_not_fall_back_to_the_other_client() {
 #[tokio::test]
 async fn expunge_resolution_is_atomic_and_keeps_the_other_project_pending() {
     use crate::expunge_requests::{self, NewExpungeRequest, STATUS_AUTHORIZED, STATUS_PENDING};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -153,9 +149,7 @@ async fn expunge_resolution_is_atomic_and_keeps_the_other_project_pending() {
 #[tokio::test]
 async fn playbook_updates_are_scoped_and_duplicate_names_are_refused() {
     use crate::playbooks::{self, NewPlaybook, PlaybookError};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -216,9 +210,7 @@ async fn playbook_updates_are_scoped_and_duplicate_names_are_refused() {
 #[tokio::test]
 async fn git_tokens_store_hashes_and_refuse_expiry_and_revocation() {
     use crate::git_access_tokens::{self, SCOPE_READ};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -280,9 +272,7 @@ async fn git_tokens_store_hashes_and_refuse_expiry_and_revocation() {
 async fn citation_pins_and_nullable_patches_preserve_other_fields() {
     use crate::authorities::{self, NewCitation};
     use serde_json::json;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -445,9 +435,7 @@ async fn assert_authority_deletion(
 async fn authority_visibility_verification_staleness_and_deletion_stay_project_scoped() {
     use crate::authorities;
     use rules::citation::Disposition;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -537,9 +525,7 @@ async fn authority_visibility_verification_staleness_and_deletion_stay_project_s
 #[tokio::test]
 async fn attestation_preserves_replay_identity_and_chain_outcomes() {
     use crate::attestations;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let (_, notation, _) = workflow_fixture(&pg).await;
@@ -644,9 +630,7 @@ async fn assert_module_audits(
 #[tokio::test]
 async fn captions_and_module_toggles_preserve_tenancy_and_atomic_audits() {
     use crate::matter_captions;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let (person, notation, _) = workflow_fixture(&pg).await;
@@ -716,9 +700,7 @@ async fn captions_and_module_toggles_preserve_tenancy_and_atomic_audits() {
 #[tokio::test]
 async fn social_oauth_enforces_firm_authority_and_consumes_once_without_retaining_verifiers() {
     use crate::{persons::Role, social_oauth_attempts as oauth};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let (person, notation, _) = workflow_fixture(&pg).await;
@@ -769,9 +751,7 @@ async fn efiling_reports_keep_court_decisions_and_reject_cross_project_documents
     use crate::efiling_transactions::{
         self as filing, EfilingReport, STATUS_ACCEPTED, STATUS_SUBMITTED,
     };
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let (_, notation, _) = workflow_fixture(&pg).await;
@@ -838,9 +818,7 @@ async fn efiling_party_service_merges_per_party_and_marks_the_row_served() {
     use crate::efiling_transactions::{
         self as filing, EfilingReport, STATUS_ACCEPTED, STATUS_SUBMITTED,
     };
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let (_, notation, _) = workflow_fixture(&pg).await;
@@ -910,9 +888,7 @@ async fn efiling_party_service_merges_per_party_and_marks_the_row_served() {
 #[tokio::test]
 async fn contract_review_patches_keep_findings_and_do_not_touch_another_review() {
     use crate::contract_reviews::{self as review, NewContractReview};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -1000,9 +976,7 @@ async fn testimonial_participants(pg: &PostgresDb) -> (Uuid, Uuid, Uuid) {
 #[tokio::test]
 async fn testimonial_consent_requires_client_dri_and_publication_requires_matter_lawyer() {
     use crate::{persons::Role, testimonials as testimonial};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     let (client, lawyer, project) = testimonial_participants(&pg).await;
@@ -1095,9 +1069,7 @@ async fn testimonial_consent_requires_client_dri_and_publication_requires_matter
 #[tokio::test]
 async fn person_merge_rewires_authoritative_orphan_links_and_deduplicates_collisions() {
     use serde_json::json;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let (drop_person, notation, _) = workflow_fixture(&pg).await;
@@ -1142,9 +1114,7 @@ async fn person_merge_rewires_authoritative_orphan_links_and_deduplicates_collis
 #[tokio::test]
 async fn matter_queries_refuse_identity_changes_and_unregistered_filters() {
     use serde_json::json;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let row = Uuid::new_v4();
     assert!(matches!(
@@ -1167,9 +1137,7 @@ async fn matter_queries_refuse_identity_changes_and_unregistered_filters() {
 #[tokio::test]
 async fn provider_callbacks_are_idempotent_and_patch_only_their_request() {
     use crate::notarizations::{self, SignatureProvider};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_family(&pg, Family::Satellites).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();

@@ -740,4 +740,102 @@ mod listing_tests {
             assert!(error.to_string().contains(expected), "{error:#}");
         }
     }
+
+    #[tokio::test]
+    async fn a_draft_read_failure_other_than_deletion_stops_the_listing() {
+        let fixture = tempfile::tempdir().unwrap();
+        let _credentials = crate::test_paths::Override::new(
+            &crate::test_paths::CREDENTIALS,
+            fixture.path().join("credentials.json"),
+        );
+        let server = mailbox(json!({"drafts": listed(&["draft-refused"])})).await;
+        answer(&server, "/users/me/drafts/draft-refused", 403, json!({})).await;
+        assert!(list(&gmail(&server), None).await.is_err());
+    }
+
+    #[test]
+    fn a_receipt_for_an_unlinked_draft_is_not_written_and_a_broken_store_is_named() {
+        let fixture = tempfile::tempdir().unwrap();
+        let _credentials = crate::test_paths::Override::new(
+            &crate::test_paths::CREDENTIALS,
+            fixture.path().join("credentials.json"),
+        );
+        let account = "lawyer@example.test";
+        write_receipt(account, "draft-a", &DraftProvenance::default()).unwrap();
+        let path = receipt_path(account, "draft-a");
+        assert!(!path.exists());
+        std::fs::create_dir_all(&path).unwrap();
+        let error = receipt(account, "draft-a").err().unwrap();
+        assert_eq!(error.to_string(), "read draft provenance");
+        let gone = fixture.path().join("gone.pdf");
+        let error = allowed_path(&gone, None, fixture.path()).unwrap_err();
+        assert!(error.to_string().contains("gone.pdf"), "{error}");
+    }
+
+    /// Adding a file keeps the draft's own text and replaces the files it
+    /// carried.
+    #[tokio::test]
+    async fn an_attachment_change_keeps_the_drafts_text() {
+        let server = mailbox(json!({})).await;
+        Mock::given(method("PUT"))
+            .and(path("/users/me/drafts/draft-a"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(draft("draft-a", "1000")))
+            .mount(&server)
+            .await;
+        let attachment = Attachment {
+            filename: "letter.pdf".into(),
+            mime_type: "application/pdf",
+            bytes: b"%PDF-1.7 synthetic".to_vec(),
+        };
+        let mut change = request(&[], None);
+        change.draft_id = Some("draft-a".into());
+        let account = "lawyer@example.test";
+        let _outcome = update(&gmail(&server), account, &change, None, None, &[attachment]).await;
+        let sent = server.received_requests().await.unwrap();
+        let put = sent.iter().find(|request| request.method == "PUT").unwrap();
+        let body: serde_json::Value = put.body_json().unwrap();
+        let encoded = body["message"]["raw"].as_str().unwrap();
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(encoded)
+            .unwrap();
+        let message = MessageParser::default().parse(&raw).unwrap();
+        assert!(message
+            .body_text(0)
+            .unwrap()
+            .contains("Unsent body for draft-a."));
+        assert_eq!(message.attachments().count(), 1);
+    }
+
+    /// In a Project checkout, a draft addressed to the Project's contact is
+    /// listed under the Project and copied into its mail folder.
+    #[test]
+    fn a_draft_to_the_projects_contact_belongs_to_the_checkouts_project() {
+        let name = "::a_draft_to_the_projects_contact_belongs_to_the_checkouts_project";
+        if crate::test_paths::run_in_subprocess(&format!("{}{name}", module_path!())) {
+            return;
+        }
+        let checkout = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(checkout.path()).unwrap();
+        let mime = b"To: client@example.test\r\nSubject: Draft\r\n\r\nBody.\r\n";
+        assert_eq!(project_copy("draft-a", mime).unwrap(), None);
+        std::fs::write(
+            "navigator.yaml",
+            "project:\n  host: navigator.example.com\n  name: example\n  client_dri: client@example.test\n",
+        )
+        .unwrap();
+        let row: RawDraft = serde_json::from_value(draft("draft-a", "1000")).unwrap();
+        let summary = summary(row, DraftProvenance::default()).unwrap();
+        assert_eq!(summary.project.as_deref(), Some("example"));
+        let error = project_copy("draft-a", mime).unwrap_err();
+        assert!(
+            error.to_string().contains("its Project copy failed"),
+            "{error}"
+        );
+        let git = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .status();
+        assert!(git.unwrap().success());
+        std::fs::write(".gitignore", "/mail/\n").unwrap();
+        assert!(project_copy("draft-a", mime).unwrap().unwrap().is_file());
+    }
 }

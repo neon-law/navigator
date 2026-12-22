@@ -35,9 +35,7 @@ async fn absent_postgres_configuration_cannot_select_source() {
 
 #[tokio::test]
 async fn application_history_rejects_unenrolled_database() {
-    let (options, database) = crate::postgres::fixtures::fresh_schema()
-        .await
-        .expect("required PostgreSQL application fixture");
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     assert!(matches!(
         pg.require_application_history().await,
@@ -161,9 +159,7 @@ async fn application_refuses_pending_recovery_after_admission_expires() {
 
 #[tokio::test]
 async fn people_create_alias_and_merge_do_not_require_source() {
-    let (options, database) = crate::postgres::fixtures::fresh_schema()
-        .await
-        .expect("required PostgreSQL application fixture");
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     super::fixtures::activate_application(&pg).await;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -216,9 +212,7 @@ async fn people_create_alias_and_merge_do_not_require_source() {
 async fn deployment_change_retains_exact_authenticated_timestamp_bytes() {
     use base64::Engine as _;
     use cloud::RuntimeKms as _;
-    let (options, database) = crate::postgres::fixtures::fresh_schema()
-        .await
-        .expect("required PostgreSQL fixture");
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     super::fixtures::activate_application(&pg).await;
     let id = uuid::Uuid::new_v4();
@@ -275,9 +269,7 @@ async fn deployment_change_retains_exact_authenticated_timestamp_bytes() {
 }
 
 async fn application_fixture() -> (PostgresDb, uuid::Uuid, uuid::Uuid, uuid::Uuid, uuid::Uuid) {
-    let (options, database) = crate::postgres::fixtures::fresh_schema()
-        .await
-        .expect("required PostgreSQL fixture");
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     super::fixtures::activate_application(&pg).await;
     let (person, notation, _question) = super::fixtures::workflow_fixture(&pg).await;
@@ -957,9 +949,7 @@ async fn high_level_matter_open_requires_attestation_and_native_brand_ownership(
 
 #[tokio::test]
 async fn clause_catalog_requires_history_and_never_hides_custom_versions_on_failure() {
-    let (options, database) = crate::postgres::fixtures::fresh_schema()
-        .await
-        .expect("required PostgreSQL fixture");
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     PostgresDb::with_test_db(pg.clone(), async {
         assert!(matches!(
@@ -999,9 +989,7 @@ async fn clause_catalog_requires_history_and_never_hides_custom_versions_on_fail
 #[tokio::test]
 async fn notation_creation_history_never_skips_unconfigured_or_incomplete_application_admission() {
     use super::notation_creation_attempts as attempts;
-    let (options, database) = crate::postgres::fixtures::fresh_schema()
-        .await
-        .expect("required PostgreSQL fixture");
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     PostgresDb::with_test_db(pg.clone(), async {
         assert!(matches!(

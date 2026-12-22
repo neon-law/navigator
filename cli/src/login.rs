@@ -885,4 +885,42 @@ mod tests {
         );
         assert!(!url.contains("&amp;"), "{url}");
     }
+
+    #[tokio::test]
+    async fn a_changed_account_without_a_terminal_keeps_the_stored_session() {
+        let previous = HostCredential {
+            token: String::new(),
+            person_email: Some("pat@example.test".into()),
+            role: Some("lawyer".into()),
+            expires_at: i64::MAX,
+        };
+        let mut progress = Vec::new();
+        let base = "https://navigator.example.com";
+        let error = confirm_replacement(base, &previous, &mut progress, false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("navigator site login --host"));
+        let shown = String::from_utf8(progress).unwrap();
+        assert!(
+            shown.starts_with("Stored account: pat@example.test"),
+            "{shown}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overlong_or_malformed_callback_line_is_refused() {
+        for (request, refusal) in [
+            ("a".repeat(8192), "callback request line is too long"),
+            ("GET :70000 HTTP/1.1\r\n".to_owned(), "parse callback path"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut caller = tokio::net::TcpStream::connect(addr).await.unwrap();
+            caller.write_all(request.as_bytes()).await.unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let refused = handle_callback_socket(socket, "state", "http://127.0.0.1:1").await;
+            let error = refused.unwrap_err();
+            assert!(error.to_string().contains(refusal), "{error}");
+        }
+    }
 }

@@ -8479,16 +8479,8 @@ mod gate_helpers_tests {
             errors[0].code.is_none(),
             "the YAML syntax pass carries no rule code"
         );
-        assert!(
-            errors[0].message.contains("YAML parse error"),
-            "{}",
-            errors[0].message
-        );
-        assert!(
-            errors[0].location.contains("bad.yaml"),
-            "{}",
-            errors[0].location
-        );
+        assert!(errors[0].message.contains("YAML parse error"));
+        assert!(errors[0].location.contains("bad.yaml"));
     }
 
     #[test]
@@ -8512,11 +8504,7 @@ mod gate_helpers_tests {
         let errors = seed_document_pass(dir.path(), &HashSet::new()).expect("walks");
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code.as_deref(), Some("Y001"));
-        assert!(
-            errors[0].message.contains("Widget"),
-            "{}",
-            errors[0].message
-        );
+        assert!(errors[0].message.contains("Widget"));
     }
 
     #[test]
@@ -8594,7 +8582,6 @@ mod gate_helpers_tests {
         std::fs::write(dir.path().join("navigator.yaml"), "project: acme\n").expect("write");
         let inside = document_pointer_pass(dir.path(), &HashSet::new()).expect("walks");
         assert!(inside.is_empty());
-        assert!(inside.iter().all(|e| e.code.as_deref() == Some("Y003")));
 
         // A pointer that breaks its contract is reported at the pointer path.
         std::fs::write(
@@ -8606,11 +8593,7 @@ mod gate_helpers_tests {
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code.as_deref(), Some("Y003"));
         assert!(errors[0].location.contains("broken.pdf.yaml:1"));
-        assert!(
-            errors[0].message.contains("visibility"),
-            "{}",
-            errors[0].message
-        );
+        assert!(errors[0].message.contains("visibility"));
     }
 
     #[test]
@@ -8910,15 +8893,14 @@ mod gate_helpers_tests {
             &["navigator", "project", "pages", "kinds"],
         ];
         for args in commands {
-            let cli =
-                Cli::try_parse_from(*args).unwrap_or_else(|error| panic!("{args:?}: {error}"));
-            let code = match cli.command.expect("subcommand") {
-                Command::Projects { action } => run_projects(action).await,
-                Command::Release { action } => run_release(action).await,
-                Command::Site { action } => run_site(action),
-                _ => panic!("unexpected command for {args:?}"),
-            };
-            let _ = code;
+            let command = Cli::try_parse_from(*args).unwrap().command;
+            if let Some(Command::Projects { action }) = command {
+                run_projects(action).await;
+            } else if let Some(Command::Release { action }) = command {
+                run_release(action).await;
+            } else if let Some(Command::Site { action }) = command {
+                run_site(action);
+            }
         }
     }
 
@@ -8926,10 +8908,7 @@ mod gate_helpers_tests {
     fn github_setup_dry_run_stops_without_a_token() {
         let cli = Cli::try_parse_from(["navigator", "github", "setup", "--dry-run"])
             .expect("github setup parses");
-        let Command::Github { action } = cli.command.expect("github") else {
-            panic!("github setup");
-        };
-        assert_eq!(run_github(action), ExitCode::from(2));
+        assert_eq!(dispatch(cli), ExitCode::from(2));
     }
 
     /// `--check` reports each `skills:` pin the catalog cannot satisfy, and
@@ -8981,18 +8960,9 @@ mod gate_helpers_tests {
         .unwrap();
         std::fs::write(dir.path().join("lcov.info"), "TN:\n").unwrap();
         let errors = super::snapshot_audit_pass(dir.path()).unwrap();
-        assert_eq!(
-            errors.len(),
-            1,
-            "{:?}",
-            errors.iter().map(|e| &e.message).collect::<Vec<_>>()
-        );
+        assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].code.as_deref(), Some(crate::snapshot_audit::CODE));
-        assert!(
-            errors[0].location.starts_with("lcov.info:"),
-            "{}",
-            errors[0].location
-        );
+        assert!(errors[0].location.starts_with("lcov.info:"));
     }
 
     #[test]
@@ -9147,7 +9117,7 @@ mod display_version_tests {
 
 #[cfg(test)]
 mod signed_out_dispatch_tests {
-    use super::{dispatch, run_projects, Cli, Command};
+    use super::{dispatch, run_projects, Cli};
     use clap::Parser;
     use std::process::ExitCode;
 
@@ -9162,23 +9132,243 @@ mod signed_out_dispatch_tests {
         crate::projects::test_login::signed_in("http://127.0.0.1:1").await
     }
 
-    /// Parse every invocation, reporting each one clap refuses at once.
+    /// Parse every invocation.
     fn parse_all(commands: &[Vec<&str>]) -> Vec<Cli> {
-        let mut unparsed = Vec::new();
-        let parsed = commands
+        commands
             .iter()
-            .filter_map(|args| {
+            .map(|args| {
                 Cli::try_parse_from(std::iter::once("navigator").chain(args.iter().copied()))
-                    .map_err(|error| unparsed.push(format!("{args:?}: {error}")))
-                    .ok()
+                    .unwrap()
             })
-            .collect();
-        assert!(unparsed.is_empty(), "{}", unparsed.join("\n"));
-        parsed
+            .collect()
+    }
+
+    /// The `project` verb each invocation names.
+    fn project_verbs(commands: &[Vec<&str>]) -> Vec<super::ProjectsCmd> {
+        #[derive(clap::Parser)]
+        struct Line {
+            #[command(subcommand)]
+            action: super::ProjectsCmd,
+        }
+        let parse = |args: &Vec<&str>| Line::try_parse_from(args).unwrap().action;
+        commands.iter().map(parse).collect()
     }
 
     fn with(head: &[&'static str], tail: &[&'static str]) -> Vec<&'static str> {
         head.iter().chain(tail).copied().collect()
+    }
+
+    #[tokio::test]
+    #[allow(clippy::large_futures)]
+    async fn a_checkout_with_nothing_to_change_passes_its_maintenance_verbs() {
+        let _login = crate::projects::test_login::signed_in(HOST).await;
+        let root = tempfile::tempdir().unwrap();
+        let checkout = root.path();
+        let people = ["lawyer@example.com", "client@example.com"];
+        crate::projects::repository::emit_scaffold(
+            checkout,
+            "sample-estate",
+            "navigator.example.com",
+            people[0],
+            people[1],
+        )
+        .unwrap();
+        let init = crate::projects::lifecycle::git(checkout, &["init", "--quiet"]).unwrap();
+        assert!(init.status.success());
+        let dir = checkout.to_str().unwrap();
+        // The skills sync offline; the unreachable mail route is only a notice.
+        for verb in ["sync-skills", "migrate-documents", "migrate-folders"] {
+            let action = project_verbs(&[vec!["project", "repository", verb, "--dir", dir]]);
+            let action = action.into_iter().next().unwrap();
+            assert_eq!(run_projects(action).await, ExitCode::SUCCESS, "{verb}");
+        }
+
+        let blobs = checkout.join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        let digest = "0".repeat(64);
+        let pointer = format!(
+            "kind: exhibit\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: {ID}\n  created_at: '2026-09-05T12:00:00Z'\n  sha256: {digest}\n  size_bytes: 5\n"
+        );
+        std::fs::write(blobs.join("a.pdf.yaml"), pointer).unwrap();
+        let check = |deep| super::run_documents_check(checkout, None, false, deep, false);
+        std::fs::create_dir_all(checkout.join("documents")).unwrap();
+        assert_eq!(check(true), ExitCode::SUCCESS, "absent bytes are a notice");
+        std::fs::write(blobs.join("a.pdf.yaml"), [0xff]).unwrap();
+        assert_eq!(check(true), ExitCode::from(2));
+        let gate = super::run_document_check_gate(checkout, false, true).await;
+        assert_eq!(gate, ExitCode::from(2));
+        std::fs::remove_dir_all(checkout.join("documents")).unwrap();
+        std::fs::write(checkout.join("documents"), "").unwrap();
+        assert_eq!(check(false), ExitCode::from(2));
+    }
+
+    #[test]
+    fn the_gate_names_what_the_working_directory_is_missing() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_gate_names_what_the_working_directory_is_missing"
+        )) {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(root.path()).unwrap();
+        let block = |gate| tokio::runtime::Runtime::new().unwrap().block_on(gate);
+        let gate = || {
+            block(super::run_gate_with_visibility(
+                false, false, false, true, false,
+            ))
+        };
+        assert_eq!(gate(), ExitCode::from(2));
+        let git = |arguments: &[&str]| {
+            let run = crate::projects::lifecycle::git(root.path(), arguments).unwrap();
+            assert!(run.status.success());
+        };
+        git(&["init", "--quiet"]);
+        assert!(super::gate_root().is_err(), "an unscaffolded checkout");
+        std::fs::write(".gitignore", "/mail/\n").unwrap();
+        git(&["add", ".gitignore"]);
+        assert!(super::gate_root().unwrap_err().contains("has no README"));
+        git(&["rm", "--quiet", "--force", ".gitignore"]);
+        std::fs::write("README.md", "# Sample\n").unwrap();
+        std::fs::write("navigator.yaml", "project: sample-estate\n").unwrap();
+        git(&["add", "README.md"]);
+        assert_eq!(super::run_tracked_files_gate(), ExitCode::SUCCESS);
+        std::fs::create_dir("documents").unwrap();
+        std::fs::write("documents/note.docx", "x").unwrap();
+        git(&["add", "--force", "documents/note.docx"]);
+        assert_eq!(super::run_tracked_files_gate(), ExitCode::from(1));
+
+        let event = root.path().join("event.json");
+        let body = serde_json::json!({ "pull_request": { "body": "Closes ENG-1" } });
+        std::fs::write(&event, body.to_string()).unwrap();
+        std::env::set_var("GITHUB_EVENT_NAME", "pull_request");
+        std::env::set_var("GITHUB_EVENT_PATH", &event);
+        assert_ne!(
+            super::run_repository_gate(root.path(), true, true),
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[test]
+    fn dispatch_reaches_the_journal_forge_and_checkout_verbs() {
+        let _login = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(signed_out());
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().to_str().unwrap();
+        for args in [
+            vec!["github", "setup", "--dry-run"],
+            vec!["jj", "log", "--dir", dir],
+            vec!["project", "jj", "log", "--dir", dir],
+        ] {
+            let cli = parse_all(&[args]).remove(0);
+            assert_ne!(dispatch(cli), ExitCode::SUCCESS);
+        }
+    }
+
+    #[test]
+    fn a_project_form_blank_is_read_only_from_a_filled_form_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let blanks = |errors: &mut Vec<super::GateError>| {
+            super::project_form_blanks(dir.path(), errors).unwrap()
+        };
+        let mut errors = Vec::new();
+        assert!(blanks(&mut errors).is_empty());
+        let forms = dir.path().join(crate::forms_render::PROJECT_FORM_DIRECTORY);
+        std::fs::create_dir_all(&forms).unwrap();
+        let drafts = dir.path().join("drafts");
+        std::fs::create_dir(&drafts).unwrap();
+        let profile = crate::forms_render::FORM_PROFILE;
+        for (name, text) in [
+            ("notes.txt", String::new()),
+            ("plain.md", "No frontmatter.\n".into()),
+            ("kindless.md", "---\ntitle: A\n---\n".into()),
+            (
+                "formless.md",
+                format!("---\nkind: letter\noutput: {profile}\n---\n"),
+            ),
+            (
+                "escaping.md",
+                format!("---\nkind: letter\noutput: {profile}\nform: ../x\n---\n"),
+            ),
+            (
+                "absent.md",
+                format!("---\nkind: letter\noutput: {profile}\nform: sample_form\n---\n"),
+            ),
+        ] {
+            std::fs::write(drafts.join(name), text).unwrap();
+        }
+        assert!(blanks(&mut errors).is_empty());
+        assert!(errors.is_empty());
+        assert_eq!(super::help_headline("  "), "");
+    }
+
+    #[test]
+    fn a_tree_that_cannot_be_walked_is_an_error_not_an_empty_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("README.md");
+        std::fs::write(&file, "x").unwrap();
+        assert!(super::git_ignored_paths(&file).is_err());
+        let mut errors = Vec::new();
+        super::append_skill_pin_findings(&file, &mut errors);
+        assert!(errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_checkout_supplies_its_project_to_a_ci_seed_and_a_board() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_supplies_its_project_to_a_ci_seed_and_a_board"
+        )) {
+            return;
+        }
+        let _login = signed_out().await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let bound = format!("project:\n  name: sample-estate\n  host: {HOST}\n");
+        std::fs::write("navigator.yaml", bound).unwrap();
+        let board = super::run_project_notations("3d", false).await;
+        assert_eq!(board, ExitCode::from(2));
+        let seed = |flags: &[&'static str]| {
+            let cli = parse_all(&[with(&["site", "import"], flags)]).remove(0);
+            tokio::task::spawn_blocking(move || dispatch(cli))
+        };
+        // No `seeds/` directory: both imports resolve their Project and stop.
+        for flags in [&["--as-ci", "--dry-run"][..], &["--ci"]] {
+            let code = seed(flags).await.unwrap();
+            assert_eq!(code, ExitCode::SUCCESS, "{flags:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn working_directory_verbs_read_the_manifest_beside_them() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::working_directory_verbs_read_the_manifest_beside_them"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let manifest = dir.path().join(crate::projects::manifest::FILE);
+        let notations = |stale: &'static str| super::run_project_notations(stale, false);
+        assert_eq!(notations("3d").await, ExitCode::from(2));
+        std::fs::write(&manifest, "project: sample-estate\n").unwrap();
+        assert_eq!(notations("3d").await, ExitCode::from(2));
+        let bound = format!("project:\n  name: sample-estate\n  host: {HOST}\n");
+        std::fs::write(&manifest, &bound).unwrap();
+        assert_eq!(notations("soon").await, ExitCode::from(2));
+
+        // The pin is written here even though the live matter cannot be reached.
+        let pin = super::ProjectSkillCmd::Use {
+            jurisdiction: "nv".into(),
+            practice_area: "estates".into(),
+        };
+        assert_eq!(super::run_project_skill(pin).await, ExitCode::SUCCESS);
+        let pinned = std::fs::read_to_string(&manifest).unwrap();
+        assert!(pinned.contains("practice_area: estates"), "{pinned}");
+        let status = super::run_project_skill(super::ProjectSkillCmd::Status).await;
+        assert_eq!(status, ExitCode::SUCCESS);
     }
 
     #[tokio::test]
@@ -9451,10 +9641,7 @@ mod signed_out_dispatch_tests {
                 &p,
             ),
         ];
-        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
-            let Some(Command::Projects { action }) = cli.command else {
-                panic!("{args:?} is not a project verb");
-            };
+        for (args, action) in commands.iter().zip(project_verbs(&commands)) {
             assert_ne!(run_projects(action).await, ExitCode::SUCCESS, "{args:?}");
         }
     }
@@ -9607,10 +9794,7 @@ mod signed_out_dispatch_tests {
                 &p,
             ),
         ];
-        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
-            let Some(Command::Projects { action }) = cli.command else {
-                panic!("{args:?} is not a project verb");
-            };
+        for (args, action) in commands.iter().zip(project_verbs(&commands)) {
             assert_ne!(run_projects(action).await, ExitCode::SUCCESS, "{args:?}");
         }
     }
@@ -9658,10 +9842,7 @@ mod signed_out_dispatch_tests {
                 .collect()
         })
         .collect();
-        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
-            let Some(Command::Projects { action }) = cli.command else {
-                panic!("{args:?} is not a project verb");
-            };
+        for (args, action) in commands.iter().zip(project_verbs(&commands)) {
             let _ = run_projects(action).await;
             assert!(!missing.exists(), "{args:?} created the checkout");
         }
@@ -9732,10 +9913,7 @@ mod signed_out_dispatch_tests {
                 HOST,
             ],
         ];
-        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
-            let Some(Command::Projects { action }) = cli.command else {
-                panic!("{args:?} is not a project verb");
-            };
+        for (args, action) in commands.iter().zip(project_verbs(&commands)) {
             assert_ne!(run_projects(action).await, ExitCode::SUCCESS, "{args:?}");
         }
         // Project screening follows the Git identity; an unchecked range
@@ -9747,9 +9925,7 @@ mod signed_out_dispatch_tests {
             "HEAD..HEAD",
             "--git-private-terms-only",
         ];
-        let Some(Command::Projects { action }) = parse_all(&[check]).remove(0).command else {
-            panic!("feedback-check is not a project verb");
-        };
+        let action = project_verbs(&[check]).remove(0);
         assert_eq!(run_projects(action).await, ExitCode::from(2));
     }
 
@@ -10031,10 +10207,7 @@ mod signed_out_dispatch_tests {
                 HOST,
             ],
         ];
-        for (args, cli) in commands.iter().zip(parse_all(&commands)) {
-            let Some(Command::Projects { action }) = cli.command else {
-                panic!("{args:?} is not a project verb");
-            };
+        for (args, action) in commands.iter().zip(project_verbs(&commands)) {
             assert_ne!(run_projects(action).await, ExitCode::SUCCESS, "{args:?}");
         }
     }

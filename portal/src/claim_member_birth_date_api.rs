@@ -155,4 +155,82 @@ mod tests {
         assert!(browser_actor(&session, &HeaderMap::new()).is_err());
         assert!(actor(&session).is_ok());
     }
+
+    #[tokio::test]
+    async fn each_door_refuses_a_bearer_and_reports_an_unreachable_store() {
+        let state = crate::expense_forms::tests::api_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        let kms: Arc<dyn cloud::RuntimeKms> = Arc::new(cloud::NoRuntimeKms);
+        let project = Uuid::new_v4();
+        let mut browser = SessionData::fresh("synthetic-lawyer", store::persons::Role::Lawyer);
+        browser.person_id = Some(Uuid::new_v4());
+        let mut cli = browser.clone();
+        cli.source = SessionSource::Cli;
+        let mut unlinked = browser.clone();
+        unlinked.person_id = None;
+        let date = || {
+            Ok(Form(DateForm {
+                date: NaiveDate::from_ymd_opt(1980, 5, 17).unwrap(),
+            }))
+        };
+
+        let read = |session: &SessionData| {
+            status(
+                State(state.clone()),
+                LawyerSession(session.clone()),
+                Path(project),
+            )
+        };
+        assert_eq!(read(&unlinked).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            read(&browser).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let open = |session: &SessionData| {
+            form(
+                State(state.clone()),
+                LawyerSession(session.clone()),
+                Path(project),
+                HeaderMap::new(),
+            )
+        };
+        assert_eq!(open(&cli).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            open(&browser).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let write = |session: &SessionData| {
+            save(
+                State(state.clone()),
+                Extension(kms.clone()),
+                LawyerSession(session.clone()),
+                Path(project),
+                HeaderMap::new(),
+                date(),
+            )
+        };
+        assert_eq!(write(&cli).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            write(&browser).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        assert_eq!(
+            unavailable(&birth_date::Error::NotFound),
+            StatusCode::NOT_FOUND
+        );
+        let mut scoped = browser.clone();
+        scoped.source = SessionSource::Ci;
+        scoped.scope = Some(crate::session::SessionScope::Document(
+            crate::session::DocumentScope {
+                project_id: project,
+                project_code: "synthetic".into(),
+            },
+        ));
+        assert!(matches!(actor(&scoped), Err(ApiError::NotFound)));
+    }
 }

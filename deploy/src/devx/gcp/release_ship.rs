@@ -1322,6 +1322,59 @@ mod tests {
         assert_eq!(outcome, EnsureOutcome::AlreadyExists);
     }
 
+    /// A soft-deleted provider is left for the operator, and a patch that
+    /// does not take is reported with where the pre-image was saved.
+    #[tokio::test]
+    async fn a_deleted_or_unconverged_provider_is_reported_not_overwritten() {
+        let server = MockServer::start().await;
+        mount(&server, "POST", PROVIDERS_PATH, ResponseTemplate::new(409)).await;
+        let mut deleted = provider_body(&ship());
+        deleted["state"] = json!("DELETED");
+        mount(
+            &server,
+            "GET",
+            PROVIDER_PATH,
+            ResponseTemplate::new(200).set_body_json(deleted),
+        )
+        .await;
+        Mock::given(method("PATCH"))
+            .and(path(PROVIDER_PATH))
+            .respond_with(done_operation())
+            .expect(0)
+            .mount(&server)
+            .await;
+        let error = ensure_provider(&client_for(&server), PROJECT, &ship())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("soft-deleted"), "{error}");
+
+        let server = MockServer::start().await;
+        mount(&server, "POST", PROVIDERS_PATH, ResponseTemplate::new(409)).await;
+        let mut drifted = provider_body(&ship());
+        drifted["attributeCondition"] = json!("assertion.repository == 'example-org/navigator'");
+        mount(
+            &server,
+            "GET",
+            PROVIDER_PATH,
+            ResponseTemplate::new(200).set_body_json(drifted),
+        )
+        .await;
+        Mock::given(method("PATCH"))
+            .and(path(PROVIDER_PATH))
+            .respond_with(done_operation())
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = ensure_provider(&client_for(&server), PROJECT, &ship())
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(
+            text.contains("verification failed; pre-image is at"),
+            "{text}"
+        );
+    }
+
     /// The whole pipeline, dry-run, with the ship flags in hub mode: the
     /// registry grant lands in the hub, everything else in the environment.
     #[tokio::test]

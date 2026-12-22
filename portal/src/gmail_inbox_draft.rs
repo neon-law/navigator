@@ -175,12 +175,9 @@ pub async fn start(
         }
         Err(_) => return crate::inbox::redirect_error(&back, &DraftError::Record.to_string()),
     }
-    let Ok(bytes) = serde_json::to_vec(&consent) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let Ok(mut authorize) = url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth") else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
+    let bytes = serde_json::to_vec(&consent).expect("serializable consent");
+    let mut authorize =
+        url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth").expect("static URL");
     authorize
         .query_pairs_mut()
         .append_pair("client_id", &config.client_id)

@@ -2178,6 +2178,82 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_tasks_page_shows_a_refusal_an_undated_owned_task_and_an_empty_completed_list() {
+        let mut view = sample_agenda();
+        let mut task = view.entries[0].clone();
+        task.kind = "Task".into();
+        task.mine = true;
+        task.state = "todo".into();
+        task.title = "Undated chore".into();
+        task.date = None;
+        task.owner = Some("Tansy Prine".into());
+        task.done_href = Some("/app/projects/sample-divorce/tasks/1/state".into());
+        view.entries = vec![task];
+        view.filters.error = Some("Choose a matter first.".into());
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Tasks));
+        assert!(
+            html.contains("role=\"alert\"") && html.contains("Choose a matter first."),
+            "{html}"
+        );
+        assert!(
+            html.contains("<b>No due date</b>") && html.contains("title=\"Tansy Prine\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("action=\"/app/projects/sample-divorce/tasks/1/state\""),
+            "{html}"
+        );
+        view.filters.status = Some("complete".into());
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Tasks));
+        assert!(html.contains("No completed tasks."), "{html}");
+    }
+
+    #[test]
+    fn home_lists_a_coming_court_date_and_checks_a_task_off_in_place() {
+        let mut view = sample_agenda();
+        let template = view.entries[0].clone();
+        let tomorrow = view.today.succ_opt();
+        view.entries = vec![
+            Entry {
+                kind: "Court date".into(),
+                category: None,
+                overdue: false,
+                date: tomorrow,
+                title: "Status conference".into(),
+                ..template.clone()
+            },
+            Entry {
+                kind: "Task".into(),
+                category: None,
+                overdue: false,
+                date: tomorrow,
+                title: "Serve the summons".into(),
+                state: "todo".into(),
+                done_href: Some("/app/projects/sample-litigation/tasks/1/state".into()),
+                ..template.clone()
+            },
+            Entry {
+                category: None,
+                overdue: false,
+                date: tomorrow,
+                title: "Uncategorized filing".into(),
+                ..template
+            },
+        ];
+        let html = dioxus_ssr::render_element(agenda_body(&view, Surface::Home));
+        assert!(html.contains("Status conference"), "{html}");
+        assert!(
+            html.contains("name=\"next_state\" value=\"done\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("aria-label=\"Mark done: Serve the summons\""),
+            "{html}"
+        );
+        assert!(html.contains("Uncategorized filing"), "{html}");
+    }
+
+    #[test]
     fn tasks_quick_add_posts_to_the_chosen_matters_own_form_and_returns_here() {
         let mut view = sample_agenda();
         view.matters.clear();
@@ -2237,11 +2313,7 @@ pub(super) mod tests {
                 |href| href.starts_with(&format!("/app/deadlines?firm={firm}"))
                     && href.ends_with("status=week")
             ),
-            "missing reminder link in {:?}",
-            overdue
-                .split('"')
-                .filter(|text| text.contains("status=week"))
-                .collect::<Vec<_>>()
+            "missing reminder link in {overdue}"
         );
         assert!(overdue.contains("Review fixture motion"));
         assert!(!overdue.contains("Completed fixture filing"));

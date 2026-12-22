@@ -2,9 +2,9 @@ use super::upload_sessions;
 use super::*;
 use crate::postgres::fixtures::{connect, fresh_schema};
 
-async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 /// A synthetic PostgreSQL Project for a session to belong to.
@@ -96,7 +96,7 @@ fn session(project_id: Uuid) -> UploadSession {
 
 #[tokio::test]
 async fn a_session_resumes_advances_once_per_offset_and_is_removed() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let project_id = project(&pg).await;
     let created = session(project_id);
     upload_sessions::create(&pg, &created).await.unwrap();

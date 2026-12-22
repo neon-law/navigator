@@ -354,38 +354,36 @@ mod tests {
         );
         let bytes = kernel.raw_bytes_for_test();
         let manifest = manifest_for("kernel.bsp", hex_digest(&bytes), bytes.len() + 1);
-        assert!(
-            matches!(
-                load(&BytesStore(bytes), &manifest),
-                Err(EphemerisError::InvalidManifest { .. })
-            ),
-            "a matching checksum must not validate an inconsistent declared size"
-        );
+        let refused = load(&BytesStore(bytes), &manifest).unwrap_err().to_string();
+        assert!(refused.contains("does not match its declared byte count"));
     }
 
     #[test]
     fn an_unknown_manifest_version_is_rejected_before_reading_files() {
-        struct UnavailableStore;
-        impl EphemerisStore for UnavailableStore {
-            fn read(&self, name: &str) -> Result<Vec<u8>, EphemerisError> {
-                Err(EphemerisError::Io {
-                    path: name.to_owned(),
-                    source: std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "synthetic unavailable kernel",
-                    ),
-                })
+        struct CountingStore(std::sync::atomic::AtomicUsize);
+        impl EphemerisStore for CountingStore {
+            fn read(&self, _: &str) -> Result<Vec<u8>, EphemerisError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Ok(Vec::new())
             }
         }
+        let store = CountingStore(std::sync::atomic::AtomicUsize::new(0));
+        let reads = || store.0.load(std::sync::atomic::Ordering::Relaxed);
         let mut manifest = manifest_for("kernel.bsp", "0".repeat(64), 100);
         manifest.version = u32::MAX;
-        assert!(
-            matches!(
-                load(&UnavailableStore, &manifest),
-                Err(EphemerisError::InvalidManifest { .. })
-            ),
-            "unsupported manifest versions must fail before store access"
+        let refused = load(&store, &manifest).unwrap_err().to_string();
+        assert_eq!(
+            refused,
+            format!(
+                "invalid ephemeris manifest: unsupported manifest version {}",
+                u32::MAX
+            )
         );
+        assert_eq!(reads(), 0);
+        manifest.version = MANIFEST_VERSION;
+        let short = load(&store, &manifest).unwrap_err().to_string();
+        assert!(short.contains("does not match its declared byte count"));
+        assert_eq!(reads(), 1);
     }
 
     /// The filesystem store resolves names under its root.
@@ -452,10 +450,7 @@ mod tests {
         let problem = |edit: fn(&mut EphemerisFile)| {
             let mut manifest = manifest_for("kernel.bsp", digest.clone(), 10);
             edit(&mut manifest.files[0]);
-            match manifest.validate().unwrap_err() {
-                EphemerisError::InvalidManifest { problem } => problem,
-                other => panic!("unexpected {other:?}"),
-            }
+            manifest.validate().unwrap_err().to_string()
         };
         assert!(problem(|file| file.name = "nested/kernel.bsp".into()).contains("bare file names"));
         assert!(problem(|file| file.bytes = 0).contains("nonzero size"));

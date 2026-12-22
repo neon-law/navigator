@@ -433,4 +433,17 @@ mod tests {
         assert_eq!(body["delivery"]["content_type"], "message/rfc822");
         assert_eq!(body["sent_message_id"], "synthetic-message");
     }
+
+    #[tokio::test]
+    async fn an_absent_letter_and_an_unanswered_request_are_named() {
+        let letter = std::path::Path::new("absent/letter.pdf");
+        let error = file(letter).unwrap_err().to_string();
+        assert_eq!(error, "read absent/letter.pdf");
+        let request = reqwest::Client::new().get("http://127.0.0.1:1/");
+        let error = send(request, "read the plan")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "read the plan: the site did not answer");
+    }
 }

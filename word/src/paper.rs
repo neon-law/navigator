@@ -1039,4 +1039,98 @@ mod tests {
         assert!(!is_html_line_break("<b>"));
         assert!(!is_html_line_break("<!-- pagebreak -->"));
     }
+
+    #[test]
+    fn court_paper_style_fields_round_trip_and_refuse_unknown_values() {
+        let fence = "```caption\ncourt: DISTRICT COURT\n\npage_number_position: bottom_center\nroman_front_matter: true\nbold_exhibit_references: TRUE\n```\n";
+        let caption = parse(fence).unwrap().caption.unwrap();
+        assert_eq!(
+            caption.court_paper_style.page_number_position,
+            Some(PageNumberPosition::BottomCenter)
+        );
+        assert!(
+            caption.court_paper_style.roman_front_matter
+                && caption.court_paper_style.bold_exhibit_references
+        );
+        let written = caption.to_fence();
+        assert!(written.contains("page_number_position: bottom_center\nroman_front_matter: true\nbold_exhibit_references: true\n"), "{written}");
+        assert_eq!(parse(&written).unwrap().caption.unwrap(), caption);
+        let left = parse(&fence.replace("bottom_center", "left"))
+            .unwrap()
+            .caption
+            .unwrap();
+        assert!(left.to_fence().contains("page_number_position: left\n"));
+        for (bad, error) in [
+            (
+                fence.replace("bottom_center", "top"),
+                "caption line 3 is not `field: value`",
+            ),
+            (
+                fence.replace("court: DISTRICT COURT", "no separator"),
+                "caption line 1 is not `field: value`",
+            ),
+            (
+                format!("{fence}\n{fence}"),
+                "a pleading carries one caption block",
+            ),
+        ] {
+            assert_eq!(parse(&bad).unwrap_err().to_string(), error);
+        }
+        assert!(parse(&fence.replace("court:", "judge:"))
+            .unwrap_err()
+            .to_string()
+            .starts_with("caption line 1 names no caption field"));
+    }
+
+    #[test]
+    fn roman_front_matter_ends_after_the_last_top_level_generated_table() {
+        let fence = "```caption\ncourt: DISTRICT COURT\nroman_front_matter: true\n```\n\n";
+        let body = "<!-- table-of-contents -->\n\n> quoted\n\n- item\n\n<!-- table-of-authorities -->\n\n# ARGUMENT\n";
+        let paper = parse(&format!("{fence}{body}")).unwrap();
+        let marker = "<!-- table-of-authorities -->\n";
+        let end = paper.body.find(marker).unwrap() + marker.len();
+        assert_eq!(paper.roman_front_matter_end(), Some(end));
+        let california = parse(&format!(
+            "{}{body}",
+            fence.replace("```\n\n", "california: true\n```\n\n")
+        ))
+        .unwrap();
+        assert_eq!(california.roman_front_matter_end(), None);
+        assert_eq!(parse(body).unwrap().roman_front_matter_end(), None);
+        assert_eq!(
+            parse(&format!("{fence}# ARGUMENT\n"))
+                .unwrap()
+                .roman_front_matter_end(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_date_line_goes_above_each_counsel_signature_and_unterminated_markers_are_left() {
+        let body = "Respectfully submitted.\n\n<!-- counsel-signature -->\n\n<!-- pagebreak -->\n\n<!-- counsel-signature: Pat Counsel -->\n\nEnd <!-- open";
+        let dated = insert_before_counsel_signatures(body, "Dated: June 1, 2026");
+        assert_eq!(
+            dated,
+            "Respectfully submitted.\n\nDated: June 1, 2026\n\n<!-- counsel-signature -->\n\n<!-- pagebreak -->\n\nDated: June 1, 2026\n\n<!-- counsel-signature: Pat Counsel -->\n\nEnd <!-- open"
+        );
+        let signed = sign_counsel_signatures(body, "Sam  Example--Jr");
+        assert!(
+            signed.contains("<!-- counsel-signature: Sam Example-Jr -->\n\n<!-- pagebreak -->"),
+        );
+        assert!(signed.ends_with("<!-- counsel-signature: Pat Counsel -->\n\nEnd <!-- open"));
+        assert_eq!(
+            counsel_signature("<!-- counsel-signature: Pat Counsel -->"),
+            Some(CounselSignature::Signed("Pat Counsel".into()))
+        );
+        assert_eq!(
+            counsel_signature("<!-- counsel-signature : -->"),
+            Some(CounselSignature::Draft)
+        );
+        assert_eq!(counsel_signature("<!-- counsel-signatures -->"), None);
+        assert_eq!(
+            mark_signing_lines("{{client.signature}} and {{client.date"),
+            "<!-- signing-line: nlsig-client-signature-1 --> and {{client.date"
+        );
+        assert!(!is_html_line_break("br") && is_html_line_break("<BR />"));
+    }
 }

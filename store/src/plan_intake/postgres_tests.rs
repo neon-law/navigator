@@ -2,9 +2,9 @@ use super::postgres;
 use super::*;
 use crate::postgres::fixtures::{connect, fresh_schema};
 
-async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 pub(crate) fn staged_row(firm_id: Uuid) -> StagedAssignment {
@@ -51,7 +51,7 @@ pub(crate) fn staged_row(firm_id: Uuid) -> StagedAssignment {
 
 #[tokio::test]
 async fn staging_is_idempotent_per_message_and_a_decision_lands_once() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let firm = Uuid::now_v7();
     let row = staged_row(firm);
     let staged = postgres::stage(&pg, &row).await.unwrap();
@@ -101,7 +101,7 @@ async fn staging_is_idempotent_per_message_and_a_decision_lands_once() {
 
 #[tokio::test]
 async fn a_firms_queue_is_newest_first_and_its_own() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let firm = Uuid::now_v7();
     let mut older = staged_row(firm);
     older.assigned_at -= Duration::hours(1);

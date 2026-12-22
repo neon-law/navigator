@@ -711,6 +711,62 @@ mod tests {
     use crate::twilio_resolution::registry_state;
 
     #[tokio::test]
+    async fn a_summary_lane_reads_only_its_own_firm_and_reports_a_failed_start() {
+        store::test_support::with_required_postgres(async {
+            let token = store::test_support::twilio::auth_token();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let number = "+15551234446";
+            let (mut state, firm) =
+                registry_state(&db, &pg, "neon", number, &token, "www.neonlaw.com").await;
+            let summary = |firm_id: uuid::Uuid| crate::inbound_email::SummaryIntakeConfig {
+                envelope_recipients: Vec::new(),
+                inbound_public_key: String::new(),
+                deployment: "synthetic".into(),
+                workflow_ingress: String::new(),
+                project_id: String::new(),
+                channel_id: String::new(),
+                firm_id,
+                matter_project_id: None,
+                provider_account: "twilio-example".into(),
+                gemini_model: String::new(),
+                gemini_location: String::new(),
+                max_input_chars: 0,
+                max_output_tokens: 0,
+            };
+            let signed = |sid: &str| {
+                let fields = params(&[
+                    ("MessageSid", sid),
+                    ("From", "+15555550100"),
+                    ("To", number),
+                    ("Body", "Synthetic inquiry"),
+                ]);
+                let url = format!("https://www.neonlaw.com{SMS_WEBHOOK_PATH}");
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    SIGNATURE_HEADER,
+                    twilio_signature(&token, &url, &fields).parse().unwrap(),
+                );
+                let body = url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(&fields)
+                    .finish();
+                (headers, Bytes::from(body))
+            };
+
+            state.summary_intake = Some(summary(uuid::Uuid::new_v4()));
+            let (headers, body) = signed("synthetic-other-firm");
+            let retained = webhook(State(state.clone()), headers, body).await;
+            assert_eq!(retained.status(), StatusCode::OK);
+
+            state.summary_intake = Some(summary(firm));
+            let (headers, body) = signed("synthetic-own-firm");
+            let unstarted = webhook(State(state), headers, body).await;
+            assert_eq!(unstarted.status(), StatusCode::SERVICE_UNAVAILABLE);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn signed_sms_is_saved_without_a_summary_service_and_unsigned_callbacks_are_denied() {
         store::test_support::with_required_postgres(async {
             let token = store::test_support::twilio::auth_token();

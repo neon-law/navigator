@@ -3,9 +3,7 @@ use crate::postgres::fixtures::{connect, fresh_schema};
 
 #[tokio::test]
 async fn adoption_links_an_existing_upload_and_reuses_the_filing_on_retry() {
-    let Some((pg, project, _)) = native_notation_fixture().await else {
-        return;
-    };
+    let (pg, project, _) = native_notation_fixture().await;
     let root = tempfile::tempdir().unwrap();
     let storage: Arc<dyn StorageService> =
         Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
@@ -77,9 +75,7 @@ async fn adoption_links_an_existing_upload_and_reuses_the_filing_on_retry() {
 
 #[tokio::test]
 async fn historical_docusign_retainer_verification_preserves_the_existing_revision() {
-    let Some((pg, project, firm, client_id, client_email)) = retainer_project().await else {
-        return;
-    };
+    let (pg, project, firm, client_id, client_email) = retainer_project().await;
     let root = tempfile::tempdir().unwrap();
     let storage: Arc<dyn StorageService> =
         Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
@@ -170,9 +166,7 @@ async fn historical_docusign_retainer_verification_preserves_the_existing_revisi
 
 #[tokio::test]
 async fn imported_dropbox_sign_retainer_requires_verification_of_the_current_revision() {
-    let Some((pg, project, firm, client_id, client_email)) = retainer_project().await else {
-        return;
-    };
+    let (pg, project, firm, client_id, client_email) = retainer_project().await;
 
     let root = tempfile::tempdir().unwrap();
     let storage: Arc<dyn StorageService> =
@@ -274,8 +268,8 @@ async fn imported_dropbox_sign_retainer_requires_verification_of_the_current_rev
     pg.pool().close().await;
 }
 
-async fn retainer_project() -> Option<(PostgresDb, Uuid, Uuid, Uuid, String)> {
-    let (pg, project, notation) = native_notation_fixture().await?;
+async fn retainer_project() -> (PostgresDb, Uuid, Uuid, Uuid, String) {
+    let (pg, project, notation) = native_notation_fixture().await;
     let (firm, _) = crate::postgres::fixtures::firm_for_notation(&pg, notation).await;
     let (client_id, client_email): (Uuid, String) = sqlx::query_as(
         "SELECT p.id,p.email FROM person p JOIN notation n ON n.person_id=p.id WHERE n.id=$1",
@@ -294,11 +288,11 @@ async fn retainer_project() -> Option<(PostgresDb, Uuid, Uuid, Uuid, String)> {
     .await
     .unwrap();
 
-    Some((pg, project, firm, client_id, client_email))
+    (pg, project, firm, client_id, client_email)
 }
 
-async fn native_notation_fixture() -> Option<(PostgresDb, Uuid, Uuid)> {
-    let (options, database) = fresh_schema().await?;
+async fn native_notation_fixture() -> (PostgresDb, Uuid, Uuid) {
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     let (_, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;
@@ -310,14 +304,12 @@ async fn native_notation_fixture() -> Option<(PostgresDb, Uuid, Uuid)> {
             .unwrap();
     sqlx::query("UPDATE template SET kind='onboarding' WHERE id=(SELECT template_id FROM notation WHERE id=$1)")
         .bind(notation).execute(pg.pool()).await.unwrap();
-    Some((pg, project, notation))
+    (pg, project, notation)
 }
 
 #[tokio::test]
 async fn only_completed_docusign_uuids_make_postgres_projects_official() {
-    let Some((pg, project, notation)) = native_notation_fixture().await else {
-        return;
-    };
+    let (pg, project, notation) = native_notation_fixture().await;
     let disconnected = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(pg.clone(), async {
         let envelope = Uuid::now_v7().to_string();
@@ -402,9 +394,7 @@ async fn only_completed_docusign_uuids_make_postgres_projects_official() {
 
 #[tokio::test]
 async fn terminal_signatures_cannot_be_completed_or_reclassified() {
-    let Some((pg, _, notation)) = native_notation_fixture().await else {
-        return;
-    };
+    let (pg, _, notation) = native_notation_fixture().await;
     let disconnected = crate::application_store::ApplicationStore::uninitialized();
     let provider = crate::signatures::SignatureProvider::DocuSign;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -437,9 +427,7 @@ async fn terminal_signatures_cannot_be_completed_or_reclassified() {
 
 #[tokio::test]
 async fn configured_signature_writes_never_fall_back_to_another_engine() {
-    let Some((pg, _, notation)) = native_notation_fixture().await else {
-        return;
-    };
+    let (pg, _, notation) = native_notation_fixture().await;
     let disconnected = crate::application_store::ApplicationStore::uninitialized();
     let provider = crate::signatures::SignatureProvider::DocuSign;
     let envelope = Uuid::now_v7().to_string();
@@ -479,9 +467,7 @@ async fn configured_signature_writes_never_fall_back_to_another_engine() {
 
 #[tokio::test]
 async fn recorded_retainer_methods_use_scoped_onboarding_evidence() {
-    let Some((pg, project, notation)) = native_notation_fixture().await else {
-        return;
-    };
+    let (pg, project, notation) = native_notation_fixture().await;
     let signatures = crate::signatures::SignatureProvider::ALL;
     let ids = [
         Uuid::new_v4().to_string(),
@@ -575,9 +561,7 @@ async fn recorded_retainer_methods_use_scoped_onboarding_evidence() {
 /// and a void Connect confirms supersedes it and frees the matter.
 #[tokio::test]
 async fn a_superseded_onboarding_is_not_official_and_a_void_supersedes() {
-    let Some((pg, project, notation)) = native_notation_fixture().await else {
-        return;
-    };
+    let (pg, project, notation) = native_notation_fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(pg.clone(), async {
         let provider = crate::signatures::SignatureProvider::DocuSign;
@@ -641,9 +625,7 @@ async fn a_superseded_onboarding_is_not_official_and_a_void_supersedes() {
 
 #[tokio::test]
 async fn a_lawyer_attestation_verifies_the_current_revision_until_a_newer_one() {
-    let Some((pg, project, firm, client_id, client_email)) = retainer_project().await else {
-        return;
-    };
+    let (pg, project, firm, client_id, client_email) = retainer_project().await;
     let root = tempfile::tempdir().unwrap();
     let storage: Arc<dyn StorageService> =
         Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
@@ -746,9 +728,7 @@ async fn a_lawyer_attestation_verifies_the_current_revision_until_a_newer_one() 
 
 #[tokio::test]
 async fn a_countersign_attestation_cites_the_envelope_and_verifies_the_project() {
-    let Some((pg, project, firm, client_id, client_email)) = retainer_project().await else {
-        return;
-    };
+    let (pg, project, firm, client_id, client_email) = retainer_project().await;
     let root = tempfile::tempdir().unwrap();
     let storage: Arc<dyn StorageService> =
         Arc::new(cloud::FsStorage::new(root.path()).await.unwrap());
@@ -816,9 +796,7 @@ async fn a_countersign_attestation_cites_the_envelope_and_verifies_the_project()
 
 #[tokio::test]
 async fn agreements_list_notation_runs_and_unlinked_filings_and_pending_esign_tracks_the_request() {
-    let Some((pg, project, notation)) = native_notation_fixture().await else {
-        return;
-    };
+    let (pg, project, notation) = native_notation_fixture().await;
     assert!(agreements(&pg, &[]).await.unwrap().is_empty());
     let code: String = sqlx::query_scalar("SELECT code FROM project WHERE id=$1")
         .bind(project)

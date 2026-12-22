@@ -2104,14 +2104,8 @@ mod tests {
             let spelled = field_input_args(&code)
                 .iter()
                 .any(|args| args.ends_with(r#","email""#) || args.ends_with(r#","password""#));
-            if raw || spelled {
-                offenders.push(
-                    file.strip_prefix(&root)
-                        .unwrap_or(&file)
-                        .display()
-                        .to_string(),
-                );
-            }
+            let shown = file.strip_prefix(&root).unwrap_or(&file).display();
+            offenders.extend((raw || spelled).then_some(shown.to_string()));
         }
         assert!(
             offenders.is_empty(),

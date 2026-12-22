@@ -1378,4 +1378,25 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn an_unreadable_manifest_and_a_vanished_checkout_are_kept_apart() {
+        let root = tempfile::tempdir().unwrap();
+        checkout(root.path(), "acme", None);
+        std::fs::write(root.path().join("acme").join(MANIFEST), b"\xff").unwrap();
+        let found = scan(root.path()).unwrap();
+        assert!(found[0].manifest_error.is_some());
+        // A checkout gone since the scan has no ownership to compare.
+        let gone = ScannedRepository {
+            manifest_error: None,
+            ..declaring("gone", "gone")
+        };
+        let project: crate::projects::surfaces::VisibleProject = serde_json::from_value(
+            serde_json::json!({"id": uuid::Uuid::nil(), "code": "gone", "brand": "neon"}),
+        )
+        .unwrap();
+        let mut findings = Vec::new();
+        super::report_ownership_drift(root.path(), &[gone], &[project], &mut findings);
+        assert!(findings.is_empty());
+    }
 }

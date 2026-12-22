@@ -1841,6 +1841,18 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_hold_a_numbered_heading_under_a_roman_outline_and_a_wordless_heading() {
+        let doc = parse(
+            "## I. Fees\n\n> [Confirm the hourly rate.]\n\n### 1. Retainer\n\nPaid first.\n\n## !!!\n\nText.\n",
+        );
+        let unit = |text: &str| doc.units.iter().find(|u| u.markdown == text).expect("unit");
+        assert_eq!(unit("[Confirm the hourly rate.]").kind, UnitKind::Hold);
+        let numbered = unit("Retainer");
+        assert_eq!((numbered.depth, numbered.marker.as_str()), (3, "1"));
+        assert_eq!(unit("!!!").fragment, "heading");
+    }
+
+    #[test]
     fn an_unmarked_quote_is_a_quotation_and_a_continued_subsection_is_not() {
         let doc = parse(
             "## 1. Argument\n\n> The standard is de novo.\n\n\

@@ -165,4 +165,53 @@ mod tests {
             assert_eq!(dated_name(name, date, &mut used), expected);
         }
     }
+
+    /// The inbound door files an attachment by position. Filing the message
+    /// gives that same document its dated name instead of a second copy.
+    #[tokio::test]
+    async fn an_attachment_the_inbound_door_filed_takes_its_dated_name() {
+        use wiremock::matchers::{body_partial_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let raw = b"From: pat@example.test\r\nDate: Thu, 09 Oct 2025 12:00:00 +0000\r\n\
+                    Message-ID: <note@example.test>\r\nSubject: Note\r\nMIME-Version: 1.0\r\n\
+                    Content-Type: text/plain\r\nContent-Disposition: attachment; filename=\"list.txt\"\r\n\
+                    \r\nHello.\r\n";
+        let parsed = super::super::parse_eml_for_filing(raw).unwrap();
+        let bytes = &parsed.attachments[0].bytes;
+        let (project, asset) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let server = MockServer::start().await;
+        let documents = format!("/app/api/projects/{project}/documents");
+        Mock::given(method("GET"))
+            .and(path(&documents))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "id": asset, "byte_size": bytes.len(), "filename": "list.txt",
+                    "sha256_hex": model::documents::sha256_hex(bytes), "visibility": "internal",
+                    "slug": "mail/ref/0.txt", "inserted_at": "2025-10-09T12:00:00Z"
+                }])),
+            )
+            .mount(&server)
+            .await;
+        let dated = "mail/ref/2025.10.09_list.txt";
+        Mock::given(method("PATCH"))
+            .and(path(format!("{documents}/{asset}")))
+            .and(body_partial_json(serde_json::json!({"slug": dated})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"slug": dated})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = DocumentClient::for_check_tests(server.uri(), project);
+        let checkout = tempfile::tempdir().unwrap();
+        for root in [None, Some(checkout.path())] {
+            let evidence = Evidence::default();
+            let provenance = serde_json::json!({});
+            let source = "mail/ref/2025.10.09_note.eml";
+            let filed = upload_all(
+                &client, &parsed, source, root, "exhibit", provenance, &evidence,
+            );
+            assert!(filed.await.is_err(), "no upload door is mounted");
+        }
+    }
 }

@@ -125,16 +125,17 @@ mod tests {
     /// nextest's shared process.
     #[test]
     fn a_gcloud_fetch_either_yields_a_real_token_or_explains_itself() {
-        match access_token() {
-            Ok(token) => assert!(
-                !token.trim().is_empty(),
-                "a successful fetch must carry a non-empty token"
-            ),
-            Err(error) => assert!(
-                !format!("{error:#}").trim().is_empty(),
-                "a failed fetch must say why"
-            ),
-        }
+        let token_or_reason = access_token().unwrap_or_else(|error| format!("{error:#}"));
+        assert!(!token_or_reason.trim().is_empty());
+    }
+
+    /// The provider hands the storage client the `gcloud`-backed source and
+    /// mints nothing until a request asks for a token.
+    #[test]
+    fn the_provider_supplies_the_gcloud_token_source_without_minting() {
+        use google_cloud_token::TokenSourceProvider as _;
+        let source = super::GcloudTokenSourceProvider.token_source();
+        assert!(format!("{source:?}").starts_with("GcloudTokenSource"));
     }
 
     /// `probe` is what decides whether the fallback is offered at all, so it

@@ -1253,13 +1253,15 @@ mod tests {
         git_text(
             dir.path(),
             &["config", "--local", &preserving_rule, longer_prefix],
-        )?;
+        )
+        .unwrap();
         verify_git_destinations(dir.path(), url)?;
 
         git_text(
             dir.path(),
             &["config", "--local", "--add", push_rule, longer_prefix],
-        )?;
+        )
+        .unwrap();
         assert!(verify_git_destinations(dir.path(), url).is_err());
         Ok(())
     }
@@ -1290,6 +1292,46 @@ mod tests {
         Ok(())
     }
 
+    /// A signed topic that drops the host its checkout names is held for the
+    /// Forgejo audience, and its topic is never published.
+    #[tokio::test]
+    async fn a_topic_that_drops_the_checkout_host_is_held_unpublished() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("checkout");
+        let origin = temp.path().join("origin.git");
+        signed_topic(temp.path(), &dir, &origin)?;
+        std::fs::write(
+            dir.join("navigator.yaml"),
+            "version: '1.0.0'\nproject: sample\nhost: www.neonlaw.com\n",
+        )?;
+        let origin = origin.to_str().unwrap();
+        let targets = Targets {
+            primary: origin.into(),
+        };
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
+        let row = review(
+            &dir,
+            "2.0.0",
+            &targets,
+            &forge,
+            &source("example/sample", false, true, true),
+            Mode::Prepared { land: false },
+            &mut Progress::default(),
+        )
+        .await?;
+        assert_eq!(row["status"], "held");
+        assert_eq!(row["reason"], "Forgejo Actions audience");
+        assert!(row["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("missing signed Project host")));
+        assert!(remote_ref(&dir, origin, "refs/heads/release/2.0.0")
+            .await?
+            .is_none());
+        assert!(server.received_requests().await.unwrap().is_empty());
+        Ok(())
+    }
+
     /// ENG-1416 (A1): a fleet repository with an empty source reports a
     /// distinct attention row carrying the exact resume command.
     #[tokio::test]
@@ -1307,11 +1349,13 @@ mod tests {
                 "main",
                 reference.to_str().unwrap(),
             ],
-        )?;
+        )
+        .unwrap();
         git_text(
             root.path(),
             &["init", "--quiet", "-b", "main", dir.to_str().unwrap()],
-        )?;
+        )
+        .unwrap();
         let targets = Targets {
             primary: reference.display().to_string(),
         };
@@ -1355,11 +1399,13 @@ mod tests {
                 "test@example.com {}",
                 std::fs::read_to_string(key.with_extension("pub"))?
             ),
-        )?;
+        )
+        .unwrap();
         git_text(
             root,
             &["init", "--bare", "-b", "main", origin.to_str().unwrap()],
-        )?;
+        )
+        .unwrap();
         git_text(root, &["init", "-b", "main", dir.to_str().unwrap()])?;
         for (name, value) in [
             ("gpg.format", "ssh"),
@@ -1375,7 +1421,8 @@ mod tests {
         std::fs::write(
             dir.join("navigator.yaml"),
             "version: '1.0.0'\nproject: sample\n",
-        )?;
+        )
+        .unwrap();
         git_text(dir, &["add", "navigator.yaml"])?;
         git_text(dir, &["commit", "-m", "Base"])?;
         git_text(dir, &["push", "origin", "main"])?;
@@ -1383,7 +1430,8 @@ mod tests {
         std::fs::write(
             dir.join("navigator.yaml"),
             "version: '2.0.0'\nproject: sample\n",
-        )?;
+        )
+        .unwrap();
         git_text(dir, &["commit", "-am", "Release"])?;
         let head = git_text(dir, &["rev-parse", "HEAD"])?;
         git_text(dir, &["switch", "main"])?;
@@ -1404,7 +1452,8 @@ mod tests {
                 origin,
                 "release/2.0.0:refs/heads/release/2.0.0",
             ],
-        )?;
+        )
+        .unwrap();
         let tree = git_text(dir, &["rev-parse", "release/2.0.0^{tree}"])?;
         let main = git_text(dir, &["rev-parse", "origin/main"])?;
         let merge = git_text(
@@ -1417,7 +1466,8 @@ mod tests {
                 "-m",
                 "Update Navigator to 2.0.0",
             ],
-        )?;
+        )
+        .unwrap();
         git_text(
             dir,
             &[
@@ -1426,7 +1476,8 @@ mod tests {
                 origin,
                 &format!("{merge}:refs/heads/main"),
             ],
-        )?;
+        )
+        .unwrap();
         Ok(merge)
     }
 
@@ -1528,7 +1579,8 @@ mod tests {
         let source = serde_json::from_value(json!({
             "archived":false,"default_branch":"main","full_name":"example/sample",
             "private":true,"permissions":{"push":true}
-        }))?;
+        }))
+        .unwrap();
         let error = review(
             &dir,
             "2.0.0",
@@ -1859,12 +1911,7 @@ mod tests {
             .unwrap()
             .contains("archived"));
         for dir in [&open, &declared] {
-            assert_eq!(
-                skip_reason(dir, &mut live).await.unwrap(),
-                None,
-                "{}",
-                dir.display()
-            );
+            assert_eq!(skip_reason(dir, &mut live).await.unwrap(), None);
         }
         assert!(skip_reason(&unknown, &mut live).await.is_err());
         assert_eq!(live.len(), 1, "the host's list is read once per run");
@@ -2195,7 +2242,8 @@ mod tests {
         std::fs::write(
             dir.join("navigator.yaml"),
             "version: '1.0.0'\nproject: sample\n",
-        )?;
+        )
+        .unwrap();
         git_text(dir, &["commit", "-am", "pinned"])?;
         let sha = git_text(dir, &["rev-parse", "HEAD"])?;
         assert_eq!(pin_at(dir, &sha)?, "1.0.0");
@@ -2210,7 +2258,8 @@ mod tests {
         git_text(
             temp.path(),
             &["init", "--bare", "-b", "main", origin.to_str().unwrap()],
-        )?;
+        )
+        .unwrap();
         git_text(temp.path(), &["init", "-b", "main", dir.to_str().unwrap()])?;
         git_identity(&dir)?;
         std::fs::write(dir.join("note"), "base\n")?;
@@ -2241,7 +2290,8 @@ mod tests {
         git_text(
             &dir,
             &["push", "--force", "origin", &format!("{head}:{topic}")],
-        )?;
+        )
+        .unwrap();
         assert_eq!(
             proposal(&dir, &targets, topic).await?.as_deref(),
             Some(head.as_str())
@@ -2271,7 +2321,8 @@ mod tests {
         std::fs::write(
             staging.join("navigator.yaml"),
             "project:\n  host: https://firm.example.test\n  name: canary\n",
-        )?;
+        )
+        .unwrap();
         assert!(
             refusal(run(Some(&root), "2.0.0", false, &staging, true).await)
                 .contains("staging deployment")
@@ -2279,7 +2330,8 @@ mod tests {
         std::fs::write(
             staging.join("navigator.yaml"),
             "project:\n  host: www.neonlaw.com\n  name: canary\n",
-        )?;
+        )
+        .unwrap();
         assert!(run(Some(&root), "2.0.0", false, &staging, true).await?);
         let file = root.join("file");
         std::fs::write(&file, "")?;
@@ -2307,7 +2359,8 @@ mod tests {
         std::fs::write(
             dir.join("navigator.yaml"),
             "project:\n  host: https://www.neonlaw.com\n  name: sample\n",
-        )?;
+        )
+        .unwrap();
         let error = verify_forgejo_review_audience(dir, &other)
             .await
             .unwrap_err();
@@ -2361,7 +2414,8 @@ mod tests {
         std::fs::write(
             dir.join("navigator.yaml"),
             format!("project:\n  host: {}\n  name: matter\n", site.uri()),
-        )?;
+        )
+        .unwrap();
         let ledger = Ledger::open(temp.path(), "2.0.0")?;
         let review = |mode| review_checkout(&dir, "2.0.0", mode, &ledger);
         let error = review(Mode::Prepared { land: false }).await.unwrap_err();
@@ -2374,7 +2428,8 @@ mod tests {
                 "origin",
                 "https://other.example.test/x.git",
             ],
-        )?;
+        )
+        .unwrap();
         let error = review(Mode::Prepared { land: false }).await.unwrap_err();
         assert!(
             error.to_string().contains("differs from the recorded"),
@@ -2503,7 +2558,8 @@ mod tests {
             let line = git_text(
                 &dir,
                 &["ls-remote", "--refs", "--", origin.to_str().unwrap(), topic],
-            )?;
+            )
+            .unwrap();
             Ok(line.split('\t').next().unwrap_or_default().to_owned())
         };
         assert_eq!(remote_topic()?, advanced);
@@ -2543,7 +2599,8 @@ mod tests {
         std::fs::write(
             dir.join("navigator.yaml"),
             "version: '2.0.1'\nproject: sample\n",
-        )?;
+        )
+        .unwrap();
         git_text(&dir, &["commit", "-aqm", "Tracked change"])?;
         let tracked = git_text(&dir, &["rev-parse", "HEAD"])?;
         let mut refused = Progress::default();
@@ -2571,7 +2628,8 @@ mod tests {
         std::fs::write(
             dir.join("blobs/receipt-9.yaml"),
             INTERNAL_POINTER.replace("internal", "client"),
-        )?;
+        )
+        .unwrap();
         git_text(&dir, &["add", "blobs/receipt-9.yaml"])?;
         git_text(&dir, &["commit", "-qm", "Client-visible pointer"])?;
         let visible = git_text(&dir, &["rev-parse", "HEAD"])?;
@@ -2594,7 +2652,8 @@ mod tests {
         std::fs::write(
             dir.join("blobs/receipt-9.yaml"),
             INTERNAL_POINTER.replace("size_bytes: 1024", "size_bytes: 1025"),
-        )?;
+        )
+        .unwrap();
         git_text(&dir, &["add", "blobs/receipt-9.yaml"])?;
         git_text(&dir, &["commit", "-qm", "Changed Pointer metadata"])?;
         let changed = git_text(&dir, &["rev-parse", "HEAD"])?;
@@ -2685,7 +2744,8 @@ mod tests {
                 "main",
                 origin.to_str().unwrap(),
             ],
-        )?;
+        )
+        .unwrap();
         git_text(root, &["init", "-q", "-b", "main", dir.to_str().unwrap()])?;
         git_identity(&dir)?;
         std::fs::write(dir.join("navigator.yaml"), manifest)?;
@@ -2746,7 +2806,8 @@ mod tests {
         git_text(
             Path::new(&primary),
             &["update-ref", "-d", "refs/heads/main"],
-        )?;
+        )
+        .unwrap();
         let server = MockServer::start().await;
         let forge = ForgejoForge::new(&server.uri(), "example/sample", "test".into())?;
         let error = review(
@@ -3029,7 +3090,8 @@ mod tests {
         git_text(
             &dir,
             &["push", "-q", primary, &format!("{head}:refs/pull/1/head")],
-        )?;
+        )
+        .unwrap();
         git_text(&dir, &["branch", "-D", "release/2.0.0"])?;
         git_text(&dir, &["reflog", "expire", "--expire=now", "--all"])?;
         git_text(&dir, &["gc", "--quiet", "--prune=now"])?;
@@ -3314,7 +3376,7 @@ mod tests {
         std::fs::write(
             &config,
             "[credential]\n\thelper = \"!f() { echo username=synthetic; echo password=fixture-only; }; f\"\n",
-        )?;
+        ).unwrap();
         std::env::set_var("GIT_CONFIG_GLOBAL", &config);
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
@@ -3342,7 +3404,8 @@ mod tests {
         std::fs::write(
             dir.join("navigator.yaml"),
             format!("project:\n  host: {}\n  name: matter\n", site.uri()),
-        )?;
+        )
+        .unwrap();
         git_text(&dir, &["remote", "add", "origin", &primary])?;
         let ledger = Ledger::open(temp.path(), "2.0.0")?;
         let repository = |archived: bool, push: bool| {

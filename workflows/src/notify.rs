@@ -2054,10 +2054,9 @@ mod tests {
         let second = upsert_channel_canvas(&bot, "CINTERNAL", "Navigator Project", "second")
             .await
             .expect("edit");
-        let CanvasWrite::Created(id) = first else {
-            panic!("the first write creates the canvas: {first:?}");
-        };
-        assert_eq!(second, CanvasWrite::Edited(id));
+        assert!(
+            matches!(&first, CanvasWrite::Created(id) if second == CanvasWrite::Edited(id.clone()))
+        );
         assert_eq!(bot.canvas_channels(), ["CINTERNAL"], "one canvas");
         assert_eq!(
             bot.canvas_title("CINTERNAL").as_deref(),
@@ -2069,29 +2068,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_without_canvases_reports_the_capability_missing() {
-        struct Plain;
-        #[async_trait]
-        impl SlackBot for Plain {
-            async fn create_private_channel(
-                &self,
-                _: &str,
-            ) -> Result<super::SlackChannel, SlackBotError> {
-                unreachable!()
-            }
-            async fn post_message(&self, _: &str, _: &str) -> Result<(), SlackBotError> {
-                Ok(())
-            }
-            async fn user_id_by_email(&self, _: &str) -> Result<Option<String>, SlackBotError> {
-                Ok(None)
-            }
-            async fn channel_member_ids(&self, _: &str) -> Result<Vec<String>, SlackBotError> {
-                Ok(Vec::new())
-            }
-            async fn invite_to_channel(&self, _: &str, _: &[String]) -> Result<(), SlackBotError> {
-                Ok(())
-            }
-        }
-        let error = upsert_channel_canvas(&Plain, "C1", "Navigator Project", "x")
+        let plain = PostOnlyBot(std::sync::Mutex::new(Vec::new()));
+        let error = upsert_channel_canvas(&plain, "C1", "Navigator Project", "x")
             .await
             .unwrap_err();
         assert!(matches!(error, SlackBotError::Api(code) if code == super::CANVAS_UNSUPPORTED));
@@ -2667,11 +2645,11 @@ mod tests {
                 .user_id_by_email("lawyer@example.com")
                 .await
                 .expect_err("non-success HTTP status is an error");
-            match (status, error) {
+            assert!(matches!(
+                (status, error),
                 (403, SlackBotError::HttpStatus(403))
-                | (503, SlackBotError::RetryableHttpStatus(503)) => {}
-                (status, error) => panic!("unexpected Slack HTTP error for {status}: {error:?}"),
-            }
+                    | (503, SlackBotError::RetryableHttpStatus(503))
+            ));
         }
 
         let server = MockServer::start().await;
@@ -3037,39 +3015,16 @@ mod tests {
         let email = OutboundEmail::new("ops@example.com", "Archives digest", body.clone());
         let msgs = ops_slack_messages(&email);
 
-        assert!(
-            msgs.len() > 1,
-            "an oversized body must split, got {} message(s)",
-            msgs.len()
-        );
+        assert!(msgs.len() > 1);
         for (i, msg) in msgs.iter().enumerate() {
             // Every message is independently under Slack's hard limit...
-            assert!(
-                msg.chars().count() < 4000,
-                "message {} is {} chars, over Slack's 4000 limit",
-                i + 1,
-                msg.chars().count()
-            );
+            assert!(msg.chars().count() < 4000);
             // ...a self-closed code block (exactly the opening + closing fence,
             // never an unterminated one that renders as literal backticks)...
-            assert_eq!(
-                msg.matches("```").count(),
-                2,
-                "message {} has an unbalanced fence",
-                i + 1
-            );
-            assert!(
-                msg.ends_with("```"),
-                "message {} must close its fence",
-                i + 1
-            );
+            assert_eq!(msg.matches("```").count(), 2);
+            assert!(msg.ends_with("```"));
             // ...and carries the bold, numbered header so the parts read as one.
-            assert!(
-                msg.starts_with(&format!("*Archives digest* ({}/{})", i + 1, msgs.len())),
-                "message {} header: {:?}",
-                i + 1,
-                msg.lines().next()
-            );
+            assert!(msg.starts_with(&format!("*Archives digest* ({}/{})", i + 1, msgs.len())));
         }
 
         // No content is lost across the split: concatenating the fenced payloads

@@ -288,9 +288,9 @@ mod tests {
     use super::*;
     use crate::postgres::fixtures::{connect, fresh_schema};
 
-    async fn database() -> Option<PostgresDb> {
-        let (options, database) = fresh_schema().await?;
-        Some(connect(&options, &database).await)
+    async fn database() -> PostgresDb {
+        let (options, database) = fresh_schema().await;
+        connect(&options, &database).await
     }
 
     async fn person(pg: &PostgresDb) -> Uuid {
@@ -360,7 +360,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_reads_only_its_projects_turns_in_order() {
-        let Some(pg) = database().await else { return };
+        let pg = database().await;
         let client = person(&pg).await;
         let matter = project(&pg).await;
         let other = project(&pg).await;
@@ -409,7 +409,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_statement_rounds_the_month_once() {
-        let Some(pg) = database().await else { return };
+        let pg = database().await;
         let client = person(&pg).await;
         let matter = project(&pg).await;
         // Each completion alone costs 4,000 micros (0.4¢) and would round
@@ -441,7 +441,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_malformed_period_is_refused() {
-        let Some(pg) = database().await else { return };
+        let pg = database().await;
         let client = person(&pg).await;
         let matter = project(&pg).await;
         let mut bad = usage(matter, client, 1, 1);
@@ -451,7 +451,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_purge_deletes_turns_past_thirty_days_except_under_a_legal_hold() {
-        let Some(pg) = database().await else { return };
+        let pg = database().await;
         let client = person(&pg).await;
         let (matter, held) = (project(&pg).await, project(&pg).await);
         let say = |project_id: Uuid, content: &'static str| NewWorkspaceTurn {

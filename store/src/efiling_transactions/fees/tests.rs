@@ -7,8 +7,8 @@ use serde_json::json;
 
 const ENVELOPE: &str = "SYNTHETIC-ENVELOPE-1";
 
-async fn fixture() -> Option<(PostgresDb, crate::firm_side::tests::Matter, Uuid)> {
-    let (options, database) = fresh_schema().await?;
+async fn fixture() -> (PostgresDb, crate::firm_side::tests::Matter, Uuid) {
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
     let other_project: Uuid = sqlx::query_scalar(
@@ -20,7 +20,7 @@ async fn fixture() -> Option<(PostgresDb, crate::firm_side::tests::Matter, Uuid)
     .fetch_one(pg.pool())
     .await
     .unwrap();
-    Some((pg, matter, other_project))
+    (pg, matter, other_project)
 }
 
 async fn receipt_document(
@@ -67,9 +67,7 @@ fn settled_charge() -> SettledCharge {
 
 #[tokio::test]
 async fn accepted_fee_remains_pending_until_exact_settlement_and_deduplicates_replays() {
-    let Some((pg, matter, other)) = fixture().await else {
-        return;
-    };
+    let (pg, matter, other) = fixture().await;
     let project = matter.project_id;
     let receipt = receipt_document(&pg, project, ENVELOPE, "internal").await;
     let accepted = report(project, "accepted");
@@ -149,9 +147,7 @@ async fn accepted_fee_remains_pending_until_exact_settlement_and_deduplicates_re
 
 #[tokio::test]
 async fn pending_observation_refuses_cross_project_public_and_wrong_envelope_receipts() {
-    let Some((pg, matter, other)) = fixture().await else {
-        return;
-    };
+    let (pg, matter, other) = fixture().await;
     let project = matter.project_id;
     for (belongs_to, envelope, visibility) in [
         (other, ENVELOPE, "internal"),
@@ -207,9 +203,7 @@ async fn bank_import(
 
 #[tokio::test]
 async fn settlement_reuses_an_imported_cost_and_finances_uses_the_filing_receipt() {
-    let Some((pg, matter, other)) = fixture().await else {
-        return;
-    };
+    let (pg, matter, other) = fixture().await;
     let project = matter.project_id;
     let filing_receipt = receipt_document(&pg, project, ENVELOPE, "internal").await;
     let bank_evidence = receipt_document(&pg, project, "SYNTHETIC-BANK", "internal").await;
@@ -250,9 +244,7 @@ async fn settlement_reuses_an_imported_cost_and_finances_uses_the_filing_receipt
 
 #[tokio::test]
 async fn bank_import_and_settlement_competing_across_projects_post_at_most_one_cost() {
-    let Some((pg, matter, other)) = fixture().await else {
-        return;
-    };
+    let (pg, matter, other) = fixture().await;
     let filing_receipt = receipt_document(&pg, matter.project_id, ENVELOPE, "internal").await;
     let other_receipt = receipt_document(&pg, other, "SYNTHETIC-BANK", "internal").await;
     record_postgres_with_fee(
@@ -300,9 +292,7 @@ fn envelope_submitted(project_id: Uuid) -> EfilingReport {
 
 #[tokio::test]
 async fn two_leads_keep_their_own_outcomes_and_the_envelope_records_none() {
-    let Some((pg, matter, _)) = fixture().await else {
-        return;
-    };
+    let (pg, matter, _) = fixture().await;
     let project = matter.project_id;
     let submitted = envelope_submitted(project);
     record_postgres_with_fee(&pg, &submitted, None)
@@ -377,9 +367,7 @@ async fn two_leads_keep_their_own_outcomes_and_the_envelope_records_none() {
 
 #[tokio::test]
 async fn an_envelope_fee_waits_for_an_accepted_lead_and_settles_once() {
-    let Some((pg, matter, _)) = fixture().await else {
-        return;
-    };
+    let (pg, matter, _) = fixture().await;
     let project = matter.project_id;
     let submitted = envelope_submitted(project);
     record_postgres_with_fee(&pg, &submitted, None)
@@ -498,9 +486,7 @@ async fn observations_list_the_projects_fees_and_a_second_receipt_or_charge_is_r
 
 #[tokio::test]
 async fn settlement_refuses_a_receipt_changed_after_observation() {
-    let Some((pg, matter, _)) = fixture().await else {
-        return;
-    };
+    let (pg, matter, _) = fixture().await;
     let project = matter.project_id;
     let receipt = receipt_document(&pg, project, ENVELOPE, "internal").await;
     record_postgres_with_fee(&pg, &report(project, "accepted"), Some(receipt))

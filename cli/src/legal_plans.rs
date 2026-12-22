@@ -2087,4 +2087,77 @@ mod dispatch_tests {
             ExitCode::SUCCESS
         );
     }
+
+    /// Run from its own checkout, a matter's plan change also writes the
+    /// plan's name to `navigator.yaml`, and clearing the plan removes it.
+    #[tokio::test]
+    async fn a_checkout_records_the_plan_the_site_returned() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_records_the_plan_the_site_returned"
+        )) {
+            return;
+        }
+        let id = Uuid::now_v7();
+        let (server, _login) =
+            crate::projects::test_login::site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let route = format!("/app/api/projects/{id}/legal-plan");
+        for (sent, plan) in [
+            ("ARAG", json!({"name": "ARAG"})),
+            ("", json!(null)),
+            ("Other", json!({})),
+        ] {
+            Mock::given(method("PATCH"))
+                .and(path(&route))
+                .and(body_json(json!({"legal_plan": sent})))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"code": "sample-matter", "legal_plan": plan})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("navigator.yaml");
+        let host = "navigator.example.com";
+        let store = crate::credentials::served_by_path().unwrap();
+        let mut session = crate::credentials::load(&store).unwrap();
+        let origin = crate::credentials::ServedBy {
+            base: server.uri(),
+            checked_at: chrono::Utc::now().timestamp(),
+        };
+        session.served_by.insert(format!("https://{host}"), origin);
+        crate::credentials::save(&store, &session).unwrap();
+        let handles = "  lawyer_dri: lawyer@example.com\n  client_dri: client@example.com\n  \
+                       private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n";
+        let text = format!("project:\n  name: sample-matter\n  host: {host}\n{handles}");
+        std::fs::write(&manifest, text).unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let set = |plan: &str| {
+            let fields = PlanFields {
+                plan: Some(plan.into()),
+                ..PlanFields::default()
+            };
+            async move { super::set(None, None, &fields).await }
+        };
+        let written = || std::fs::read_to_string(&manifest).unwrap();
+        assert_eq!(set("ARAG").await, ExitCode::SUCCESS);
+        assert!(written().contains("legal_plan: ARAG"), "{}", written());
+        assert_eq!(set("").await, ExitCode::SUCCESS);
+        assert!(!written().contains("legal_plan"));
+        assert_ne!(
+            set("Other").await,
+            ExitCode::SUCCESS,
+            "no plan name came back"
+        );
+        assert!(!written().contains("legal_plan"));
+    }
+
+    #[tokio::test]
+    async fn a_lost_plan_request_names_its_action() {
+        let request = reqwest::Client::new().get("http://127.0.0.1:1/plan");
+        let error = super::call(request, "show").await.unwrap_err();
+        assert_eq!(error.to_string(), "show legal plan");
+    }
 }

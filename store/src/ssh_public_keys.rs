@@ -717,14 +717,14 @@ mod tests {
             .get(0)
         }
 
-        async fn database() -> Option<PostgresDb> {
-            let (options, database) = fresh_schema().await?;
-            Some(connect(&options, &database).await)
+        async fn database() -> PostgresDb {
+            let (options, database) = fresh_schema().await;
+            connect(&options, &database).await
         }
 
         #[tokio::test]
         async fn a_fingerprint_is_live_on_one_row_across_people() {
-            let Some(pg) = database().await else { return };
+            let pg = database().await;
             let first = person(&pg).await;
             let second = person(&pg).await;
             let key = add(&pg, first, ED25519, Some("laptop")).await.unwrap();
@@ -745,7 +745,7 @@ mod tests {
 
         #[tokio::test]
         async fn an_unknown_person_is_refused() {
-            let Some(pg) = database().await else { return };
+            let pg = database().await;
             assert!(matches!(
                 add(&pg, Uuid::new_v4(), ED25519, None).await,
                 Err(SshKeyError::PersonNotFound)
@@ -754,7 +754,7 @@ mod tests {
 
         #[tokio::test]
         async fn revoke_hides_the_key_until_a_sync_purges_it() {
-            let Some(pg) = database().await else { return };
+            let pg = database().await;
             let owner = person(&pg).await;
             let key = add(&pg, owner, ED25519, None).await.unwrap();
             let revoked = revoke(&pg, key.id, Some(owner)).await.unwrap();
@@ -785,7 +785,7 @@ mod tests {
 
         #[tokio::test]
         async fn the_database_refuses_an_algorithm_off_the_allowlist() {
-            let Some(pg) = database().await else { return };
+            let pg = database().await;
             let owner = person(&pg).await;
             let refused = sqlx::query(
                 "INSERT INTO ssh_public_key (person_id,algorithm,public_key,fingerprint,label) \

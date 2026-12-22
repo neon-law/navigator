@@ -101,3 +101,126 @@ async fn require_project(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use store::project_references::{REASON_REGISTERED_AGENT, REASON_SIGNATORY};
+
+    fn body(party: &str, id: Uuid, reason: &str, change: &serde_json::Value) -> ChangeReference {
+        serde_json::from_value(serde_json::json!({
+            "party": {"kind": party, "id": id},
+            "reason": reason,
+            "change": change,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_correction_answers_with_the_refusal_the_store_names() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "references").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Reference corrections")
+                    .await;
+            let lawyer = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Reference Lawyer",
+                    "reference-lawyer@example.test",
+                    store::persons::Role::Lawyer,
+                ),
+            )
+            .await
+            .unwrap();
+            store::projects::add_participation(&db, project.id, lawyer.id, "lawyer")
+                .await
+                .unwrap();
+            let session = crate::SessionData {
+                person_id: Some(lawyer.id),
+                ..crate::SessionData::fresh("synthetic-references", store::persons::Role::Lawyer)
+            };
+            let agent = store::test_support::dri_person(&db).await;
+            for reason in [REASON_REGISTERED_AGENT, REASON_SIGNATORY] {
+                project_references::reference(&db, project.id, Party::person(agent), reason)
+                    .await
+                    .unwrap();
+            }
+            let send = |session: crate::SessionData, project: Uuid, input: ChangeReference| {
+                change(
+                    State(state.clone()),
+                    LawyerSession(session),
+                    Path(project),
+                    Json(input),
+                )
+            };
+            let retype =
+                |reason: &str| serde_json::json!({"operation": "retype", "new_reason": reason});
+            let agent_body = |change| body("person", agent, REASON_REGISTERED_AGENT, &change);
+
+            let listed = list(
+                State(state.clone()),
+                LawyerSession(session.clone()),
+                Path(project.id),
+            )
+            .await
+            .unwrap();
+            assert_eq!(listed.0.len(), 2);
+
+            let duplicate = send(
+                session.clone(),
+                project.id,
+                agent_body(retype(REASON_SIGNATORY)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+            let unknown = send(session.clone(), project.id, agent_body(retype("bystander")))
+                .await
+                .unwrap();
+            assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
+            let entity_type =
+                serde_json::json!({"operation": "correct_entity_type", "entity_type": "LLC"});
+            let person_type = send(session.clone(), project.id, agent_body(entity_type))
+                .await
+                .unwrap();
+            assert_eq!(person_type.status(), StatusCode::BAD_REQUEST);
+
+            let remove = || serde_json::json!({"operation": "remove"});
+            let absent = send(
+                session.clone(),
+                project.id,
+                body("entity", Uuid::now_v7(), REASON_SIGNATORY, &remove()),
+            )
+            .await;
+            assert!(matches!(absent, Err(ApiError::NotFound)));
+            let elsewhere = send(session.clone(), Uuid::now_v7(), agent_body(remove())).await;
+            assert!(matches!(elsewhere, Err(ApiError::NotFound)));
+            let mut ci = session.clone();
+            ci.source = crate::session::SessionSource::Ci;
+            let refused = send(ci, project.id, agent_body(remove())).await;
+            assert!(matches!(refused, Err(ApiError::Forbidden)));
+            let mut anonymous = session.clone();
+            anonymous.person_id = None;
+            let refused = send(anonymous, project.id, agent_body(remove())).await;
+            assert!(matches!(
+                refused,
+                Err(ApiError::NotFound | ApiError::Forbidden)
+            ));
+
+            let removed = send(session, project.id, agent_body(remove()))
+                .await
+                .unwrap();
+            assert_eq!(removed.status(), StatusCode::OK);
+            let left = project_references::for_project(&db, project.id)
+                .await
+                .unwrap();
+            assert_eq!(left.len(), 1);
+            assert_eq!(left[0].reason, REASON_SIGNATORY);
+        })
+        .await;
+    }
+}

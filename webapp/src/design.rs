@@ -2620,6 +2620,36 @@ mod tests {
     /// A stray, blank, or absent step degrades to step 1 (`None`) instead of
     /// failing the query extraction; a positive integer reads through.
     #[test]
+    fn the_step_query_reads_a_number_and_forgives_anything_else() {
+        let step = |raw: &str| {
+            serde_json::from_value::<super::DemoQuery>(serde_json::json!({ "step": raw }))
+                .expect("a stray step never fails the query")
+                .step
+        };
+        assert_eq!(step("3"), Some(3));
+        assert_eq!(step("oops"), None);
+    }
+
+    #[test]
+    fn a_period_chip_swaps_the_dashboard_buckets() {
+        let mut page = crate::test_events::Mounted::new(dioxus::prelude::VirtualDom::new(
+            super::DashboardShowcase,
+        ));
+        let month = page.html();
+        assert_eq!(month.matches("aria-pressed=\"true\"").count(), 1, "{month}");
+        let mut seen = Vec::new();
+        for chip in 0..page.count("click") {
+            page.click(chip);
+            seen.push(page.html());
+        }
+        assert!(seen.contains(&month), "one chip is the default period");
+        assert!(
+            seen.iter().any(|html| *html != month),
+            "the other redraws the chart"
+        );
+    }
+
+    #[test]
     fn parse_page_is_lenient_about_junk() {
         assert_eq!(parse_page(Some("3")), Some(3));
         assert_eq!(parse_page(Some(" 2 ")), Some(2));
@@ -2683,11 +2713,10 @@ mod tests {
         let path = crate_root.join("../templates/notations/neon_law/onboarding__letter.md");
         let source = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let (file, snippet) = (path.display(), super::YAML_SNIPPET);
         assert!(
-            source.contains(super::YAML_SNIPPET),
-            "the gallery's YAML snippet is not a verbatim substring of {}:\n{}",
-            path.display(),
-            super::YAML_SNIPPET,
+            source.contains(snippet),
+            "the gallery's YAML snippet is not a verbatim substring of {file}:\n{snippet}"
         );
     }
 

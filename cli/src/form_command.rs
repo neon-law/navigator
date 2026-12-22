@@ -775,4 +775,58 @@ representation:
             ExitCode::SUCCESS
         );
     }
+
+    /// A one-page blank with a field for every value MC-050 files and the
+    /// signing lines the vendored form prints.
+    fn synthetic_blank(answers: &BTreeMap<String, String>, lines: &[(&str, i32, i32)]) -> Vec<u8> {
+        let values = forms::fill_values(MC050, answers).unwrap().unwrap();
+        let fields: Vec<_> = values
+            .keys()
+            .map(|name| pdf::acroform::PositionedField {
+                name: name.clone(),
+                page: 1,
+                rect: [100.0, 100.0, 200.0, 120.0],
+                checkbox: false,
+            })
+            .collect();
+        let page = pdf::render("Substitution of Attorney").unwrap();
+        let blank = pdf::acroform::with_positioned_fields(&page, &fields).unwrap();
+        pdf::acroform::with_signing_lines(blank, lines).unwrap()
+    }
+
+    #[test]
+    fn a_review_copy_keeps_only_the_signing_lines_its_signers_need() {
+        let active = counsel(CredentialStatus::Active, Some(office()), "Pat Sample");
+        let lines = forms::reauthor::first_page_signing_lines(MC050);
+        let anchors = |matter: &FormMatter| {
+            let answers = required_answers(matter, &active).unwrap();
+            let page = review_copy(&synthetic_blank(&answers, lines), &answers).unwrap();
+            assert_eq!(pdf::acroform::widget_annotation_count(&page).unwrap(), 0);
+            pdf::passage::tokens(&page, "nlsig-").unwrap().len()
+        };
+        let own = FormerRepresentation::SelfRepresented;
+        let own = form_matter("Petitioner", own, None, false);
+        assert_eq!(anchors(&own), 4, "no former attorney signs");
+        let former = FormerRepresentation::Attorney;
+        let former = form_matter("Petitioner", former, Some("Lee Prior"), true);
+        assert_eq!(anchors(&former), 6);
+
+        let answers = required_answers(&former, &active).unwrap();
+        let short = synthetic_blank(&answers, &lines[1..]);
+        let error = review_copy(&short, &answers).unwrap_err().to_string();
+        assert!(
+            error.contains("missing, repeated or unmeasurable"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn project_facts_that_do_not_parse_are_refused_and_a_copy_names_no_missing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("navigator.yaml"), "- not a manifest\n").unwrap();
+        assert!(!context_error(dir.path(), "sample-matter").is_empty());
+        let out = dir.path().join("absent/mc-050.pdf");
+        assert!(write_review_copy("mc-050-", Some(&out), b"%PDF").is_err());
+        assert!(!out.exists());
+    }
 }

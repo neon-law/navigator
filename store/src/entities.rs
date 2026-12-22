@@ -1035,6 +1035,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_entity_is_found_by_its_whole_identity_and_follows_a_repointed_jurisdiction() {
+        crate::test_support::with_required_postgres(async {
+            use super::{directory, find_by_identity, repoint_jurisdiction};
+            let db = ApplicationStore::uninitialized();
+            let created = create(&db, &input(&db, "Widget Works LLC").await)
+                .await
+                .unwrap();
+            let (kind, home) = (created.entity_type_id, created.jurisdiction_id);
+            let found = find_by_identity(&db, " Widget Works LLC ", kind, home).await;
+            assert_eq!(found.unwrap(), Some(created.clone()));
+            let elsewhere = Uuid::now_v7();
+            let missing = find_by_identity(&db, "Widget Works LLC", kind, elsewhere).await;
+            assert_eq!(missing.unwrap(), None);
+
+            let listed = directory(None, Some(created.id)).await.unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(
+                (listed[0].id, listed[0].name.as_str()),
+                (created.id, "Widget Works LLC")
+            );
+            assert_eq!(
+                (listed[0].entity_type_id, listed[0].jurisdiction_id),
+                (kind, home)
+            );
+            // No Firm sees an entity it holds no Project party or anchor for.
+            let unseen = directory(Some(&[Uuid::now_v7()]), None).await.unwrap();
+            assert!(unseen.is_empty());
+
+            let territory =
+                crate::jurisdictions::NewJurisdiction::new("Synthetic Territory", "ZY", "state");
+            let moved = crate::jurisdictions::create(&db, &territory)
+                .await
+                .unwrap()
+                .id;
+            let repointed = repoint_jurisdiction(&db, created.id, moved)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (repointed.id, repointed.jurisdiction_id),
+                (created.id, moved)
+            );
+            assert_eq!(repointed.name, created.name);
+            let gone = repoint_jurisdiction(&db, Uuid::now_v7(), moved)
+                .await
+                .unwrap();
+            assert_eq!(gone, None);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn ordinary_namesakes_still_coexist() {
         crate::test_support::with_required_postgres(async {
             let db = ApplicationStore::uninitialized();

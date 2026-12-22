@@ -680,17 +680,15 @@ mod tests {
     #[test]
     fn each_apex_resolves_to_its_own_brand() {
         for (key, apex) in apexes() {
+            let (name, host) = (key.as_str(), key.canonical_host());
             assert_eq!(
                 views::brand::brand_key_for_apex(apex),
                 Some(key),
-                "{} owns its apex {apex}",
-                key.as_str(),
+                "{name} owns its apex {apex}"
             );
             assert!(
-                key.canonical_host().ends_with(apex),
-                "{}'s canonical host {} must sit under its own apex {apex}",
-                key.as_str(),
-                key.canonical_host(),
+                host.ends_with(apex),
+                "{name}'s canonical host {host} must sit under its own apex {apex}"
             );
         }
     }
@@ -711,17 +709,15 @@ mod tests {
     #[test]
     fn an_apex_is_never_a_served_host() {
         for (key, apex) in apexes() {
+            let name = key.as_str();
             assert!(
                 views::brand::registered_brand_key(apex).is_none(),
-                "{} serves its apex {apex} instead of redirecting it",
-                key.as_str(),
+                "{name} serves its apex {apex} instead of redirecting it"
             );
             for host in key.hosts() {
                 assert_ne!(
-                    *host,
-                    apex,
-                    "{} lists its apex among the hosts it serves",
-                    key.as_str()
+                    *host, apex,
+                    "{name} lists its apex among the hosts it serves"
                 );
             }
         }
@@ -733,10 +729,10 @@ mod tests {
     fn no_two_brands_share_an_apex() {
         let mut seen: Vec<&str> = Vec::new();
         for (key, apex) in apexes() {
+            let name = key.as_str();
             assert!(
                 !seen.contains(&apex),
-                "{} repeats an apex already claimed: {apex}",
-                key.as_str(),
+                "{name} repeats an apex already claimed: {apex}"
             );
             seen.push(apex);
         }

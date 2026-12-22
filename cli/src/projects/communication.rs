@@ -926,4 +926,89 @@ mod tests {
             std::process::ExitCode::SUCCESS
         );
     }
+
+    #[tokio::test]
+    async fn the_checkout_names_the_project_and_host_when_no_flag_does() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_checkout_names_the_project_and_host_when_no_flag_does"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::now_v7();
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": id, "code": "sample-matter"}
+        ]))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let error = super::coordinates(None, None).await.unwrap_err();
+        assert!(error.to_string().contains("pass --project"), "{error:#}");
+        let manifest = format!(
+            "project:\n  host: {}\n  name: sample-matter\n",
+            server.uri()
+        );
+        std::fs::write("navigator.yaml", manifest).unwrap();
+        let (base, _, found) = super::coordinates(None, None).await.unwrap();
+        assert_eq!((base, found), (server.uri(), id));
+    }
+
+    #[tokio::test]
+    async fn a_logged_call_keeps_its_role_and_an_unnamed_refusal_keeps_its_status() {
+        let project = uuid::Uuid::now_v7();
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": project, "code": "sample-matter"}
+        ]))
+        .await;
+        let host = server.uri();
+        let dir = tempfile::tempdir().unwrap();
+        let body_file = dir.path().join("call.md");
+        std::fs::write(&body_file, "Synthetic call summary.").unwrap();
+        let mut new = super::NewCommunication {
+            channel: "call".into(),
+            direction: "inbound".into(),
+            counterparty: "client@example.test".into(),
+            role: None,
+            at: "2026-12-01T12:00:00Z".into(),
+            duration: Some(5),
+            body_file,
+            recorded: "no".into(),
+            meet_and_confer: None,
+            agreements: Vec::new(),
+            confirms: None,
+            acknowledges: None,
+            source_ref: None,
+            asset_id: None,
+            client_visible: false,
+            subject: None,
+        };
+        assert_eq!(super::create_body(&new).unwrap()["role"], "other");
+        new.role = Some("court".into());
+        assert_eq!(super::create_body(&new).unwrap()["role"], "court");
+
+        // The site answers no identity, so the refusal stands on its own.
+        let error = super::create_row(Some(&host), Some("sample-matter"), &new)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("404"), "{error:#}");
+        let route = format!("/app/api/projects/{project}/communications");
+        crate::projects::test_login::answer(
+            &server,
+            "POST",
+            &route,
+            200,
+            serde_json::json!({"id": "logged"}),
+        )
+        .await;
+        let row = super::create_row(Some(&host), Some("sample-matter"), &new)
+            .await
+            .unwrap();
+        assert_eq!(row["id"], "logged");
+        let note = super::NewNote {
+            body_file: dir.path().join("absent.md"),
+            subject: None,
+        };
+        let error = super::note_body(&note, "2026-12-01T12:00:00Z").unwrap_err();
+        assert!(error.to_string().ends_with("absent.md"), "{error:#}");
+    }
 }

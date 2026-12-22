@@ -516,4 +516,67 @@ mod tests {
         let error = read_key(value.as_bytes(), KeyKind::Secret, Mode::Sandbox).unwrap_err();
         assert!(!error.to_string().contains(value));
     }
+
+    /// The value arrives on standard input, so the verbs run in a process
+    /// whose standard input is a file.
+    #[tokio::test]
+    async fn a_piped_key_is_stored_and_an_empty_pipe_is_refused() {
+        const SELECTED: &str = "NAVIGATOR_ISOLATED_TEST";
+        let name = concat!(
+            module_path!(),
+            "::a_piped_key_is_stored_and_an_empty_pipe_is_refused"
+        );
+        let (_, name) = name.split_once("::").unwrap();
+        if std::env::var(SELECTED).is_err() {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("input");
+            std::fs::write(&input, "sk_test_example\n").unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(SELECTED, name)
+                .stdin(std::fs::File::open(&input).unwrap())
+                .output()
+                .unwrap();
+            assert!(child.status.success());
+            return;
+        }
+        let server = firm_directory().await;
+        let base = server.uri();
+        let _login = crate::test_paths::stored_login(&base);
+        let secrets = format!("/app/api/firms/{FIRM}/secrets");
+        Mock::given(method("GET"))
+            .and(path(secrets.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "mode": "sandbox", "keys": []
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{secrets}/slack")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "runtime_kms_configured": true, "active": null
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(format!("{secrets}/stripe/operating/secret/sandbox")))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let stripe = ["set", "--provider", "stripe", "--account", "operating"];
+        let stripe = [&stripe[..], &["--kind", "secret", "--mode", "sandbox"]].concat();
+        assert_eq!(command(&base, &stripe).run().await, ExitCode::SUCCESS);
+        let slack = command(&base, &["set", "--provider", "slack"]);
+        let error = slack.execute().await.unwrap_err();
+        assert_eq!(error.to_string(), "Slack token is empty");
+    }
+
+    #[tokio::test]
+    async fn the_firm_verbs_reach_the_credential_commands() {
+        let command = command("http://127.0.0.1:1", &["list"]);
+        let _login = crate::test_paths::stored_login("http://127.0.0.1:1");
+        let code = super::super::run_firm(super::super::SiteFirmCmd::Secret(command)).await;
+        assert_eq!(code, ExitCode::FAILURE);
+    }
 }

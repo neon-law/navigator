@@ -442,7 +442,52 @@ fn rename_write(error: sqlx::Error) -> RenameCodeError {
 
 #[cfg(test)]
 mod tests {
-    use super::{plan, rewrite_repository_url};
+    use super::{
+        db, plan, rename_project_code, rename_write, rewrite_repository_url, RenameCodeError,
+    };
+
+    #[tokio::test]
+    async fn a_rename_waits_on_its_follow_up_and_write_failures_keep_their_meaning() {
+        crate::test_support::with_postgres(async {
+            let store = crate::application_store::ApplicationStore::uninitialized();
+            let project =
+                crate::test_support::seed_project_on_firm(&store, None, "Synthetic rename").await;
+            let renamed = rename_project_code(&store, project.id, "synthetic-renamed")
+                .await
+                .unwrap();
+            assert_eq!(renamed.project.code, "synthetic-renamed");
+            assert_eq!(renamed.job.old_code, project.code);
+            assert!(matches!(
+                rename_project_code(&store, project.id, "synthetic-again").await,
+                Err(RenameCodeError::Pending)
+            ));
+
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let second_open_job = sqlx::query(
+                "INSERT INTO project_code_rename (project_id, firm_id, old_code, new_code, follow_ups)
+                 SELECT project_id, firm_id, new_code, 'synthetic-third', follow_ups
+                 FROM project_code_rename WHERE id=$1",
+            )
+            .bind(renamed.job.id)
+            .execute(pg.pool())
+            .await
+            .unwrap_err();
+            assert!(matches!(
+                rename_write(second_open_job),
+                RenameCodeError::Pending
+            ));
+            let firm = "INSERT INTO firm (name, slug, status) VALUES ('Synthetic Firm', 'synthetic-taken', 'active')";
+            sqlx::query(firm).execute(pg.pool()).await.unwrap();
+            let taken = sqlx::query(firm).execute(pg.pool()).await.unwrap_err();
+            assert!(matches!(rename_write(taken), RenameCodeError::CodeTaken));
+            assert!(matches!(
+                rename_write(sqlx::Error::PoolClosed),
+                RenameCodeError::Db(_)
+            ));
+            assert!(matches!(db(sqlx::Error::PoolClosed), RenameCodeError::Db(_)));
+        })
+        .await;
+    }
 
     #[test]
     fn the_plan_names_forgejo_the_folder_and_the_storage_prefixes() {

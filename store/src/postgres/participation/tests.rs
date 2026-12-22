@@ -7,9 +7,7 @@ use crate::postgres::fixtures::{connect, fresh_schema};
     reason = "one ledger lifecycle proves concurrent uniqueness and DRI preservation"
 )]
 async fn participation_is_derived_unique_and_retains_both_dri_markers() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let jurisdiction = Uuid::new_v4();
     let entity_type = Uuid::new_v4();
@@ -172,9 +170,7 @@ async fn unavailable_postgres_returns_errors_without_any_legacy_connection() {
 
 #[tokio::test]
 async fn a_role_label_is_set_and_cleared_without_changing_access() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (jurisdiction, entity_type, entity, project, person) = (
         Uuid::new_v4(),

@@ -192,4 +192,47 @@ mod tests {
             .values()
             .any(|contact| { contact.represented_party == alternate.party }));
     }
+
+    #[tokio::test]
+    async fn only_a_recorded_entry_with_a_service_list_is_queued() {
+        let mut notice = model::nef::parse_eml(include_bytes!(
+            "../../../../model/tests/fixtures/nef/bankruptcy-transfer.eml"
+        ))
+        .unwrap();
+        let number = notice.doc_no.clone().unwrap();
+        let lists = Lists::from_notices([("SAMPLE-42", &notice)].into_iter());
+        let coordinates = super::Coordinates {
+            base: "http://127.0.0.1:1".into(),
+            token: "synthetic".into(),
+            project_id: uuid::Uuid::from_u128(1),
+            project_code: "acme".into(),
+        };
+        let saved = serde_json::json!({});
+        for entry in [
+            serde_json::json!({"docket_number": "SAMPLE-42"}),
+            serde_json::json!({"docket_number": "SAMPLE-43", "entry_number": number}),
+        ] {
+            let counts = lists.enqueue(&coordinates, &entry, &saved).await.unwrap();
+            assert_eq!((counts.enqueued, counts.already_queued), (0, 0));
+        }
+        let entry = serde_json::json!({"docket_number": "SAMPLE-42", "entry_number": number});
+        let error = lists
+            .enqueue(&coordinates, &entry, &saved)
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("recorded Docket Entry id"),
+            "{error}"
+        );
+
+        notice.service_list.clear();
+        assert!(Lists::from_notices([("SAMPLE-42", &notice)].into_iter())
+            .0
+            .is_empty());
+        notice.doc_no = None;
+        assert!(Lists::from_notices([("SAMPLE-42", &notice)].into_iter())
+            .0
+            .is_empty());
+    }
 }

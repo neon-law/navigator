@@ -455,4 +455,29 @@ mod tests {
         let client = deletion_prompt("d", "s", "memo", "client", 1, "abc1234", purge_on);
         assert!(client.contains("The client will stop seeing it."));
     }
+
+    #[test]
+    fn outside_a_repository_nothing_is_edited_or_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(actioned_path(dir.path()), None);
+        assert_eq!(edited_pointers(dir.path()), None);
+        record_actioned(dir.path(), "memo.pdf", "abc").unwrap();
+        assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+    }
+
+    /// A linked worktree keeps its record under the main repository's own
+    /// directory, which git answers as an absolute path.
+    #[test]
+    fn a_linked_worktree_records_beside_its_own_index() {
+        let root = repo();
+        put(root.path(), "blobs/memo.pdf.yaml");
+        git_in(root.path(), &["add", "--all"]);
+        git_in(root.path(), &["commit", "--quiet", "-m", "memo"]);
+        let linked = root.path().join("linked");
+        git_in(root.path(), &["worktree", "add", "--quiet", "linked"]);
+        let path = actioned_path(&linked).unwrap();
+        assert!(path.is_absolute() && !path.starts_with(&linked), "{path:?}");
+        record_actioned(&linked, "memo.pdf", "abc").unwrap();
+        assert!(std::fs::read_to_string(path).unwrap().contains("memo.pdf"));
+    }
 }

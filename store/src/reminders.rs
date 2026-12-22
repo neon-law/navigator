@@ -192,4 +192,79 @@ mod tests {
         assert_eq!(from_amount(2, "hours"), Some(120));
         assert_eq!(from_amount(2, "fortnights"), None);
     }
+
+    #[tokio::test]
+    async fn chosen_reminders_are_kept_per_deadline_and_task_until_they_are_cleared() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let project = crate::test_support::seed_project_on_firm(&db, None, "Synthetic reminders")
+                .await
+                .id;
+            let pg = deadlines_pg().await.unwrap();
+            let (deadline, task) = (Uuid::now_v7(), Uuid::now_v7());
+            sqlx::query(
+                "INSERT INTO project_deadlines (id, project_id, due_at, authority_kind, authority, source,
+                 status, calendar_role, inserted_at, updated_at)
+                 VALUES ($1,$2,'2030-01-01T20:00:00Z','internal','Synthetic','synthetic','open','firm',now(),now())",
+            )
+            .bind(deadline)
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let actor = Uuid::now_v7();
+            sqlx::query("INSERT INTO person (id,name,email) VALUES ($1,'Synthetic Lawyer',$2)")
+                .bind(actor)
+                .bind(format!("{actor}@example.com"))
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            // The audit trigger admits a Task only with its actor and creation event named.
+            let mut tx = pg.pool().begin().await.unwrap();
+            sqlx::query(
+                "SELECT set_config('navigator.project_task_actor', $1, true),
+                 set_config('navigator.project_task_event_kind', 'created', true)",
+            )
+            .bind(actor.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO project_task (id, project_id, title, state, inserted_at, updated_at)
+                 VALUES ($1,$2,'Synthetic task','todo',now(),now())",
+            )
+            .bind(task)
+            .bind(project)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+
+            assert_eq!(for_deadline(deadline).await.unwrap(), None);
+            set_for_deadline(deadline, Some(&[30, 1_440, 30]), None)
+                .await
+                .unwrap();
+            assert_eq!(for_deadline(deadline).await.unwrap(), Some(vec![1_440, 30]));
+            let by_deadline = for_project_deadlines(project).await.unwrap();
+            assert_eq!(by_deadline, HashMap::from([(deadline, vec![1_440, 30])]));
+            assert!(matches!(
+                set_for_deadline(deadline, Some(&[-5]), None).await,
+                Err(crate::project_deadlines::DeadlineError::Invalid(_))
+            ));
+            set_for_deadline(deadline, None, None).await.unwrap();
+            assert_eq!(for_deadline(deadline).await.unwrap(), None);
+
+            assert!(for_task(&pg, task).await.unwrap().is_empty());
+            set_for_task(&pg, task, &[60, 10_080], None).await.unwrap();
+            assert_eq!(for_task(&pg, task).await.unwrap(), [10_080, 60]);
+            let by_task = for_project_tasks(&pg, project).await.unwrap();
+            assert_eq!(by_task, HashMap::from([(task, vec![10_080, 60])]));
+            assert!(set_for_task(&pg, task, &[MAX_MINUTES + 1], None).await.is_err());
+            let unknown_task = set_for_task(&pg, Uuid::now_v7(), &[60], None).await;
+            assert!(unknown_task.unwrap_err().contains("foreign key"));
+            set_for_task(&pg, task, &[], None).await.unwrap();
+            assert!(for_task(&pg, task).await.unwrap().is_empty());
+        })
+        .await;
+    }
 }

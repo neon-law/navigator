@@ -375,4 +375,30 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_firm_scoped_contact_names_no_other_firm_and_no_project() {
+        store::test_support::with_postgres(async {
+            let db = crate::test_fixtures::handle();
+            let (actor, firm) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+            for scope in [
+                json!({ "firm_id": uuid::Uuid::now_v7() }),
+                json!({ "project_id": uuid::Uuid::now_v7() }),
+            ] {
+                let mut arguments = json!({ "name": "Pat Example", "email": "pat@example.com" });
+                arguments
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(scope.as_object().unwrap().clone());
+                let refused = super::for_firm(&db, &arguments, actor, firm)
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    refused.to_string(),
+                    "invalid arguments: Create the contact within the authorized Firm."
+                );
+            }
+        })
+        .await;
+    }
 }

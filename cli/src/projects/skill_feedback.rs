@@ -314,4 +314,30 @@ mod tests {
             "{issue}"
         );
     }
+
+    #[tokio::test]
+    async fn the_command_reports_from_the_checkout_and_fails_on_an_identifier() {
+        use std::process::ExitCode;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_command_reports_from_the_checkout_and_fails_on_an_identifier"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::from_u128(1);
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let terms = json!({"code": "sample-matter", "name": "Sample Matter", "identifiers": [],
+            "participants": [{"name": "Harper Cruller", "email": "harper@crullers.example", "phone": null}]});
+        let door = format!("/app/api/projects/{id}/private-terms");
+        answer(&server, "GET", &door, 200, terms).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let manifest = format!("project: sample-matter\nhost: {}\n{PINNED}", server.uri());
+        std::fs::write("navigator.yaml", manifest).unwrap();
+        let report = || super::run(Some("draft.md".into()), None, None);
+        std::fs::write("draft.md", "Section 3 cites the wrong statute.").unwrap();
+        assert_eq!(report().await, ExitCode::SUCCESS);
+        std::fs::write("draft.md", "Harper Cruller says section 3 is wrong.").unwrap();
+        assert_eq!(report().await, ExitCode::FAILURE);
+    }
 }

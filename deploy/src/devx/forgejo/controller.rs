@@ -1173,6 +1173,9 @@ mod tests {
             4,
         );
         assert_eq!(launches, vec!["o/a", "o/b", "o/c"]);
+        // The last free slot goes to the first repository in name order.
+        let last_slot = plan(&counts(&[("o/a", 1), ("o/b", 1)]), &counts(&[]), 3, 4);
+        assert_eq!(last_slot, vec!["o/a"]);
         assert!(plan(&counts(&[("o/a", 5)]), &counts(&[]), 4, 4).is_empty());
     }
 
@@ -1210,6 +1213,8 @@ mod tests {
             json!({"id": 3, "status": "failure", "stopped": "2026-11-05T10:05:00Z"}),
             // Finished before this process started: never replayed.
             json!({"id": 4, "status": "success", "stopped": "2026-11-05T08:00:00Z"}),
+            // A run Forgejo lists without an id is never reported.
+            json!({"status": "waiting", "created": "2026-11-05T09:00:00Z"}),
         ];
         let changes = run_changes("o/a", &runs, &observer, now);
         assert!((changes.oldest_waiting_seconds - 600.0).abs() < f64::EPSILON);
@@ -1243,6 +1248,13 @@ mod tests {
             at("2026-11-05T10:20:00Z")
         ));
         assert!(!cd_missed(&head, merged, &cd, at("2026-11-05T10:20:00Z")));
+        // A head with no commit time is never called a missed CD.
+        assert!(!cd_missed(
+            &head,
+            None,
+            &gate_only,
+            at("2026-11-05T10:20:00Z")
+        ));
         assert!(!cd_missed(
             &head,
             merged,
@@ -1423,6 +1435,92 @@ mod tests {
         assert_eq!(*cluster.deleted.lock().unwrap(), vec![orphan.to_owned()]);
         // Second tick: the registration has had no Job for two ticks.
         assert_eq!(controller.recover().unwrap(), 1);
+        drop(server_runtime);
+    }
+
+    /// Recovery removes only finished runner Jobs past the grace period, and
+    /// a registration cleanup Forgejo refuses fails that recovery, not the tick.
+    #[test]
+    fn recovery_leaves_live_recent_and_foreign_jobs_and_survives_a_refused_cleanup() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let finished = |name: &str, time: &str, annotations: Value| {
+            json!({
+                "metadata": {"name": name, "annotations": annotations},
+                "status": {"conditions": [
+                    {"type": "Complete", "status": "True", "lastTransitionTime": time}
+                ]}
+            })
+        };
+        let old = "2026-11-05T10:00:00Z";
+        let unidentified = "forgejo-job-0123456789abcdef0123456789abcdef";
+        let stale = "forgejo-job-fedcba9876543210fedcba9876543210";
+        let jobs = vec![
+            finished("navigator-migrate", old, json!({})),
+            json!({"metadata": {"name": "forgejo-job-11111111111111111111111111111111"}}),
+            finished(
+                "forgejo-job-22222222222222222222222222222222",
+                &chrono::Utc::now().to_rfc3339(),
+                json!({}),
+            ),
+            finished(unidentified, old, json!({})),
+        ];
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/admin/actions/runners"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!([{"id": 9, "name": stale}])),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path("/api/v1/admin/actions/runners/9"))
+                .respond_with(ResponseTemplate::new(500))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/admin/actions/runners/jobs"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(Value::Null))
+                .mount(&server)
+                .await;
+            server
+        });
+        let cluster = Arc::new(FakeCluster {
+            jobs: jobs.clone(),
+            deleted: Mutex::new(Vec::new()),
+        });
+        let mut controller = idle_controller(&server.uri());
+        controller.cluster = cluster.clone();
+        assert_eq!(controller.recover().unwrap(), 1);
+        assert_eq!(
+            *cluster.deleted.lock().unwrap(),
+            vec![unidentified.to_owned()]
+        );
+        let refused = controller.recover().unwrap_err().to_string();
+        assert!(refused.contains("cleanup refused (500"), "{refused}");
+        assert_eq!(controller.tick().unwrap(), TickReport::default());
+
+        // An organization scope leaves a Job it cannot place in that organization.
+        let scoped_cluster = Arc::new(FakeCluster {
+            jobs: vec![
+                finished(unidentified, old, json!({})),
+                finished(
+                    stale,
+                    old,
+                    json!({REGISTRATION_ANNOTATION: "6", REPOSITORY_ANNOTATION: "other/a"}),
+                ),
+            ],
+            deleted: Mutex::new(Vec::new()),
+        });
+        let mut scoped = idle_controller(&server.uri());
+        scoped.cluster = scoped_cluster.clone();
+        scoped.owner = Some("o".into());
+        assert_eq!(scoped.recover().unwrap(), 0);
+        assert!(scoped_cluster.deleted.lock().unwrap().is_empty());
+        drop((controller, scoped));
         drop(server_runtime);
     }
 

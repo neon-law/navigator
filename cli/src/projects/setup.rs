@@ -718,4 +718,107 @@ mod tests {
         let posts = server.received_requests().await.unwrap();
         assert!(posts.iter().all(|request| request.method.as_str() == "GET"));
     }
+
+    /// Answer every setup door for `id`, with a linked repository.
+    async fn ready_doors(server: &wiremock::MockServer, id: uuid::Uuid, code: &str) {
+        let answer = crate::projects::test_login::answer;
+        answer(
+            server,
+            "POST",
+            &format!("/app/api/project-surfaces/{id}"),
+            200,
+            serde_json::json!({
+                "code": code, "documents_prefix": "projects/sample/documents",
+                "drive_folder_id": "drive-1", "drive_status": "created",
+                "repository_url": "https://forge.example.test/firm/sample-matter",
+                "repository_status": "present",
+            }),
+        )
+        .await;
+        let done = serde_json::json!({"results": [{"project_code": code, "outcome": "synced"}]});
+        for door in [
+            "slack/ensure",
+            "calendar/ensure",
+            "contacts/sync",
+            "notion/ensure",
+        ] {
+            let route = format!("/app/api/integrations/{door}");
+            answer(server, "POST", &route, 200, done.clone()).await;
+        }
+    }
+
+    fn live_project(code: &str, status: &str) -> serde_json::Value {
+        serde_json::json!({
+            "code": code, "status": status, "firm_id": null, "brand": "neon",
+            "repository_remotes": { "origin": null, "github": null, "forgejo": null,
+                "forgejo_status": "verified" },
+        })
+    }
+
+    /// A closed Project keeps its checkout read-only and setup succeeds; an open
+    /// one whose source is not linked is reported incomplete.
+    #[tokio::test]
+    async fn setup_reports_the_checkout_of_closed_and_unlinked_projects() {
+        use std::process::ExitCode;
+        let (closed, open) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": closed, "code": "closed-matter"}, {"id": open, "code": "sample-matter"},
+        ]))
+        .await;
+        let host = server.uri();
+        for (id, code, status) in [
+            (closed, "closed-matter", "closed"),
+            (open, "sample-matter", "open"),
+        ] {
+            ready_doors(&server, id, code).await;
+            crate::projects::test_login::answer(
+                &server,
+                "GET",
+                &format!("/app/api/projects/{id}"),
+                200,
+                live_project(code, status),
+            )
+            .await;
+        }
+        // The doors name the first Project, so only that Project's rows match.
+        for json in [false, true] {
+            assert_eq!(
+                super::run(Some(&host), Some("closed-matter"), false, json).await,
+                ExitCode::SUCCESS
+            );
+        }
+        assert_eq!(
+            super::run(Some(&host), Some("sample-matter"), false, false).await,
+            ExitCode::from(1)
+        );
+        for (mode, code) in [
+            (super::WorkspaceMode::Pending, "closed-matter"),
+            (super::WorkspaceMode::Deferred, "closed-matter"),
+        ] {
+            let complete = super::after_create(&host, "test-token", closed, code, mode).await;
+            assert_eq!(complete, matches!(mode, super::WorkspaceMode::Deferred));
+        }
+    }
+
+    #[tokio::test]
+    async fn setup_refuses_a_host_that_disagrees_with_the_checkout() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::setup_refuses_a_host_that_disagrees_with_the_checkout"
+        )) {
+            return;
+        }
+        let dir = manifest_dir("project:\n  host: navigator.example.test\n  name: acme\n");
+        std::env::set_current_dir(dir.path()).unwrap();
+        assert_eq!(
+            super::run(Some("other.example.test"), None, false, false).await,
+            std::process::ExitCode::from(2)
+        );
+        // The declared host resolves, and has no stored session.
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        assert_eq!(
+            super::run(Some("navigator.example.test"), None, false, false).await,
+            std::process::ExitCode::from(2)
+        );
+    }
 }

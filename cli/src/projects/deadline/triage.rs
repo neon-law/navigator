@@ -650,4 +650,39 @@ mod tests {
         let error = resolve(&groups, None, "0000000000aa").unwrap_err();
         assert!(error.to_string().contains("ambiguous Deadline ID"));
     }
+
+    #[tokio::test]
+    async fn one_deadline_in_its_own_checkout_is_changed_without_a_plan() {
+        use crate::projects::test_login::{answer, site};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::one_deadline_in_its_own_checkout_is_changed_without_a_plan"
+        )) {
+            return;
+        }
+        let (id, deadline) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let (server, _login) = site(json!([{"id": id, "code": "acme"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        std::fs::write(
+            "navigator.yaml",
+            format!("host: {}\nproject: acme\n", server.uri()),
+        )
+        .unwrap();
+        let ids = [deadline.to_string()];
+        for (action, verb) in [
+            (Action::Cancel, "cancel"),
+            (Action::Complete(None), "complete"),
+        ] {
+            let route = format!("/app/api/projects/{id}/deadlines/{deadline}/{verb}");
+            answer(&server, "POST", &route, 200, json!({"id": deadline})).await;
+            assert_eq!(
+                run(None, None, &ids, false, false, action).await,
+                ExitCode::SUCCESS
+            );
+        }
+        let target = DeferTarget::After(2);
+        let deferred = run(None, None, &ids, false, false, Action::Defer(target)).await;
+        assert_eq!(deferred, ExitCode::FAILURE);
+    }
 }

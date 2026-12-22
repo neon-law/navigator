@@ -199,9 +199,7 @@ mod tests {
         use crate::postgres::history::Family;
         use crate::postgres::{matter::with_test_db, PostgresDb};
 
-        let Some((options, database)) = fresh_schema().await else {
-            panic!("PostgreSQL-backed caption tests require the disposable test server");
-        };
+        let (options, database) = fresh_schema().await;
         let pg: PostgresDb = connect(&options, &database).await;
         activate_family(&pg, Family::Satellites).await;
         let (_, notation, _) = workflow_fixture(&pg).await;

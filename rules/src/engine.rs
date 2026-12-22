@@ -1910,4 +1910,22 @@ Settlor: {{person__client.name}}
             Vec::new()
         );
     }
+
+    #[test]
+    fn the_default_classified_engine_scans_with_the_default_filter() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "notes.md", "# Notes\n\nPlain prose.\n");
+        write(dir.path(), "target/skipped.md", "# Skipped\n");
+        write(dir.path(), "notes.txt", "not markdown\n");
+        let report = ClassifiedRuleEngine::default()
+            .lint_directory(dir.path())
+            .unwrap();
+        assert_eq!(report.files_scanned, 1);
+        let named = DefaultFileFilter {
+            excluded_names: Vec::new(),
+            excluded_directories: vec!["archive".to_string()],
+        };
+        assert!(!named.include_file(Path::new("docs/archive/old.md")));
+        assert!(named.include_file(Path::new("docs/current/new.md")));
+    }
 }

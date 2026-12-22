@@ -1016,4 +1016,110 @@ mod tests {
         ]);
         assert!(bad_skill.unwrap().request().is_err());
     }
+
+    /// One Project's Tasks, or every participating Project's on the named host,
+    /// come back filtered; each Project the site refused is named in order.
+    #[tokio::test]
+    async fn one_host_lists_a_projects_tasks_and_names_each_refused_project() {
+        use crate::projects::test_login::{answer, site};
+        let ids = [uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2)];
+        let (server, _login) = site(json!([{"id": ids[0], "code": "sample-matter"}])).await;
+        let host = server.uri();
+        let options = || super::TaskList {
+            timezone: Some("UTC".into()),
+            ..super::TaskList::default()
+        };
+        let route = format!("/app/api/projects/{}/tasks", ids[0]);
+        let rows = json!({"tasks": [{"id": "t-1", "title": "Serve", "state": "todo"}]});
+        answer(&server, "GET", &route, 200, rows).await;
+        let (report, complete) = super::list(Some(&host), Some("sample-matter"), options())
+            .await
+            .unwrap();
+        assert!(complete);
+        assert_eq!(report["tasks"].as_array().unwrap().len(), 1);
+
+        let projects: Vec<_> = [("zeta", ids[1]), ("alpha", uuid::Uuid::from_u128(3))]
+            .iter()
+            .map(|(code, id)| json!({"id": id, "code": code, "name": code, "status": "open"}))
+            .collect();
+        let inventory = json!({"scope": "participating", "projects": projects});
+        let route = crate::projects::deadline_brief::INVENTORY_PATH;
+        answer(&server, "GET", route, 200, inventory).await;
+        let (report, complete) = super::list(Some(&host), None, options()).await.unwrap();
+        assert!(!complete);
+        let failed = report["coverage"]["failed_projects"].as_array().unwrap();
+        let codes: Vec<_> = failed.iter().map(|row| &row["project_code"]).collect();
+        assert_eq!(codes, ["alpha", "zeta"]);
+        let one = super::read_host(&host, "test-token", Some("zeta"))
+            .await
+            .unwrap();
+        assert_eq!(one.coverage()["expected"], 1);
+    }
+
+    /// With no `--host`, the checkout's manifest names the deployment to list.
+    #[tokio::test]
+    async fn the_task_list_reads_the_checkouts_host() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_task_list_reads_the_checkouts_host"
+        )) {
+            return;
+        }
+        let (server, _login) = crate::projects::test_login::site(json!([])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = format!(
+            "project:\n  host: {}\n  name: sample-matter\n",
+            server.uri()
+        );
+        std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let options = super::TaskList::default();
+        let error = super::list(None, None, options).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("participating Project inventory"),
+            "{error:#}"
+        );
+    }
+
+    /// A refused write carries the site's message; an empty reply is null.
+    #[tokio::test]
+    async fn a_refused_task_write_carries_the_sites_message() {
+        use crate::projects::test_login::answer;
+        let server = wiremock::MockServer::start().await;
+        let client = reqwest::Client::new();
+        let id = uuid::Uuid::nil();
+        let refused = json!({"error": "refused", "message": "the Task is closed"});
+        answer(
+            &server,
+            "PATCH",
+            &format!("/tasks/{id}"),
+            409,
+            refused.clone(),
+        )
+        .await;
+        answer(&server, "GET", "/people", 403, refused).await;
+        let id = id.to_string();
+        let mut warnings = Vec::new();
+        let update = parse(&["update", &id, "--title", "Serve"]).unwrap();
+        let error = super::send(&client, &server.uri(), "t", update, &mut warnings)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("409"), "{error:#}");
+        let error = super::read(client.get(format!("{}/people", server.uri())), "t")
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("the Task is closed"),
+            "{error:#}"
+        );
+        wiremock::Mock::given(wiremock::matchers::method("DELETE"))
+            .respond_with(wiremock::ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let delete = parse(&["delete", &id]).unwrap();
+        let removed = super::send(&client, &server.uri(), "t", delete, &mut warnings).await;
+        assert_eq!(removed.unwrap(), serde_json::Value::Null);
+    }
 }

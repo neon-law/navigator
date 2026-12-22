@@ -148,6 +148,23 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_notice_without_channel_headers_is_unknown_and_an_unreachable_store_asks_for_a_retry()
+    {
+        let state = crate::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        let unnamed = webhook(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(unnamed, StatusCode::NOT_FOUND);
+        let mut headers = HeaderMap::new();
+        let id = Uuid::new_v4().to_string();
+        headers.insert("x-goog-channel-id", id.parse().unwrap());
+        headers.insert("x-goog-channel-token", "synthetic".parse().unwrap());
+        let unreachable = webhook(State(state), headers).await;
+        assert_eq!(unreachable, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
     async fn the_mirror_keeps_one_live_channel_per_matter_calendar() {
         store::test_support::with_postgres(async {
             let db = store::application_store::ApplicationStore::uninitialized();

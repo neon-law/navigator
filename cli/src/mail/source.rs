@@ -563,4 +563,27 @@ mod direction_tests {
         std::fs::create_dir(&identity).unwrap();
         assert!(invalid(&path).contains("read the saved Gmail identity"));
     }
+
+    #[test]
+    fn a_saved_receipt_that_cannot_be_read_stops_the_filing() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = b"From: pat@example.test\r\nDate: Thu, 09 Oct 2025 12:00:00 +0000\r\n\
+                    Message-ID: <note@example.test>\r\nSubject: Note\r\n\r\nHello.\r\n";
+        let parsed = super::super::parse_eml_for_filing(raw).unwrap();
+        let path = dir.path().join("note.eml");
+        std::fs::create_dir(thread_receipt(&path, "digest")).unwrap();
+        let source = SourceFile {
+            path: &path,
+            saved: true,
+            checkout: None,
+            visibility: "internal",
+            thread_id: None,
+        };
+        let error = source.evidence(&parsed, "digest").err().unwrap();
+        assert_eq!(error.to_string(), "read the saved Gmail thread ID");
+        let date = parsed.dated_at;
+        let kept = "2025.10.09_note.eml";
+        assert_eq!(dated_filename(kept, date), kept);
+        assert_eq!(dated_filename("!!!.eml", date), "2025.10.09_message.eml");
+    }
 }

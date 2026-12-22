@@ -628,6 +628,29 @@ mod tests {
     use ephemeris::lines::{Angle, AngularLine, LineBody, Point};
 
     #[test]
+    fn layer_toggles_and_line_buttons_change_what_the_specimen_shows() {
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new_with_props(
+            AstrocartographyDesign,
+            AstrocartographyDesignProps {
+                aster_asset_href: String::new(),
+            },
+        ));
+        let second = LINE_BODIES[1];
+        let heading = format!(
+            "<h3>{} {}</h3>",
+            body_symbol(second),
+            body_display_name(second)
+        );
+        let html = page.html();
+        let visible = html.matches("checked=true").count();
+        assert!(!html.contains(&heading), "{html}");
+        page.form("change", 0, "");
+        assert_eq!(page.html().matches("checked=true").count(), visible - 1);
+        page.click(1);
+        assert!(page.html().contains(&heading));
+    }
+
+    #[test]
     fn every_line_body_has_a_reflection_question() {
         for body in ephemeris::lines::LINE_BODIES
             .into_iter()

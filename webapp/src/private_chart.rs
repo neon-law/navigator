@@ -637,6 +637,101 @@ mod tests {
     }
 
     #[test]
+    fn editing_a_project_chart_form_reveals_the_fields_its_precision_needs() {
+        let dom = VirtualDom::new_with_props(
+            PrivateChartSection,
+            PrivateChartSectionProps { view: available() },
+        );
+        let mut page = crate::test_events::Mounted::new(dom);
+        let selected = page.html().matches("checked=true").count();
+        assert!(!page.html().contains("birth-uncertainty"));
+        page.mount(0);
+        page.form("input", 18, "approximate");
+        assert!(page.html().contains("name=\"birth-uncertainty\""));
+        for nth in 19..page.count("input") {
+            page.form("input", nth, "true");
+        }
+        let html = page.html();
+        assert!(
+            html.contains("name=\"birth-zone\" value=\"true\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("name=\"birth-uncertainty\" value=\"true\""),
+            "{html}"
+        );
+        assert_eq!(html.matches("checked=true").count(), selected);
+        page.form("input", 2, "false");
+        assert_eq!(page.html().matches("checked=true").count(), selected - 1);
+        page.form("input", 2, "true");
+        page.form("input", 1, "true");
+        page.form("input", 0, "equal");
+        assert_eq!(
+            page.html().matches("checked=true").count(),
+            selected + 1,
+            "consent is given"
+        );
+        page.form("submit", 0, "");
+        assert!(
+            !page.html().contains("Calculating"),
+            "an unhydrated form never submits"
+        );
+        page.click(0);
+        let html = page.html();
+        assert!(!html.contains("birth-uncertainty"), "{html}");
+        assert!(html.contains("Clear or leave this page"), "{html}");
+    }
+
+    #[test]
+    fn a_personal_chart_form_edits_the_birth_place_and_a_saved_one_asks_for_none() {
+        let dom = VirtualDom::new_with_props(
+            PersonalChartForm,
+            PersonalChartFormProps {
+                csrf_token: "synthetic".into(),
+                saved: false,
+            },
+        );
+        let mut page = crate::test_events::Mounted::new(dom);
+        for (nth, value) in [
+            (18, "2000-01-01"),
+            (19, "12:00"),
+            (20, "Sample City"),
+            (21, "NZ"),
+        ] {
+            page.form("input", nth, value);
+        }
+        let html = page.html();
+        assert!(
+            html.contains("name=\"birth-city\" value=\"Sample City\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("name=\"birth-country\" value=\"NZ\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("name=\"birth-date\" value=\"2000-01-01\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("name=\"birth-time\" value=\"12:00\""),
+            "{html}"
+        );
+        assert!(html.contains(PERSONAL_CHART_ENDPOINT));
+
+        let dom = VirtualDom::new_with_props(
+            PersonalChartForm,
+            PersonalChartFormProps {
+                csrf_token: "synthetic".into(),
+                saved: true,
+            },
+        );
+        let html = crate::test_events::Mounted::new(dom).html();
+        assert!(html.contains("Chart options") && html.contains("Clear result"));
+        assert!(!html.contains("birth-city") && !html.contains("Clear or leave this page"));
+    }
+
+    #[test]
     fn eligibility_debug_names_views_without_credentials() {
         assert_eq!(
             format!("{:?}", ChartSectionView::Unavailable),

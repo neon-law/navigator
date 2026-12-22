@@ -104,5 +104,29 @@ mod tests {
                 expected
             );
         }
+        let script = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/__dev/reload.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            script.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(script.headers()[header::CACHE_CONTROL], "no-store");
+        let body = to_bytes(script.into_body(), 1024).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("/__dev/revision"));
+        let revision = Request::builder()
+            .uri("/__dev/revision")
+            .body(Body::empty())
+            .unwrap();
+        let revision = app.oneshot(revision).await.unwrap();
+        assert_eq!(revision.status(), axum::http::StatusCode::OK);
+        assert_eq!(revision.headers()[header::CACHE_CONTROL], "no-store");
     }
 }

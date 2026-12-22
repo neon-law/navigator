@@ -474,3 +474,200 @@ mod receipt_metadata_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod provider_tests {
+    use super::{
+        validate_provider_caption, validate_provider_link, validate_publication_link,
+        PostReceiptLink, SocialProvider, TokenRenewal,
+    };
+    use chrono::{Duration, TimeZone, Utc};
+
+    const PROVIDERS: [(SocialProvider, &str, usize); 7] = [
+        (SocialProvider::Facebook, "facebook", 4),
+        (SocialProvider::Instagram, "instagram", 6),
+        (SocialProvider::Threads, "threads", 3),
+        (SocialProvider::Youtube, "youtube", 2),
+        (SocialProvider::Linkedin, "linkedin", 2),
+        (SocialProvider::X, "x", 4),
+        (SocialProvider::Tiktok, "tiktok", 4),
+    ];
+
+    #[test]
+    fn every_provider_names_itself_and_reports_the_scopes_a_grant_lacks() {
+        for (provider, name, scopes) in PROVIDERS {
+            assert_eq!(provider.as_str(), name);
+            assert_eq!(serde_json::to_value(provider).unwrap(), name);
+            assert_eq!(provider.required_scopes().len(), scopes, "{name}");
+            assert_eq!(provider.missing_scopes(&[]), provider.required_scopes());
+            let granted: Vec<String> = provider.required_scopes()[1..]
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(
+                provider.missing_scopes(&granted),
+                [provider.required_scopes()[0]]
+            );
+        }
+    }
+
+    #[test]
+    fn token_renewal_follows_each_providers_refresh_window() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 2, 12, 0, 0).unwrap();
+        for (provider, _, _) in PROVIDERS {
+            assert_eq!(provider.token_renewal(None, now), TokenRenewal::Current);
+            let far = Some(now + Duration::days(30));
+            assert_eq!(provider.token_renewal(far, now), TokenRenewal::Current);
+        }
+        let lapsed = Some(now - Duration::seconds(1));
+        let soon = Some(now + Duration::minutes(4));
+        for provider in [
+            SocialProvider::Facebook,
+            SocialProvider::Instagram,
+            SocialProvider::Linkedin,
+        ] {
+            assert_eq!(provider.token_renewal(lapsed, now), TokenRenewal::Reconnect);
+            assert_eq!(provider.token_renewal(soon, now), TokenRenewal::Current);
+        }
+        for provider in [
+            SocialProvider::Youtube,
+            SocialProvider::X,
+            SocialProvider::Tiktok,
+        ] {
+            assert_eq!(provider.token_renewal(lapsed, now), TokenRenewal::Refresh);
+            assert_eq!(provider.token_renewal(soon, now), TokenRenewal::Refresh);
+            let hour = Some(now + Duration::hours(1));
+            assert_eq!(provider.token_renewal(hour, now), TokenRenewal::Current);
+        }
+        let threads = SocialProvider::Threads;
+        assert_eq!(threads.token_renewal(lapsed, now), TokenRenewal::Reconnect);
+        let last_week = Some(now + Duration::days(6));
+        assert_eq!(threads.token_renewal(last_week, now), TokenRenewal::Refresh);
+    }
+
+    #[test]
+    fn captions_are_held_to_each_providers_published_limit() {
+        let ok = |provider, text: &str| validate_provider_caption(provider, text);
+        assert_eq!(ok(SocialProvider::Tiktok, &"a".repeat(2200)), Ok(()));
+        assert!(ok(SocialProvider::Tiktok, &"a".repeat(2201))
+            .unwrap_err()
+            .contains("2200 UTF-16"));
+        assert!(ok(SocialProvider::Tiktok, &"@a ".repeat(31))
+            .unwrap_err()
+            .contains("30 mentions"));
+        assert_eq!(ok(SocialProvider::Linkedin, &"a".repeat(3000)), Ok(()));
+        assert!(ok(SocialProvider::Linkedin, &"a".repeat(3001))
+            .unwrap_err()
+            .contains("3000 characters"));
+        assert_eq!(ok(SocialProvider::Facebook, &"a".repeat(5000)), Ok(()));
+        assert_eq!(ok(SocialProvider::X, &"a".repeat(280)), Ok(()));
+        for refused in [
+            "a".repeat(281),
+            " ".into(),
+            "\u{6cd5}".repeat(141),
+            format!("{} example.com", "a".repeat(250)),
+            format!("{} https://example", "a".repeat(250)),
+        ] {
+            assert!(ok(SocialProvider::X, &refused)
+                .unwrap_err()
+                .contains("280-weight"));
+        }
+        assert_eq!(
+            ok(SocialProvider::X, &format!("{}. Done", "a".repeat(250))),
+            Ok(())
+        );
+    }
+
+    fn link(provider: &str, account: &str, post_id: &str, permalink: &str) -> PostReceiptLink {
+        PostReceiptLink {
+            provider: provider.into(),
+            account: account.into(),
+            post_id: post_id.into(),
+            permalink: permalink.into(),
+        }
+    }
+
+    #[test]
+    fn receipt_links_name_their_account_post_and_only_public_parameters() {
+        let x = link("x", "Example", "123", "https://x.com/example/status/123");
+        assert_eq!(x.validate(), Ok(()));
+        assert!(x.identifies_account());
+        let other = link("x", "example", "123", "https://x.com/another/status/123");
+        assert_eq!(
+            other.validate().unwrap_err(),
+            "the x permalink names a different account"
+        );
+        assert!(!other.identifies_account());
+        let wrong_post = link("x", "example", "123", "https://x.com/example/status/456");
+        assert_eq!(
+            wrong_post.validate().unwrap_err(),
+            "the x permalink names a different post"
+        );
+        let profile = link("x", "example", "123", "https://x.com/example");
+        assert_eq!(profile.validate(), Ok(()));
+        assert!(!profile.identifies_account());
+        assert!(!link("x", "example", "123", "not a url").identifies_account());
+        for (permalink, accepted) in [
+            ("https://youtu.be/abc", true),
+            ("https://youtu.be/xyz", false),
+            ("https://www.youtube.com/shorts/abc", true),
+            ("https://www.youtube.com/live/xyz", false),
+            ("https://www.youtube.com/watch?v=abc", true),
+        ] {
+            let youtube = link("youtube", "example", "abc", permalink);
+            assert_eq!(youtube.validate().is_ok(), accepted, "{permalink}");
+        }
+        for (permalink, accepted) in [
+            ("https://www.facebook.com/example/videos/34", true),
+            ("https://www.facebook.com/example/posts/pfbid0abc", true),
+            (
+                "https://www.facebook.com/permalink.php?story_fbid=34&id=12",
+                true,
+            ),
+            ("https://www.facebook.com/permalink.php?fbid=56", false),
+            ("https://www.facebook.com/example/posts/34?ref=share", false),
+            ("https://www.facebook.com/example/posts/34?id=", false),
+            ("https://www.facebook.com/example/posts/34#comments", false),
+        ] {
+            let facebook = link("facebook", "example", "12_34", permalink);
+            assert_eq!(facebook.validate().is_ok(), accepted, "{permalink}");
+        }
+        let threads = link(
+            "threads",
+            "example",
+            "9",
+            "https://www.threads.net/@example/post/Cshort",
+        );
+        assert_eq!(threads.validate(), Ok(()));
+        assert!(threads.identifies_account());
+    }
+
+    #[test]
+    fn provider_links_refuse_unknown_providers_unsafe_ids_and_foreign_hosts() {
+        assert_eq!(validate_provider_link("linkedin", None, None), Ok(()));
+        assert_eq!(
+            validate_provider_link("myspace", None, None).unwrap_err(),
+            "unknown social provider `myspace`"
+        );
+        for post_id in ["", "a b", &"9".repeat(129)] {
+            assert_eq!(
+                validate_provider_link("x", Some(post_id), None).unwrap_err(),
+                "the x link has an unsafe post_id"
+            );
+        }
+        assert_eq!(
+            validate_publication_link("x", "1", "http://x.com/example/status/1").unwrap_err(),
+            "the x permalink must use https"
+        );
+        for permalink in [
+            "https://x.example.com/a/status/1",
+            "https://x.com/a b/status/1",
+        ] {
+            assert!(validate_publication_link("x", "1", permalink)
+                .unwrap_err()
+                .starts_with("the x permalink must be an HTTPS link on x.com, www.x.com"));
+        }
+        let invalid = link("x", "example", "1", "https://x.com:port/example/status/1");
+        assert!(invalid.validate().is_err());
+    }
+}

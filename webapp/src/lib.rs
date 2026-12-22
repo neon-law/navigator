@@ -186,6 +186,198 @@ pub mod workspace_contacts;
 pub mod workspace_documents;
 pub mod world_page;
 
+/// Drives a component's event listeners natively, so a test can observe what
+/// a click or an edit does to the next render.
+#[cfg(test)]
+pub(crate) mod test_events {
+    use dioxus::dioxus_core::{ElementId, Event, Mutation, Mutations};
+    use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
+    use dioxus::html::input_data::{MouseButton, MouseButtonSet};
+    use dioxus::html::{
+        AnimationData, CancelData, ClipboardData, CompositionData, DragData, FileData, FocusData,
+        FormValue, HasFileData, HasFormData, HasKeyboardData, HasMouseData, HtmlEventConverter,
+        ImageData, InteractionElementOffset, InteractionLocation, MediaData, ModifiersInteraction,
+        PlatformEventData, PointerData, PointerInteraction, ResizeData, ScrollData, SelectionData,
+        ToggleData, TouchData, TransitionData, VisibleData, WheelData,
+    };
+    use dioxus::prelude::*;
+    use std::any::Any;
+    use std::rc::Rc;
+
+    /// Trait methods no listener in this crate calls.
+    macro_rules! unread {
+        ($($name:ident($($arg:ty),*) -> $out:ty;)*) => {
+            $(fn $name(&self, $(_: $arg),*) -> $out { unimplemented!() })*
+        };
+    }
+
+    #[derive(Clone)]
+    struct Typed(String);
+
+    impl HasFileData for Typed {
+        unread! { files() -> Vec<FileData>; }
+    }
+
+    impl HasFormData for Typed {
+        fn value(&self) -> String {
+            self.0.clone()
+        }
+        unread! { valid() -> bool; values() -> Vec<(String, FormValue)>; as_any() -> &dyn Any; }
+    }
+
+    #[derive(Clone)]
+    struct Pressed(Key);
+
+    impl ModifiersInteraction for Pressed {
+        unread! { modifiers() -> Modifiers; }
+    }
+
+    impl HasKeyboardData for Pressed {
+        fn key(&self) -> Key {
+            self.0.clone()
+        }
+        unread! {
+            code() -> Code;
+            location() -> Location;
+            is_auto_repeating() -> bool;
+            is_composing() -> bool;
+            as_any() -> &dyn Any;
+        }
+    }
+
+    struct Clicked;
+
+    impl InteractionLocation for Clicked {
+        unread! {
+            client_coordinates() -> ClientPoint;
+            screen_coordinates() -> ScreenPoint;
+            page_coordinates() -> PagePoint;
+        }
+    }
+
+    impl InteractionElementOffset for Clicked {
+        unread! { element_coordinates() -> ElementPoint; }
+    }
+
+    impl ModifiersInteraction for Clicked {
+        unread! { modifiers() -> Modifiers; }
+    }
+
+    impl PointerInteraction for Clicked {
+        unread! { trigger_button() -> Option<MouseButton>; held_buttons() -> MouseButtonSet; }
+    }
+
+    impl HasMouseData for Clicked {
+        unread! { as_any() -> &dyn Any; }
+    }
+
+    struct Converter;
+
+    impl HtmlEventConverter for Converter {
+        fn convert_form_data(&self, event: &PlatformEventData) -> FormData {
+            FormData::new(event.downcast::<Typed>().cloned().expect("form data"))
+        }
+        fn convert_keyboard_data(&self, event: &PlatformEventData) -> KeyboardData {
+            KeyboardData::new(event.downcast::<Pressed>().cloned().expect("key data"))
+        }
+        fn convert_mounted_data(&self, _: &PlatformEventData) -> MountedData {
+            MountedData::from(())
+        }
+        fn convert_mouse_data(&self, _: &PlatformEventData) -> MouseData {
+            MouseData::new(Clicked)
+        }
+        unread! {
+            convert_animation_data(&PlatformEventData) -> AnimationData;
+            convert_cancel_data(&PlatformEventData) -> CancelData;
+            convert_clipboard_data(&PlatformEventData) -> ClipboardData;
+            convert_composition_data(&PlatformEventData) -> CompositionData;
+            convert_drag_data(&PlatformEventData) -> DragData;
+            convert_focus_data(&PlatformEventData) -> FocusData;
+            convert_image_data(&PlatformEventData) -> ImageData;
+            convert_media_data(&PlatformEventData) -> MediaData;
+            convert_pointer_data(&PlatformEventData) -> PointerData;
+            convert_resize_data(&PlatformEventData) -> ResizeData;
+            convert_scroll_data(&PlatformEventData) -> ScrollData;
+            convert_selection_data(&PlatformEventData) -> SelectionData;
+            convert_toggle_data(&PlatformEventData) -> ToggleData;
+            convert_touch_data(&PlatformEventData) -> TouchData;
+            convert_transition_data(&PlatformEventData) -> TransitionData;
+            convert_visible_data(&PlatformEventData) -> VisibleData;
+            convert_wheel_data(&PlatformEventData) -> WheelData;
+        }
+    }
+
+    /// A mounted component and the listeners its renders have attached, in
+    /// the order they were attached.
+    pub(crate) struct Mounted {
+        pub(crate) dom: VirtualDom,
+        listeners: Vec<(String, ElementId)>,
+    }
+
+    impl Mounted {
+        pub(crate) fn new(mut dom: VirtualDom) -> Self {
+            dioxus::html::set_event_converter(Box::new(Converter));
+            let edits = dom.rebuild_to_vec();
+            let mut mounted = Self {
+                dom,
+                listeners: Vec::new(),
+            };
+            mounted.track(edits);
+            mounted
+        }
+
+        fn track(&mut self, edits: Mutations) {
+            for edit in edits.edits {
+                match edit {
+                    Mutation::NewEventListener { name, id } => self.listeners.push((name, id)),
+                    Mutation::Remove { id } => self.listeners.retain(|(_, kept)| *kept != id),
+                    _ => {}
+                }
+            }
+        }
+
+        /// How many listeners for `name` are attached.
+        pub(crate) fn count(&self, name: &str) -> usize {
+            let named = self.listeners.iter().filter(|(event, _)| event == name);
+            named.count()
+        }
+
+        fn fire(&mut self, name: &str, nth: usize, data: Box<dyn Any>) {
+            let mut named = self.listeners.iter().filter(|(event, _)| event == name);
+            let (_, id) = *named.nth(nth).expect("a listener is attached there");
+            let data: Rc<dyn Any> = Rc::new(PlatformEventData::new(data));
+            let runtime = self.dom.runtime();
+            runtime.handle_event(name, Event::new(data, true), id);
+            let edits = self.dom.render_immediate_to_vec();
+            self.track(edits);
+        }
+
+        /// Click the `nth` element that listens for clicks.
+        pub(crate) fn click(&mut self, nth: usize) {
+            self.fire("click", nth, Box::new(()));
+        }
+
+        /// Send `value` to the `nth` listener for the form event `name`.
+        pub(crate) fn form(&mut self, name: &str, nth: usize, value: &str) {
+            self.fire(name, nth, Box::new(Typed(value.to_owned())));
+        }
+
+        /// Press `key` on the `nth` element that listens for key presses.
+        pub(crate) fn keydown(&mut self, nth: usize, key: Key) {
+            self.fire("keydown", nth, Box::new(Pressed(key)));
+        }
+
+        /// Tell the `nth` mounted-listener its element reached the page.
+        pub(crate) fn mount(&mut self, nth: usize) {
+            self.fire("mounted", nth, Box::new(()));
+        }
+
+        pub(crate) fn html(&self) -> String {
+            dioxus_ssr::render(&self.dom)
+        }
+    }
+}
+
 /// The root component `web` renders on the server and the wasm client
 /// hydrates in the browser.
 ///

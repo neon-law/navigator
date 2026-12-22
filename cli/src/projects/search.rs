@@ -931,4 +931,24 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn unsupported_and_undecodable_files_are_reported_not_searched() {
+        let page = |name: &str, bytes: &[u8]| super::extract(std::path::Path::new(name), bytes);
+        for (name, bytes, expected) in [
+            ("scan.tiff", &b"x"[..], "unsupported file type: .tiff"),
+            ("notes.txt", &[0xff, 0xfe][..], "UTF-8 decode error"),
+            ("rows.json", &b"{"[..], "JSON decode error"),
+            ("letter.docx", &b"x"[..], "DOCX decode error"),
+            ("paper.pdf", &b"x"[..], "PDF"),
+            ("empty.eml", &b""[..], "email"),
+        ] {
+            let read = page(name, bytes);
+            assert!(
+                matches!(&read, super::Extracted::Error(why) if why.contains(expected)),
+                "{name}"
+            );
+        }
+        assert_eq!(super::email_metadata(b""), (None, None));
+    }
 }

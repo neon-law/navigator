@@ -688,4 +688,17 @@ mod tests {
             ExitCode::FAILURE
         );
     }
+
+    #[test]
+    fn a_skipped_repository_without_a_reason_names_the_missing_provider() {
+        let mut surfaces: ProjectSurfaces =
+            serde_json::from_value(surfaces_body("skipped", "")).unwrap();
+        surfaces.repository_detail = None;
+        let outcome = reconcile_outcome(&visible(Uuid::from_u128(1), "acme"), Ok(surfaces));
+        assert_eq!(outcome.outcome, "skipped");
+        assert_eq!(
+            outcome.detail.as_deref(),
+            Some("repository provider is not configured")
+        );
+    }
 }

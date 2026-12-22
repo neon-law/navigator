@@ -8,9 +8,7 @@ use crate::projects::NewProject;
 
 #[tokio::test]
 async fn contact_sync_uses_open_project_participants_and_removes_closed_people() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let ids = [
         Uuid::new_v4(),

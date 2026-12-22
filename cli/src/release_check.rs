@@ -540,4 +540,24 @@ mod tests {
             .unwrap()
             .ends_with("tag=26.8.23\npublishable=true\nprerelease=false\n"));
     }
+
+    #[test]
+    fn tags_are_fetched_from_a_reachable_origin() {
+        let origin = repo_with_tags(&["26.8.1"]);
+        let clone = tempfile::tempdir().unwrap();
+        let from = origin.path().to_str().unwrap();
+        for args in [&["init", "--quiet"][..], &["remote", "add", "origin", from]] {
+            assert!(git(clone.path(), args).unwrap().status.success());
+        }
+        assert!(!tag_points_at_head(clone.path(), "26.8.1").unwrap());
+        fetch_tags(clone.path()).unwrap();
+        assert_eq!(release_tags(clone.path()).unwrap(), ["26.8.1"]);
+
+        let manifest = clone.path().join("Cargo.toml");
+        std::fs::write(&manifest, "[workspace]\n").unwrap();
+        let error = check(&manifest, clone.path(), false).err().unwrap();
+        assert!(error
+            .to_string()
+            .starts_with("read the release version from"));
+    }
 }

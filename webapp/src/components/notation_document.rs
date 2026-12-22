@@ -503,6 +503,19 @@ mod tests {
     }
 
     #[test]
+    fn an_authored_heading_level_picks_the_element_and_an_unnumbered_one_its_label() {
+        for (level, element) in [(1, "h1"), (5, "h5"), (6, "h6"), (9, "h4")] {
+            let mut document = sample();
+            document.sections[0].heading_level = Some(level);
+            document.sections[0].path = String::new();
+            let html = render(document, true, Vec::new());
+            let opening = format!("<{element} class=\"notation-unit__heading\"");
+            assert!(html.contains(&opening), "{level}: {html}");
+            assert!(html.contains("Link to this heading"), "{html}");
+        }
+    }
+
+    #[test]
     fn a_depth_one_unit_is_a_heading_and_a_lettered_subsection_a_quote() {
         let html = render(sample(), true, Vec::new());
         assert!(

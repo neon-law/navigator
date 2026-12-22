@@ -579,6 +579,23 @@ mod tests {
     }
 
     #[test]
+    fn unterminated_placeholders_and_unreadable_questionnaires_report_nothing() {
+        assert!(!super::uses_client_dri("Dear {{client_dri.name"));
+        assert!(super::uses_client_dri(
+            "Dear {{#if project.client_dri}}you{{/if}}"
+        ));
+        let states =
+            "  BEGIN:\n    _: person__trustor\n  person__trustor:\n    _: END\n  END: {}\n";
+        let open = tmpl(
+            states,
+            "The trustor is {{person__trustor.name}} and {{person__other.name",
+        );
+        assert!(F115PathResolution.lint(&file(&open)).is_empty());
+        let scalar = "---\nquestionnaire: later\n---\n\n{{person__other.name}}\n";
+        assert!(F115PathResolution.lint(&file(scalar)).is_empty());
+    }
+
+    #[test]
     fn resolves_a_valid_dotted_person_field() {
         let body = tmpl(
             "  BEGIN:\n    _: person__trustor\n  person__trustor:\n    _: END\n  END: {}\n",

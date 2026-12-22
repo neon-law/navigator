@@ -71,9 +71,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_retry_resolves_only_failures_recorded_before_it_started() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let (project, respondent) = (Uuid::now_v7(), Uuid::now_v7());
         record_failure(&pg, project, "synthetic_intake", respondent)

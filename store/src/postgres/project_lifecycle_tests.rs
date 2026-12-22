@@ -108,9 +108,7 @@ pub(crate) async fn verified_projection_history(
 use super::*;
 
 async fn fixture() -> (PostgresDb, Uuid, Uuid) {
-    let (options, database) = crate::postgres::fixtures::fresh_schema()
-        .await
-        .expect("required PostgreSQL");
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
     let pg = crate::postgres::fixtures::connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     let (person, notation, _) = crate::postgres::fixtures::workflow_fixture(&pg).await;

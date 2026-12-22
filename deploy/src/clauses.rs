@@ -162,4 +162,32 @@ mod tests {
             format!("{:?}", ExitCode::from(1))
         );
     }
+
+    #[tokio::test]
+    async fn a_configured_database_serves_the_seeded_library_instead_of_the_bundle() {
+        std::env::set_var("NAVIGATOR_POSTGRES_HOST", "127.0.0.1");
+        store::test_support::with_postgres(async {
+            assert!(list_sources().await.unwrap().is_empty());
+            let seeded = store::clauses::seed_library_from_env().await.unwrap();
+            assert!(seeded.is_some());
+            let listed = list_sources().await.unwrap();
+            let bundled = store::clauses::bundled_catalog().unwrap();
+            assert_eq!(listed.len(), bundled.len());
+            let first = format!("{}@{}", listed[0].code, listed[0].version);
+            let yaml = show_source(&first).await.unwrap();
+            assert!(
+                yaml.contains("body:") && yaml.contains("retired_at:"),
+                "{yaml}"
+            );
+            assert_eq!(
+                show_source("missing@1").await.unwrap_err(),
+                "unknown Clause version `missing@1`"
+            );
+            assert_eq!(
+                show_source("missing").await.unwrap_err(),
+                "invalid Clause source `missing`; use code@version"
+            );
+        })
+        .await;
+    }
 }

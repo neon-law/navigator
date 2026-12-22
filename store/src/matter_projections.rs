@@ -770,9 +770,7 @@ mod tests {
 
         #[tokio::test]
         async fn the_odds_fall_back_from_outcome_to_estimate_to_stage_default() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let application_store = crate::application_store::ApplicationStore::uninitialized();
             let m = matter(&pg).await;

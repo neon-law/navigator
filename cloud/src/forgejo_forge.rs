@@ -1167,6 +1167,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failing_forge_names_the_identity_and_commit_reads_and_proposes_nothing() {
+        use crate::forgejo_governance::{FileUpdate, RepositoryGovernance};
+
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let forge = forge(&server, "acme-law");
+        let sha = "a".repeat(40);
+        assert!(matches!(
+            forge.can_create_repository().await,
+            Err(ForgeError::Api { action, status: 500 })
+                if action == "reading the Forgejo token identity"
+        ));
+        assert!(matches!(
+            forge.commit_detail("sample-estate", &sha).await,
+            Err(ForgeError::Api { action, status: 500 }) if action == "reading a pushed commit"
+        ));
+        assert!(matches!(
+            forge.commit_diff("sample-estate", &sha).await,
+            Err(ForgeError::Api { action, status: 500 })
+                if action == "reading a pushed commit's diff"
+        ));
+        let update = FileUpdate {
+            branch: "navigator/skills",
+            path: "AGENTS.md",
+            content: "synthetic",
+            expected_content: None,
+            message: "Update the synthetic file",
+            title: "Update the synthetic file",
+            body: "",
+        };
+        let refused = forge
+            .propose_file_update("../other", &update)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), "Project code must be a slug");
+        assert!(forge
+            .propose_file_update("sample-estate", &update)
+            .await
+            .is_err());
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method == "GET"));
+    }
+
+    #[tokio::test]
     async fn rules_reader_sends_only_the_projected_grant_for_the_bound_private_repository() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
         let forge = MockServer::start().await;

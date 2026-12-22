@@ -1056,4 +1056,31 @@ mod tests {
         let gate = crate::projects::gate::live_status(dir.path(), false).await;
         assert_eq!(gate, ExitCode::SUCCESS);
     }
+
+    #[tokio::test]
+    async fn a_live_legal_plan_fills_a_manifest_that_declares_none() {
+        use crate::projects::test_login::site;
+        const FIRM: &str = "33333333-3333-4333-8333-333333333333";
+        let (server, _login) = site(serde_json::json!([
+            {"id": uuid::Uuid::new_v4(), "code": "pitch-acme", "firm_id": FIRM, "brand": "neon"}
+        ]))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::projects::manifest::FILE);
+        let host = server.uri();
+        let declared = "project:\n  host: site.example.test\n  name: pitch-acme\n";
+        std::fs::write(&path, declared).unwrap();
+        for (live, recorded) in [
+            (None, None),
+            (Some("Sample Plan"), Some("Sample Plan")),
+            (Some("Another Plan"), Some("Sample Plan")),
+        ] {
+            write_live_identity(Some(&host), dir.path(), "pitch-acme", live)
+                .await
+                .unwrap();
+            let manifest = crate::projects::manifest::read(dir.path()).unwrap();
+            assert_eq!(manifest.firm.as_deref(), Some(FIRM));
+            assert_eq!(manifest.legal_plan.as_deref(), recorded);
+        }
+    }
 }

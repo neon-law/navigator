@@ -309,4 +309,23 @@ mod tests {
         std::fs::write(&pointer, "signing:\n  method: docusign\n").unwrap();
         check(&job(vec![anchored])).unwrap();
     }
+
+    #[test]
+    fn a_packet_file_that_is_missing_or_garbled_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.pdf");
+        assert!(!super::pointer_records_signing(&gone));
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  name: sample\n",
+        )
+        .unwrap();
+        std::fs::write(&gone, b"not a pdf").unwrap();
+        assert!(
+            !super::pointer_records_signing(&gone),
+            "it sits outside documents/"
+        );
+        let error = super::unsigned_reason(&gone, b"not a pdf").unwrap_err();
+        assert!(error.to_string().contains("read the text of"), "{error}");
+    }
 }

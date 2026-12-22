@@ -600,4 +600,55 @@ mod tests {
         let error = super::import_fi(fi(&csv, &big, false)).await.unwrap_err();
         assert_eq!(error.to_string(), "Fi mapping exceeds 64 KiB");
     }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_named_and_a_dangling_file_is_kept_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent");
+        let error = collect_payloads(&[], Some(&absent)).unwrap_err();
+        assert!(error.to_string().starts_with("read "), "{error}");
+        let error = collect_payloads(std::slice::from_ref(&absent), None).unwrap_err();
+        assert!(error.to_string().contains("is not a readable file"));
+    }
+
+    #[tokio::test]
+    async fn an_import_whose_reply_is_lost_or_garbled_says_to_reconcile() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let gone = "http://127.0.0.1:1";
+        let client = import_http_client(gone).unwrap();
+        let body = serde_json::json!({});
+        let lost = super::submit_import(&client, gone, "synthetic", &body).await;
+        assert!(format!("{:#}", lost.unwrap_err()).contains(super::RECONCILE));
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+            .mount(&server)
+            .await;
+        let garbled = super::submit_import(&client, &server.uri(), "synthetic", &body).await;
+        assert!(format!("{:#}", garbled.unwrap_err()).contains("parse import response"));
+    }
+
+    #[tokio::test]
+    async fn an_oversized_fi_export_is_refused_before_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mapping, file) = (dir.path().join("map.json"), dir.path().join("fi.csv"));
+        std::fs::write(&mapping, "{}").unwrap();
+        let csv = std::fs::File::create(&file).unwrap();
+        csv.set_len(model::fi_import::MAX_CSV_BYTES as u64 + 1)
+            .unwrap();
+        let new = super::NewFiImport {
+            file,
+            mapping,
+            account: "synthetic".into(),
+            brand: "example".into(),
+            project: None,
+            apply: false,
+            host: None,
+        };
+        let error = super::import_fi(new).await.unwrap_err();
+        assert!(
+            error.to_string().contains("exceeds its byte limit"),
+            "{error}"
+        );
+    }
 }

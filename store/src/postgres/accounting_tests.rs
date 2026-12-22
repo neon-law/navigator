@@ -10,9 +10,9 @@ use crate::postgres::fixtures::{connect, fresh_schema};
 use chrono::{TimeZone, Utc};
 use uuid::Uuid;
 
-async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 /// Seed jurisdiction → entity_type → entity → project, the parent chain the
@@ -87,7 +87,7 @@ fn payment(cents: i64, external_id: &str) -> NewPayment {
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One ledger walk: record, replay, pay, look up, void.
 async fn matter_invoices_record_payments_and_allocation_reads_are_postgres_only() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let application_store = ApplicationStore::uninitialized();
     let (_, project) = seed_project(&pg).await;
 
@@ -226,7 +226,7 @@ async fn matter_invoices_record_payments_and_allocation_reads_are_postgres_only(
 
 #[tokio::test]
 async fn iolta_accounts_upsert_and_reads_are_postgres_only() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let application_store = ApplicationStore::uninitialized();
     let (jurisdiction, _) = seed_project(&pg).await;
     // The jurisdiction lookup inside upsert and for_jurisdiction goes
@@ -308,7 +308,7 @@ async fn iolta_accounts_upsert_and_reads_are_postgres_only() {
 
 #[tokio::test]
 async fn iolta_withdrawal_writes_and_reads_are_postgres_only() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let application_store = ApplicationStore::uninitialized();
     let (jurisdiction, project) = seed_project(&pg).await;
 
@@ -371,7 +371,7 @@ async fn iolta_withdrawal_writes_and_reads_are_postgres_only() {
 
 #[tokio::test]
 async fn finance_aggregate_upsert_and_latest_are_postgres_only() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let application_store = ApplicationStore::uninitialized();
     let (_, project) = seed_project(&pg).await;
 
@@ -427,9 +427,7 @@ async fn finance_aggregate_upsert_and_latest_are_postgres_only() {
 
 #[tokio::test]
 async fn stripe_refresh_replays_payments_and_an_old_open_event_cannot_reopen_a_void() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let (_, project) = seed_project(&pg).await;
     let mut input = invoice("in_Refresh", "Synthetic invoice");
     input.client_visible = false;

@@ -417,16 +417,15 @@ mod tests {
     #[tokio::test]
     async fn archives_lane_refuses_to_write_when_the_project_check_fails() {
         let gcs = gcs_bucket_server(DEPLOYMENT_PROJECT).await;
-        let Err(error) = crate::archives_from_lookup(lookup(&[
+        let error = crate::archives_from_lookup(lookup(&[
             ("NAVIGATOR_STORAGE_BACKEND", "gcs"),
             ("NAVIGATOR_STORAGE_ENDPOINT", &gcs.uri()),
             ("NAVIGATOR_ARCHIVES_BUCKET", "archive-bucket"),
             (ARCHIVES_GCP_PROJECT_ENV, "987654321"),
         ]))
         .await
-        else {
-            panic!("the lane must refuse to resolve");
-        };
+        .err()
+        .expect("the lane refuses to resolve");
         assert!(
             error.to_string().contains("archive writes refused"),
             "got {error:?}"

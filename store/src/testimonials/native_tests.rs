@@ -1,10 +1,10 @@
 use super::*;
 
-async fn postgres_fixture() -> Option<(crate::postgres::PostgresDb, ApplicationStore, Uuid, Uuid)> {
+async fn postgres_fixture() -> (crate::postgres::PostgresDb, ApplicationStore, Uuid, Uuid) {
     use crate::postgres::fixtures::{activate_application, firm_for_notation, workflow_fixture};
     use crate::postgres::fixtures::{connect, fresh_schema};
 
-    let (options, database) = fresh_schema().await?;
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     activate_application(&pg).await;
     let (person, notation, _) = workflow_fixture(&pg).await;
@@ -20,12 +20,12 @@ async fn postgres_fixture() -> Option<(crate::postgres::PostgresDb, ApplicationS
         .execute(pg.pool())
         .await
         .unwrap();
-    Some((
+    (
         pg,
         crate::application_store::ApplicationStore::uninitialized(),
         person,
         project,
-    ))
+    )
 }
 
 async fn with_postgres<T>(
@@ -45,9 +45,7 @@ async fn with_postgres<T>(
 
 #[tokio::test]
 async fn published_reads_require_consent_and_publication() {
-    let Some((pg, application_store, person, project)) = postgres_fixture().await else {
-        return;
-    };
+    let (pg, application_store, person, project) = postgres_fixture().await;
     with_postgres(pg.clone(), async {
         for (quote, published_at, display_order) in [
             ("Published quote.", Some("2026-06-24T00:00:00Z".into()), 1),
@@ -114,9 +112,7 @@ async fn published_reads_require_consent_and_publication() {
 
 #[tokio::test]
 async fn public_projection_uses_chosen_attribution_and_omits_blank_identity() {
-    let Some((pg, application_store, person, project)) = postgres_fixture().await else {
-        return;
-    };
+    let (pg, application_store, person, project) = postgres_fixture().await;
     sqlx::query("UPDATE person SET name = 'Stored Identity', title = 'Stored Title', profile_image_url = '/images/stored-identity.webp' WHERE id = $1")
         .bind(person)
         .execute(pg.pool())

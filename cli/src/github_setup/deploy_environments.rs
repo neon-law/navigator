@@ -426,4 +426,26 @@ pub(super) mod tests {
             ]
         );
     }
+
+    #[tokio::test]
+    async fn a_stray_policy_github_will_not_delete_stops_the_convergence() {
+        let server = MockServer::start().await;
+        let (repo, name) = ("acme/navigator", DEPLOY_ENVIRONMENTS[0]);
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        let policies = serde_json::json!([{"id": 1, "name": "main"}, {"id": 2, "name": "wip"}]);
+        mount_branch_policies(&server, repo, name, policies).await;
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("not permitted"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = apply(&client(&server), name).await.unwrap_err();
+        assert!(
+            error.to_string().ends_with("returned 403: not permitted"),
+            "{error}"
+        );
+    }
 }

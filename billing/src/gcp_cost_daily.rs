@@ -300,6 +300,13 @@ mod tests {
 
     const READER: &str = concat!("reader@", "x", ".iam.gserviceaccount.com");
 
+    #[test]
+    fn a_parsed_export_reports_its_table_and_reader() {
+        let export = ExportTable::parse("x.sample.billing", READER).unwrap();
+        assert_eq!(export.reference(), "x.sample.billing");
+        assert_eq!(export.reader(), READER);
+    }
+
     #[tokio::test]
     async fn partition_pages_use_the_scoped_reader_and_aggregate_all_credits() {
         let server = MockServer::start().await;

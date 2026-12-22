@@ -781,9 +781,10 @@ mod backend_tests {
         // Injected environment — nothing is set, exactly as a runtime binary
         // started with no storage configuration sees it.
         let unset_env = |_: &str| None;
-        let Err(error) = assets_from_lookup(unset_env).await else {
-            panic!("an unset NAVIGATOR_STORAGE_BACKEND must not open a storage backend");
-        };
+        let error = assets_from_lookup(unset_env)
+            .await
+            .err()
+            .expect("an unset NAVIGATOR_STORAGE_BACKEND opens no storage backend");
         assert!(matches!(
             error,
             StorageError::MissingEnv("NAVIGATOR_STORAGE_BACKEND")

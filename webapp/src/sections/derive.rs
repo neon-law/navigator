@@ -1192,9 +1192,16 @@ mod tests {
         assert_eq!(lawyer[0].status, "Unknown");
         assert_eq!(lawyer[0].note, store::efiling_transactions::UNKNOWN_NOTE);
         assert!(
-            receipts(&[tx], &[], true).is_empty(),
+            receipts(std::slice::from_ref(&tx), &[], true).is_empty(),
             "no client-visible document"
         );
+        let noted = store::efiling_transactions::EfilingTransaction {
+            note: "Clerk asked for a corrected caption".to_string(),
+            ..tx
+        };
+        let lawyer = receipts(&[noted], &[], false);
+        assert_eq!(lawyer[0].note, "Clerk asked for a corrected caption");
+        assert!(!super::names_ours("  ", "plaintiff", &[]));
     }
 
     #[test]

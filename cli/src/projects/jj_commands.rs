@@ -177,4 +177,58 @@ mod tests {
         };
         assert_eq!(run(reviews).await, ExitCode::FAILURE);
     }
+
+    #[tokio::test]
+    async fn reviews_and_policy_use_the_git_login_for_the_recorded_forge() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::reviews_and_policy_use_the_git_login_for_the_recorded_forge"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::from_u128(1);
+        let (server, _login) = site(json!([{"id": id, "code": "sample-matter"}])).await;
+        let root = server.uri();
+        let origin = format!("{root}/sample-firm/sample-matter.git");
+        let manifest = format!("project:\n  name: sample-matter\n  host: {root}\n");
+        let dir = checkout(&manifest, Some(&origin));
+        let config = dir.path().join("gitconfig");
+        let helper = "[credential]\n\thelper = \"!f() { echo username=oauth; echo password=synthetic; }; f\"\n";
+        std::fs::write(&config, helper).unwrap();
+        std::env::set_var("GIT_CONFIG_GLOBAL", &config);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        let project = json!({
+            "code": "sample-matter", "status": "open", "firm_id": null, "brand": "sample",
+            "repository_remotes": {"origin": origin, "forgejo": null, "forgejo_status": "missing"},
+        });
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            project,
+        )
+        .await;
+        let repository = "/api/v1/repos/sample-firm/sample-matter";
+        answer(
+            &server,
+            "GET",
+            &format!("{repository}/pulls"),
+            200,
+            json!([]),
+        )
+        .await;
+        let reviews = || JjCommand::Reviews {
+            dir: dir.path().to_path_buf(),
+        };
+        assert_eq!(run(reviews()).await, ExitCode::SUCCESS);
+        let error = policy(dir.path(), true, None).await.unwrap_err();
+        assert!(format!("{error:#}").contains("404"), "{error:#}");
+        let team = policy(dir.path(), true, Some("counsel")).await;
+        assert!(team.is_err());
+        answer(&server, "GET", repository, 200, json!({"private": true})).await;
+        let rules = format!("{repository}/branch_protections");
+        answer(&server, "GET", &rules, 200, json!([])).await;
+        policy(dir.path(), true, None).await.unwrap();
+    }
 }

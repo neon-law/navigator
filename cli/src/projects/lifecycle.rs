@@ -914,12 +914,7 @@ mod tests {
 
     fn git_ok(root: &Path, args: &[&str]) {
         let output = git(root, args);
-        assert!(
-            output.status.success(),
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "git {args:?} failed: {output:?}");
     }
 
     /// The environment token wins. A blank one falls through to `gh`, which a
@@ -2533,5 +2528,68 @@ By: {{client.signature}}
             ExitCode::FAILURE
         );
         server.verify().await;
+    }
+
+    /// Each letter path that is not a readable file is named by the step that
+    /// needed it.
+    #[test]
+    fn a_letter_that_cannot_be_read_or_written_is_named() {
+        let root = tempfile::tempdir().expect("project");
+        let drafts = root.path().join("drafts");
+        std::fs::create_dir_all(drafts.join("notes")).expect("drafts");
+        std::fs::write(drafts.join("notes.txt"), "not Markdown\n").expect("notes");
+        let folder = drafts.join("notes");
+        let said = |error: anyhow::Error| error.to_string();
+        let written = write_template_stub(&folder, OFFBOARDING).unwrap_err();
+        assert_eq!(said(written), format!("write {}", folder.display()));
+        let missing = drafts.join("absent.md");
+        let read = super::migrate_letter_file(root.path(), "drafts", &missing).unwrap_err();
+        assert_eq!(said(read), format!("read {}", missing.display()));
+        assert!(super::migration_candidates(root.path(), "drafts")
+            .expect("none")
+            .is_empty());
+
+        let source = drafts.join("engagement.md");
+        std::fs::write(&source, legacy_letter()).expect("legacy letter");
+        let target = drafts.join("onboarding__letter.md");
+        std::fs::write(&target, b"\xff").expect("unreadable letter");
+        let read = super::migrate_letter_file(root.path(), "drafts", &source).unwrap_err();
+        assert_eq!(said(read), format!("read {}", target.display()));
+        let read = template_relative(root.path(), OFFBOARDING).unwrap_err();
+        assert_eq!(said(read), format!("read {}", target.display()));
+
+        let archive = super::ensure_archive_ready(root.path()).unwrap_err();
+        assert!(said(archive).starts_with("could not read git status in "));
+    }
+
+    /// A published Draft the checkout deleted or that is not text cannot be
+    /// opened, and a checkout with no Draft directory publishes none.
+    #[test]
+    fn an_unreadable_or_absent_published_draft_is_not_opened() {
+        let root = tempfile::tempdir().expect("project");
+        write_manifest(root.path());
+        let project = super::project_coordinates(root.path())
+            .expect("coordinates")
+            .code;
+        assert!(super::checkout_draft(root.path(), &project, "letter")
+            .expect("none")
+            .is_none());
+        init_project_repository(root.path(), OFFBOARDING);
+        let relative = template_relative(root.path(), OFFBOARDING).expect("template");
+        std::fs::remove_file(root.path().join(&relative)).expect("remove");
+        let error = super::published_draft(root.path(), &relative).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("read local Project Draft {relative}")
+        );
+        std::fs::write(root.path().join(&relative), b"\xff").expect("binary");
+        git_ok(root.path(), &["add", "-A"]);
+        git_ok(
+            root.path(),
+            &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "binary"],
+        );
+        git_ok(root.path(), &["push", "-q", "origin", "HEAD:main"]);
+        let error = super::published_draft(root.path(), &relative).unwrap_err();
+        assert!(error.to_string().ends_with("is not UTF-8"), "{error:#}");
     }
 }

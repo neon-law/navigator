@@ -675,9 +675,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_resolved_matter_is_scored_on_odds_in_force_through_its_current_outcome() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let (m, open, early) = (matter(&pg).await, matter(&pg).await, matter(&pg).await);
             let today = Utc::now().date_naive();

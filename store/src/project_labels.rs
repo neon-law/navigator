@@ -250,9 +250,7 @@ mod tests {
     async fn project_label_batches_and_retirement_are_firm_scoped() {
         use crate::postgres::fixtures::{connect, fresh_schema};
 
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let firms: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO firm (name, slug, status)

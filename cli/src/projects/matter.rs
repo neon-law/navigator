@@ -924,4 +924,20 @@ mod tests {
         let mut pro_per = counsel("");
         assert!(super::resolve_bar_admission(&mut pro_per, "not: [yaml", "NV").is_ok());
     }
+
+    #[test]
+    fn a_manifest_that_cannot_be_read_leaves_only_the_matters_own_docket() {
+        let mut matter = matter();
+        matter.case_number = "26-10042".into();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("navigator.yaml");
+        assert_eq!(super::declarable_dockets(&path, &matter), ["26-10042"]);
+        std::fs::write(&path, "dockets: 7\n").unwrap();
+        assert_eq!(super::declarable_dockets(&path, &matter), ["26-10042"]);
+        let before = matter.counsel.address.clone();
+        super::with_office_defaults(&mut matter, "- a list\n", "Nevada");
+        let unknown = "brand: no-such-brand\n";
+        super::with_office_defaults(&mut matter, unknown, "Nevada");
+        assert_eq!(matter.counsel.address, before);
+    }
 }

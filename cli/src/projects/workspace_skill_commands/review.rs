@@ -805,10 +805,8 @@ mod tests {
         firm: Option<&str>,
         dry_run: bool,
     ) -> String {
-        match move_skill(name, target, Some(root), firm, None, dry_run).await {
-            Ok(()) => panic!("{name} moved"),
-            Err(error) => format!("{error:#}"),
-        }
+        let moved = move_skill(name, target, Some(root), firm, None, dry_run).await;
+        format!("{:#}", moved.unwrap_err())
     }
 
     #[test]

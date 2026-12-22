@@ -708,4 +708,32 @@ mod tests {
         assert_eq!(column["label"].as_str(), Some("renewal date"));
         assert_eq!(column["type"].as_str(), Some("date"));
     }
+
+    #[test]
+    fn malformed_questionnaire_shapes_are_refused_by_name() {
+        let refusal = |yaml: &str| {
+            let mut value: Value = serde_yaml::from_str(yaml).expect("yaml");
+            normalize_value(&mut value).unwrap_err()
+        };
+        assert_eq!(
+            refusal("questionnaire: later\n"),
+            "`questionnaire:` must be a list or a state map"
+        );
+        assert_eq!(
+            refusal("questionnaire:\n  7: {_: END}\n"),
+            "questionnaire state names must be strings"
+        );
+        assert_eq!(
+            refusal("questionnaire:\n  BEGIN: {_: person__client}\n  person__client: {prompt: [a], _: END}\n"),
+            "`person__client` prompt must be a string"
+        );
+        assert_eq!(
+            refusal("prompts: wording\nquestionnaire:\n  BEGIN: {_: END}\n"),
+            "`prompts:` must be a map of role to wording"
+        );
+        let numbered = normalized("questionnaire:\n  BEGIN: {_: person__client}\n  person__client: {1: ignored, _: END}\n  END: {}\n");
+        let state = &numbered["questionnaire"]["person__client"];
+        assert_eq!(state.as_mapping().map(serde_yaml::Mapping::len), Some(1));
+        assert_eq!(state["_"], "END");
+    }
 }

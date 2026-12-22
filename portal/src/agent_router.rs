@@ -276,6 +276,13 @@ mod tests {
     use serde_json::json;
     use std::sync::Mutex;
 
+    #[tokio::test]
+    async fn an_unconfigured_router_prices_nothing_and_takes_no_step() {
+        assert!(NullRouter.chat_pricing(&[], &[], "").is_none());
+        let step = NullRouter.next_step(&[], &[]).await;
+        assert!(matches!(step, Err(RouterError::NotConfigured)));
+    }
+
     fn glossary_tools() -> Vec<Value> {
         vec![json!({ "name": "glossary_show", "description": "", "inputSchema": {} })]
     }

@@ -1384,3 +1384,325 @@ async fn a_scoped_run_reports_an_already_reconciled_folder() {
         .iter()
         .all(|request| request.method != wiremock::http::Method::PATCH));
 }
+
+/// The committed pointer `pointer` writes, with `keys` set on it.
+fn pointer_with(id: Uuid, bytes: &[u8], keys: &serde_json::Value) -> String {
+    let mut value: serde_json::Value = serde_yaml::from_str(&pointer(id, bytes, 1, None)).unwrap();
+    for (key, set) in keys.as_object().unwrap() {
+        value[key] = set.clone();
+    }
+    serde_yaml::to_string(&value).unwrap()
+}
+
+/// One live document filed under Work Product by its committed pointer.
+async fn filed_in_work_product() -> World {
+    let id = Uuid::now_v7();
+    let mut row = live(id, FILED, "doc.pdf");
+    row["folder"] = "Work Product".into();
+    let w = world(vec![row]).await;
+    w.serve(id, FILED).await;
+    put(w.root.path(), ".gitignore", "documents/\n");
+    put(
+        w.root.path(),
+        "blobs/doc.pdf.yaml",
+        pointer_with(id, FILED, &serde_json::json!({"folder": "Work Product"})),
+    );
+    w
+}
+
+/// Bytes a checkout still keeps in the old folder follow the pointer to its
+/// new one. An occupied destination, or a second old copy, stops the run;
+/// bytes that belong to another document are not mistaken for this one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_moves_bytes_to_the_pointers_folder_unless_they_are_ambiguous() {
+    let old = "documents/Docket Filings/doc.pdf";
+    let new = "documents/Work Product/doc.pdf";
+
+    let w = filed_in_work_product().await;
+    put(w.root.path(), old, FILED);
+    let (result, _) = w.run_mode("", false, true, false).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!w.root.path().join(old).exists());
+    assert_eq!(std::fs::read(w.root.path().join(new)).unwrap(), FILED);
+
+    let w = filed_in_work_product().await;
+    put(w.root.path(), old, FILED);
+    put(w.root.path(), new, EDITED);
+    let (result, _) = w.run_mode("", false, true, false).await;
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("destination is occupied"), "{error}");
+
+    let w = filed_in_work_product().await;
+    put(w.root.path(), old, FILED);
+    put(w.root.path(), "documents/Engagement/doc.pdf", FILED);
+    let (result, _) = w.run_mode("", false, true, false).await;
+    let error = format!("{:#}", result.unwrap_err());
+    assert!(error.contains("multiple local copies"), "{error}");
+
+    let w = filed_in_work_product().await;
+    put(w.root.path(), old, NEWER);
+    put(
+        w.root.path(),
+        "blobs/other.pdf.yaml",
+        pointer_with(
+            Uuid::now_v7(),
+            NEWER,
+            &serde_json::json!({"checkout_path": "Docket Filings/doc.pdf"}),
+        ),
+    );
+    let (result, _) = w.run_mode("", false, true, false).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(std::fs::read(w.root.path().join(old)).unwrap(), NEWER);
+    assert_eq!(std::fs::read(w.root.path().join(new)).unwrap(), FILED);
+}
+
+/// A committed pointer no one edited takes the folder a colleague's live
+/// move gave the document, and nothing is sent back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_keeps_a_document_where_a_live_move_filed_it() {
+    let id = Uuid::now_v7();
+    let mut row = live(id, FILED, "doc.pdf");
+    row["folder"] = "Work Product".into();
+    let w = world(vec![row]).await;
+    w.serve(id, FILED).await;
+    put(w.root.path(), ".gitignore", "documents/\n");
+    put(
+        w.root.path(),
+        "blobs/doc.pdf.yaml",
+        pointer(id, FILED, 1, None),
+    );
+    git_in(w.root.path(), &["add", "blobs"]);
+    git_in(w.root.path(), &["commit", "--quiet", "-m", "file it"]);
+
+    let (result, _) = w.run("").await;
+
+    assert!(result.is_ok(), "{result:?}");
+    let written = std::fs::read_to_string(w.root.path().join("blobs/doc.pdf.yaml")).unwrap();
+    assert!(written.contains("folder: Work Product"), "{written}");
+    assert!(w.sent("PATCH").await.is_empty());
+}
+
+/// A live row with no slug cannot take an edit, and a pointer that moved to
+/// another path is not a deletion: both are named and left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn documents_without_a_reconcilable_identity_are_left_alone() {
+    let id = Uuid::now_v7();
+    let mut row = live(id, FILED, "unused.pdf");
+    row["slug"] = serde_json::Value::Null;
+    let w = world(vec![row]).await;
+    put(w.root.path(), ".gitignore", "documents/\n");
+    let edited = format!("documents/Docket Filings/unclassified/{id}/doc.pdf");
+    put(w.root.path(), &edited, EDITED);
+    put(
+        w.root.path(),
+        &format!("blobs/unclassified/{id}/doc.pdf.yaml"),
+        pointer(id, FILED, 1, None),
+    );
+    for pull in [false, true] {
+        let (result, asked) = w.run_mode("", false, pull, false).await;
+        assert!(result.is_ok(), "{result:?}");
+        assert!(asked.is_empty(), "{asked:?}");
+    }
+    assert_eq!(w.uploads().await, 0);
+    assert_eq!(std::fs::read(w.root.path().join(&edited)).unwrap(), EDITED);
+
+    let id = Uuid::now_v7();
+    let w = world(vec![live(id, FILED, "a/one.pdf")]).await;
+    remove_pointer(&w, "a/one.pdf", id, "internal");
+    let (result, _) = w.run_mode("", false, true, false).await;
+    assert!(result.is_ok(), "{result:?}");
+    put(
+        w.root.path(),
+        "blobs/b/two.pdf.yaml",
+        pointer(id, FILED, 1, None),
+    );
+    let (result, asked) = w.run_with("", true).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(deletes(&w).await, 0);
+}
+
+/// Bytes that arrive with another digest are reported and never written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_with_another_digest_is_not_written() {
+    let id = Uuid::now_v7();
+    let w = world(vec![live(id, FILED, "doc.pdf")]).await;
+    put(w.root.path(), ".gitignore", "documents/\n");
+    w.serve(id, NEWER).await;
+    let (result, _) = w.run("").await;
+    assert!(result.is_err(), "a mismatch fails the run");
+    assert!(!w
+        .root
+        .path()
+        .join("documents/Docket Filings/doc.pdf")
+        .exists());
+    assert!(!w.root.path().join("blobs/doc.pdf.yaml").exists());
+}
+
+/// Signing, notarization, and service records on an older revision are not
+/// carried onto new live bytes, in a dry run or a pull.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_drops_records_that_describe_the_older_revision() {
+    let (w, newer) = moved_on(FILED).await;
+    let root = w.root.path();
+    let committed = pointer_with(
+        Uuid::now_v7(),
+        FILED,
+        &serde_json::json!({
+            "signing": {"method": "wet_ink", "signed_on": "2026-09-04"},
+            "notarization": [{
+                "method": "remote_online", "acknowledged_on": "2026-09-04", "state": "NV",
+                "county": "Clark", "commission_expires": "2029-01-31"
+            }],
+            "service": [{
+                "recipient": "Synthetic Recipient", "method": "mail", "served_on": "2026-10-01",
+                "address": "1 Example Way", "declarant": "Synthetic Declarant"
+            }]
+        }),
+    );
+    let previous = super::read_pointer(&root.join("blobs/e/one.pdf.yaml"))
+        .unwrap()
+        .unwrap();
+    let mut value: serde_json::Value = serde_yaml::from_str(&committed).unwrap();
+    value["current_version"]["asset_id"] = previous.current_version.asset_id.to_string().into();
+    put(
+        root,
+        "blobs/e/one.pdf.yaml",
+        serde_yaml::to_string(&value).unwrap(),
+    );
+    w.dry_run(false, false).await.unwrap();
+    let (result, _) = w.run_mode("", false, true, false).await;
+    assert!(result.is_ok(), "{result:?}");
+    let written = super::read_pointer(&root.join("blobs/e/one.pdf.yaml"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(written.current_version.asset_id, newer);
+    assert!(written.signing.is_none());
+    assert!(written.notarization.is_empty());
+    assert!(written.service.is_empty());
+}
+
+/// A dry run names an Authority copy it would fetch and a refile the
+/// pointer's folder asks for, and sends neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dry_run_names_authority_copies_and_refiles() {
+    let id = Uuid::now_v7();
+    let w = world(vec![live(id, FILED, "doc.pdf")]).await;
+    let root = w.root.path();
+    put(
+        root,
+        "blobs/doc.pdf.yaml",
+        pointer_with(id, FILED, &serde_json::json!({"folder": "Discovery"})),
+    );
+    put(
+        root,
+        "blobs/cases/roe.html.yaml",
+        pointer_with(
+            Uuid::now_v7(),
+            FILED,
+            &serde_json::json!({"kind": "", "authority_id": Uuid::now_v7()}),
+        ),
+    );
+    let before = w.tree();
+    w.dry_run(false, false).await.unwrap();
+    assert_eq!(w.tree(), before);
+    assert!(w.sent("PATCH").await.is_empty());
+}
+
+/// An approved new file is uploaded and gets its pointer, and bytes left at
+/// the top of `documents/` move into the folder their kind names.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approved_new_file_is_filed_and_loose_live_bytes_are_placed() {
+    let (id, filed) = (Uuid::now_v7(), Uuid::now_v7());
+    let w = world(vec![live(id, FILED, "doc.pdf")]).await;
+    let root = w.root.path();
+    put(root, ".gitignore", "documents/\n");
+    put(root, "documents/doc.pdf", FILED);
+    put(root, "documents/memos/one.pdf", b"one");
+    let receipt: serde_json::Value =
+        serde_yaml::from_str(&pointer(filed, b"one", 1, None)).unwrap();
+    w.answer("POST", "documents", 201, receipt).await;
+
+    let (result, asked) = w.run("y").await;
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(w.uploads().await, 1);
+    let written = super::read_pointer(&root.join("blobs/memos/one.pdf.yaml"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(written.current_version.asset_id, filed);
+    assert!(!root.join("documents/doc.pdf").exists());
+    assert_eq!(w.read("doc.pdf"), FILED);
+}
+
+/// A deletion that succeeded is still a success when the checkout cannot
+/// remember it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_that_cannot_be_recorded_still_counts() {
+    let id = Uuid::now_v7();
+    let w = world(vec![live(id, FILED, "a/one.pdf")]).await;
+    remove_pointer(&w, "a/one.pdf", id, "internal");
+    accept_deletes(&w, &[id]).await;
+    std::fs::create_dir(w.root.path().join(".git/navigator-document-deletions")).unwrap();
+    let (result, _) = w.run_with("", true).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(deletes(&w).await, 1);
+}
+
+/// The whole command: the manifest names the Project and its host, the
+/// governing jurisdiction is stored after the documents, and a docket the
+/// site refuses to list leaves the Case Timeline as it is.
+#[tokio::test]
+async fn the_sync_command_stores_the_jurisdiction_and_keeps_an_unreadable_timeline() {
+    let w = world(Vec::new()).await;
+    let _login = crate::test_paths::stored_login(&w.server.uri());
+    let root = w.root.path();
+    put(root, ".gitignore", "documents/\n");
+    Mock::given(method("GET"))
+        .and(path("/app/api/projects"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+            {"id": w.project_id, "code": "acme"}
+        ])))
+        .mount(&w.server)
+        .await;
+    w.answer("PUT", "jurisdiction", 200, serde_json::json!({}))
+        .await;
+    w.answer("GET", "docket", 403, serde_json::json!({})).await;
+    put(
+        root,
+        "navigator.yaml",
+        format!(
+            "project:\n  name: acme\n  host: {}\n  jurisdiction: NV\n",
+            w.server.uri()
+        ),
+    );
+    let record = "documents/Case Timeline/DKT 0009 - Withdrawn.yaml";
+    let request = |dry_run: bool| super::SyncRequest {
+        dry_run,
+        yes: true,
+        yes_delete: true,
+        ..super::SyncRequest::default()
+    };
+    let run = |dry_run: bool| super::run_project_sync(root, request(dry_run), None);
+    assert_eq!(run(true).await, std::process::ExitCode::SUCCESS);
+    assert!(w.sent("PUT").await.is_empty());
+    put(root, record, "number: '9'\n");
+    assert_eq!(run(false).await, std::process::ExitCode::SUCCESS);
+    assert_eq!(
+        w.sent("PUT").await,
+        [serde_json::json!({ "code": "NV" })],
+        "only the declared jurisdiction is stored"
+    );
+    assert!(root.join(record).exists());
+    let pull = super::SyncRequest {
+        pull: true,
+        ..super::SyncRequest::default()
+    };
+    assert_eq!(
+        super::run_project_sync(root, pull, None).await,
+        std::process::ExitCode::SUCCESS
+    );
+    std::fs::remove_file(root.join("navigator.yaml")).unwrap();
+    assert_eq!(run(false).await, std::process::ExitCode::from(2));
+}

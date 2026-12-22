@@ -653,3 +653,401 @@ async fn attach_firm_access(
     req.extensions_mut().insert(user);
     Ok(())
 }
+
+#[cfg(test)]
+mod door_tests {
+    use axum::body::{to_bytes, Body};
+    use axum::http::Method;
+    use axum::routing::any;
+    use tower::ServiceExt;
+    use tower_cookies::CookieManagerLayer;
+
+    use super::*;
+
+    const ISSUER: &str = "https://www.example.test";
+    const HOST: &str = "www.example.test";
+
+    /// The connector's authorization server over a deployment with no reachable store.
+    async fn oauth() -> OAuth {
+        let app = crate::test_support::app_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        OAuth::new(&app, ISSUER)
+    }
+
+    fn authorize_uri(resource: &str) -> String {
+        let challenge = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let url = reqwest::Url::parse_with_params(
+            "https://localhost/auth/mcp/authorize",
+            [
+                ("client_id", CLIENT),
+                ("redirect_uri", REDIRECT),
+                ("resource", resource),
+                ("response_type", "code"),
+                ("code_challenge_method", "S256"),
+                ("code_challenge", challenge.as_str()),
+                ("state", "synthetic-state"),
+            ],
+        )
+        .unwrap();
+        format!("/auth/mcp/authorize?{}", url.query().unwrap())
+    }
+
+    fn form(method: Method, uri: &str, body: &str) -> Request {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body.to_owned()))
+            .unwrap()
+    }
+
+    fn exchange_form(grant_type: &str) -> String {
+        let verifier = "v".repeat(43);
+        reqwest::Url::parse_with_params(
+            "https://localhost/",
+            [
+                ("client_id", CLIENT),
+                ("redirect_uri", REDIRECT),
+                ("grant_type", grant_type),
+                ("resource", "https://www.example.test/app/mcp"),
+                ("code", "synthetic-code"),
+                ("code_verifier", verifier.as_str()),
+            ],
+        )
+        .unwrap()
+        .query()
+        .unwrap()
+        .to_owned()
+    }
+
+    #[tokio::test]
+    async fn the_authorization_door_refuses_a_malformed_or_signed_out_request() {
+        let o = oauth().await;
+        let app = o.routes().layer(CookieManagerLayer::new());
+        let send = |request: Request| app.clone().oneshot(request);
+        let valid = authorize_uri(&o.resource);
+        let foreign = authorize_uri("https://other.example.test/app/mcp");
+
+        let malformed = send(form(Method::GET, &foreign, "")).await.unwrap();
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        let signed_out = send(form(Method::GET, &valid, "")).await.unwrap();
+        assert_eq!(signed_out.status(), StatusCode::SEE_OTHER);
+        let login = signed_out.headers()[header::LOCATION].to_str().unwrap();
+        assert!(login.starts_with("/auth/login?return_to="), "{login}");
+
+        let malformed = send(form(Method::POST, &foreign, "csrf=synthetic"))
+            .await
+            .unwrap();
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        let signed_out = send(form(Method::POST, &valid, "csrf=synthetic"))
+            .await
+            .unwrap();
+        assert_eq!(signed_out.status(), StatusCode::UNAUTHORIZED);
+
+        let wrong_grant = send(form(
+            Method::POST,
+            "/auth/mcp/token",
+            &exchange_form("refresh_token"),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(wrong_grant.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(wrong_grant.into_body(), 1024).await.unwrap();
+        assert_eq!(body, r#"{"error":"invalid_grant"}"#);
+        let unreachable = send(form(
+            Method::POST,
+            "/auth/mcp/token",
+            &exchange_form("authorization_code"),
+        ))
+        .await
+        .unwrap();
+        assert_eq!(unreachable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let advertised = o.protected_resource(false);
+        assert_eq!(advertised["scopes_supported"], json!([SCOPE]));
+        assert_eq!(advertised["authorization_servers"], json!([ISSUER]));
+    }
+
+    #[tokio::test]
+    async fn a_connector_bearer_is_checked_before_the_request_continues() {
+        let o = oauth().await;
+        let app = Router::new()
+            .route(
+                "/app/mcp",
+                any(|request: Request| async move {
+                    if request.extensions().get::<SessionData>().is_some() {
+                        "signed in"
+                    } else {
+                        "anonymous"
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                o.clone(),
+                authenticate,
+            ));
+        let send = |host: Option<&str>, bearer: Option<String>| {
+            let mut request = Request::builder().uri("/app/mcp");
+            if let Some(host) = host {
+                request = request.header(header::HOST, host);
+            }
+            if let Some(bearer) = bearer {
+                request = request.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+            }
+            app.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        let signed = |exp: i64| {
+            let token = Token {
+                scope: SCOPE.into(),
+                project: None,
+                aud: o.resource.clone(),
+                person: Uuid::new_v4(),
+                authenticated_at_micros: 0,
+                exp,
+            };
+            let bytes = serde_json::to_vec(&token).unwrap();
+            format!("{PREFIX}{}", o.app.sessions.encode_signed_bytes(&bytes))
+        };
+
+        let anonymous = send(Some(HOST), None).await.unwrap();
+        assert_eq!(anonymous.status(), StatusCode::OK);
+        let forged = send(Some(HOST), Some(format!("{PREFIX}forged")))
+            .await
+            .unwrap();
+        assert_eq!(forged.status(), StatusCode::UNAUTHORIZED);
+        let expired = send(Some(HOST), Some(signed(now_unix_secs() - 1)))
+            .await
+            .unwrap();
+        assert_eq!(expired.status(), StatusCode::UNAUTHORIZED);
+        let unreachable = send(Some(HOST), Some(signed(now_unix_secs() + 60)))
+            .await
+            .unwrap();
+        assert_eq!(unreachable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // A bearer this deployment did not mint signs nobody in, on any host.
+        let brand = views::brand::BrandKey::ALL[0].canonical_host();
+        let other_port = format!("{brand}:8443");
+        for host in [
+            Some(HOST),
+            Some(brand),
+            Some(other_port.as_str()),
+            Some("unknown.example.org"),
+            None,
+        ] {
+            let response = send(host, Some("synthetic-firm-bearer".into()))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{host:?}");
+            let body = to_bytes(response.into_body(), 64).await.unwrap();
+            assert_eq!(body, "anonymous", "{host:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn discovery_names_the_resource_for_the_host_it_was_asked_on() {
+        let o = oauth().await;
+        let metadata = Router::new()
+            .route("/metadata", get(firm_metadata))
+            .with_state(o.clone());
+        let read = |host: Option<&str>| {
+            let mut request = Request::builder().uri("/metadata");
+            if let Some(host) = host {
+                request = request.header(header::HOST, host);
+            }
+            metadata
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+        };
+        let named = read(Some(HOST)).await.unwrap();
+        assert_eq!(named.status(), StatusCode::OK);
+        let body = to_bytes(named.into_body(), 4096).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["resource"], "https://www.example.test/mcp");
+        for host in [Some("unknown.example.org"), None] {
+            assert_eq!(read(host).await.unwrap().status(), StatusCode::NOT_FOUND);
+        }
+
+        let connector = Router::new()
+            .route("/mcp", any(|| async { StatusCode::UNAUTHORIZED }))
+            .layer(axum::middleware::from_fn_with_state(o, connector_discovery));
+        let send = |method: Method, host: Option<&str>, authorized: bool, body: Vec<u8>| {
+            let mut request = Request::builder().method(method).uri("/mcp");
+            if let Some(host) = host {
+                request = request.header(header::HOST, host);
+            }
+            if authorized {
+                request = request.header(header::AUTHORIZATION, "Bearer synthetic");
+            }
+            connector
+                .clone()
+                .oneshot(request.body(Body::from(body)).unwrap())
+        };
+        let challenged = send(Method::GET, Some(HOST), false, Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(challenged.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            challenged.headers()[header::WWW_AUTHENTICATE],
+            "Bearer resource_metadata=\"https://www.example.test/.well-known/oauth-protected-resource/mcp\""
+        );
+        let unnamed = send(Method::POST, None, true, Vec::new()).await.unwrap();
+        assert_eq!(unnamed.headers()[header::WWW_AUTHENTICATE], "Bearer");
+
+        let initialize = br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#.to_vec();
+        let public = send(Method::POST, Some(HOST), false, initialize)
+            .await
+            .unwrap();
+        assert_eq!(public.status(), StatusCode::OK);
+        let unreadable = send(Method::POST, Some(HOST), false, vec![0xff, 0xfe])
+            .await
+            .unwrap();
+        assert_eq!(unreadable.status(), StatusCode::BAD_REQUEST);
+        let oversized = send(Method::POST, Some(HOST), false, vec![b' '; 65_537])
+            .await
+            .unwrap();
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    const CONNECTOR: &str = "example-connector";
+    const IDENTITY: &str = "https://id.example.test";
+
+    fn firm_bearer(subject: &str, firm: Uuid, scope: &str, resource: &str) -> String {
+        let now = now_unix_secs();
+        crate::test_support::sign_rs256_claims(
+            crate::test_support::TEST_OIDC_KID,
+            &json!({
+                "sub": subject, "iss": IDENTITY, "aud": resource, "typ": "Bearer",
+                "azp": CONNECTOR, "scope": scope, "iat": now - 5, "nbf": now - 5,
+                "exp": now + 300, "custom": {"firm_id": firm},
+            }),
+        )
+    }
+
+    /// The authorization server over a deployment whose identity provider registers a Firm connector.
+    async fn firm_oauth(db: store::application_store::ApplicationStore) -> OAuth {
+        let mut state = crate::test_support::app_state(db).await;
+        let keys = crate::auth::JwksDocument {
+            keys: vec![crate::test_support::test_oidc_jwks_rsa()],
+        };
+        state.auth = crate::auth::AuthConfig::from_jwks_document(
+            false,
+            &keys,
+            Some("navigator"),
+            Some(IDENTITY),
+        )
+        .unwrap()
+        .with_firm_client(Some(CONNECTOR));
+        OAuth::new(&state, ISSUER)
+    }
+
+    #[tokio::test]
+    async fn a_firm_bearer_signs_in_only_a_member_on_the_firm_s_own_host() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm, admin) =
+                store::test_support::seed_firm_with_new_brand(&db, "connector-one").await;
+            let (other_firm, _) =
+                store::test_support::seed_firm_with_new_brand(&db, "connector-two").await;
+            let subject = format!("synthetic-subject-{}", Uuid::new_v4());
+            store::persons::link_oidc_subject(&db, admin, &subject)
+                .await
+                .unwrap();
+            let o = firm_oauth(db).await;
+            let preferred = o.protected_resource(true);
+            assert_eq!(
+                preferred["authorization_servers"],
+                json!([IDENTITY, ISSUER])
+            );
+            let listed = o.protected_resource(false);
+            assert_eq!(listed["authorization_servers"], json!([ISSUER, IDENTITY]));
+
+            let app = Router::new()
+                .route(
+                    "/app/mcp",
+                    any(|request: Request| async move {
+                        request
+                            .extensions()
+                            .get::<mcp::Principal>()
+                            .and_then(|principal| principal.firm_id)
+                            .map_or_else(|| "anonymous".to_owned(), |firm| firm.to_string())
+                    }),
+                )
+                .layer(axum::middleware::from_fn_with_state(
+                    o.clone(),
+                    authenticate,
+                ));
+            let send = |host: &str, bearer: String| {
+                let request = Request::builder()
+                    .uri("/app/mcp")
+                    .header(header::HOST, host)
+                    .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+                    .body(Body::empty())
+                    .unwrap();
+                app.clone().oneshot(request)
+            };
+            let shared = o.resource.as_str();
+
+            let member = send(HOST, firm_bearer(&subject, firm, "navigator:admin", shared))
+                .await
+                .unwrap();
+            assert_eq!(member.status(), StatusCode::OK);
+            let body = to_bytes(member.into_body(), 64).await.unwrap();
+            assert_eq!(body, firm.to_string());
+
+            let stranger = send(
+                HOST,
+                firm_bearer(
+                    "synthetic-unknown-subject",
+                    firm,
+                    "navigator:lawyer",
+                    shared,
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(stranger.status(), StatusCode::UNAUTHORIZED);
+            let outsider = send(
+                HOST,
+                firm_bearer(&subject, other_firm, "navigator:lawyer", shared),
+            )
+            .await
+            .unwrap();
+            assert_eq!(outsider.status(), StatusCode::FORBIDDEN);
+
+            // A bearer without a Firm scope, or minted for another resource, signs nobody in.
+            for bearer in [
+                firm_bearer(&subject, firm, "openid", shared),
+                firm_bearer(
+                    &subject,
+                    firm,
+                    "navigator:lawyer",
+                    "https://other.example.test/mcp",
+                ),
+            ] {
+                let response = send(HOST, bearer).await.unwrap();
+                let body = to_bytes(response.into_body(), 64).await.unwrap();
+                assert_eq!(body, "anonymous");
+            }
+
+            let brand = views::brand::BrandKey::LIVE[0].canonical_host();
+            let elsewhere = send(
+                brand,
+                firm_bearer(
+                    &subject,
+                    firm,
+                    "navigator:lawyer",
+                    &format!("https://{brand}/app/mcp"),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(elsewhere.status(), StatusCode::FORBIDDEN);
+            let body = to_bytes(elsewhere.into_body(), 1024).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["error"], "use_firm_connector_host");
+        })
+        .await;
+    }
+}

@@ -564,4 +564,43 @@ mod tests {
     fn shell_quote(value: &str) -> String {
         format!("'{}'", value.replace('\'', "'\\''"))
     }
+
+    #[test]
+    fn a_tool_or_scratch_path_that_is_missing_names_the_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent-tool");
+        let error = run_command(&mut Command::new(&absent), "render PDF page").unwrap_err();
+        assert_eq!(error.to_string(), "render PDF page");
+        let error = orientation_with(&dir.path().join("page.png"), absent.as_os_str()).unwrap_err();
+        assert!(error.to_string().starts_with("detect page orientation"));
+        let page = DynamicImage::ImageLuma8(GrayImage::from_pixel(20, 12, Luma([255])));
+        let gone = dir.path().join("gone");
+        let error = best_orientation_with(&page, &[90], &gone, absent.as_os_str())
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().starts_with("write deskewed page image"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_slanted_page_is_straightened() {
+        let mut image = GrayImage::from_pixel(800, 500, Luma([255]));
+        for baseline in [100, 150, 200, 250, 300] {
+            for x in 40..760 {
+                image.put_pixel(x, baseline + x / 20, Luma([0]));
+                image.put_pixel(x, baseline + x / 20 + 1, Luma([0]));
+            }
+        }
+        let straight = deskew(&DynamicImage::ImageLuma8(image.clone()));
+        assert_ne!(straight, image);
+        assert!(projection_score(&straight, 0.0) > projection_score(&image, 0.0));
+    }
+
+    #[test]
+    fn a_word_without_a_numeric_score_is_skipped() {
+        let row = "5\t1\t1\t1\t1\t1\t0\t0\t0\t0\tunscored\tWord\n";
+        assert_eq!(parse_tsv(row).text, "");
+    }
 }

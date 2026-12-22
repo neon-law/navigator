@@ -3122,13 +3122,11 @@ mod tests {
             drive.list_tree_folders(&root.id).await,
             Err(DriveError::TreeBoundary)
         ));
-        assert!(
-            matches!(
-                drive.folder_access(&parent).await,
-                Err(DriveError::TreeBoundary)
-            ),
-            "effective ancestor access is also bounded"
-        );
+        // Effective ancestor access is bounded too.
+        assert!(matches!(
+            drive.folder_access(&parent).await,
+            Err(DriveError::TreeBoundary)
+        ));
         let drive = FakeDrive::default();
         let root = drive.create_folder("synthetic-root").await.unwrap();
         for index in 0..513 {

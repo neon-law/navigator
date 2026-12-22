@@ -517,4 +517,50 @@ mod tests {
             manifest
         );
     }
+
+    #[test]
+    fn a_letter_outside_its_root_or_unreachable_is_refused_before_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("plain");
+        std::fs::write(&file, "x").unwrap();
+        assert!(super::declared(&file).is_err());
+        assert!(super::stage(std::path::Path::new("/"), b"x").is_err());
+        let staged = super::stage(&root.path().join("letter.md"), b"x").unwrap();
+        let folder = root.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("kept"), "x").unwrap();
+        let error = super::persist(staged, &folder).unwrap_err();
+        assert!(
+            error.to_string().starts_with("replace migration file"),
+            "{error:#}"
+        );
+        let source = root.path().join("drafts/old.md");
+        std::fs::create_dir(root.path().join("drafts")).unwrap();
+        std::fs::write(&source, "Letter.").unwrap();
+        for (source, target) in [
+            (std::path::Path::new("/elsewhere/old.md"), source.as_path()),
+            (source.as_path(), std::path::Path::new("/")),
+        ] {
+            let refused = migrate_with(
+                root.path(),
+                source,
+                target,
+                "Letter.",
+                "Migrated.",
+                &refuse_removal,
+            );
+            assert!(refused.is_err());
+        }
+        // Rewriting in place removes nothing.
+        migrate_with(
+            root.path(),
+            &source,
+            &source,
+            "Letter.",
+            "Migrated.",
+            &refuse_removal,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "Migrated.");
+    }
 }

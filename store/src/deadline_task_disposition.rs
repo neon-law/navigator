@@ -390,6 +390,22 @@ mod tests {
         id
     }
 
+    #[test]
+    fn task_failures_keep_their_kind_as_deadline_errors() {
+        assert!(matches!(
+            task_error(ProjectTaskError::Database(sqlx::Error::RowNotFound)),
+            DeadlineError::Postgres(_)
+        ));
+        assert!(matches!(
+            task_error(ProjectTaskError::NotFound),
+            DeadlineError::WriteReturnedNothing
+        ));
+        assert!(matches!(
+            task_error(ProjectTaskError::AssigneeNotParticipant),
+            DeadlineError::Invalid(message) if message.contains("participant")
+        ));
+    }
+
     fn decision(action: Action) -> ReviewedDisposition {
         ReviewedDisposition {
             action,

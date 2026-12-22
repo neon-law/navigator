@@ -107,3 +107,35 @@ fn note_error(error: &cloud::slack::SlackError) -> ApiError {
 fn db_error(error: impl std::fmt::Display) -> ApiError {
     ApiError::Db(error.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_unreachable_store_refuses_the_note_before_slack_is_asked() {
+        let state = crate::expense_forms::tests::api_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        let mut session =
+            crate::SessionData::fresh("synthetic-lawyer", store::persons::Role::Lawyer);
+        session.person_id = Some(Uuid::new_v4());
+        let send = |body: &str| {
+            post_slack_note(
+                State(state.clone()),
+                LawyerSession(session.clone()),
+                Path(Uuid::new_v4()),
+                Json(SlackNoteRequest {
+                    request_id: Uuid::new_v4(),
+                    body: body.into(),
+                }),
+            )
+        };
+        assert!(matches!(send("Synthetic note").await, Err(ApiError::Db(_))));
+        assert!(matches!(
+            send("   ").await,
+            Err(ApiError::CommunicationInvalid(_))
+        ));
+    }
+}

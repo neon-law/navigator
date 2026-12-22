@@ -888,6 +888,10 @@ mod tests {
             assert_eq!(failed.state, State::Failed);
             assert_eq!(failed.failure.as_deref(), Some("configuration_refused"));
             assert!(failed.verified.is_none());
+
+            // Nothing is left to claim: the worker succeeds and the failed receipt stands.
+            assert_eq!(run(worker()).await, ExitCode::SUCCESS);
+            assert_eq!(state().await.state, State::Failed);
         })
         .await;
     }

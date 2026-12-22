@@ -7,9 +7,9 @@ use super::pull_request_notices::{find, record, PullRequestNotice};
 use super::PostgresDb;
 use crate::postgres::fixtures::{connect, fresh_schema};
 
-async fn postgres() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn postgres() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 fn notice(ts: &str) -> PullRequestNotice {
@@ -23,7 +23,7 @@ fn notice(ts: &str) -> PullRequestNotice {
 /// re-post replaces it rather than adding a second record.
 #[tokio::test]
 async fn a_pull_request_has_one_recorded_notice() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     let project = Uuid::now_v7();
     assert_eq!(find(&pg, project, 12).await.unwrap(), None);
 

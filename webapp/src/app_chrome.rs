@@ -647,10 +647,10 @@ mod tests {
             );
             dom.rebuild_in_place();
             let out = dioxus_ssr::render(&dom);
+            let rank = role.authority_rank();
             assert!(
                 !out.contains(r#"href="/app/admin"#),
-                "rank {} sees an admin destination: {out}",
-                role.authority_rank()
+                "rank {rank} sees an admin destination: {out}",
             );
         }
     }
@@ -702,10 +702,10 @@ mod tests {
                 .into_iter()
                 .map(|link| link.href)
                 .collect();
+            let rank = role.authority_rank();
             assert!(
                 !hrefs.iter().any(|href| href.starts_with("/app/admin")),
-                "rank {} palette carries an admin destination: {hrefs:?}",
-                role.authority_rank()
+                "rank {rank} palette carries an admin destination: {hrefs:?}",
             );
         }
         for role in [ViewerRole::Admin, ViewerRole::Owner] {
@@ -713,10 +713,10 @@ mod tests {
                 .into_iter()
                 .map(|link| link.href)
                 .collect();
+            let rank = role.authority_rank();
             assert!(
                 hrefs.contains(&crate::clause_library::CLAUSES_PATH.to_string()),
-                "rank {} palette misses the clause library: {hrefs:?}",
-                role.authority_rank()
+                "rank {rank} palette misses the clause library: {hrefs:?}",
             );
         }
     }

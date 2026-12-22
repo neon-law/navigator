@@ -356,9 +356,7 @@ pub(crate) mod tests {
 
         #[tokio::test]
         async fn only_a_firm_side_participant_records_or_reads_an_estimate() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = matter(&pg).await;
             for outsider in [m.client, m.clerk, m.outside_lawyer] {
@@ -383,9 +381,7 @@ pub(crate) mod tests {
 
         #[tokio::test]
         async fn the_newest_estimate_wins_and_the_rest_stay_as_history() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = matter(&pg).await;
             assert_eq!(current(&pg, m.lawyer, m.project_id).await.unwrap(), None);
@@ -408,9 +404,7 @@ pub(crate) mod tests {
 
         #[tokio::test]
         async fn the_database_holds_the_sum_and_refuses_edits() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = matter(&pg).await;
             let recorded = record(&pg, m.project_id, m.lawyer, &estimate("Initial"))

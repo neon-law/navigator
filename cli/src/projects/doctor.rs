@@ -1174,6 +1174,26 @@ mod tests {
         );
         assert!(firm_link_check("acme", Some(&manifest), root.path()).is_none());
     }
+
+    #[test]
+    fn an_unrecognized_mirror_outcome_and_a_real_skill_folder_are_read_as_they_are() {
+        let check = calendar_mirror_failure(&serde_json::json!({"outcome": "row_missing"}));
+        assert_eq!(check.detail, "row_missing: row_missing");
+        let check =
+            calendar_mirror_failure(&serde_json::json!({"provider_reason": "provider_forbidden"}));
+        assert_eq!(check.name, "calendar write delegation");
+        let root = tempfile::TempDir::new().unwrap();
+        linked_checkout(
+            &root,
+            Some("../../../.firm/firm-a/AGENTS.md"),
+            &[
+                "../../../.agents/skills/firm-b/intake",
+                "../../../.agents/skills/generic",
+            ],
+        );
+        std::fs::create_dir(root.path().join(".claude/skills/own-skill")).unwrap();
+        assert_eq!(super::linked_firms(root.path()), ["firm-a", "firm-b"]);
+    }
 }
 
 #[cfg(test)]
@@ -1322,5 +1342,32 @@ mod session_tests {
             session_checks(None, None, &base, "test-token").await.len(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn the_command_reads_its_checkout_and_refuses_an_unreadable_login_file() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_command_reads_its_checkout_and_refuses_an_unreadable_login_file"
+        )) {
+            return;
+        }
+        let (server, login) = site(json!([{"id": uuid::Uuid::nil(), "code": "acme"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let manifest = format!("project:\n  host: {}\n  name: acme\n", server.uri());
+        std::fs::write("navigator.yaml", manifest).unwrap();
+        // The checkout names the site and the Project, and its refused doors fail the report.
+        assert_eq!(run(None, None).await, std::process::ExitCode::FAILURE);
+        let asked = server.received_requests().await.unwrap();
+        assert!(asked
+            .iter()
+            .any(|request| request.url.path() == "/app/api/projects"));
+        drop(login);
+        let _unreadable = crate::test_paths::Override::new(
+            &crate::test_paths::CREDENTIALS,
+            dir.path().to_path_buf(),
+        );
+        assert_eq!(run(None, None).await, std::process::ExitCode::FAILURE);
     }
 }

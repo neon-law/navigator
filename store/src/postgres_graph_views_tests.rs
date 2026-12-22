@@ -283,9 +283,7 @@ fn node_ids(view: &GraphView) -> BTreeSet<String> {
 
 #[tokio::test]
 async fn project_view_renders_the_matter_neighborhood() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
 
@@ -324,9 +322,7 @@ async fn project_view_renders_the_matter_neighborhood() {
 
 #[tokio::test]
 async fn conflict_walk_admits_only_relationships_attributed_to_the_screening_firm() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
     let anchors = [crate::conflicts::NodeRef::person(f.lead)];
@@ -347,7 +343,7 @@ async fn historical_relationship_provenance_is_visible_only_after_firm_attributi
     use crate::conflicts::NodeRef;
     use crate::postgres_graph::{firm_conflict_traversal, project_graph};
 
-    let (options, database) = fresh_schema().await.expect("require real AGE fixture");
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
     let source = uuid::Uuid::now_v7();
@@ -424,9 +420,7 @@ async fn historical_relationship_provenance_is_visible_only_after_firm_attributi
 
 #[tokio::test]
 async fn intake_blocks_on_unattributed_evidence_without_disclosing_it() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
     crate::postgres::fixtures::activate_application(&pg).await;
@@ -462,9 +456,7 @@ async fn intake_blocks_on_unattributed_evidence_without_disclosing_it() {
 
 #[tokio::test]
 async fn lawyer_view_renders_the_person_neighborhood() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
 
@@ -490,9 +482,7 @@ async fn lawyer_view_renders_the_person_neighborhood() {
 
 #[tokio::test]
 async fn firm_view_aggregates_person_edges_into_firm_ties() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
 
@@ -530,9 +520,7 @@ async fn firm_view_aggregates_person_edges_into_firm_ties() {
 
 #[tokio::test]
 async fn views_render_an_empty_neighborhood_for_an_unprojected_seed() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let missing = uuid::Uuid::now_v7();
 
@@ -586,9 +574,7 @@ async fn manual_relationship_log_follows_its_project_author_and_firm() {
     };
     use uuid::Uuid;
 
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
     sqlx::query("UPDATE project SET firm_id = $1 WHERE id = $2")
@@ -820,9 +806,7 @@ async fn project_rows_derive_the_lawyer_and_firm_graphs() {
     };
     use uuid::Uuid;
 
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
     sqlx::query("UPDATE project SET firm_id = $1 WHERE id = $2")
@@ -963,7 +947,7 @@ async fn age_rebuild_converges_after_duplicate_and_stale_relationship_replays() 
     };
     use serde_json::json;
 
-    let (options, database) = fresh_schema().await.expect("require real AGE fixture");
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let f = seed(&pg).await;
     let source_id: String =

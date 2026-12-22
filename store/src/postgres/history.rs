@@ -974,7 +974,7 @@ mod tests {
 
     #[tokio::test]
     async fn captured_history_owns_a_table_only_after_one_exact_completed_receipt() {
-        let (options, database) = fresh_schema().await.unwrap();
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         assert!(!active_for_table(&pg, "testimonial").await.unwrap());
         assert!(matches!(

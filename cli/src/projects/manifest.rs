@@ -2613,4 +2613,30 @@ mod tests {
             .iter()
             .any(|finding| finding.message.contains("`project.name` is required")));
     }
+
+    #[test]
+    fn scalar_boundaries_at_the_edges_of_the_text_hide_no_comment() {
+        let path = Path::new("navigator.yaml");
+        let commented = |contents: &str| lint_comments(path, contents).len();
+        assert_eq!(commented("'quoted # text': value\n"), 0);
+        assert_eq!(commented("key: \"trailing \\"), 0);
+        assert_eq!(commented("key: |\n  text # kept\n  "), 0);
+        assert_eq!(commented("key: \"folded \\\r\n # text\"\n"), 0);
+        assert_eq!(commented("key: |2 # note\n  text\n"), 1);
+    }
+
+    #[test]
+    fn a_project_that_is_not_a_scalar_and_an_unreadable_manifest_are_named() {
+        let path = Path::new("navigator.yaml");
+        let mapping: serde_yaml::Mapping = serde_yaml::from_str("project: [a, b]\n").unwrap();
+        let findings = lint_flat_project(path, &mapping);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].message, "`project` must be a Project code");
+        let error = pin_skill("skills: [\n", "nv", "estates", "1").unwrap_err();
+        assert!(error.contains("not valid YAML"), "{error}");
+        let listed = "skills:\n  - plain\n  - jurisdiction: NV\n    practice_area: estates\n";
+        let (updated, changed) = pin_skill(listed, "nv", "estates", "2").unwrap();
+        assert!(changed);
+        assert!(updated.contains("version: '2'"), "{updated}");
+    }
 }

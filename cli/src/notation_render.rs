@@ -1614,7 +1614,7 @@ mod tests {
 
     #[test]
     fn a_pleading_body_is_dated_from_the_matter_and_signed_only_when_final() {
-        let (_dir, notice, contents) = washington_pleading(true);
+        let (dir, notice, contents) = washington_pleading(true);
         let answers = std::collections::BTreeMap::new();
         let preview = pleading_body(&notice, &contents, PLEADING_PROFILE, &answers, true).unwrap();
         assert!(preview.contains("Counsel appears."));
@@ -1623,6 +1623,14 @@ mod tests {
         assert!(signed.contains("Pat Sample"));
         let plain = pleading_body(&notice, &contents, "letter", &answers, false).unwrap();
         assert!(!plain.contains("caption_title"));
+
+        let manifest = dir.path().join("navigator.yaml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let style = "matter:\n  court_paper_style:\n    bold_exhibit_references: true\n";
+        std::fs::write(&manifest, text.replace("matter:\n", style)).unwrap();
+        let cited = contents.replace("Counsel appears.", "See Exhibit A.");
+        let bold = pleading_body(&notice, &cited, PLEADING_PROFILE, &answers, true).unwrap();
+        assert!(bold.contains("**Exhibit A**"));
     }
 
     #[test]
@@ -1781,5 +1789,113 @@ mod tests {
             ),
             ExitCode::from(2)
         );
+    }
+
+    /// A Washington pleading that overrides its court paper still renders,
+    /// with a margin warning, and keeps the matter's exhibit style and
+    /// certificate of service in both the PDF and the Word frame.
+    #[test]
+    fn a_pleading_override_renders_with_a_warning_and_a_word_frame() {
+        let (dir, notice, contents) = washington_pleading(true);
+        let framed = contents.replace(
+            "jurisdiction: WA\n",
+            "jurisdiction: WA\npleading_frame: numbered_rail_trial\n",
+        );
+        std::fs::write(&notice, &framed).unwrap();
+        assert_eq!(frame(&notice), ExitCode::SUCCESS);
+        let field = |key: &str| (key == "kind").then(|| "pleading".to_owned());
+        let (_, format) = resolve_render_format(&notice, &framed, field).unwrap();
+        let compiled = compiled_letterhead(views::brand::BrandKey::GuiebShook).unwrap();
+        assert!(compiled.provenance.ends_with("mark=compiled"));
+        let word = render_notation_artifact(
+            &notice,
+            "Counsel appears.",
+            framed.as_bytes(),
+            "docx",
+            format,
+            &compiled.letterhead,
+            true,
+            false,
+        );
+        assert!(word.unwrap().starts_with(b"PK"));
+
+        let unread = "---\noutput: pleading\npleading_frame: no-such-frame\n---\n\nBody.\n";
+        let unframed = dir.path().join("unframed.md");
+        std::fs::write(&unframed, unread).unwrap();
+        let out = dir.path().join("unframed.pdf");
+        assert_eq!(
+            run_render(&unframed, &out, &[], "pdf", true, false),
+            ExitCode::from(2)
+        );
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn a_pleading_whose_matter_date_is_not_a_day_is_refused() {
+        let (dir, notice, _) = washington_pleading(true);
+        let manifest = dir.path().join("navigator.yaml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(&manifest, text.replace("2026-11-12", "2026-13-41")).unwrap();
+        let signed = "<!-- counsel-signature -->";
+        let error = pleading_signature_dates(signed, &notice, false).unwrap_err();
+        assert!(error.contains("signed_on"), "{error}");
+        let out = dir.path().join("notice.pdf");
+        let code = run_render(&notice, &out, &[], "pdf", true, false);
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn an_unchanged_template_redlines_without_any_difference() {
+        let dir = tempfile::tempdir().unwrap();
+        let will = will(dir.path(), "will.md", "I give my property to my sister.");
+        let previous = dir.path().join("previous.docx");
+        let saved = run_render(&will, &previous, &[], "docx", true, false);
+        assert_eq!(saved, ExitCode::SUCCESS);
+        let out = dir.path().join("same.docx");
+        let counsel = Some("Sample Counsel");
+        let code = run_word_redline(&will, &out, &[], true, &previous, counsel);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(std::fs::read(&out).unwrap().starts_with(b"PK"));
+    }
+
+    /// A letter needs a readable manifest naming a registered Brand, and
+    /// reads its letterhead with the session stored for the Project's host.
+    #[tokio::test]
+    async fn a_letterhead_read_names_what_the_checkout_or_session_lacks() {
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        let neon = views::brand::BrandKey::Neon;
+        let (base, session) = letterhead_endpoint(neon, Some("http://127.0.0.1:1")).unwrap();
+        assert_eq!(base, "http://127.0.0.1:1");
+        assert!(session.is_some());
+        let absent = letterhead_endpoint(neon, None).unwrap_err();
+        assert!(
+            absent.contains("no `navigator site login` session"),
+            "{absent}"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("letter.md");
+        std::fs::write(&file, "---\nkind: letter\n---\nBody.\n").unwrap();
+        let letter = pdf::OutputFormat::Letter(pdf::LetterBlocks::default());
+        let refusal = || {
+            let identity = resolve_firm_identity(&file, "", &[], &letter, false);
+            identity.err().unwrap()
+        };
+        let manifest = dir.path().join("navigator.yaml");
+        let unbranded = "project:\n  name: sample-matter\n  host: unregistered.example.com\n";
+        std::fs::write(&manifest, unbranded).unwrap();
+        assert!(refusal().contains("unregistered.example.com"));
+        std::fs::write(&manifest, b"\xff\xfe").unwrap();
+        assert!(refusal().starts_with("read navigator.yaml"));
+    }
+
+    #[test]
+    fn firm_clauses_that_do_not_resolve_stop_the_render() {
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent.md");
+        let draft = Some("---\nkind: will\n---\n{{> clauses/none}}\n");
+        let refused = read_render_source(&absent, true, draft);
+        assert_eq!(refused.unwrap_err(), ExitCode::from(2));
     }
 }

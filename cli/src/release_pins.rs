@@ -825,4 +825,23 @@ mod tests {
             "the required CI job must run `{COMMAND}` even if no Rust step is in scope"
         );
     }
+
+    #[test]
+    fn a_binary_file_is_skipped_and_a_last_line_gains_no_newline() {
+        let root = fixture("1.2.3");
+        let workflow = root.path().join(".github/workflows");
+        std::fs::create_dir_all(&workflow).unwrap();
+        std::fs::write(workflow.join("image.bin"), b"\xff\xfe").unwrap();
+        let pinned = sweep(root.path(), "1.2.4").unwrap();
+        let file = root.path().join(&pinned[0].file);
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.trim_end()).unwrap();
+        assert!(!sweep(root.path(), "1.2.5").unwrap().is_empty());
+        let swept = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !swept.ends_with('\n') && !swept.contains("1.2.4"),
+            "{swept}"
+        );
+        assert!(scan(root.path()).is_ok());
+    }
 }

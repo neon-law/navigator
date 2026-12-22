@@ -886,6 +886,43 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn linking_needs_a_person_who_holds_the_mailbox_and_statuses_parse_their_stored_words() {
+        for status in [
+            LeadStatus::New,
+            LeadStatus::Contacted,
+            LeadStatus::Converted,
+            LeadStatus::Declined,
+            LeadStatus::Unsubscribed,
+        ] {
+            assert_eq!(
+                LeadStatus::parse(&format!(" {} ", status.as_str())),
+                Some(status)
+            );
+        }
+        assert_eq!(LeadStatus::parse("archived"), None);
+
+        crate::test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let written = record(&db, &lead("nobody@example.com", "neon"))
+                .await
+                .unwrap();
+            assert!(matches!(
+                link_person(&db, written.id).await,
+                Err(LeadError::NoMatchingPerson)
+            ));
+            assert!(matches!(
+                link_person(&db, Uuid::now_v7()).await,
+                Err(LeadError::NotFound)
+            ));
+            assert_eq!(
+                find(&db, written.id).await.unwrap().unwrap().person_id,
+                None
+            );
+        })
+        .await;
+    }
+
     #[test]
     fn mask_phone_keeps_only_the_last_four_digits() {
         assert_eq!(mask_phone(Some("+1 (555) 010-9876")), "…9876");

@@ -408,4 +408,22 @@ mod tests {
             ExitCode::FAILURE
         );
     }
+
+    #[tokio::test]
+    async fn a_workspace_root_that_is_a_file_leaves_the_site_rows() {
+        let row = serde_json::json!([{"id": uuid::Uuid::from_u128(1), "code": "acme", "name": "Acme", "status": "open"}]);
+        let (server, _login) = crate::projects::test_login::site(row).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"a file").unwrap();
+        let host = server.uri();
+        assert_eq!(
+            run("acme", Some(&host), Some(&file), true).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run("acme", Some("signed-out.example.test"), Some(&file), true).await,
+            ExitCode::FAILURE
+        );
+    }
 }

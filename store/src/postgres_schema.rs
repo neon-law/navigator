@@ -1905,6 +1905,26 @@ mod tests {
     }
 
     #[test]
+    fn the_erd_lists_each_table_with_typed_columns_and_its_references() {
+        let erd = render_erd().unwrap();
+        assert!(erd.starts_with("erDiagram\n"));
+        assert!(erd.contains("    project {\n"));
+        assert!(erd.contains("        uuid id\n"));
+        assert!(erd.contains("    project }o--|| project_deadlines : references\n"));
+        for (sql_type, shown) in [
+            ("UUID", "uuid"),
+            ("BOOLEAN", "boolean"),
+            ("SMALLINT", "int"),
+            ("DOUBLE PRECISION", "number"),
+            ("DATE", "datetime"),
+            ("JSON", "json"),
+            ("TEXT", "string"),
+        ] {
+            assert_eq!(erd_type(sql_type), shown);
+        }
+    }
+
+    #[test]
     fn malformed_ddl_is_refused_line_by_line() {
         for ddl in [
             "REVOKE ALL ON brand FROM PUBLIC",

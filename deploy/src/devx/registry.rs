@@ -558,6 +558,49 @@ mod tests {
         assert!(digest_error.to_string().contains("cannot resolve digest"));
     }
 
+    #[test]
+    fn an_unreachable_registry_is_an_error_for_tags_and_digests() {
+        let registry = "127.0.0.1:1/example";
+        for error in [
+            tag_exists(registry, "navigator-web", "26.6.23").unwrap_err(),
+            resolve_latest_tag(registry, "navigator-web").unwrap_err(),
+            tag_digest(registry, "navigator-web", "26.6.23")
+                .map(|_| false)
+                .unwrap_err(),
+        ] {
+            assert_eq!(error.to_string(), "request registry pull token");
+        }
+    }
+
+    #[tokio::test]
+    async fn artifact_registry_is_read_with_the_google_credential_not_a_pull_token() {
+        std::env::set_var("DEVX_GCP_FAKE_TOKEN", "1");
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/example/images/navigator-web/tags/list"))
+            .and(header("authorization", "Bearer unused"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"tags": ["26.10.12", 7]})),
+            )
+            .mount(&server)
+            .await;
+        let tags = tags_from_urls(
+            "us-docker.pkg.dev/example/images",
+            "us-docker.pkg.dev",
+            "example/images/navigator-web",
+            &format!("{}/token", server.uri()),
+            &format!("{}/v2/example/images/navigator-web/tags/list", server.uri()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(tags, ["26.10.12"]);
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.url.path() != "/token"));
+    }
+
     /// A fork overrides the one variable and every image follows.
     #[test]
     fn a_fork_overrides_the_whole_namespace() {

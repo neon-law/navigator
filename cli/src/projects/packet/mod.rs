@@ -355,4 +355,28 @@ mod tests {
         );
         assert_eq!(filed_papers(&papers).len(), 2);
     }
+
+    #[test]
+    fn a_blocked_manifest_a_blank_recipient_and_a_file_for_a_stage_are_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join(MANIFEST);
+        std::fs::create_dir(&manifest).unwrap();
+        let error = Manifest::read(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("read {}", manifest.display())),
+            "{error}"
+        );
+        std::fs::remove_dir(&manifest).unwrap();
+        let blank = "recipients:\n  - name: ' '\n    method: mail\n    address: 1 Example Street\n";
+        std::fs::write(&manifest, blank).unwrap();
+        let error = format!("{:#}", Manifest::read(dir.path()).unwrap_err());
+        assert!(error.contains("needs a name and an address"), "{error}");
+        let stage = dir.path().join(Stage::ALL[0].folder());
+        std::fs::write(&stage, b"a file").unwrap();
+        let error = scan(dir.path()).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("list {}", stage.display())),
+            "{error}"
+        );
+    }
 }

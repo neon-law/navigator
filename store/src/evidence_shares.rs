@@ -258,9 +258,7 @@ mod tests {
 
     #[tokio::test]
     async fn evidence_share_requires_acceptance_and_stops_counting_after_revocation() {
-        let Some((options, schema)) = fresh_schema().await else {
-            return;
-        };
+        let (options, schema) = fresh_schema().await;
         let db = PostgresDb::connect(options.database(&schema))
             .await
             .unwrap();

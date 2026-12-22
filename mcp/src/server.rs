@@ -367,11 +367,15 @@ fn tool_error_payload(err: &ToolError) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_router, initialize, parse_request, serialize, tool_call_outcome, McpState};
+    use super::{
+        build_router, initialize, parse_request, personal_tool, public_discovery, serialize,
+        tool_call_outcome, McpState,
+    };
     use crate::protocol::codes;
     use crate::tools::ToolError;
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode};
+    use axum::response::IntoResponse as _;
     use serde_json::{json, Value};
     use std::sync::Arc;
     use tower::ServiceExt;
@@ -1000,5 +1004,47 @@ mod tests {
         assert_eq!(error.code, codes::PARSE_ERROR);
         assert!(!error.message.is_empty());
         assert!(error.data.is_none());
+    }
+
+    async fn discover(body: &str) -> (StatusCode, Value) {
+        let response = public_discovery(body).into_response();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn public_discovery_lists_only_personal_tools_and_executes_nothing() {
+        let (status, body) = discover(r#"{"jsonrpc":"2.0","id":7,"method":"initialize"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("start_formation"));
+        let (_, body) = discover(r#"{"jsonrpc":"2.0","id":8,"method":"tools/list"}"#).await;
+        let names: Vec<&str> = body["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert!(names.contains(&"start_formation") && names.contains(&"glossary_show"));
+        assert!(names.iter().all(|name| personal_tool(name)), "{names:?}");
+        assert!(!personal_tool("create_person"));
+        let (status, body) = discover(r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#).await;
+        assert_eq!((status, &body["result"]), (StatusCode::OK, &json!({})));
+        let call =
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_projects"}}"#;
+        assert_eq!(discover(call).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            discover(r#"{"jsonrpc":"2.0","method":"ping"}"#).await.0,
+            StatusCode::ACCEPTED
+        );
+        let (status, body) = discover("{not json").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["error"]["code"], codes::PARSE_ERROR);
     }
 }

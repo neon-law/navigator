@@ -1237,7 +1237,7 @@ mod tests {
             let db = store::postgres::PostgresDb::application().await.unwrap();
             let generation = crate::coverage::PairedManifest {
                 format_version: 1,
-                generation: uuid::Uuid::now_v7(),
+                generation: uuid::Uuid::new_v4(),
                 databases: Vec::new(),
                 cross_database_atomic: false,
             };
@@ -2028,6 +2028,61 @@ mod tests {
                 .unwrap();
             assert_eq!(one, 1);
             pool.close().await;
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn calendar_backups_are_confirmed_only_by_a_generation_that_exported_both_tables() {
+        store::test_support::with_postgres(async {
+            let db = store::postgres::PostgresDb::application().await.unwrap();
+            let snapshot: String = sqlx::query_scalar("SELECT pg_current_snapshot()::text")
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+            let entry = |table: &str| PostgresTableEntry {
+                table: table.into(),
+                rows: 0,
+                bytes: 0,
+                key: format!("synthetic/{table}/data/snapshot.parquet"),
+                sha256: "ab".repeat(32),
+            };
+            let generation = |snapshot: &str, tables: &[&str]| crate::coverage::PairedManifest {
+                format_version: 1,
+                generation: uuid::Uuid::new_v4(),
+                databases: vec![crate::coverage::DatabaseManifest {
+                    database: "navigator".into(),
+                    database_name: "navigator-physical".into(),
+                    cutoff_at: chrono::Utc::now(),
+                    snapshot: snapshot.into(),
+                    server_version: "synthetic".into(),
+                    extensions: vec![],
+                    column_schema_sha256: "ab".repeat(32),
+                    coverage: crate::coverage::CoverageManifest { relations: vec![] },
+                    tables: tables.iter().map(|table| entry(table)).collect(),
+                    non_mvcc_relations: vec![],
+                    iceberg_metadata_keys: vec![],
+                    schemas: vec![],
+                    recovery_plan: None,
+                }],
+                cross_database_atomic: false,
+            };
+            let both = [
+                "public.project_calendar_event_backup",
+                "public.project_calendar_retirement",
+            ];
+            // A generation missing either table never reaches the retirement rows.
+            confirm_calendar_backups(&db, &generation("not a snapshot", &both[..1]))
+                .await
+                .unwrap();
+            assert!(
+                confirm_calendar_backups(&db, &generation("not a snapshot", &both))
+                    .await
+                    .is_err()
+            );
+            confirm_calendar_backups(&db, &generation(&snapshot, &both))
+                .await
+                .unwrap();
         })
         .await;
     }

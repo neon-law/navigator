@@ -802,7 +802,7 @@ fn normalize_blank_lines(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::to_typst;
+    use super::{convert_to_typst, is_pagebreak_comment, signer_input_typst, to_typst};
 
     #[test]
     fn headings_become_equals_runs() {
@@ -1281,5 +1281,99 @@ mod tests {
         let out = to_typst("<!-- keep -->\n\nA.\n\n<!-- pagebreak -->\n\nB.\n\n<!-- /keep -->");
         assert!(!out.contains("#pagebreak"), "{out}");
         crate::render(&out).expect("must compile");
+    }
+
+    #[test]
+    fn a_stipulation_boxes_its_numbers_and_starts_the_proposed_order_on_a_new_page() {
+        let body = "<!-- stipulation -->\n\n1. The parties agree.\n2. The hearing is vacated.\n\n- Each side bears its fees.\n\n<!-- proposed-order -->\n\nIT IS SO ORDERED.\n";
+        let out = to_typst(body);
+        assert!(
+            out.contains("#box(width: 0.28in)[1.]The parties agree.\n\n#box(width: 0.28in)[2.]"),
+        );
+        assert!(out.contains("- Each side bears its fees.\n"), "{out}");
+        assert!(out.contains("#pagebreak()\n#align(center)[*\\[Proposed\\] Order*]"));
+        crate::render(&out).expect("a stipulation compiles");
+        assert!(!to_typst("Recital.\n\n<!-- proposed-order -->\n").contains("Proposed"));
+    }
+
+    #[test]
+    fn rules_strikethrough_and_deep_headings_map_to_typst() {
+        assert_eq!(to_typst("#### Four"), "==== Four");
+        assert_eq!(to_typst("##### Five"), "===== Five");
+        assert_eq!(to_typst("###### Six"), "====== Six");
+        assert_eq!(
+            to_typst("A.\n\n---\n\nB."),
+            "A.\n\n#line(length: 100%)\n\nB."
+        );
+        assert_eq!(to_typst("~~gone~~ kept"), "#strike[gone] kept");
+    }
+
+    #[test]
+    fn an_undefined_footnote_reference_stays_literal() {
+        let out = to_typst("See the record.[^missing]");
+        assert!(out.contains("\\[^missing\\]") && !out.contains("#footnote"));
+    }
+
+    #[test]
+    fn an_authority_citation_collects_code_spans_into_its_metadata() {
+        let body = "<!-- table-of-authorities -->\n\nSee [NRS `125.150`](https://example.com/nrs \"authority\").\n";
+        let out = to_typst(body);
+        assert!(out.contains("#[#metadata(\"NRS 125.150\") <navigator-authority>]"));
+        assert!(out.contains("TABLE OF AUTHORITIES"), "{out}");
+    }
+
+    #[test]
+    fn a_table_of_contents_ending_the_front_matter_restarts_page_numbering() {
+        let body = "# MOTION\n\n<!-- table-of-contents -->\n\n<!-- pagebreak -->\n\n## Argument\n\nText.\n";
+        let end = body.find("-->").unwrap() + 3;
+        let out = convert_to_typst(body, true, false, Some(end + 1));
+        assert!(out.contains("#heading(level: 1, outlined: false)[MOTION]"));
+        assert!(out
+            .contains("#counter(page).update(1)\n#metadata(none)<navigator-pleading-body-start>"));
+        assert_eq!(out.matches("#pagebreak").count(), 1, "{out}");
+        let unpaged = convert_to_typst(body, true, false, None);
+        assert!(!unpaged.contains("#counter(page)") && unpaged.contains("\n#pagebreak()\n"));
+    }
+
+    #[test]
+    fn signer_inputs_draw_a_rule_or_a_square_around_their_anchor() {
+        let text = signer_input_typst("<!-- signer-input: text nlsig-client-text-1 -->").unwrap();
+        assert!(text.starts_with(
+            "#box(width: 3in, height: 1.4em, stroke: (bottom: navigator-signature-stroke))"
+        ));
+        assert!(text.contains("[nlsig-client-text-1]"), "{text}");
+        let number =
+            signer_input_typst("<!-- signer-input: number nlsig-client-number-2 -->").unwrap();
+        assert!(number.contains("width: 3in") && number.contains("nlsig-client-number-2"));
+        let checkbox =
+            signer_input_typst("<!-- signer-input: checkbox nlsig-client_a-checkbox-1 -->")
+                .unwrap();
+        assert!(checkbox
+            .starts_with("#box(width: 0.25in, height: 1.4em, stroke: navigator-signature-stroke)"));
+        for refused in [
+            "<!-- signer-input: text -->",
+            "<!-- signer-input: text other-client-text-1 -->",
+            "<!-- signer-input: text nlsig-Client-text-1 -->",
+            "<!-- signer-input: radio nlsig-client-radio-1 -->",
+            "<!-- signer-input: text nlsig-client-text-1",
+        ] {
+            assert!(signer_input_typst(refused).is_none(), "{refused}");
+        }
+        let block =
+            to_typst("Print your name:\n\n<!-- signer-input: text nlsig-client-text-1 -->\n");
+        assert!(block.contains("[nlsig-client-text-1]"), "{block}");
+        let pdf = crate::render(&block).expect("a signer input compiles");
+        assert_eq!(
+            crate::occurrence_count(&pdf, "nlsig-client-text-1").unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn unterminated_flags_and_malformed_comments_are_plain_text_or_dropped() {
+        assert_eq!(to_typst("Still \u{ab}OPEN: fee"), "Still \u{ab}OPEN: fee");
+        assert!(!is_pagebreak_comment("<!-- pagebreak"));
+        assert!(!is_pagebreak_comment("pagebreak -->"));
+        assert!(is_pagebreak_comment(" <!-- PageBreak --> "));
     }
 }

@@ -460,6 +460,8 @@ mod tests {
         .expect("the entry number is normalizable")
     }
 
+    type Probe = fn() -> Result<Option<String>, StorageError>;
+
     /// An in-memory [`FilingStore`] double: files by name, so collision,
     /// escalation, and idempotence run with no filesystem at all.
     #[derive(Default)]
@@ -467,10 +469,15 @@ mod tests {
         files: Mutex<BTreeMap<String, Vec<u8>>>,
         pointers: Mutex<BTreeMap<String, String>>,
         calls: std::sync::atomic::AtomicU32,
+        /// When set, every name answers the hash probe with this instead.
+        probe: Option<Probe>,
     }
 
     impl FilingStore for MemoryStore {
         fn sha256_of(&self, name: &str) -> Result<Option<String>, StorageError> {
+            if let Some(probe) = self.probe {
+                return probe();
+            }
             Ok(self
                 .files
                 .lock()
@@ -714,40 +721,40 @@ mod tests {
         ));
     }
 
+    /// Where the store files `DKT 0004 - Notice of Hearing.pdf` below `root`.
+    fn filed_paths(root: &std::path::Path) -> FiledPaths {
+        FiledPaths {
+            bytes: root.join("documents/Docket Filings/DKT 0004 - Notice of Hearing.pdf"),
+            pointer: root.join("blobs/DKT 0004 - Notice of Hearing.pdf.yaml"),
+        }
+    }
+
     #[test]
     fn the_project_store_files_bytes_and_pointer_in_the_prescribed_layout() {
         let (dir, store) = checkout();
         let outcome = resolve_filing(&store, &request("4", "Notice of Hearing")).expect("filed");
-        let FilingOutcome::Filed { name, paths } = outcome else {
-            panic!("a fresh name files, it does not dedupe");
-        };
-        assert_eq!(name, "DKT 0004 - Notice of Hearing.pdf");
-        // The bytes sit flat under documents/Docket Filings/.
+        // The bytes sit flat under documents/Docket Filings/, the pointer at
+        // blobs/<name>.yaml, flat beside every other blob.
+        let paths = filed_paths(dir.path());
         assert_eq!(
-            paths.bytes,
-            dir.path()
-                .join("documents/Docket Filings/DKT 0004 - Notice of Hearing.pdf")
+            outcome,
+            FilingOutcome::Filed {
+                name: "DKT 0004 - Notice of Hearing.pdf".to_owned(),
+                paths: paths.clone(),
+            }
         );
         assert_eq!(
             std::fs::read(&paths.bytes).expect("bytes on disk"),
             DOCUMENT_BYTES
         );
-        // The pointer sits at blobs/<name>.yaml, flat beside every other blob.
-        assert_eq!(
-            paths.pointer,
-            dir.path()
-                .join("blobs/DKT 0004 - Notice of Hearing.pdf.yaml")
-        );
     }
 
     #[test]
     fn the_pointer_yaml_matches_the_blob_conventions() {
-        let (_dir, store) = checkout();
-        let FilingOutcome::Filed { name, paths } =
-            resolve_filing(&store, &request("4", "Notice of Hearing")).expect("filed")
-        else {
-            panic!("a fresh name files, it does not dedupe");
-        };
+        let (dir, store) = checkout();
+        let outcome = resolve_filing(&store, &request("4", "Notice of Hearing")).expect("filed");
+        let paths = filed_paths(dir.path());
+        assert!(matches!(outcome, FilingOutcome::Filed { .. }));
         let raw = std::fs::read_to_string(&paths.pointer).expect("pointer on disk");
         // The same parser and contract every blob pointer answers to.
         let pointer = store::document_pointers::DocumentPointer::from_yaml(&raw)
@@ -775,16 +782,14 @@ mod tests {
         assert_eq!(parsed_at.offset().local_minus_utc(), 0, "stamped in UTC");
         let _ = uuid::Uuid::parse_str(version.asset_id.to_string().as_str())
             .expect("a well-formed asset id");
-        assert_eq!(name, "DKT 0004 - Notice of Hearing.pdf");
     }
 
     #[test]
     fn the_project_store_re_files_the_same_document_without_writing() {
-        let (_dir, store) = checkout();
+        let (dir, store) = checkout();
         let first = resolve_filing(&store, &request("4", "Notice of Hearing")).expect("filed");
-        let FilingOutcome::Filed { paths, .. } = first else {
-            panic!("a fresh name files, it does not dedupe");
-        };
+        let paths = filed_paths(dir.path());
+        assert!(matches!(first, FilingOutcome::Filed { .. }));
         let bytes_mtime = std::fs::metadata(&paths.bytes)
             .expect("bytes on disk")
             .modified()
@@ -899,53 +904,37 @@ mod tests {
 
     #[test]
     fn a_document_that_collides_with_every_escalation_name_is_exhausted() {
-        struct CrowdedStore;
-        impl FilingStore for CrowdedStore {
-            fn sha256_of(&self, _name: &str) -> Result<Option<String>, StorageError> {
-                Ok(Some("0".repeat(64)))
-            }
-
-            fn file(
-                &self,
-                _name: &str,
-                _request: &FilingRequest,
-            ) -> Result<FiledPaths, StorageError> {
-                panic!("never reached: every name holds a different document");
-            }
-        }
+        // Every name holds a different document.
+        let store = MemoryStore {
+            probe: Some(|| Ok(Some("0".repeat(64)))),
+            ..MemoryStore::default()
+        };
         assert!(matches!(
-            resolve_filing(&CrowdedStore, &request("4", "Notice of Hearing")),
+            resolve_filing(&store, &request("4", "Notice of Hearing")),
             Err(FilingError::Exhausted {
                 escalations: MAX_ESCALATIONS
             })
         ));
+        assert_eq!(store.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn a_storage_failure_surfaces_as_transient_so_the_run_retries() {
-        struct FailingStore;
-        impl FilingStore for FailingStore {
-            fn sha256_of(&self, _name: &str) -> Result<Option<String>, StorageError> {
+        let store = MemoryStore {
+            probe: Some(|| {
                 Err(StorageError::Io {
                     path: PathBuf::from("/nowhere"),
                     source: std::io::Error::other("disk offline"),
                 })
-            }
-
-            fn file(
-                &self,
-                _name: &str,
-                _request: &FilingRequest,
-            ) -> Result<FiledPaths, StorageError> {
-                panic!("never reached: the hash probe fails first");
-            }
-        }
-        let store = FailingStore;
+            }),
+            ..MemoryStore::default()
+        };
         let intake = DktFilingIntake::new(&store);
         let outcome = intake.enqueue(&scraped("4", "Notice of Hearing")).await;
         assert!(
             matches!(outcome, Err(IntakeError::Transient { .. })),
             "a storage failure is retryable, not terminal"
         );
+        assert_eq!(store.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

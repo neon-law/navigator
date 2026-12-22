@@ -554,20 +554,18 @@ mod tests {
                 "workshop `{}` has no `##` slides",
                 m.slug
             );
-            for (i, s) in m.sections.iter().enumerate() {
+            for (slide, s) in (1..).zip(&m.sections) {
                 assert!(
                     !s.body_html.trim().is_empty(),
-                    "workshop `{}` slide {} (`{}`) has an empty slide face",
+                    "workshop `{}` slide {slide} (`{}`) has an empty slide face",
                     m.slug,
-                    i + 1,
                     s.title
                 );
                 assert!(
                     !s.notes_html.trim().is_empty(),
-                    "workshop `{}` slide {} (`{}`) is missing presenter notes — every slide \
+                    "workshop `{}` slide {slide} (`{}`) is missing presenter notes — every slide \
                      needs a `---` divider followed by notes",
                     m.slug,
-                    i + 1,
                     s.title
                 );
             }
@@ -767,12 +765,10 @@ mod tests {
             "You learn.",
             "# Talk\n\n## Intro\n\n### Slide\n\n![a logo](img/lvrug/lvrug.png)\n\n---\n\nNotes.\n",
         );
+        let body = &m.sections[0].body_html;
         assert!(
-            m.sections[0]
-                .body_html
-                .contains(r#"src="/public/img/lvrug/lvrug.png""#),
-            "a repo-relative slide image must resolve against the asset base, got: {}",
-            m.sections[0].body_html
+            body.contains(r#"src="/public/img/lvrug/lvrug.png""#),
+            "a repo-relative slide image must resolve against the asset base, got: {body}"
         );
     }
 
@@ -1242,10 +1238,10 @@ mod tests {
         // The audience tag and you-voiced benefit ride the manifest, not
         // the markdown — the overview card is fed from these.
         assert_eq!(materials[0].audience, "For Lawyers and Clerks");
+        let benefit = &materials[0].benefit;
         assert!(
-            materials[0].benefit.starts_with("You walk out"),
-            "benefit is second-person and leads with the takeaway, got: {}",
-            materials[0].benefit
+            benefit.starts_with("You walk out"),
+            "benefit is second-person and leads with the takeaway, got: {benefit}"
         );
     }
 
@@ -1319,10 +1315,10 @@ mod tests {
         )
         .unwrap();
         let materials = load_navigator(dir.path()).unwrap();
+        let body = &materials[0].body_html;
         assert!(
-            !materials[0].body_html.contains("<h1>"),
-            "rendered body must carry no <h1>, got: {}",
-            materials[0].body_html
+            !body.contains("<h1>"),
+            "rendered body must carry no <h1>, got: {body}"
         );
         // …but the raw markdown keeps the title so the downloaded file is
         // self-describing.

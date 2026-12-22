@@ -182,9 +182,7 @@ pub(crate) mod tests {
 
         #[tokio::test]
         async fn only_a_firm_side_lawyer_or_an_admin_handles_work_product() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = super::matter(&pg).await;
             for (person, expected, who) in [

@@ -4,7 +4,7 @@ use crate::postgres::fixtures::{connect, fresh_schema};
 
 #[tokio::test]
 async fn chat_is_scoped_to_its_owner_and_distinct_from_the_standalone_transcript() {
-    let (options, database) = fresh_schema().await.expect("synthetic PostgreSQL");
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let owner = person(&pg).await;
     let other = person(&pg).await;
@@ -109,7 +109,7 @@ fn test_turn(person_id: Uuid, kind: TurnKind, content: &str) -> NewTurn {
 
 #[tokio::test]
 async fn expiry_is_fixed_and_purge_only_removes_due_chat_rows_and_turns() {
-    let (options, database) = fresh_schema().await.expect("synthetic PostgreSQL");
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let owner = person(&pg).await;
     let due = create(&pg, owner).await.unwrap();
@@ -196,7 +196,7 @@ async fn expiry_is_fixed_and_purge_only_removes_due_chat_rows_and_turns() {
 
 #[tokio::test]
 async fn interleaved_requests_keep_their_replies_after_the_right_prompt() {
-    let (options, database) = fresh_schema().await.expect("synthetic PostgreSQL");
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let owner = person(&pg).await;
     let chat = create(&pg, owner).await.unwrap();

@@ -216,6 +216,24 @@ mod tests {
     use store::firms::{self, FirmMembership, NewPersonFirmRole};
     use store::persons::{self, NewPerson, Role};
 
+    #[tokio::test]
+    async fn a_visitor_without_a_session_cannot_change_mailbox_access() {
+        let form = GrantForm {
+            email: Some("teammate@example.test".into()),
+            person_id: None,
+            conversation_id: None,
+            revoke: None,
+        };
+        let response = set_grant(
+            State(ApplicationStore::uninitialized()),
+            None,
+            Path(Uuid::new_v4()),
+            Form(form),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
     async fn teammate(db: &ApplicationStore, firm: Uuid) -> SessionData {
         let person = persons::create(
             db,

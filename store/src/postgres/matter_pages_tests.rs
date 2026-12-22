@@ -26,8 +26,8 @@ fn page(slug: &str) -> PageEntry {
         )]),
     }
 }
-async fn fixture() -> Option<(PostgresDb, Uuid)> {
-    let (options, name) = fresh_schema().await?;
+async fn fixture() -> (PostgresDb, Uuid) {
+    let (options, name) = fresh_schema().await;
     let pg = connect(&options, &name).await;
     activate_application(&pg).await;
     let (_, note, _) = workflow_fixture(&pg).await;
@@ -37,13 +37,11 @@ async fn fixture() -> Option<(PostgresDb, Uuid)> {
         .fetch_one(pg.pool())
         .await
         .unwrap();
-    Some((pg, project))
+    (pg, project)
 }
 #[tokio::test]
 async fn replacement_keeps_order_lenses_and_other_projects_isolated() {
-    let Some((pg, project)) = fixture().await else {
-        return;
-    };
+    let (pg, project) = fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(pg.clone(), async {
         let (_, other_note, _) = workflow_fixture(&pg).await;
@@ -120,9 +118,7 @@ async fn replacement_keeps_order_lenses_and_other_projects_isolated() {
 }
 #[tokio::test]
 async fn invalid_manifest_or_failed_insert_preserves_the_previous_set() {
-    let Some((pg, project)) = fixture().await else {
-        return;
-    };
+    let (pg, project) = fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(pg.clone(),async {
         let original=pages::replace_for_project(&db,project,&[page("original")]).await.unwrap();
@@ -136,9 +132,7 @@ async fn invalid_manifest_or_failed_insert_preserves_the_previous_set() {
 
 #[tokio::test]
 async fn concurrent_replacements_commit_one_complete_manifest() {
-    let Some((pg, project)) = fixture().await else {
-        return;
-    };
+    let (pg, project) = fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(pg.clone(), async {
         let first = [page("first"), page("first-second")];

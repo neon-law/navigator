@@ -55,44 +55,6 @@ impl Provider for GmailClient {
 mod tests {
     use super::*;
 
-    struct Stub;
-
-    #[async_trait::async_trait]
-    impl Provider for Stub {
-        async fn search(&self, query: &str, all: bool) -> Result<Vec<ThreadSummary>> {
-            assert_eq!(query, "subject:example");
-            assert!(all);
-            Ok(vec![ThreadSummary {
-                id: "synthetic-thread".into(),
-                snippet: None,
-            }])
-        }
-        async fn inbox_preview(&self, _: usize) -> Result<Vec<InboxPreviewThread>> {
-            unreachable!()
-        }
-        async fn thread(&self, _: &str) -> Result<MailThread> {
-            unreachable!()
-        }
-        async fn message(&self, _: &str) -> Result<MailMessage> {
-            unreachable!()
-        }
-        async fn raw_message_bytes(&self, _: &str) -> Result<Vec<u8>> {
-            unreachable!()
-        }
-        async fn profile(&self) -> Result<MailProfile> {
-            unreachable!()
-        }
-        async fn save_draft(&self, _: &DraftMessage) -> Result<DraftResponse> {
-            unreachable!()
-        }
-    }
-
-    #[tokio::test]
-    async fn search_uses_the_provider_without_rewriting_its_query() {
-        let result = search(&Stub, "subject:example", true).await.unwrap();
-        assert_eq!(result[0].id, "synthetic-thread");
-    }
-
     #[tokio::test]
     async fn the_gmail_client_answers_every_provider_operation_through_its_own_api() {
         use wiremock::matchers::{method, path};
@@ -118,6 +80,9 @@ mod tests {
         );
         let found = search(&gmail, "subject:example", false).await.unwrap();
         assert_eq!(found[0].id, "synthetic-thread");
+        let sent = &server.received_requests().await.unwrap()[0];
+        let query = sent.url.query_pairs().find(|(name, _)| name == "q");
+        assert_eq!(query.unwrap().1, "subject:example");
         assert_eq!(
             Provider::profile(&gmail).await.unwrap().email_address,
             "lawyer@example.test"

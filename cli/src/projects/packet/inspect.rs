@@ -413,4 +413,32 @@ mod tests {
     fn an_unreadable_pdf_is_refused() {
         assert!(text_pages(b"not a pdf").is_err());
     }
+
+    #[test]
+    fn an_unmatched_restore_and_a_colour_without_an_image_are_read() {
+        let mut document = lopdf::Document::with_version("1.5");
+        let pages = document.new_object_id();
+        let content = document.add_object(Stream::new(
+            dictionary! {},
+            b"Q q 2 0 0 2 0 0 cm Q 1 0 0 rg".to_vec(),
+        ));
+        let page = document.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages, "Contents" => content,
+            "Resources" => dictionary! {},
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        });
+        document.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1 }),
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        document.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        let inspection = inspect(&bytes).unwrap();
+        assert_eq!(inspection.pages.len(), 1);
+        assert!(inspection.images.is_empty());
+        assert_eq!(inspection.text(), "");
+        assert!(inspection.colour_pages.contains(&1));
+    }
 }

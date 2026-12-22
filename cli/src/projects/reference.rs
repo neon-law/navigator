@@ -663,4 +663,36 @@ mod tests {
             ExitCode::FAILURE
         );
     }
+
+    #[tokio::test]
+    async fn a_checkout_supplies_the_project_and_host_for_references() {
+        use crate::projects::test_login::{answer, site};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_supplies_the_project_and_host_for_references"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::from_u128(1);
+        let (server, _login) = site(serde_json::json!([{"id": id, "code": "acme"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let party = || PartyArgs {
+            entity_type: None,
+            jurisdiction: None,
+            ..entity()
+        };
+        let assert_adverse = || add_adversity(None, None, party(), "entity");
+        assert_eq!(assert_adverse().await, ExitCode::FAILURE);
+        assert_eq!(list(None, None).await, ExitCode::FAILURE);
+
+        let manifest = format!("host: {}\nproject: acme\n", server.uri());
+        std::fs::write("navigator.yaml", manifest).unwrap();
+        let route = format!("/app/api/projects/{id}/references");
+        answer(&server, "GET", &route, 200, serde_json::json!([])).await;
+        assert_eq!(list(None, None).await, ExitCode::SUCCESS);
+        let route = format!("/app/api/projects/{id}/relationships/adverse");
+        answer(&server, "POST", &route, 201, serde_json::json!({"id": id})).await;
+        assert_eq!(assert_adverse().await, ExitCode::SUCCESS);
+    }
 }

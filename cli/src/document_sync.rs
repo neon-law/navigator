@@ -5349,8 +5349,8 @@ mod tests {
         assert_eq!(local.notices.len(), 1);
         assert!(
             local.notices[0].contains("already live as memos/note.pdf"),
-            "{}",
-            local.notices[0]
+            "{:?}",
+            local.notices
         );
         let scope = super::DocumentScope(Some(std::path::PathBuf::from("Work Product")));
         let local = super::local_only_documents(root.path(), &[plan], &removed, &scope).unwrap();
@@ -5985,6 +5985,30 @@ mod drive_placement_tests {
     }
 
     #[test]
+    fn scoped_recovery_names_a_mail_target_by_its_path_and_refuses_one_outside_the_trees() {
+        let root = tempfile::tempdir().unwrap();
+        let transaction = pull_transaction_path(root.path());
+        std::fs::create_dir_all(&transaction).unwrap();
+        let interrupted = |target: &str| PullTransactionState {
+            phase: PullTransactionPhase::Staging,
+            targets: vec![PullTransactionTarget {
+                target: PathBuf::from(target),
+                backup: PathBuf::from("backups/0"),
+                existed: false,
+            }],
+        };
+        let scope = super::DocumentScope(Some(PathBuf::from("mail")));
+        write_pull_transaction_state(&transaction, &interrupted("notes/stray.pdf")).unwrap();
+        let error = recover_interrupted_pull_scoped(root.path(), &scope).unwrap_err();
+        assert!(error.to_string().contains("outside documents/"), "{error}");
+        assert!(transaction.exists());
+        write_pull_transaction_state(&transaction, &interrupted("mail/2026.01.02_note.eml"))
+            .unwrap();
+        recover_interrupted_pull_scoped(root.path(), &scope).unwrap();
+        assert!(!transaction.exists());
+    }
+
+    #[test]
     fn recovery_cleans_only_abandoned_or_committed_staging_and_keeps_corrupt_evidence() {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("documents/committed.pdf");
@@ -6047,6 +6071,117 @@ mod drive_placement_tests {
             std::fs::read(outside.path().join("private")).unwrap(),
             b"outside bytes"
         );
+    }
+
+    fn downloads() -> (tempfile::TempDir, PathBuf) {
+        let staging = tempfile::tempdir().unwrap();
+        let downloads = staging.path().join("downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        (staging, downloads)
+    }
+
+    /// A pull that cannot set up its recovery state leaves nothing behind
+    /// and touches no document.
+    #[test]
+    fn a_transaction_that_cannot_be_prepared_is_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let transaction = pull_transaction_path(root);
+        let begin = |staging: tempfile::TempDir, staged: Vec<StagedPull>| {
+            let error = begin_pull_transaction(root, staging, staged).err().unwrap();
+            format!("{error:#}")
+        };
+
+        std::fs::create_dir_all(transaction.join("occupied")).unwrap();
+        let error = begin(downloads().0, Vec::new());
+        assert!(error.contains("move pull staging area"), "{error}");
+        std::fs::remove_dir_all(&transaction).unwrap();
+
+        let (staging, _) = downloads();
+        std::fs::create_dir_all(staging.path().join("state.json/occupied")).unwrap();
+        let error = begin(staging, Vec::new());
+        assert!(error.contains("publish"), "{error}");
+        assert!(!transaction.exists());
+
+        let (staging, _) = downloads();
+        std::fs::write(staging.path().join("backups"), b"a file").unwrap();
+        let error = begin(staging, Vec::new());
+        assert!(error.contains("backups"), "{error}");
+        assert!(!transaction.exists());
+
+        let mut unnamed = staged_target(root, "documents/x.pdf");
+        unnamed.staged = PathBuf::from("/");
+        let error = begin(downloads().0, vec![unnamed]);
+        assert!(error.contains("no file name"), "{error}");
+        std::fs::remove_dir_all(&transaction).unwrap();
+
+        let state = PullTransactionState {
+            phase: PullTransactionPhase::Staging,
+            targets: Vec::new(),
+        };
+        let error = write_pull_transaction_state(&transaction, &state).unwrap_err();
+        assert!(format!("{error:#}").contains("create"), "{error:#}");
+    }
+
+    /// A replacement whose staged bytes are gone or unreadable fails before
+    /// the commit, and rollback refuses to finish when it cannot restore.
+    #[test]
+    fn unreadable_staged_bytes_fail_before_the_commit() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        for as_directory in [false, true] {
+            let (staging, downloads) = downloads();
+            if as_directory {
+                std::fs::create_dir(downloads.join("bytes")).unwrap();
+            }
+            let mut moved = staged_target(root, "documents/x.pdf");
+            moved.require_absent = true;
+            moved.staged = downloads.join("bytes");
+            let mut tx = begin_pull_transaction(root, staging, vec![moved]).unwrap();
+            assert!(matches!(
+                publish_pull_transaction(root, &mut tx),
+                Err(PublicationFailure::BeforeCommit(_))
+            ));
+            recover_interrupted_pull(root).unwrap();
+            assert!(!root.join("documents/x.pdf").exists());
+        }
+
+        let transaction = pull_transaction_path(root);
+        let state = PullTransactionState {
+            phase: PullTransactionPhase::Publishing,
+            targets: vec![PullTransactionTarget {
+                target: PathBuf::from("documents/x.pdf"),
+                backup: PathBuf::from("backups/0"),
+                existed: true,
+            }],
+        };
+        let error = rollback_pull_transaction(root, &transaction, &state).unwrap_err();
+        assert!(format!("{error:#}").contains("restore"), "{error:#}");
+        let empty = PullTransactionState {
+            phase: PullTransactionPhase::Publishing,
+            targets: Vec::new(),
+        };
+        let error = rollback_pull_transaction(root, &transaction, &empty).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("remove pull transaction"),
+            "{error:#}"
+        );
+        std::fs::create_dir_all(pull_transaction_state_path(&transaction)).unwrap();
+        let error = recover_interrupted_pull(root).unwrap_err();
+        assert!(format!("{error:#}").contains("state.json"), "{error:#}");
+        std::fs::remove_dir_all(&transaction).unwrap();
+    }
+
+    #[test]
+    fn a_batch_refuses_a_file_planned_under_another_file() {
+        let root = tempfile::tempdir().unwrap();
+        let staged = ["documents/a", "documents/a/b.pdf"]
+            .map(|relative| staged_target(root.path(), relative));
+        let error = ensure_pull_batch_targets_are_distinct(root.path(), &staged).unwrap_err();
+        assert!(error.to_string().contains("planned file"), "{error}");
+        let traversal = [staged_target(root.path(), "documents/../documents/a")];
+        let error = ensure_pull_batch_targets_are_distinct(root.path(), &traversal).unwrap_err();
+        assert!(error.to_string().contains("safe relative path"), "{error}");
     }
 }
 
@@ -6387,5 +6522,174 @@ mod path_safety_tests {
         std::fs::remove_dir(&blob).unwrap();
         std::os::unix::fs::symlink(&source, &blob).unwrap();
         assert!(pointer_path_for_source(root, &source).is_err());
+    }
+
+    /// A regular file standing where a folder belongs, or a name longer than
+    /// the filesystem takes, is an error naming that path, never "absent".
+    #[test]
+    fn every_path_guard_names_a_path_it_cannot_inspect() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        std::fs::create_dir_all(root.join("documents/folder")).unwrap();
+        std::fs::create_dir_all(root.join("blobs")).unwrap();
+        std::fs::write(root.join("documents/notice.pdf"), b"synthetic").unwrap();
+        std::fs::write(root.join("blobs/taken"), b"synthetic").unwrap();
+        std::os::unix::fs::symlink(root.join("documents/folder"), root.join("documents/linked"))
+            .unwrap();
+        let long = "n".repeat(300);
+        let below_file = root.join("documents/notice.pdf/x.pdf");
+
+        let named = |error: anyhow::Error, needle: &str| {
+            let text = format!("{error:#}");
+            assert!(text.contains(needle), "{needle}: {text}");
+        };
+        let scope = |only: &str| DocumentScope::parse(root, Some(Path::new(only))).unwrap_err();
+        named(scope("documents/linked/x.pdf"), "scope through symlink");
+        named(scope("documents/notice.pdf/x.pdf"), "inspect");
+
+        let pull = |relative: &str| ensure_pull_target_is_safe(root, &root.join(relative));
+        named(pull("documents/folder").unwrap_err(), "not a regular file");
+        named(pull(&format!("documents/{long}")).unwrap_err(), "inspect");
+        named(pull(&format!("documents/{long}/x")).unwrap_err(), "inspect");
+        named(
+            ensure_documents_tree_is_safe(&below_file).unwrap_err(),
+            "inspect",
+        );
+        named(
+            pointer_path_for_source(root, &root.join("documents/taken/x.pdf")).unwrap_err(),
+            "blobs/taken/x.pdf.yaml",
+        );
+
+        named(
+            write_pointer_atomically(&below_file.join("x.yaml"), "x").unwrap_err(),
+            "create",
+        );
+        named(
+            write_pointer_atomically(&root.join("n".repeat(250)), "x").unwrap_err(),
+            "write",
+        );
+        named(
+            write_pointer_atomically(&root.join("documents"), "x").unwrap_err(),
+            "publish",
+        );
+        named(
+            prepare_pointer_parent(root, &below_file).unwrap_err(),
+            "create",
+        );
+        named(
+            restore_pointer_after_source_change(&root.join("blobs/gone.yaml"), None, false)
+                .unwrap_err(),
+            "remove",
+        );
+        named(
+            remove_pull_target(&root.join("documents")).unwrap_err(),
+            "remove",
+        );
+        named(remove_pull_target(&below_file).unwrap_err(), "inspect");
+
+        let absent = root.join("absent");
+        named(ensure_root_gitignore(&absent).unwrap_err(), "write");
+        named(
+            raw_document_is_git_ignored(&absent, &absent.join("documents/x.pdf")).unwrap_err(),
+            "verify Git ignores documents/x.pdf",
+        );
+    }
+
+    /// A pointer written over its own source is a source that changed: the
+    /// earlier bytes come back, or the error says they could not.
+    #[test]
+    fn a_pointer_that_overwrites_its_source_is_taken_back() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        std::fs::create_dir_all(root.join("blobs")).unwrap();
+        let path = root.join("blobs/note.pdf.yaml");
+        std::fs::write(&path, b"source bytes").unwrap();
+        let yaml = format!(
+            "kind: memo\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: 00000000-0000-0000-0000-000000000001\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n",
+            "a".repeat(64)
+        );
+        let pointer = model::document_pointers::DocumentPointer::from_yaml(&yaml).unwrap();
+        let commit = |previous: Option<&str>| {
+            commit_pointer_for_source(
+                root,
+                &path,
+                &path,
+                &pointer,
+                b"source bytes",
+                previous,
+                true,
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let error = commit(Some("source bytes"));
+        assert!(error.contains("source changed during upload"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"source bytes");
+        let error = commit(None);
+        assert!(error.contains("restore pointer: previous"), "{error}");
+    }
+
+    #[test]
+    fn paths_display_and_manifests_report_what_they_cannot_name() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let undecodable = Path::new(std::ffi::OsStr::from_bytes(b"memos/\xff.pdf"));
+        assert!(slash_path(undecodable)
+            .unwrap_err()
+            .to_string()
+            .contains("not valid UTF-8"));
+        assert_eq!(
+            display_relative(root, Path::new("/elsewhere/x.pdf")),
+            "/elsewhere/x.pdf"
+        );
+        assert_eq!(
+            pull_target(root, Path::new("blobs/mail/2026.01.02_note.eml.yaml")).unwrap(),
+            root.join("mail/2026.01.02_note.eml")
+        );
+        std::fs::write(root.join("navigator.yaml"), "host: navigator.example.com\n").unwrap();
+        assert!(read_manifest(root)
+            .unwrap_err()
+            .to_string()
+            .contains("must name a Project"));
+    }
+
+    /// Filed sidecars are cleaned up only beside a copy that matches its
+    /// Authority pointer; an edited copy keeps its sidecar, and a sidecar
+    /// path that cannot be read is an error.
+    #[test]
+    fn a_sidecar_stays_beside_an_authority_copy_that_does_not_match() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let pointer = |authority: &str| {
+            format!(
+                "kind: ''\nvisibility: internal\n{authority}current_version:\n  version: 1\n  asset_id: 00000000-0000-0000-0000-000000000001\n  created_at: '2026-01-01T00:00:00Z'\n  sha256: {}\n  size_bytes: 1\n",
+                "a".repeat(64)
+            )
+        };
+        let authority = "authority_id: 00000000-0000-0000-0000-000000000002\n";
+        std::fs::create_dir_all(root.join("blobs/cases/nested")).unwrap();
+        std::fs::create_dir_all(root.join("documents/cases")).unwrap();
+        std::fs::write(root.join("blobs/cases/roe.html.yaml"), pointer(authority)).unwrap();
+        std::fs::write(root.join("documents/cases/roe.html"), "edited").unwrap();
+        let sidecar = root.join("documents/cases/roe.html.authority.yaml");
+        std::fs::write(&sidecar, "class: case_law\n").unwrap();
+        cleanup_filed_sidecars(root, &DocumentScope::all()).unwrap();
+        assert!(sidecar.exists());
+        let copies = authority_copies(root, &DocumentScope::all()).unwrap();
+        assert_eq!(copies.len(), 1);
+        assert!(copies[0].missing);
+
+        std::fs::write(
+            root.join("blobs/cases/nested/doe.html.yaml"),
+            pointer(authority),
+        )
+        .unwrap();
+        std::fs::write(root.join("documents/cases/nested"), "a file").unwrap();
+        let error = cleanup_filed_sidecars(root, &DocumentScope::all()).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("nested/doe.html"),
+            "{error:#}"
+        );
     }
 }

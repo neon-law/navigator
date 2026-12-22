@@ -43,9 +43,9 @@ fn analysis() -> journal::PushAnalysis {
 
 /// A fresh canonical schema per test; none skips when no PostgreSQL lane is
 /// configured.
-async fn postgres() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn postgres() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 /// Journaling a verified push is the insert half of the round trip: the
@@ -53,7 +53,7 @@ async fn postgres() -> Option<PostgresDb> {
 /// work.
 #[tokio::test]
 async fn a_journaled_push_round_trips_through_the_journal() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     let journaled = journal::journal_verified_push(&pg, &delivery())
         .await
         .expect("journal the verified push");
@@ -85,7 +85,7 @@ async fn a_journaled_push_round_trips_through_the_journal() {
 /// content-based: a different push journals separately.
 #[tokio::test]
 async fn a_redelivery_resolves_to_the_journaled_row() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     let first = journal::journal_verified_push(&pg, &delivery())
         .await
         .expect("journal the push");
@@ -115,7 +115,7 @@ async fn a_redelivery_resolves_to_the_journaled_row() {
 /// `None` — a redelivery re-runs nothing.
 #[tokio::test]
 async fn the_status_machine_constrains_transitions() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     let receipt = journal::journal_verified_push(&pg, &delivery())
         .await
         .expect("journal the push");
@@ -156,7 +156,7 @@ async fn the_status_machine_constrains_transitions() {
 /// nothing.
 #[tokio::test]
 async fn a_skipped_receipt_is_terminal() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     let receipt = journal::journal_verified_push(&pg, &delivery())
         .await
         .expect("journal the push");
@@ -185,7 +185,7 @@ async fn a_skipped_receipt_is_terminal() {
 /// never lost.
 #[tokio::test]
 async fn a_failed_receipt_stays_reconsumable() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     let receipt = journal::journal_verified_push(&pg, &delivery())
         .await
         .expect("journal the push");
@@ -263,7 +263,7 @@ fn the_status_vocabulary_matches_the_check_constraint() {
 /// read ever sees one masquerading as a receipt.
 #[tokio::test]
 async fn a_row_outside_the_closed_set_is_an_error_not_a_receipt() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     let receipt = journal::journal_verified_push(&pg, &delivery())
         .await
         .expect("journal the push");

@@ -766,4 +766,78 @@ rect = [40.0, 550.0, 200.0, 560.0]
         let error = fetch_official_blank("http://forms.invalid/blank.pdf").unwrap_err();
         assert!(error.starts_with("fetch the official blank"), "{error}");
     }
+
+    #[test]
+    fn a_reviewed_layout_must_parse_and_fit_the_official_page() {
+        let source = pdf::blank_acroform(&[]);
+        let pin = forms::sha256_hex(&source);
+        let author = |layout: &str| {
+            super::author_pinned_source("example__official", &source, &pin, layout, &pin)
+        };
+        assert!(author("not toml")
+            .unwrap_err()
+            .starts_with("read the reviewed"));
+        let off_page =
+            "form_code = \"example__official\"\n[[field]]\nname = \"custom_text__name\"\n\
+                        page = 9\nrect = [40.0, 550.0, 200.0, 560.0]\n";
+        let error = author(off_page).unwrap_err();
+        assert!(error.starts_with("author the reviewed"), "{error}");
+        assert!(error.contains("missing page 9"), "{error}");
+    }
+
+    #[test]
+    fn a_blank_that_is_no_form_or_cannot_be_written_is_refused_by_name() {
+        let stray = b"%PDF-1.5 synthetic";
+        let workspace = workspace_with_working_copy(stray, Some(&forms::sha256_hex(stray)));
+        let source = workspace.path().join("form.md");
+        let refuse =
+            |out: &std::path::Path| render(&source, W9, out, &[], "pdf", true).unwrap_err();
+        let error = refuse(&workspace.path().join("form.pdf"));
+        assert!(error.starts_with("verifying the `us__form_w9`"), "{error}");
+
+        let blank = pdf::blank_acroform(&[]);
+        let workspace = workspace_with_working_copy(&blank, Some(&forms::sha256_hex(&blank)));
+        let source = workspace.path().join("form.md");
+        let occupied = workspace.path().join("occupied.pdf");
+        std::fs::create_dir(&occupied).unwrap();
+        let error = render(&source, W9, &occupied, &[], "pdf", true).unwrap_err();
+        assert!(
+            error.starts_with("write ") && error.contains("occupied.pdf"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_pinned_blank_that_is_a_folder_cannot_be_read() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("navigator.yaml"), "code: example").unwrap();
+        let file = root.join("form.md");
+        std::fs::write(&file, W9).unwrap();
+        std::fs::create_dir_all(root.join("documents/forms/example__local.pdf")).unwrap();
+        let pinned = format!("form_sha256: {}", "a".repeat(64));
+        let origin = "https://example.gov/form.pdf";
+        let error = super::project_blank(&file, &pinned, "example__local", origin).unwrap_err();
+        assert!(
+            error.starts_with("read the Project's pinned blank"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_cache_that_cannot_hold_the_blank_names_the_path() {
+        let cache = tempfile::tempdir().unwrap();
+        std::env::set_var(super::CACHE_ROOT_ENV, cache.path());
+        let origin = "https://example.gov/form.pdf";
+        let path = super::cache_path(origin, "pin").unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        let blocked = super::cache_put(origin, "pin", b"blank").unwrap_err();
+        let file = cache.path().join("file");
+        std::fs::write(&file, b"plain").unwrap();
+        std::env::set_var(super::CACHE_ROOT_ENV, &file);
+        let below = super::cache_put(origin, "pin", b"blank").unwrap_err();
+        std::env::remove_var(super::CACHE_ROOT_ENV);
+        assert!(blocked.contains(&path.display().to_string()), "{blocked}");
+        assert!(below.contains(&file.display().to_string()), "{below}");
+    }
 }

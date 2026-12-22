@@ -5,7 +5,7 @@ use store::postgres::PostgresDb;
 use store::project_folders::{self, ProjectFolderError, ProjectFolderSlot as Slot};
 use uuid::Uuid;
 
-async fn database() -> Option<PostgresDb> {
+async fn database() -> PostgresDb {
     let port = store::test_support::postgres_test_port();
     let options = PgConnectOptions::new()
         .host("127.0.0.1")
@@ -26,7 +26,7 @@ async fn database() -> Option<PostgresDb> {
     let pg = PostgresDb::connect(options.database(&name)).await.unwrap();
     pg.migrate_embedded(None).await.unwrap();
     pg.migrate_embedded(None).await.unwrap();
-    Some(pg)
+    pg
 }
 
 async fn project(pg: &PostgresDb) -> Uuid {
@@ -70,7 +70,7 @@ fn slots_reuse_the_current_matter_tree_and_refuse_unknown_names() {
 
 #[tokio::test]
 async fn concurrent_slot_retries_converge_and_refuse_cross_project_or_changed_bindings() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let a = project(&pg).await;
     let b = project(&pg).await;
     let (first, retry) = tokio::join!(
@@ -126,7 +126,7 @@ async fn concurrent_slot_retries_converge_and_refuse_cross_project_or_changed_bi
 
 #[tokio::test]
 async fn interrupted_tree_provisioning_resumes_with_same_project_typed_parents() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let a = project(&pg).await;
     let b = project(&pg).await;
     let root = project_folders::bind(&pg, a, Slot::Root, "root", None, None)
@@ -217,7 +217,7 @@ async fn interrupted_tree_provisioning_resumes_with_same_project_typed_parents()
 
 #[tokio::test]
 async fn reservations_are_hidden_until_verified_and_retries_preserve_the_same_id() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let a = project(&pg).await;
     let slot = Slot::Root;
     let reserved = project_folders::bind(&pg, a, slot, "reserved-root", None, None)
@@ -280,7 +280,7 @@ async fn reservations_are_hidden_until_verified_and_retries_preserve_the_same_id
 
 #[tokio::test]
 async fn starting_reconciliation_hides_all_old_successes_on_only_that_project() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let a = project(&pg).await;
     let b = project(&pg).await;
     for (project_id, slot, id) in [

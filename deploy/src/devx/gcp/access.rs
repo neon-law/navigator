@@ -1531,4 +1531,39 @@ secrets = ["DECLARED"]
         assert!(set_member(&mut policy, SECRET_ACCESSOR, READER, true));
         assert_eq!(policy["bindings"].as_array().unwrap().len(), 2);
     }
+
+    #[test]
+    fn a_grant_joins_the_existing_binding_and_a_malformed_policy_is_left_unchanged() {
+        let mut policy = json!({"bindings": [
+            {"role": KEY_ROLE, "members": ["user:a@example.com"]}
+        ]});
+        assert!(set_member(&mut policy, KEY_ROLE, READER, true));
+        assert_eq!(
+            policy["bindings"],
+            json!([{"role": KEY_ROLE, "members": ["user:a@example.com", READER]}])
+        );
+
+        let malformed = json!({"bindings": "none", "auditConfigs": "none"});
+        let mut policy = malformed.clone();
+        assert!(!set_member(&mut policy, KEY_ROLE, READER, true));
+        assert!(!ensure_data_read(&mut policy, "example.googleapis.com"));
+        assert_eq!(policy, malformed);
+    }
+
+    #[test]
+    fn data_read_logging_joins_a_service_that_already_has_audit_settings() {
+        let service = "example.googleapis.com";
+        let mut policy = json!({"auditConfigs": [{"service": service}]});
+        assert!(ensure_data_read(&mut policy, service));
+        assert_eq!(
+            policy["auditConfigs"],
+            json!([{"service": service, "auditLogConfigs": [{"logType": "DATA_READ"}]}])
+        );
+        assert!(!ensure_data_read(&mut policy, service));
+
+        let malformed = json!({"auditConfigs": [{"service": service, "auditLogConfigs": "none"}]});
+        let mut policy = malformed.clone();
+        assert!(!ensure_data_read(&mut policy, service));
+        assert_eq!(policy, malformed);
+    }
 }

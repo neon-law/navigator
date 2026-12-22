@@ -102,4 +102,15 @@ mod tests {
             home.path().join("Navigator")
         );
     }
+
+    #[test]
+    fn a_root_below_a_file_is_refused_by_name() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("file"), b"a file").unwrap();
+        let below = home.path().join("file/projects");
+        let error = resolve(home.path(), None, Some(&below))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, format!("inspect {}", below.display()));
+    }
 }

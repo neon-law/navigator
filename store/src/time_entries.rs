@@ -1438,7 +1438,7 @@ mod tests {
         #[tokio::test]
         async fn daily_time_review_preserves_the_cutoff_and_scopes_the_total() {
             use crate::time_review::{capture, for_attorney};
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let input = entry(seed.attorney, 36, true);
@@ -1490,7 +1490,7 @@ mod tests {
         #[tokio::test]
         async fn daily_billing_limits_entries_and_timekeepers_to_the_scoped_projects() {
             use super::super::{for_project_day, project_timekeepers};
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let input = entry(seed.attorney, 36, true);
@@ -1527,7 +1527,7 @@ mod tests {
 
         #[tokio::test]
         async fn connector_time_replay_keeps_one_entry_and_the_frozen_matter_rate() {
-            let (options, database) = fresh_schema().await.expect("disposable PostgreSQL");
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = seed.attorney;
@@ -1618,7 +1618,7 @@ mod tests {
         #[tokio::test]
         async fn billing_annotation_review_is_atomic_and_rewrites_do_not_duplicate_time() {
             use crate::billing_annotations::{pending, review, stage, Annotation, Decision};
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let project = seed.project_id;
@@ -1705,7 +1705,7 @@ mod tests {
 
         #[tokio::test]
         async fn attribution_requires_a_project_participant() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1730,7 +1730,7 @@ mod tests {
 
         #[tokio::test]
         async fn an_attorney_who_logged_time_leaves_the_matter_and_their_entries_stay() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1761,7 +1761,7 @@ mod tests {
 
         #[tokio::test]
         async fn an_unbilled_entry_is_edited_with_its_history_and_a_resolved_one_is_not() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1837,7 +1837,7 @@ mod tests {
             use super::super::{
                 delete, find_by_id, for_project_period, project_timekeepers, wip_totals,
             };
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1967,7 +1967,7 @@ mod tests {
 
         #[tokio::test]
         async fn zero_hours_is_only_for_no_charge_time() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -2007,7 +2007,7 @@ mod tests {
 
         #[tokio::test]
         async fn unbilled_billable_omits_resolved_and_non_billable_work() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -2064,7 +2064,7 @@ mod tests {
 
         #[tokio::test]
         async fn an_edit_needs_a_description_and_a_rate_and_an_advance_deposit_invoices_no_time() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -2107,7 +2107,7 @@ mod tests {
 
         #[tokio::test]
         async fn invoicing_flips_with_the_ledger_invoice_and_replays_cleanly() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -2181,7 +2181,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_write_off_keeps_its_reason_and_cannot_reopen() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -2212,7 +2212,7 @@ mod tests {
 
         #[tokio::test]
         async fn every_mutation_appends_an_audited_event() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -2268,7 +2268,7 @@ mod tests {
 
         #[tokio::test]
         async fn entries_list_newest_work_first() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -2318,7 +2318,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_stage_change_is_a_journaled_reclassification() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -2372,7 +2372,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_stage_must_come_from_the_matters_own_firm() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -2429,7 +2429,7 @@ mod tests {
             use super::super::{
                 find_by_id, for_billing, for_project_period, reserve, unreserve, wip_totals,
             };
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;

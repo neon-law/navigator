@@ -57,13 +57,15 @@ mod tests {
             .and(path("/app/api/clauses/engagement_technology/usage"))
             .and(header("authorization", "Bearer test-token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(&expected))
-            .expect(1)
+            .expect(2)
             .mount(&server)
             .await;
         assert_eq!(
             read("engagement_technology", Some(&base)).await.unwrap(),
             expected
         );
+        let code = super::run("engagement_technology", Some(&base)).await;
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
         server.verify().await;
     }
 }

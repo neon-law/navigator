@@ -145,4 +145,47 @@ mod tests {
         );
         assert!(observer.refresh(page()).is_empty());
     }
+
+    #[tokio::test]
+    async fn an_observation_reads_one_task_page_and_refuses_an_unavailable_repository() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/example/synthetic/actions/tasks"))
+            .and(query_param("limit", PAGE_SIZE.to_string()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"workflow_runs": [
+                    {"id": 12, "run_number": 1, "name": "gate", "status": "failure",
+                     "updated_at": "2026-01-01T12:02:00Z"}
+                ]})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/example/garbled/actions/tasks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"workflow_runs": 7})))
+            .mount(&server)
+            .await;
+        let forgejo = Forgejo::new(&server.uri(), "synthetic-read-token".into()).unwrap();
+        let mut observer = JobReceipts::new("2026-01-01T12:00:00Z".parse().unwrap());
+        observer
+            .observe(&forgejo, "example/synthetic")
+            .await
+            .unwrap();
+        assert_eq!(observer.seen.len(), 1);
+
+        let absent = observer.observe(&forgejo, "example/absent").await;
+        assert_eq!(
+            absent.unwrap_err().to_string(),
+            "the selected repository's Actions tasks are unavailable"
+        );
+        let garbled = observer.observe(&forgejo, "example/garbled").await;
+        assert_eq!(
+            garbled.unwrap_err().to_string(),
+            "parse Forgejo Actions task list"
+        );
+        assert_eq!(observer.seen.len(), 1);
+    }
 }

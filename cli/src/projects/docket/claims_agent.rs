@@ -582,4 +582,14 @@ mod tests {
         assert_eq!(links[1].label, "Two");
         assert!(labeled_links("<a href=x").is_empty());
     }
+
+    #[test]
+    fn a_label_that_ends_at_its_number_and_a_notice_without_a_link_are_kept_plain() {
+        assert_eq!(link_title("Docket No. 29"), "Docket No. 29");
+        assert_eq!(link_title(" Docket No. "), "Docket No.");
+        let sender = VENDOR_DOMAINS[0];
+        let notice =
+            format!("From: notices@{sender}\r\nContent-Type: text/plain\r\n\r\nNo link.\r\n");
+        assert_eq!(parse(notice.as_bytes()), None);
+    }
 }

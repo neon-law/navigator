@@ -856,6 +856,72 @@ mod tests {
         assert!(cfg.verify("not-a-jwt").is_none());
     }
 
+    #[tokio::test]
+    async fn a_published_key_set_is_fetched_or_the_failure_is_named() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let keys = JwksDocument {
+            keys: vec![crate::test_support::test_oidc_jwks_rsa()],
+        };
+        Mock::given(method("GET"))
+            .and(path("/keys"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&keys))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/page"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+            .mount(&server)
+            .await;
+        let fetch = |route: &str| {
+            let url = format!("{}{route}", server.uri());
+            async move {
+                AuthConfig::from_jwks_url(
+                    false,
+                    &url,
+                    Some("navigator"),
+                    Some("https://id.example.test"),
+                )
+                .await
+            }
+        };
+        let cfg = fetch("/keys").await.unwrap();
+        assert!(cfg.is_enforced());
+        assert!(matches!(
+            fetch("/page").await,
+            Err(super::AuthSetupError::Parse(_))
+        ));
+        let unreachable = AuthConfig::from_jwks_url(false, "http://127.0.0.1:1/keys", None, None);
+        assert!(matches!(
+            unreachable.await,
+            Err(super::AuthSetupError::Fetch(_))
+        ));
+
+        // Only a separately registered client opens the Firm connector.
+        assert_eq!(cfg.mcp_issuer(), None);
+        for refused in [
+            None,
+            Some(" "),
+            Some("navigator-chatgpt"),
+            Some("navigator"),
+        ] {
+            assert_eq!(cfg.clone().with_firm_client(refused).mcp_issuer(), None);
+        }
+        let firm = cfg.with_firm_client(Some("example-connector"));
+        assert_eq!(firm.mcp_issuer(), Some("https://id.example.test"));
+        assert!(firm
+            .firm_access("not-a-jwt", "https://www.example.test/mcp")
+            .is_none());
+        let shared =
+            AuthConfig::new(false, Some("synthetic")).with_firm_client(Some("example-connector"));
+        assert_eq!(shared.mcp_issuer(), None);
+        assert!(shared
+            .firm_access("not-a-jwt", "https://www.example.test/mcp")
+            .is_none());
+    }
+
     #[test]
     fn from_jwks_document_with_no_rsa_keys_errors() {
         let doc = JwksDocument {

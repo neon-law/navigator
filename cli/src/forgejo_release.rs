@@ -217,4 +217,43 @@ mod tests {
             assert!(!line.contains("{version}"), "{line}");
         }
     }
+
+    /// With no `--host`, a release the operator cannot read is published
+    /// through the site the current checkout names.
+    #[tokio::test]
+    async fn a_checkout_names_the_site_that_publishes_a_denied_release() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_names_the_site_that_publishes_a_denied_release"
+        )) {
+            return;
+        }
+        let (forge, site) = (MockServer::start().await, MockServer::start().await);
+        Mock::given(method("GET"))
+            .and(path("/api/v1/orgs/navigator"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&forge)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(MIRROR_PATH))
+            .and(header("authorization", "Bearer synthetic-token"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"uploaded": true})),
+            )
+            .expect(1)
+            .mount(&site)
+            .await;
+        let _login = crate::test_paths::stored_login(&site.uri());
+        let dir = tempfile::tempdir().unwrap();
+        let host = site.uri();
+        let manifest = format!("project:\n  name: sample-matter\n  host: {host}\n");
+        std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let config = dir.path().join("gitconfig");
+        let helper = "!f() { printf 'username=pat\\npassword=synthetic\\n'; }; f";
+        std::fs::write(&config, format!("[credential]\n\thelper = \"{helper}\"\n")).unwrap();
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        std::env::set_var("GIT_CONFIG_GLOBAL", &config);
+        run_mirror(&forge.uri(), VERSION, None).await.unwrap();
+    }
 }

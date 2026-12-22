@@ -1152,4 +1152,20 @@ Body text stays out of the request.
             .to_string()
             .contains("missing slug"));
     }
+
+    #[tokio::test]
+    async fn a_lost_blog_request_and_an_absent_receipt_file_are_named() {
+        let base = "http://127.0.0.1:1";
+        let error = send(base, "t", Method::POST, "/app/api/blog/record", None)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().ends_with("POST /app/api/blog/record"),
+            "{error}"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let absent = dir.path().join("absent.csv");
+        let code = import_receipts("navigator", Some(base), &absent).await;
+        assert_ne!(code, ExitCode::SUCCESS);
+    }
 }

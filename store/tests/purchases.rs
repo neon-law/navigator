@@ -7,11 +7,11 @@ use store::postgres::PostgresDb;
 use store::purchases::{self, PurchaseError, PurchaseState};
 use uuid::Uuid;
 
-async fn database() -> Option<PostgresDb> {
+async fn database() -> PostgresDb {
     database_through(None).await
 }
 
-async fn database_through(through: Option<i64>) -> Option<PostgresDb> {
+async fn database_through(through: Option<i64>) -> PostgresDb {
     let port = store::test_support::postgres_test_port();
     let options = PgConnectOptions::new()
         .host("127.0.0.1")
@@ -31,7 +31,7 @@ async fn database_through(through: Option<i64>) -> Option<PostgresDb> {
     admin.close().await;
     let pg = PostgresDb::connect(options.database(&name)).await.unwrap();
     pg.migrate_embedded(through).await.unwrap();
-    Some(pg)
+    pg
 }
 
 const MONTHLY: &str = "delete-your-data-monthly";
@@ -78,7 +78,7 @@ fn session(plan: &purchases::Purchase) -> String {
 
 #[tokio::test]
 async fn a_paid_invoice_activates_its_purchase_once() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let now = Utc.with_ymd_and_hms(2026, 10, 20, 12, 0, 0).unwrap();
     let consultation = sold(&pg, "consultation", now).await;
     let plan = sold(&pg, MONTHLY, now).await;
@@ -105,7 +105,7 @@ async fn a_paid_invoice_activates_its_purchase_once() {
 /// and an unpaid plan still names who an overage bills.
 #[tokio::test]
 async fn for_offerings_lists_plans_in_every_state_and_no_other_offering() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let now = Utc::now();
     let unpaid = sold(&pg, MONTHLY, now).await;
     let expired = sold(&pg, "delete-your-data-annual", now).await;
@@ -126,7 +126,7 @@ async fn for_offerings_lists_plans_in_every_state_and_no_other_offering() {
 
 #[tokio::test]
 async fn verified_paid_time_and_cancellation_preserve_subscription_identity() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let now = Utc.with_ymd_and_hms(2026, 11, 18, 12, 0, 0).unwrap();
     let row = sold(&pg, MONTHLY, now).await;
     let end = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
@@ -190,9 +190,7 @@ async fn verified_paid_time_and_cancellation_preserve_subscription_identity() {
 /// Migrating purchases retains paid access and releases unanswered reservations.
 #[tokio::test]
 async fn migrated_purchases_preserve_paid_access() {
-    let Some(pg) = database_through(Some(20_261_128_010_000)).await else {
-        return;
-    };
+    let pg = database_through(Some(20_261_128_010_000)).await;
     let now = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap();
     let person = Uuid::new_v4();
     let insert = |offering: &str,
@@ -272,7 +270,7 @@ async fn migrated_purchases_preserve_paid_access() {
 
 #[tokio::test]
 async fn only_an_unpaid_checkout_expires_and_only_by_its_own_session() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let now = Utc::now();
     let row = sold(&pg, MONTHLY, now).await;
     assert!(

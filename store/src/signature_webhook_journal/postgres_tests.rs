@@ -2,14 +2,14 @@ use super::postgres;
 use super::*;
 use crate::postgres::fixtures::{connect, fresh_schema};
 
-async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 #[tokio::test]
 async fn a_redelivery_lands_on_the_journaled_row_and_consumption_drains_it() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let provider = SignatureProvider::DocuSign;
     let first =
         postgres::journal_verified_receipt(&pg, provider, "synthetic-envelope", "completed", "{}")

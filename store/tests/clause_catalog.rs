@@ -5,7 +5,7 @@ use store::clauses;
 use store::postgres::PostgresDb;
 use uuid::Uuid;
 
-async fn database() -> Option<(PostgresDb, PgPool)> {
+async fn database() -> (PostgresDb, PgPool) {
     let port = store::test_support::postgres_test_port();
     let options = PgConnectOptions::new()
         .host("127.0.0.1")
@@ -28,7 +28,7 @@ async fn database() -> Option<(PostgresDb, PgPool)> {
         .unwrap();
     pg.migrate_embedded(None).await.unwrap();
     let pool = PgPool::connect_with(options.database(&name)).await.unwrap();
-    Some((pg, pool))
+    (pg, pool)
 }
 
 fn sha256(body: &str) -> String {
@@ -44,9 +44,7 @@ fn sha256(body: &str) -> String {
 
 #[tokio::test]
 async fn a_seeded_library_has_one_row_per_version_and_reseeding_writes_nothing() {
-    let Some((pg, pool)) = database().await else {
-        return;
-    };
+    let (pg, pool) = database().await;
     let library = rules::clauses::library_clauses().unwrap();
     let first = clauses::seed(&pg, &library).await.unwrap();
     assert_eq!(first.inserted, library.len());
@@ -106,9 +104,7 @@ async fn a_seeded_library_has_one_row_per_version_and_reseeding_writes_nothing()
 /// or every pre-existing Clause is refused as changed (staging, 26.11.19-rc.1).
 #[tokio::test]
 async fn rows_seeded_before_reserved_headings_reseed_unchanged() {
-    let Some((pg, pool)) = database().await else {
-        return;
-    };
+    let (pg, pool) = database().await;
     let library = rules::clauses::library_clauses().unwrap();
     clauses::seed(&pg, &library).await.unwrap();
     let untouched = sqlx::query("UPDATE clause SET aliases = NULL WHERE aliases = '[]'::jsonb")
@@ -124,9 +120,7 @@ async fn rows_seeded_before_reserved_headings_reseed_unchanged() {
 
 #[tokio::test]
 async fn retired_versions_remain_readable_and_reseeding_retires_existing_rows() {
-    let Some((pg, pool)) = database().await else {
-        return;
-    };
+    let (pg, pool) = database().await;
     let library = rules::clauses::library_clauses().unwrap();
     clauses::seed(&pg, &library).await.unwrap();
     let before = clauses::get(&pg, "governing_law", 1)
@@ -175,9 +169,7 @@ async fn retired_versions_remain_readable_and_reseeding_retires_existing_rows() 
 
 #[tokio::test]
 async fn appending_a_version_moves_current_and_a_changed_pin_is_refused() {
-    let Some((pg, _pool)) = database().await else {
-        return;
-    };
+    let (pg, _pool) = database().await;
     let mut library = rules::clauses::library_clauses().unwrap();
     clauses::seed(&pg, &library).await.unwrap();
 
@@ -238,9 +230,7 @@ async fn appending_a_version_moves_current_and_a_changed_pin_is_refused() {
 
 #[tokio::test]
 async fn the_database_refuses_a_second_current_version_and_a_false_digest() {
-    let Some((pg, pool)) = database().await else {
-        return;
-    };
+    let (pg, pool) = database().await;
     clauses::seed(&pg, &rules::clauses::library_clauses().unwrap())
         .await
         .unwrap();

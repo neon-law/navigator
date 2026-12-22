@@ -8008,6 +8008,16 @@ mod tests {
         _dir: tempfile::TempDir,
     }
 
+    /// The runner's OIDC request variables, cleared when the test ends.
+    struct RunnerEnv;
+
+    impl Drop for RunnerEnv {
+        fn drop(&mut self) {
+            std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_URL");
+            std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+        }
+    }
+
     #[derive(Clone, Copy)]
     struct LawyerRouteIds {
         notation: Uuid,
@@ -8382,8 +8392,7 @@ mod tests {
         let yaml = "lookup_fields:\n  - email\nrecords: []\n";
         std::fs::write(&file, yaml).unwrap();
 
-        let previous_url = std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL").ok();
-        let previous_token = std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN").ok();
+        let _runner = RunnerEnv;
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", github.uri());
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "github-oidc-request");
 
@@ -8436,15 +8445,6 @@ mod tests {
         )
         .await;
 
-        match previous_url {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_URL"),
-        }
-        match previous_token {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
-        }
-
         assert_eq!(result, ExitCode::SUCCESS);
     }
 
@@ -8462,8 +8462,7 @@ mod tests {
         let file = dir.path().join("Person.yaml");
         std::fs::write(&file, "lookup_fields:\n  - email\nrecords: []\n").unwrap();
 
-        let previous_url = std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL").ok();
-        let previous_token = std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN").ok();
+        let _runner = RunnerEnv;
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", github.uri());
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "github-oidc-request");
 
@@ -8496,15 +8495,6 @@ mod tests {
         )
         .await;
 
-        match previous_url {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_URL"),
-        }
-        match previous_token {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
-        }
-
         assert_eq!(result, ExitCode::from(3));
     }
 
@@ -8515,8 +8505,7 @@ mod tests {
     async fn an_oidc_token_fetch_survives_a_transient_5xx() {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let github = MockServer::start().await;
-        let previous_url = std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL").ok();
-        let previous_token = std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN").ok();
+        let _runner = RunnerEnv;
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", github.uri());
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "github-oidc-request");
 
@@ -8540,15 +8529,6 @@ mod tests {
             .await
             .expect("the third attempt succeeds");
         assert_eq!(token, "github-jwt");
-
-        match previous_url {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_URL"),
-        }
-        match previous_token {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
-        }
     }
 
     /// A 4xx from the token endpoint is a deterministic refusal — terminal on
@@ -8557,8 +8537,7 @@ mod tests {
     async fn an_oidc_token_refusal_is_terminal_on_the_first_attempt() {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let github = MockServer::start().await;
-        let previous_url = std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL").ok();
-        let previous_token = std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN").ok();
+        let _runner = RunnerEnv;
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", github.uri());
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "github-oidc-request");
 
@@ -8573,15 +8552,6 @@ mod tests {
             .await
             .expect_err("a 403 is never retried");
         assert!(error.to_string().contains("403"), "{error:#}");
-
-        match previous_url {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_URL"),
-        }
-        match previous_token {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
-        }
     }
 
     /// An unreadable token body and a request that cannot be sent are
@@ -8591,8 +8561,7 @@ mod tests {
     async fn an_oidc_token_body_or_transport_failure_is_reported() {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let github = MockServer::start().await;
-        let previous_url = std::env::var("ACTIONS_ID_TOKEN_REQUEST_URL").ok();
-        let previous_token = std::env::var("ACTIONS_ID_TOKEN_REQUEST_TOKEN").ok();
+        let _runner = RunnerEnv;
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "github-oidc-request");
         Mock::given(method("GET"))
             .and(path("/"))
@@ -8618,19 +8587,8 @@ mod tests {
                     .expect_err("no token"),
             );
         }
-        match previous_url {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_URL"),
-        }
-        match previous_token {
-            Some(value) => std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", value),
-            None => std::env::remove_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
-        }
-        assert!(
-            errors[0].to_string().contains("parse Forgejo Actions OIDC"),
-            "{:#}",
-            errors[0]
-        );
+        let first = errors[0].to_string();
+        assert!(first.contains("parse Forgejo Actions OIDC"), "{first}");
         for error in &errors[1..] {
             assert!(
                 error.to_string().contains("request Forgejo Actions OIDC"),
@@ -8644,8 +8602,7 @@ mod tests {
         let _lock = CREDENTIALS_ENV_LOCK.lock().await;
         let server = MockServer::start().await;
         let base = server.uri();
-        let previous_url = std::env::var_os("ACTIONS_ID_TOKEN_REQUEST_URL");
-        let previous_token = std::env::var_os("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+        let _runner = RunnerEnv;
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", format!("{base}/issue"));
         std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "forgejo-runtime-token");
 
@@ -8686,15 +8643,6 @@ mod tests {
             .await;
 
         let result = super::resolve_ci(&base).await;
-        for (name, previous) in [
-            ("ACTIONS_ID_TOKEN_REQUEST_URL", previous_url),
-            ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", previous_token),
-        ] {
-            match previous {
-                Some(value) => std::env::set_var(name, value),
-                None => std::env::remove_var(name),
-            }
-        }
         assert_eq!(result.unwrap(), (base, "ci-session".to_owned()));
     }
 
@@ -8705,8 +8653,7 @@ mod tests {
             let issuer = MockServer::start().await;
             let navigator = MockServer::start().await;
             let base = navigator.uri();
-            let previous_url = std::env::var_os("ACTIONS_ID_TOKEN_REQUEST_URL");
-            let previous_token = std::env::var_os("ACTIONS_ID_TOKEN_REQUEST_TOKEN");
+            let _runner = RunnerEnv;
             std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_URL", issuer.uri());
             std::env::set_var("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "synthetic-runner");
             for token in ["first-id", "fresh-id"] {
@@ -8765,15 +8712,6 @@ mod tests {
             } else {
                 super::resolve_ci_document(&base).await
             };
-            for (name, previous) in [
-                ("ACTIONS_ID_TOKEN_REQUEST_URL", previous_url),
-                ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", previous_token),
-            ] {
-                match previous {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
-            }
             assert_eq!(result.unwrap(), (base, "scoped-session".to_owned()));
         }
     }
@@ -11126,16 +11064,15 @@ mod tests {
             .mount(&server)
             .await;
 
-        assert!(delete_pitch(Some(&uri), "test-pitch", true, || panic!(
-            "dry run requested confirmation"
-        ))
-        .await
-        .is_ok());
-        assert!(delete_pitch(Some(&uri), "test-pitch", false, || Ok(
-            "another-project\n".into()
-        ))
-        .await
-        .is_err());
+        let asked = std::cell::Cell::new(false);
+        let confirm = || {
+            asked.set(true);
+            Ok("another-project\n".into())
+        };
+        let previewed = delete_pitch(Some(&uri), "test-pitch", true, confirm).await;
+        assert!(previewed.is_ok() && !asked.get(), "a dry run asks nothing");
+        let refused = delete_pitch(Some(&uri), "test-pitch", false, confirm).await;
+        assert!(refused.is_err() && asked.get());
         assert!(delete_pitch(
             Some(&uri),
             "test-pitch",
@@ -12728,8 +12665,7 @@ mod tests {
             .await
             .unwrap()
             .iter()
-            .all(|request| request.method != "POST"
-                || request.url.path() != format!("/app/lawyer/notations/{notation}/step")));
+            .all(|request| request.method == "GET"));
     }
 
     /// LAW-465: a fill whose answers are all filed resumes the notation's
@@ -14214,10 +14150,7 @@ mod tests {
             std::fs::write(target, contents).unwrap();
         }
         // `ABS:` names a path below the checkout as an absolute `--file`.
-        let file = file.strip_prefix("ABS:").map_or_else(
-            || std::path::PathBuf::from(file),
-            |relative| dir.path().join(relative),
-        );
+        let file = dir.path().join(file.strip_prefix("ABS:").unwrap());
         let exit = document_upload_from(
             &dir.path().join(root),
             Some(server_uri.as_str()),
@@ -16009,8 +15942,8 @@ mod tests {
         let yaml = "lookup_fields: [email]\nrecords:\n  - email: a@example.com\n  - email: b@example.com\n";
         let committed = super::post_seed(&session, "person", yaml, SeedOptions::default())
             .await
-            .unwrap_or_else(|failure| panic!("{}", failure.into_error(0)));
-        assert_eq!(committed, 2);
+            .ok();
+        assert_eq!(committed, Some(2));
         assert_eq!(only_body(&server, "/app/api/seed").await["yaml"], yaml);
     }
 
@@ -17922,5 +17855,726 @@ mod tests {
             upload(checkout.path().to_path_buf(), "unclassified", None, true).await,
             std::process::ExitCode::SUCCESS
         );
+    }
+
+    /// The failure and empty answers of each verb, one mock site per flow.
+    mod outcomes {
+        use super::super::*;
+        use super::{
+            git_fixture, head_conflict, pointer_json, session_json, CredentialsEnv, SIBLING_POINTER,
+        };
+        use crate::test_paths::run_in_subprocess;
+        use serde_json::{json, Value};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        /// A loopback base that refuses every connection.
+        const CLOSED: &str = "http://127.0.0.1:1";
+
+        async fn answer(server: &MockServer, verb: &str, at: &str, status: u16, body: Value) {
+            Mock::given(method(verb))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .mount(server)
+                .await;
+        }
+
+        /// A mock site with a stored login and one visible Project, `acme`.
+        async fn site() -> (MockServer, CredentialsEnv, Uuid) {
+            let server = MockServer::start().await;
+            let login = CredentialsEnv::new(&server.uri());
+            let project = Uuid::now_v7();
+            let projects = json!([{ "id": project, "code": "acme" }]);
+            answer(&server, "GET", "/app/api/projects", 200, projects).await;
+            (server, login, project)
+        }
+
+        /// A base that answers each of `bodies` in turn and then drops the
+        /// next request without a response.
+        async fn hangs_up_after(bodies: Vec<Value>) -> String {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                for body in bodies.iter().map(Some).chain([None]) {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    // Every request here is a small JSON object.
+                    while !request.ends_with(b"}") {
+                        let count = socket.read_buf(&mut request).await.unwrap();
+                        assert!(count > 0, "the request ended early");
+                    }
+                    if let Some(body) = body.map(Value::to_string) {
+                        let head = "HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length:";
+                        let response = format!("{head} {}\r\n\r\n{body}", body.len());
+                        socket.write_all(response.as_bytes()).await.unwrap();
+                    }
+                    socket.shutdown().await.unwrap();
+                }
+            });
+            base
+        }
+
+        fn expected_head() -> ExpectedHead {
+            ExpectedHead {
+                asset_id: Uuid::from_u128(4),
+                version: 1,
+                sha256: "a".repeat(64),
+            }
+        }
+
+        async fn stream_note(client: &DocumentClient, expected: Option<&ExpectedHead>) -> String {
+            let execution = DocumentExecution::default();
+            let upload = client.upload_bytes_streaming(
+                "note.txt", b"note", "memo", None, None, None, None, None, None, None, &execution,
+                expected,
+            );
+            format!("{:#}", upload.await.unwrap_err())
+        }
+
+        #[tokio::test]
+        async fn a_lost_document_request_names_the_address_and_what_is_unknown() {
+            let project = Uuid::now_v7();
+            let client = DocumentClient::for_check_tests(CLOSED, project);
+            let asset = Uuid::now_v7();
+            let revision = client.download_revision(asset).await.unwrap_err();
+            assert!(revision.to_string().starts_with("GET http://127.0.0.1:1/"));
+            let archive = client.download_authority_archive(asset).await.unwrap_err();
+            assert!(archive.to_string().starts_with("GET http://127.0.0.1:1/"));
+            let listed = client.list_documents().await.unwrap_err();
+            assert!(listed.to_string().starts_with("GET http://127.0.0.1:1/"));
+            let session = client.upload_session_status(asset).await.err().unwrap();
+            assert!(session.to_string().starts_with("POST "), "{session:#}");
+            let note = client.upload_bytes("n.txt", b"n", "memo", None, None, None, None, None);
+            let buffered = note.await.unwrap_err();
+            assert!(buffered.to_string().contains("upload outcome unknown"));
+            let opened = stream_note(&client, None).await;
+            assert!(opened.contains("session open outcome unknown"), "{opened}");
+            let new = Some(&ReviewHead::NewDocument);
+            assert!(client.expected_head_for_upload("n.txt", new).await.is_err());
+
+            let session = Uuid::now_v7();
+            let base = hangs_up_after(vec![session_json(session, 4, 0)]).await;
+            let client = DocumentClient::for_check_tests(base, project);
+            let chunk = stream_note(&client, None).await;
+            assert!(chunk.contains("chunk 0 outcome unknown"), "{chunk}");
+            let base = hangs_up_after(vec![session_json(session, 4, 4)]).await;
+            let client = DocumentClient::for_check_tests(base, project);
+            let complete = stream_note(&client, None).await;
+            assert!(
+                complete.contains("completion outcome unknown"),
+                "{complete}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_streamed_revision_completes_only_against_the_head_it_expects() {
+            let (server, _login, project) = site().await;
+            let documents = format!("/app/api/projects/{project}/documents");
+            let session = session_json(Uuid::now_v7(), 4, 4);
+            let open = format!("{documents}/upload-session");
+            answer(&server, "POST", &open, 201, session).await;
+            let complete = format!("{open}/complete");
+            answer(&server, "POST", &complete, 409, head_conflict('b')).await;
+            let client = DocumentClient::for_check_tests(server.uri(), project);
+            let conflict = stream_note(&client, Some(&expected_head())).await;
+            assert_eq!(conflict, "expected-head conflict on `note.txt`");
+            let sent = super::only_body(&server, &complete).await;
+            assert_eq!(sent["expected_head"]["sha256"], "a".repeat(64));
+
+            answer(
+                &server,
+                "POST",
+                &documents,
+                409,
+                json!({ "error": "deleted" }),
+            )
+            .await;
+            let revisions = format!("{documents}/revisions");
+            answer(&server, "GET", &revisions, 404, json!("no chain")).await;
+            let refused = super::upload_note(&client).await.unwrap_err();
+            assert!(refused.to_string().contains("document upload failed: 409"));
+        }
+
+        #[tokio::test]
+        async fn a_seed_directory_without_documents_posts_nothing() {
+            let (server, _login, _) = site().await;
+            let dir = tempfile::tempdir().unwrap();
+            let import = || {
+                let host = Some(server.uri());
+                seed_directory(
+                    SeedCredential::Stored { host },
+                    dir.path(),
+                    SeedOptions::default(),
+                )
+            };
+            assert_eq!(import().await, ExitCode::SUCCESS);
+            assert!(server.received_requests().await.unwrap().is_empty());
+            let file = dir.path().join("Person.yaml");
+            std::fs::write(&file, [0xff, 0xfe]).unwrap();
+            assert_eq!(import().await, ExitCode::from(2));
+            assert!(server.received_requests().await.unwrap().is_empty());
+
+            std::fs::write(&file, super::people_yaml(1)).unwrap();
+            std::fs::copy(&file, dir.path().join("Person.yml")).unwrap();
+            let documents = seed_documents_in(dir.path()).unwrap();
+            let names: Vec<_> = documents.iter().map(|(_, path)| path.file_name()).collect();
+            assert_eq!(names.first(), names.iter().min(), "{names:?}");
+            answer(&server, "POST", "/app/api/seed", 422, json!({})).await;
+            assert_ne!(import().await, ExitCode::SUCCESS);
+        }
+
+        #[tokio::test]
+        async fn a_project_seed_names_its_project_and_a_refusal_stops_the_import() {
+            let (server, _login, _) = site().await;
+            answer(
+                &server,
+                "POST",
+                "/app/api/seed",
+                422,
+                json!({ "error": "no" }),
+            )
+            .await;
+            let options = SeedOptions {
+                project: Some("acme"),
+                ..SeedOptions::default()
+            };
+            let session = (server.uri(), "test-token".to_owned());
+            let yaml = super::people_yaml(1);
+            assert!(post_seed(&session, "person", &yaml, options).await.is_err());
+            let sent = super::only_body(&server, "/app/api/seed").await;
+            assert_eq!(sent["project"], "acme");
+
+            let body = json!({ "message": "two logins" });
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(409).set_body_json(body))
+                .mount(&server)
+                .await;
+            let host = Some(server.uri());
+            let merged = merge_people(host, "a@example.test", "b@example.test").await;
+            assert_eq!(merged, ExitCode::from(2));
+        }
+
+        #[test]
+        fn a_receipt_needs_object_metadata_and_a_dns_probe_needs_a_host() {
+            let receipt = json!({
+                "amount_cents": 2750, "currency": "USD", "payee": "sample filing service",
+                "category": "e_filing_service_fee", "transaction_id": "sample-transaction"
+            });
+            let execution = DocumentExecution {
+                receipt: serde_json::from_value(receipt).ok(),
+                ..DocumentExecution::default()
+            };
+            let mut body = json!({ "kind": "receipt", "metadata": "text" });
+            let error = execution.add_to(&mut body).unwrap_err();
+            assert!(error.to_string().contains("metadata must be an object"));
+            assert!(preflight_dns("not a url", "/mint").is_ok());
+            assert!(!is_case_alias(
+                Path::new("absent.pdf"),
+                Path::new("Absent.pdf")
+            ));
+        }
+
+        /// A checkout for `acme` whose note.txt can be uploaded.
+        fn checkout(host: &str) -> tempfile::TempDir {
+            let dir = tempfile::tempdir().unwrap();
+            let manifest = format!("project:\n  host: {host}\n  name: acme\n");
+            std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+            std::fs::write(dir.path().join("note.txt"), "note").unwrap();
+            dir
+        }
+
+        #[tokio::test]
+        async fn a_landing_upload_takes_its_host_from_the_checkout() {
+            let (server, _login, project) = site().await;
+            let documents = format!("/app/api/projects/{project}/documents");
+            answer(&server, "POST", &documents, 201, pointer_json(b"note")).await;
+            let dir = checkout(&server.uri());
+            let init = crate::projects::lifecycle::git(dir.path(), &["init", "--quiet"]).unwrap();
+            assert!(init.status.success());
+            let execution = DocumentExecution::default();
+            let upload =
+                |host: Option<String>, file: &'static str, quality: Option<&'static str>| {
+                    let (root, execution) = (dir.path(), &execution);
+                    async move {
+                        document_upload_from(
+                            root,
+                            host.as_deref(),
+                            "acme",
+                            Path::new(file),
+                            "unclassified",
+                            None,
+                            None,
+                            None,
+                            None,
+                            quality,
+                            execution,
+                            None,
+                            true,
+                        )
+                        .await
+                    }
+                };
+            // The pointer is staged; without an origin the landing then fails.
+            assert_eq!(upload(None, "note.txt", None).await, ExitCode::from(2));
+            let host = Some(server.uri());
+            assert_eq!(upload(host, "note.txt", None).await, ExitCode::from(2));
+            let posts = server.received_requests().await.unwrap();
+            let posts = posts.iter().filter(|sent| sent.method.as_str() == "POST");
+            assert_eq!(posts.count(), 2);
+            assert!(dir.path().join("blobs").is_dir());
+            assert_eq!(
+                upload(None, "note.txt", Some("machine")).await,
+                ExitCode::from(2)
+            );
+        }
+
+        #[tokio::test]
+        async fn a_directory_upload_files_the_rest_when_one_pointer_slug_is_unusable() {
+            let (server, _login, project) = site().await;
+            let documents = format!("/app/api/projects/{project}/documents");
+            answer(&server, "POST", &documents, 201, pointer_json(b"note")).await;
+            let dir = checkout(&server.uri());
+            let folder = dir.path().join("documents/exhibits");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("a.pdf"), "a").unwrap();
+            std::fs::write(folder.join("b.pdf "), "b").unwrap();
+            let blobs = dir.path().join("blobs/exhibits");
+            std::fs::create_dir_all(&blobs).unwrap();
+            std::fs::write(blobs.join("b.pdf .yaml"), SIBLING_POINTER).unwrap();
+            let host = server.uri();
+            let exit = document_upload_directory_from(
+                dir.path(),
+                Some(&host),
+                "acme",
+                Path::new("documents/exhibits"),
+                "unclassified",
+                None,
+                None,
+                None,
+                None,
+                &DocumentExecution::default(),
+                None,
+                |base| async move { Err(anyhow!("{base} needs sign-in")) },
+            )
+            .await;
+            assert_eq!(exit, ExitCode::from(2));
+        }
+
+        #[tokio::test]
+        async fn a_document_without_an_identity_is_neither_retired_nor_moved() {
+            let (server, _login, project) = site().await;
+            let documents = format!("/app/api/projects/{project}/documents");
+            let (bare, archive) = (Uuid::now_v7(), Uuid::now_v7());
+            let listed = json!([
+                { "id": bare, "visibility": "internal", "byte_size": 4, "sha256_hex": "", "inserted_at": "2026-01-01T00:00:00Z" },
+                {
+                    "id": archive, "byte_size": 4, "sha256_hex": "", "inserted_at": "2026-01-01T00:00:00Z", "visibility": "internal",
+                    "slug": "archive.zip", "kind": "closed_repository"
+                }
+            ]);
+            answer(&server, "GET", &documents, 200, listed).await;
+            let client = DocumentClient::for_check_tests(server.uri(), project);
+            let error = retire_document(&client, bare, true, false, None)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("no Document Identity to retire"),
+                "{error:#}"
+            );
+            let error = retire_document(&client, archive, true, false, None)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("archives cannot be retired"));
+
+            let dir = tempfile::tempdir().unwrap();
+            for (body, omitted) in [
+                (json!({}), "omitted previous_slug"),
+                (json!({ "previous_slug": "note.pdf" }), "omitted slug"),
+            ] {
+                let site = MockServer::start().await;
+                Mock::given(method("PATCH"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(&site)
+                    .await;
+                let client = DocumentClient::for_check_tests(site.uri(), project);
+                let moved = reslug_with_local(&client, bare, "b.pdf", dir.path(), true).await;
+                let error = moved.unwrap_err().to_string();
+                assert!(error.contains(omitted), "{error}");
+            }
+        }
+
+        #[test]
+        fn a_local_move_that_cannot_finish_names_the_path_and_keeps_the_source() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            assert!(move_local_pointer(root, "a.pdf", "a.pdf")
+                .unwrap()
+                .is_none());
+            std::fs::create_dir_all(root.join("blobs")).unwrap();
+            std::fs::create_dir_all(root.join("documents")).unwrap();
+            let pointer = root.join("blobs/a.pdf.yaml");
+            std::fs::write(&pointer, "not a pointer").unwrap();
+            std::fs::write(root.join("documents/a.pdf"), "a").unwrap();
+            // A dangling link stands where each target folder has to be.
+            for folder in ["blobs/filed", "documents/moved"] {
+                std::os::unix::fs::symlink("absent", root.join(folder)).unwrap();
+            }
+            for target in ["filed/a.pdf", "moved/a.pdf"] {
+                let error = move_local_pointer(root, "a.pdf", target).unwrap_err();
+                assert!(error.to_string().starts_with("create "), "{error:#}");
+                assert!(pointer.is_file() && root.join("documents/a.pdf").is_file());
+            }
+
+            let gone = tempfile::NamedTempFile::new_in(root).unwrap();
+            std::fs::remove_file(gone.path()).unwrap();
+            let target = root.join("blobs/b.pdf.yaml");
+            assert!(rename_checkout_pointer(&pointer, &target, Some(gone)).is_err());
+            assert!(pointer.is_file() && !target.exists());
+        }
+
+        #[test]
+        fn a_nested_document_moves_to_a_root_level_slug_without_a_folder() {
+            let dir = tempfile::tempdir().unwrap();
+            let blobs = dir.path().join("blobs");
+            std::fs::create_dir_all(&blobs).unwrap();
+            std::fs::write(blobs.join("a.pdf.yaml"), SIBLING_POINTER).unwrap();
+            let moved = checkout_move_placement(dir.path(), "a.pdf", "mail/a.eml").unwrap();
+            assert!(moved.pointer_update.is_none());
+            assert!(moved.target.starts_with("mail/"), "{}", moved.target);
+            let error = checkout_move_placement(dir.path(), "a.pdf", "Case Timeline/a.pdf");
+            let error = error
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(error.contains("does not name a matter folder"), "{error}");
+        }
+
+        #[tokio::test]
+        async fn a_pitch_that_is_not_visible_is_not_previewed() {
+            let (server, _login, _) = site().await;
+            let host = server.uri();
+            let error = delete_pitch(Some(&host), "absent", true, || Ok(String::new()))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("no visible matter"), "{error}");
+        }
+
+        #[tokio::test]
+        async fn client_records_that_do_not_exist_are_named() {
+            let (server, _login, _) = site().await;
+            let base = server.uri();
+            let client = reqwest::Client::new();
+            let unread = resolve_existing_entity(&client, CLOSED, "t", "Widget Works").await;
+            assert!(unread
+                .unwrap_err()
+                .to_string()
+                .contains("/app/api/entities"));
+            answer(&server, "GET", "/app/api/entities", 200, json!([])).await;
+            answer(&server, "GET", "/app/api/entity-types", 200, json!([])).await;
+            let entity = resolve_existing_entity(&client, &base, "t", "Widget Works").await;
+            let entity = entity.unwrap_err().to_string();
+            assert!(
+                entity.contains("no entity named `Widget Works`"),
+                "{entity}"
+            );
+            let human = human_entity_selection(&client, &base, "t", "Nevada").await;
+            let human = human.unwrap_err().to_string();
+            assert!(human.contains("no `Human` entity type"), "{human}");
+
+            let garbled = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+                .mount(&garbled)
+                .await;
+            let error = resolve_existing_entity(&client, &garbled.uri(), "t", "Widget Works").await;
+            assert_eq!(
+                error.unwrap_err().to_string(),
+                "parse GET /app/api/entities"
+            );
+        }
+
+        /// The create door's redirect for `notation`, already existing or new.
+        async fn redirect(server: &MockServer, notation: Uuid, existing: bool) {
+            let step = format!("/app/lawyer/notations/{notation}/step");
+            let mut response = ResponseTemplate::new(303).insert_header("location", step.as_str());
+            if existing {
+                response = response.insert_header("x-navigator-notation-existing", "1");
+            }
+            Mock::given(method("POST"))
+                .and(path("/app/projects/acme/notations/new"))
+                .respond_with(response)
+                .mount(server)
+                .await;
+        }
+
+        #[tokio::test]
+        async fn a_checkout_draft_opens_its_notation_from_the_published_source() {
+            if run_in_subprocess(concat!(
+                module_path!(),
+                "::a_checkout_draft_opens_its_notation_from_the_published_source"
+            )) {
+                return;
+            }
+            let (server, _login, project) = site().await;
+            let host = server.uri();
+            let (repo, _) = git_fixture();
+            let git = |arguments: &[&str]| {
+                crate::projects::lifecycle::git_text(repo.path(), arguments).unwrap()
+            };
+            let manifest = format!("project:\n  host: {host}\n  name: acme\n");
+            std::fs::write(repo.path().join("navigator.yaml"), manifest).unwrap();
+            std::fs::create_dir(repo.path().join("drafts")).unwrap();
+            let draft = repo.path().join("drafts/retainer.md");
+            std::fs::write(&draft, "First.\n").unwrap();
+            git(&["add", "."]);
+            git(&["commit", "--quiet", "-m", "first"]);
+            let first = git(&["rev-parse", "HEAD"]);
+            std::fs::write(&draft, "Second.\n").unwrap();
+            git(&["commit", "--quiet", "-am", "second"]);
+            git(&["branch", "-M", "main"]);
+            git(&["remote", "add", "origin", repo.path().to_str().unwrap()]);
+            std::env::set_current_dir(repo.path()).unwrap();
+
+            let notation = Uuid::now_v7();
+            redirect(&server, notation, true).await;
+            let client = "prine@example.test";
+            let create = |code: &'static str| {
+                notation_create_on_project(Some(&host), code, client, "acme", None)
+            };
+            assert_eq!(create("retainer").await, ExitCode::SUCCESS);
+            let sent = server.received_requests().await.unwrap();
+            let form = String::from_utf8_lossy(&sent.last().unwrap().body).into_owned();
+            assert!(form.contains("source=Second."), "{form}");
+            assert_eq!(create("not a code").await, ExitCode::FAILURE);
+            assert_eq!(server.received_requests().await.unwrap().len(), sent.len());
+
+            let door = format!("/app/api/projects/{project}/notations");
+            answer(
+                &server,
+                "POST",
+                &door,
+                422,
+                json!({ "error": "no template" }),
+            )
+            .await;
+            assert_eq!(create("catalog__letter").await, ExitCode::from(2));
+
+            let mut rows = [ProjectNotationRow {
+                template_code: "retainer".into(),
+                template_source_commit_sha: Some(first),
+                ..ProjectNotationRow::default()
+            }];
+            mark_checkout_stale_runs(repo.path(), "acme", &mut rows);
+            assert!(rows[0].template_stale);
+            print_notation_board(&rows);
+
+            // The review verb reads the Project and host from the same checkout.
+            let review = "/app/projects/acme/notations/draft";
+            answer(&server, "POST", review, 422, json!("")).await;
+            assert_eq!(
+                review_local_notation_draft(&draft, None, None).await,
+                ExitCode::from(2)
+            );
+            assert_eq!(
+                super::only_body(&server, review).await["source"],
+                "Second.\n"
+            );
+        }
+
+        #[tokio::test]
+        async fn an_unreachable_site_fails_each_notation_verb() {
+            let _login = CredentialsEnv::new(CLOSED);
+            let host = Some(CLOSED);
+            let notation = Uuid::now_v7();
+            let client = "prine@example.test";
+            let created = notation_create(host, "retainer", client, "acme", None, None, None).await;
+            assert_eq!(created, ExitCode::from(2));
+            let voided = notation_envelope_void(host, notation, "duplicate").await;
+            assert_eq!(voided, ExitCode::FAILURE);
+            let request = reqwest::Client::new().get(CLOSED);
+            let error = send_as(request, "t", "GET the test route")
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), "GET the test route");
+        }
+
+        #[tokio::test]
+        async fn envelope_answers_that_do_not_parse_or_match_fail_their_verb() {
+            let (server, _login, _) = site().await;
+            let host = server.uri();
+            let notation = Uuid::now_v7();
+            let signature = format!("/app/api/notations/{notation}/signature");
+            Mock::given(path(signature.as_str()))
+                .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+                .up_to_n_times(3)
+                .mount(&server)
+                .await;
+            Mock::given(path(format!("/app/api/notations/{notation}/envelope")))
+                .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+                .mount(&server)
+                .await;
+            let host = Some(host.as_str());
+            let dir = tempfile::tempdir().unwrap();
+            let status = || notation_envelope_status_in(dir.path(), host, notation);
+            assert_eq!(status().await, ExitCode::from(2));
+            let voided = notation_envelope_void(host, notation, "duplicate").await;
+            assert_eq!(voided, ExitCode::FAILURE);
+            let sent = notation_envelope_in(dir.path(), host, notation, false, false).await;
+            assert_eq!(sent, ExitCode::from(2));
+
+            server.reset().await;
+            let envelope = json!({
+                "notation_id": notation, "signature_request_id": "synthetic", "state": "created",
+                "signers": [{
+                    "role": "client", "signed": false, "name": "Prine",
+                    "email": "prine@example.test"
+                }]
+            });
+            answer(&server, "GET", &signature, 200, envelope).await;
+            assert_eq!(status().await, ExitCode::SUCCESS);
+
+            let manifest = dir.path().join("navigator.yaml");
+            std::fs::write(manifest, "project:\n  name: acme\n").unwrap();
+            assert!(envelope_target(dir.path(), None).is_none());
+        }
+
+        #[tokio::test]
+        async fn placement_reports_name_repeated_and_absent_anchors() {
+            let (server, _login, _) = site().await;
+            let notation = Uuid::now_v7();
+            let repeated = pdf::render("nlsig-client-signature-2 nlsig-client-signature-2");
+            Mock::given(path(format!(
+                "/app/lawyer/notations/{notation}/documents/document"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(repeated.unwrap()))
+            .mount(&server)
+            .await;
+            let signature = format!("/app/api/notations/{notation}/signature");
+            answer(
+                &server,
+                "GET",
+                &signature,
+                200,
+                json!({ "notation_id": notation }),
+            )
+            .await;
+            let host = server.uri();
+            let exit = notation_envelope_placements(Some(&host), notation, false).await;
+            assert_eq!(exit, ExitCode::SUCCESS);
+            let out = tempfile::tempdir().unwrap();
+            let written = notation_document(Some(&host), notation, out.path()).await;
+            assert_eq!(
+                written,
+                ExitCode::from(2),
+                "a directory is not an output file"
+            );
+        }
+
+        #[tokio::test]
+        async fn notation_reads_print_reviewers_renders_and_unauthored_answers() {
+            let (server, _login, _) = site().await;
+            let host = server.uri();
+            let notation = Uuid::now_v7();
+            let review = format!("/app/lawyer/notations/{notation}/review");
+            let body = json!({
+                "state": "lawyer_review", "signature_request_id": "synthetic",
+                "reviewer": { "name": "Counsel", "email": "counsel@example.test" },
+                "render": { "source_revision": "abc" }
+            });
+            Mock::given(method("GET"))
+                .and(path(review))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(&server)
+                .await;
+            let status = notation_status(Some(&host), notation, false).await;
+            assert_eq!(status, ExitCode::SUCCESS);
+
+            let answers = format!("/app/api/notations/{notation}/answers");
+            Mock::given(path(answers.as_str()))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            let row = json!([{
+                "id": Uuid::now_v7(), "question_id": Uuid::now_v7(), "state_name": null,
+                "value": "x", "source": "import", "authored_by_person_id": null
+            }]);
+            answer(&server, "GET", &answers, 200, row).await;
+            for _ in 0..2 {
+                let read = notation_answers(Some(&host), notation, false, None).await;
+                assert_eq!(read, ExitCode::SUCCESS);
+            }
+        }
+
+        #[test]
+        fn a_picker_refuses_a_row_it_did_not_list() {
+            let only = Uuid::now_v7();
+            let question: StepQuestion = serde_json::from_value(json!({
+                "code": "person__client", "prompt": "Who?", "answer_type": "person",
+                "candidates": [{ "id": only }]
+            }))
+            .unwrap();
+            let far = select_candidate(&question, "2").unwrap_err().to_string();
+            assert!(far.ends_with("(1 option)"), "{far}");
+            let other = select_candidate(&question, &Uuid::nil().to_string());
+            let other = other.unwrap_err().to_string();
+            assert!(other.contains("is not listed"), "{other}");
+        }
+
+        #[tokio::test]
+        async fn a_filled_questionnaire_that_cannot_resume_names_the_refusal() {
+            let (server, _login, _) = site().await;
+            let notation = Uuid::now_v7();
+            let step = format!("/app/lawyer/notations/{notation}/step");
+            answer(
+                &server,
+                "POST",
+                &step,
+                500,
+                json!({ "error": "worker down" }),
+            )
+            .await;
+            let done = json!({ "state": "BEGIN", "question": null, "complete": true });
+            answer(&server, "GET", &step, 200, done).await;
+            let client = reqwest::Client::new();
+            let saved = crate::answers_file::SavedAnswers::new();
+            let base = server.uri();
+            let resumed = prefill_from_saved_answers(&client, &base, "t", notation, &saved);
+            let error = resumed.await.unwrap_err().to_string();
+            assert!(error.contains("did not reach lawyer review"), "{error}");
+        }
+
+        #[tokio::test]
+        async fn two_contacts_with_one_email_leave_the_pdf_default_blank() {
+            let (server, _login, project) = site().await;
+            let at = format!("/app/api/projects/{project}");
+            answer(&server, "GET", &at, 200, json!({ "id": project })).await;
+            let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+            let rows = json!([
+                { "person_id": first, "is_client_dri": true },
+                { "person_id": second, "is_client_dri": true }
+            ]);
+            answer(&server, "GET", &format!("{at}/participants"), 200, rows).await;
+            for id in [first, second] {
+                let person = json!({ "name": "Prine", "email": "prine@example.test" });
+                answer(
+                    &server,
+                    "GET",
+                    &format!("/app/api/people/{id}"),
+                    200,
+                    person,
+                )
+                .await;
+            }
+            let client = DocumentClient::for_check_tests(server.uri(), project);
+            let dir = tempfile::tempdir().unwrap();
+            let manifest = "project:\n  name: acme\n  host: navigator.example.com\n  client_dri: prine@example.test\n";
+            std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+            let manifest = crate::projects::manifest::read(dir.path()).unwrap();
+            let placeholders = ["person__buyer"].into_iter().collect();
+            let fields = client.pdf_store_defaults(&at, &manifest, &placeholders);
+            assert_eq!(fields.await.unwrap(), std::collections::BTreeMap::new());
+        }
     }
 }

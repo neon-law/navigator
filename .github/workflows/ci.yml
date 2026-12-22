@@ -619,7 +619,7 @@ jobs:
           # The tracked file list defines the exclusions from the required scope.
           # All tests feed both reports. New source paths enter the required report.
           prior_paths=$(sed '/^#/d; /^$/d; s/\./\\./g' .github/coverage-baseline-exclusions.txt | paste -sd '|' -)
-          required_line_coverage=97.50
+          required_line_coverage=98.00
           echo "Coverage for the required source scope (floor: ${required_line_coverage}%)"
           cargo llvm-cov report --summary-only --fail-under-lines "$required_line_coverage" \
               --ignore-filename-regex "$live_driver_paths|(^|/)($prior_paths)\$" || test_status=$?

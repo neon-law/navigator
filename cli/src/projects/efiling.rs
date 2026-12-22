@@ -2147,4 +2147,130 @@ Envelope No: 778899\r\nYour envelope has been rejected.\r\nReason: Missing cover
             .iter()
             .any(|finding| finding.starts_with("C004")));
     }
+
+    /// A dated acceptance files its stamped copy against the submitted version
+    /// the transaction already names, and records every fact the notice reports.
+    #[tokio::test]
+    async fn an_acceptance_files_its_copy_against_the_recorded_submission() {
+        let (server, _login, files, door) = matter().await;
+        let host = server.uri();
+        let (submitted, conformed) = (Uuid::new_v4(), Uuid::new_v4());
+        let answer = crate::projects::test_login::answer;
+        let version = json!({"version": 1, "asset_id": conformed, "created_at": "2026-10-05T12:00:00Z",
+            "sha256": "0".repeat(64), "size_bytes": 10});
+        let stored =
+            json!({"kind": "filing", "visibility": "internal", "current_version": version});
+        answer(
+            &server,
+            "POST",
+            &door.replace("/efilings", "/documents"),
+            200,
+            stored,
+        )
+        .await;
+        let row = json!({"transaction_id": "EX-20261005-0042", "status": "accepted",
+            "submitted_document_id": submitted});
+        answer(&server, "GET", &door, 200, json!([row])).await;
+        answer(&server, "POST", &door, 200, row).await;
+        let email = files.path().join("accepted.eml");
+        let overrides = Overrides {
+            fee_receipt: Some(Uuid::new_v4()),
+            party_service: vec![PartyService {
+                party: "Sample Party".into(),
+                served: true,
+            }],
+            portal_transaction: Some("EX-20261005-0042".into()),
+            ..Overrides::default()
+        };
+        record_email(Some(&host), Some(CODE), &email, overrides)
+            .await
+            .unwrap();
+        let pdf = files.path().join("stamped.pdf");
+        let dated = Overrides {
+            filed_on: Some("2026-10-05".into()),
+            ..Overrides::default()
+        };
+        let paired = pair_file(
+            Some(&host),
+            Some(CODE),
+            &pdf,
+            Some("EX-20261005-0042"),
+            None,
+            dated,
+        );
+        paired.await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let posted: Vec<Value> = requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .map(|request| request.body_json().unwrap())
+            .collect();
+        assert_eq!(posted.len(), 4);
+        assert_eq!(
+            posted[0]["metadata"]["submitted_document_id"],
+            json!(submitted)
+        );
+        assert_eq!(posted[1]["conformed_document_id"], json!(conformed));
+        assert_eq!(posted[1]["filed_on"], "2026-10-05");
+        assert_eq!(
+            posted[2]["metadata"]["submitted_document_id"],
+            json!(submitted)
+        );
+
+        let missing = files.path().join("absent.pdf");
+        let dated = Overrides {
+            filed_on: Some("2026-10-05".into()),
+            ..Overrides::default()
+        };
+        let error = pair_file(None, None, &missing, Some("EX-1"), None, dated)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), format!("read {}", missing.display()));
+    }
+
+    /// A rejection still records when the case's other transactions cannot be
+    /// read, and an unreachable door names what was attempted.
+    #[tokio::test]
+    async fn a_failed_companion_read_does_not_undo_a_recorded_rejection() {
+        let (server, _login, files, door) = matter().await;
+        let host = server.uri();
+        let stored = json!({"status": "rejected"});
+        crate::projects::test_login::answer(&server, "POST", &door, 200, stored).await;
+        let email = files.path().join("rejected.eml");
+        let kept = record_email(Some(&host), Some(CODE), &email, Overrides::default()).await;
+        assert_eq!(kept.unwrap()["status"], "rejected");
+        let request = reqwest::Client::new().get("http://127.0.0.1:1");
+        let error = call(request, "list").await.unwrap_err();
+        assert_eq!(error.to_string(), "list e-filing transaction");
+    }
+
+    #[test]
+    fn local_filing_reads_name_the_file_and_the_portal_scope_must_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("2026.12.09_declaration.pdf");
+        crate::projects::packet::fixtures::Pdf::new()
+            .page(&[(72.0, 72.0, "DECLARATION")])
+            .write(&path);
+        assert_eq!(super::files(&[path]), ExitCode::SUCCESS);
+        let folder = [dir.path().to_path_buf()];
+        assert_eq!(super::files(&folder), ExitCode::FAILURE);
+        let submission = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let error = read_filing(&folder[0], submission).err().unwrap();
+        assert_eq!(error.to_string(), format!("read {}", folder[0].display()));
+        assert_eq!(
+            super::dated_line("Served on: December 9"),
+            Some("December 9")
+        );
+
+        let row = json!({"court": "Sample Court", "efsp": " "});
+        let scope = |court: &str| Overrides {
+            court: Some(court.into()),
+            efsp: Some("Sample EFSP".into()),
+            ..Overrides::default()
+        };
+        assert!(require_same_portal_scope(Some(&row), &scope("sample court")).is_ok());
+        assert!(require_same_portal_scope(Some(&row), &scope("Other Court")).is_err());
+        assert!(require_same_portal_scope(None, &scope("Other Court")).is_ok());
+        assert!(verify_portal_transaction("EX-1", Some(" ")).is_err());
+    }
 }

@@ -615,4 +615,94 @@ mod tests {
         std::env::set_var("NAVIGATOR_FORGEJO_ACTIONS_TOKEN", "token");
         assert!(notify(dir.path(), Outcome::Pass).await.is_err());
     }
+
+    #[tokio::test]
+    async fn a_malformed_projects_list_or_a_broken_answer_is_terminal() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/app/api/projects"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not a list"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = post(&server.uri(), "t", &json!({})).await.unwrap_err();
+        assert!(
+            error.to_string().contains("parse the projects list"),
+            "{error:#}"
+        );
+        let client = reqwest::Client::new();
+        let refused = attempt_notify(client.get("not a url"), "list the Project").await;
+        assert!(matches!(
+            refused,
+            crate::remote::AttemptOutcome::Terminal(error) if error.to_string() == "list the Project"
+        ));
+    }
+
+    /// The whole notice: the runner's token is exchanged, the bound Project is
+    /// found, and the event is posted with the run's own facts.
+    #[tokio::test]
+    async fn a_minted_session_queues_the_notice_for_its_project() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_minted_session_queues_the_notice_for_its_project"
+        )) {
+            return;
+        }
+        let server = MockServer::start().await;
+        let reply = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+        for (verb, route, body) in [
+            ("GET", "/oidc", json!({"value": "runner-jwt"})),
+            (
+                "POST",
+                crate::remote::DOCUMENT_MINT_PATH,
+                json!({"token": "session", "exp": 1, "project_code": "sample"}),
+            ),
+            ("GET", "/app/api/projects", json!([{"id": "matter"}])),
+            (
+                "POST",
+                "/app/api/projects/matter/events/main-push",
+                json!({}),
+            ),
+        ] {
+            Mock::given(method(verb))
+                .and(path(route))
+                .respond_with(reply(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        for name in ["NAVIGATOR_FORGEJO_ACTIONS_TOKEN", "GITHUB_RUN_ATTEMPT"] {
+            std::env::remove_var(name);
+        }
+        for (name, value) in [
+            (
+                "ACTIONS_ID_TOKEN_REQUEST_URL",
+                format!("{}/oidc", server.uri()).as_str(),
+            ),
+            ("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request"),
+            ("FORGEJO_SHA", "abcdef0123456789abcdef0123456789abcdef01"),
+            ("FORGEJO_SERVER_URL", "https://forge.example.test"),
+            ("FORGEJO_REPOSITORY", "firm/sample"),
+            ("FORGEJO_RUN_NUMBER", "4"),
+            ("FORGEJO_RUN_ATTEMPT", "2"),
+            ("FORGEJO_ACTOR", "synthetic"),
+        ] {
+            std::env::set_var(name, value);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!("project:\n  host: {}\n  name: sample\n", server.uri()),
+        )
+        .unwrap();
+        notify(dir.path(), Outcome::Pass).await.unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let event: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        assert_eq!(event["run_attempt"], 2);
+        assert_eq!(event["short_sha"], "abcdef0");
+    }
 }

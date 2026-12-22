@@ -3233,11 +3233,7 @@ mod tests {
                 .current_dir(root.path())
                 .status()
                 .unwrap();
-            assert!(
-                status.success(),
-                "git add failed in {}",
-                root.path().display()
-            );
+            assert!(status.success(), "git add failed");
 
             let mut errors: Vec<Finding> = Vec::new();
             let mut warnings = Vec::new();
@@ -3932,13 +3928,40 @@ mod tests {
         let custom = skills.join("server");
         fs::create_dir_all(&custom).unwrap();
         fs::write(custom.join("SKILL.md"), "---\nname: server\n---\n# ours\n").unwrap();
+        // A copy of a skill that left the release, edited since, is the Firm's own.
+        let edited: Vec<_> = std::iter::once("analyze-memo")
+            .chain(super::MOVED_TO_FIRM_SKILLS.iter().map(|(name, _)| *name))
+            .map(|name| skills.join(name).join("SKILL.md"))
+            .collect();
+        for file in &edited {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "# Edited by the Firm\n").unwrap();
+        }
 
         let removed = repair_skills(root.path()).unwrap();
 
         assert_eq!(removed, vec![".agents/skills/portal-chrome".to_string()]);
         assert!(!synced.exists());
         assert!(custom.join("SKILL.md").is_file());
+        assert!(edited.iter().all(|file| file.is_file()));
         assert!(repair_skills(root.path()).unwrap().is_empty());
+
+        fs::write(root.path().join(PROJECT_MANIFEST), ": [").unwrap();
+        let error = repair_skills(root.path()).unwrap_err().to_string();
+        assert!(error.contains("invalid navigator.yaml"), "{error}");
+    }
+
+    #[test]
+    fn a_gate_refuses_a_root_that_is_not_a_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join("navigator.yaml");
+        fs::write(&file, "project: matter-one\n").unwrap();
+        let refused = LayoutOutcome {
+            errors: 1,
+            warnings: 0,
+        };
+        assert_eq!(validate_gate(&file, None, false), refused);
+        assert_eq!(super::validate_gate_for_review(&file, false, true), refused);
     }
 
     #[test]
@@ -4193,8 +4216,7 @@ mod tests {
         assert_eq!(errors[0].path, root.path().join("foo"));
         assert!(
             errors[0].message.contains("`foo/` is outside"),
-            "{}",
-            errors[0].message
+            "{errors:?}"
         );
     }
 
@@ -4701,8 +4723,7 @@ mod tests {
             warnings[0].message.contains("has drifted")
                 && warnings[0].message.contains("`.DS_Store`")
                 && warnings[0].message.contains("never rewrites"),
-            "{}",
-            warnings[0].message
+            "{warnings:?}"
         );
         assert_eq!(
             fs::read_to_string(root.path().join(".gitignore")).unwrap(),
@@ -6063,5 +6084,222 @@ mod empty_source_tests {
         git(lost.path(), &["add", "LICENSE"]);
         let error = repair_skills(lost.path()).unwrap_err().to_string();
         assert!(error.contains("missing README.md"), "{error}");
+    }
+
+    /// Every pass over a checkout reports a file it cannot read or trust and
+    /// keeps going to the next.
+    #[test]
+    fn each_pass_reports_or_skips_a_file_it_cannot_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet"]);
+        let put = |relative: &str, bytes: &[u8]| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        put("AGENTS.md", b"\xff not UTF-8");
+        put(".agents/skills/sample/SKILL.md", b"\xff not UTF-8");
+        put("blobs/unreadable.yaml", b"\xff not UTF-8");
+        put("blobs/notes.md", b"# not a pointer\n");
+        put(".agents/node_modules/sample.md", b"# vendored\n");
+        std::os::unix::fs::symlink("AGENTS.md", root.join("linked.md")).unwrap();
+        let files = git_tracked_and_stageable_files(root).unwrap();
+        assert!(!files.contains(&root.join("linked.md")), "{files:?}");
+
+        let mut warnings = Vec::new();
+        validate_client_visibility(root, None, &mut warnings);
+        validate_firm_role_prose(root, false, &mut warnings);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut errors = Vec::new();
+        validate_documented_cli(root, &mut errors);
+        assert!(errors.is_empty(), "{errors:?}");
+        validate_layout(root, &mut errors, &mut warnings);
+        let said = |errors: &[Finding], text: &str| {
+            errors.iter().any(|finding| finding.message.contains(text))
+        };
+        assert!(said(&errors, "forbidden `node_modules` path"), "{errors:?}");
+
+        // Saved mail needs a readable pointer to its bytes.
+        put("mail/message.eml", b"Subject: Synthetic\r\n\r\nBody\r\n");
+        put("blobs/mail/message.eml.yaml", b"not: a pointer\n");
+        let mut errors = Vec::new();
+        validate_tracked_files(root, false, &mut errors, &mut warnings);
+        assert!(said(&errors, "check saved mail:"), "{errors:?}");
+    }
+
+    /// A deleted path under a file, or a name that is not UTF-8, stops the listing.
+    #[test]
+    fn an_index_git_cannot_resolve_on_disk_stops_the_listing() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet"]);
+        std::fs::create_dir(root.join("notes")).unwrap();
+        std::fs::write(root.join("notes/a.md"), "# a\n").unwrap();
+        git(root, &["add", "notes/a.md"]);
+        std::fs::remove_dir_all(root.join("notes")).unwrap();
+        assert!(git_tracked_and_stageable_files(root).unwrap().is_empty());
+        std::fs::write(root.join("notes"), "now a file\n").unwrap();
+        let error = git_tracked_and_stageable_files(root).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+
+        git(root, &["rm", "--quiet", "--cached", "notes/a.md"]);
+        let blob =
+            super::super::lifecycle::git_text(root, &["hash-object", "-w", "notes"]).unwrap();
+        let mut entry = format!("100644,{blob},").into_bytes();
+        entry.extend_from_slice(b"caf\xe9.md");
+        let status = std::process::Command::new("git")
+            .args(["update-index", "--add", "--cacheinfo"])
+            .arg(std::ffi::OsStr::from_bytes(&entry))
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let error = git_tracked_and_stageable_files(root).unwrap_err();
+        assert!(error.to_string().contains("non-UTF-8 path"), "{error}");
+
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join(".git"), "not a gitfile\n").unwrap();
+        let error = git_tracked_and_stageable_files(broken.path()).unwrap_err();
+        assert!(error.to_string().contains("gitfile"), "{error}");
+    }
+
+    /// Without a working `git`, a checkout cannot be listed or initialized.
+    #[test]
+    fn a_missing_or_failing_git_is_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_missing_or_failing_git_is_named"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::env::set_var("PATH", &bin);
+        let error = git_tracked_and_stageable_files(dir.path()).unwrap_err();
+        assert!(error.to_string().contains("could not run git"), "{error}");
+        let git = bin.join("git");
+        std::fs::write(&git, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let error = git_tracked_and_stageable_files(dir.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("exited unsuccessfully"),
+            "{error}"
+        );
+        let emit = |code: &str| {
+            emit_scaffold(
+                &dir.path().join(code),
+                code,
+                "navigator.example.test",
+                "lawyer@example.com",
+                "client@example.com",
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        assert!(emit("sample-matter").contains("git init failed"));
+        assert!(emit("Not A Code").contains("invalid immutable Project code"));
+    }
+
+    /// A scaffold emitted over a file the gate refuses fails, and the repair
+    /// command names a canonical file it cannot replace.
+    #[test]
+    fn a_scaffold_or_repair_blocked_by_an_existing_path_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("sample-matter");
+        let emit = || {
+            emit_scaffold(
+                &root,
+                "sample-matter",
+                "navigator.example.test",
+                "lawyer@example.com",
+                "client@example.com",
+            )
+        };
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("LICENSE"), "licence\n").unwrap();
+        let error = emit().unwrap_err();
+        assert!(error.to_string().contains("failed its gate"), "{error:#}");
+        std::fs::remove_file(root.join("LICENSE")).unwrap();
+        emit().unwrap();
+
+        // Edited copies of moved and retired skills stay.
+        for name in ["analyze-memo", "legal-writing", "server"] {
+            let skill = root.join(format!(".agents/skills/{name}/SKILL.md"));
+            std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+            std::fs::write(&skill, "# Edited here\n").unwrap();
+        }
+        git(&root, &["add", "README.md"]);
+        repair_skills(&root).unwrap();
+        assert!(root.join(".agents/skills/analyze-memo/SKILL.md").is_file());
+
+        let settings = root.join(CLAUDE_SETTINGS);
+        std::fs::remove_file(&settings).unwrap();
+        std::fs::create_dir(&settings).unwrap();
+        assert!(repair_skills(&root).is_err());
+        std::fs::remove_file(root.join(".gitignore")).unwrap();
+        std::fs::create_dir(root.join(".gitignore")).unwrap();
+        assert!(repair_root_gitignore(&root, &mut Vec::new()).is_err());
+    }
+
+    /// A layout warning is printed by the full gate and by the tracked-file
+    /// check, and neither counts it as a failure.
+    #[test]
+    fn a_shortened_gitignore_warns_without_failing_the_tracked_file_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git(root, &["init", "--quiet"]);
+        std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
+        std::fs::create_dir_all(root.join("documents/mail")).unwrap();
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        validate_tracked_files(root, false, &mut errors, &mut warnings);
+        assert_eq!(validate_tracked_files_only(root), errors.len());
+        let outcome = validate_gate(root, Some("sample-matter"), false);
+        assert!(outcome.warnings > 0);
+    }
+
+    /// Legacy pointers that would overwrite a different Blob stay where they are.
+    #[test]
+    fn a_legacy_pointer_that_conflicts_with_its_blob_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let pointer = |version: u32| {
+            format!(
+                "kind: letter\nvisibility: internal\ncurrent_version:\n  version: {version}\n  asset_id: 00000000-0000-4000-8000-000000000001\n  created_at: 2026-01-01T00:00:00Z\n  sha256: '{}'\n  size_bytes: 1\n",
+                "0".repeat(64)
+            )
+        };
+        for (folder, version) in [("documents", 1), ("blobs", 2)] {
+            std::fs::create_dir(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("a.pdf.yaml"), pointer(version)).unwrap();
+        }
+        let mut errors = Vec::new();
+        validate_documents_gitignore(root, true, &mut errors, &mut Vec::new());
+        assert!(
+            errors[0]
+                .message
+                .contains("could not move the legacy pointers"),
+            "{errors:?}"
+        );
+        std::fs::remove_dir_all(root.join("documents")).unwrap();
+        std::os::unix::fs::symlink(root.join("blobs"), root.join("documents")).unwrap();
+        let mut errors = Vec::new();
+        validate_documents_gitignore(root, true, &mut errors, &mut Vec::new());
+        assert!(
+            errors[0].message.contains("could not read `documents/`"),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_without_frontmatter_claims_no_firm_name() {
+        assert!(firm_trade_name_claims("Trading as Neon Law\n").is_empty());
+        assert!(california_law_firm_entity_claims("This letter engages Sample LLC\n").is_empty());
+        let closing = "---\nkind: offboarding\njurisdiction: CA\n---\nSample PLLC confirms that it completed its work.\n";
+        assert_eq!(california_law_firm_entity_claims(closing), [5]);
     }
 }

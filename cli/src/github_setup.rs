@@ -4829,25 +4829,28 @@ mod tests {
     /// about what to fix.
     #[test]
     fn missing_merge_fields_report_the_permission_problem() {
-        let repository: Repository = serde_json::from_value(serde_json::json!({
-            "allow_squash_merge": null,
-            "allow_merge_commit": null,
-            "allow_rebase_merge": null,
-            "allow_auto_merge": null,
-            "delete_branch_on_merge": null,
-            "squash_merge_commit_title": null,
-            "squash_merge_commit_message": null,
-            "pull_request_creation_policy": null,
-            "has_issues": false,
-            "has_projects": false,
-            "has_wiki": false,
-        }))
-        .expect("a repository read without admin access still decodes");
-        let error = RepositorySettings::from_live(&repository, "acme/sample", CLIENT_POLICY)
-            .expect_err("settings that GitHub withheld are not drift")
-            .to_string();
-        assert!(error.contains("acme/sample"), "{error}");
-        assert!(error.contains("admin access"), "{error}");
+        let complete = live_repository_json("enabled");
+        for withheld in [
+            "allow_squash_merge",
+            "allow_merge_commit",
+            "allow_rebase_merge",
+            "allow_auto_merge",
+            "delete_branch_on_merge",
+            "squash_merge_commit_title",
+            "squash_merge_commit_message",
+            "pull_request_creation_policy",
+        ] {
+            let mut body = complete.clone();
+            body[withheld] = serde_json::Value::Null;
+            let repository: Repository = serde_json::from_value(body)
+                .expect("a repository read without admin access still decodes");
+            let error = RepositorySettings::from_live(&repository, "acme/sample", CLIENT_POLICY)
+                .expect_err("settings that GitHub withheld are not drift")
+                .to_string();
+            assert!(error.contains("acme/sample"), "{error}");
+            assert!(error.contains(withheld), "{error}");
+            assert!(error.contains("admin access"), "{error}");
+        }
     }
 
     /// A ruleset already requiring a check this module does not know about is
@@ -5390,5 +5393,104 @@ mod tests {
         })
         .await
         .is_err());
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_is_not_json_and_an_absent_team_are_named() {
+        let server = MockServer::start().await;
+        let client = test_client(&server);
+        let owners = ["@example/counsel".to_string()];
+        let error = assert_owners_resolve(&client, &owners).await.unwrap_err();
+        assert!(error.to_string().contains("does not resolve to a team"));
+
+        Mock::given(method("GET"))
+            .and(path(format!("/apps/{ACTIONS_APP_SLUG}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+            .mount(&server)
+            .await;
+        let error = actions_integration_id(&client).await.unwrap_err();
+        assert!(format!("{error:#}").contains("decode GitHub response from"));
+    }
+
+    /// A repository with no CODEOWNERS plans the default one, asks for its
+    /// owner, and a dry run writes nothing.
+    #[tokio::test]
+    async fn a_repository_without_codeowners_plans_the_default_file() {
+        let server = MockServer::start().await;
+        let client = test_client(&server);
+        Mock::given(method("GET"))
+            .and(path("/repos/acme/navigator/contents/.github/CODEOWNERS"))
+            .respond_with(ResponseTemplate::new(404))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        for owner in assert_codeowners(DEFAULT_CODEOWNERS).unwrap() {
+            let owner = owner.trim_start_matches('@').to_string();
+            let permission = format!("/repos/acme/navigator/collaborators/{owner}/permission");
+            for route in [format!("/users/{owner}"), permission] {
+                Mock::given(method("GET"))
+                    .and(path(route))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({"permission": "admin"})),
+                    )
+                    .expect(1..)
+                    .mount(&server)
+                    .await;
+            }
+        }
+        mount_reads(&server, &live_ruleset(), Vec::new()).await;
+        let home = project_repository::DEFAULT_WORKFLOW_HOME;
+        reconcile(NAVIGATOR_POLICY, &client, true, home)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.iter().all(|request| request.method == "GET"));
+
+        let actions = plan_with_codeowners(
+            NAVIGATOR_POLICY,
+            TEST_ACTIONS_APP_ID,
+            &[],
+            REQUIRED_CHECK,
+            true,
+            true,
+            &[],
+            &[],
+        );
+        assert!(matches!(actions.first(), Some(Action::CreateCodeowners)));
+    }
+
+    #[test]
+    fn an_origin_that_names_no_repository_is_quoted_back() {
+        for remote in ["not a remote", "https://forge.example/only-an-owner"] {
+            let error = slug_from_remote(remote, A_GOVERNED_HOST).unwrap_err();
+            assert!(format!("{error:#}").contains(remote), "{error:#}");
+        }
+        let bare = "* \n@example/counsel\ndocs/ @example/counsel\n";
+        assert_eq!(
+            codeowners_team_lines(bare),
+            [(
+                "docs/".to_string(),
+                "example".to_string(),
+                "counsel".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_checkout_without_an_origin_names_the_failed_read() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_without_an_origin_names_the_failed_read"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let error = origin_slug(&a_governed_forge()).unwrap_err().to_string();
+        assert!(
+            error.contains("`git remote get-url origin` failed"),
+            "{error}"
+        );
     }
 }

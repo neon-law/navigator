@@ -2246,4 +2246,262 @@ mod tests {
         assert_eq!(report.skipped_notices, 2);
         assert_eq!(free_look.calls.load(Ordering::SeqCst), 0);
     }
+
+    /// Point `server` at a refusal for every request it does not answer yet.
+    async fn refuse_rest(server: &MockServer, route: &str) {
+        Mock::given(method("POST"))
+            .and(path_regex(route))
+            .respond_with(
+                ResponseTemplate::new(500).set_body_json(serde_json::json!({"error": "down"})),
+            )
+            .with_priority(1)
+            .mount(server)
+            .await;
+    }
+
+    /// A service list, a docket entry, or a document the site or the court
+    /// refuses each counts as one failure, and the run finishes the rest.
+    #[tokio::test(flavor = "current_thread")]
+    async fn each_refused_step_is_counted_and_the_run_finishes() {
+        let options = |server: &MockServer| Options {
+            notices: vec![fixture("bankruptcy-transfer.eml")],
+            host: Some(server.uri()),
+            ..Options::default()
+        };
+        let manifest = "host: navigator.example.com\nproject: acme\ndockets:\n  - 26-10042\n";
+        for route in ["/service-list$", "/docket$"] {
+            let server = upload_server(Uuid::now_v7()).await;
+            refuse_rest(&server, route).await;
+            let dir = checkout(manifest);
+            let _env = CredentialsEnv::logged_in(&server.uri());
+            let free_look = FakeFreeLook {
+                calls: AtomicUsize::new(0),
+            };
+            let report = ingest(dir.path(), &options(&server), &free_look, &NO_AGENT)
+                .await
+                .unwrap();
+            assert_eq!(
+                (report.filed, report.failures),
+                (1, 1),
+                "{route}: {report:?}"
+            );
+        }
+
+        let server = upload_server(Uuid::now_v7()).await;
+        let dir = checkout(manifest);
+        let _env = CredentialsEnv::logged_in(&server.uri());
+        let mut quiet = options(&server);
+        quiet.skip_service_list = true;
+        let report = ingest(dir.path(), &quiet, &FailingFreeLook, &NO_AGENT)
+            .await
+            .unwrap();
+        assert_eq!((report.filed, report.failures), (0, 1), "{report:?}");
+        let requests = server.received_requests().await.unwrap();
+        assert!(!requests
+            .iter()
+            .any(|request| request.url.path().ends_with("/service-list")));
+    }
+
+    /// A download that is not a PDF is never saved under a PDF name, and a link
+    /// that answers an error or a page with no document says so.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_free_look_that_yields_no_pdf_is_refused() {
+        let court = MockServer::start().await;
+        let page = |body: &str| ResponseTemplate::new(200).set_body_string(body);
+        for (route, answer) in [
+            ("/gone", ResponseTemplate::new(410)),
+            ("/bare", page("<html>already used</html>")),
+            ("/wrapped", page("<iframe src=other>")),
+            ("/other", page("<html>still no document</html>")),
+            ("/unplaced", page("<iframe src='http://[::'>")),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(answer)
+                .mount(&court)
+                .await;
+        }
+        let link = super::HttpFreeLook::new().unwrap();
+        for (route, reason) in [
+            ("/gone", "answered 410"),
+            ("/bare", "answered without a PDF"),
+            ("/wrapped", "embedded something other than a PDF"),
+            ("/unplaced", "resolve the document"),
+        ] {
+            let error = link.fetch(&format!("{}{route}", court.uri())).await;
+            let error = error.unwrap_err().to_string();
+            assert!(error.contains(reason), "{route}: {error}");
+        }
+        assert_eq!(embedded_document("<embed src=   >"), None);
+    }
+
+    /// An eFileNV notice files the PDF it carries, under its own source.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_efilenv_notice_files_its_attached_pdf_and_filters_without_one() {
+        let server = upload_server(Uuid::now_v7()).await;
+        let dir =
+            checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - D-26-000001-D\n");
+        let _env = CredentialsEnv::logged_in(&server.uri());
+        let notice = dir.path().join("notice.eml");
+        std::fs::write(&notice, super::efilenv::tests::NOTICE).unwrap();
+        let mut options = Options {
+            notices: vec![notice.clone()],
+            host: Some(server.uri()),
+            ..Options::default()
+        };
+        let report = ingest(dir.path(), &options, &FailingFreeLook, &NO_AGENT)
+            .await
+            .unwrap();
+        assert_eq!((report.filed, report.failures), (1, 0), "{report:?}");
+        let requests = server.received_requests().await.unwrap();
+        let upload = requests
+            .iter()
+            .find(|request| request.url.path().ends_with("/documents"))
+            .unwrap();
+        let upload: serde_json::Value = serde_json::from_slice(&upload.body).unwrap();
+        assert_eq!(upload["metadata"]["source"], "efilenv_service_notice");
+
+        // `--only` names court entry numbers, which this notice does not carry.
+        options.only = vec!["12".into()];
+        options.dry_run = true;
+        let report = ingest(dir.path(), &options, &FailingFreeLook, &NO_AGENT)
+            .await
+            .unwrap();
+        assert_eq!(report.skipped_notices, 1);
+
+        options.only.clear();
+        let undated =
+            super::efilenv::tests::NOTICE.replace("Date: Fri, 04 Dec 2026", "X-Date: Fri");
+        std::fs::write(&notice, undated).unwrap();
+        let report = ingest(dir.path(), &options, &FailingFreeLook, &NO_AGENT)
+            .await
+            .unwrap();
+        assert_eq!(report.manual, 1, "{report:?}");
+    }
+
+    /// A notice that names no case, or no document, plans nothing.
+    #[tokio::test]
+    async fn a_notice_without_a_case_number_or_a_document_plans_nothing() {
+        let dir = checkout(
+            "host: navigator.example.com\nproject: acme\ndockets:\n  - 9:26-cv-00042\n  - 26-10042\n",
+        );
+        let read = |name: &str| std::fs::read_to_string(fixture(name)).unwrap();
+        let unnumbered = dir.path().join("claims.eml");
+        std::fs::write(
+            &unnumbered,
+            read("claims-agent-notice.eml").replace("26-10042", "pending"),
+        )
+        .unwrap();
+        let motion = read("district-motion.eml");
+        let start = motion
+            .find("<a href=3D\"https://ecf.e=\nxample.com/doc1/")
+            .unwrap();
+        let end = start + motion[start..].find("</a>").unwrap() + 4;
+        let bare = format!("{}No document attached{}", &motion[..start], &motion[end..]);
+        let documentless = dir.path().join("minute-order.eml");
+        std::fs::write(&documentless, &bare).unwrap();
+        let options = Options {
+            notices: vec![unnumbered, documentless],
+            dry_run: true,
+            ..Options::default()
+        };
+        let report = ingest(dir.path(), &options, &FailingFreeLook, &NO_AGENT)
+            .await
+            .unwrap();
+        assert_eq!(report.skipped_notices, 1, "{report:?}");
+        assert_eq!(report.failures, 0, "{report:?}");
+
+        let mut notice = super::nef::parse_eml(bare.as_bytes()).unwrap();
+        assert!(super::items_for(&notice, "9:26-cv-00042", None).is_empty());
+        let filed = super::Filed::default();
+        assert!(super::docket_entry_bodies(&notice, "9:26-cv-00042", &filed).is_empty());
+        notice.doc_no = Some("12".into());
+        notice.attachments[0].free_look_url = Some("https://ecf.example.com/doc1/2".into());
+        let index = super::free_look_index(&notice);
+        assert!(index.contains(&("12-1".into(), "https://ecf.example.com/doc1/2".into())));
+    }
+
+    #[test]
+    fn short_labels_and_unconventional_names_keep_their_older_forms() {
+        assert_eq!(super::truncate("ééé", 2), "éé");
+        assert_eq!(
+            document_filename("sealed", Some(2), "Exhibit A"),
+            "di-sealed-2-exhibit-a.pdf"
+        );
+        assert_eq!(docket_key("di-x2-motion.pdf"), None);
+        assert!(text_slug(&"abcdefghij ".repeat(20)).len() <= super::SLUG_MAX_CHARS);
+        let number = serde_json::json!({"entry_number": "7"});
+        assert_eq!(super::entry_label(&number), "D.I. 7");
+        let pending = super::entry_label(&serde_json::json!({}));
+        assert_eq!(pending, "court entry number pending");
+    }
+
+    /// The bytes a run saves land whole or not at all, and each failure names the
+    /// path it could not write.
+    #[test]
+    fn an_atomic_write_names_the_path_it_could_not_reach() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent/a.pdf");
+        let error = super::write_atomically(&missing, b"x").unwrap_err();
+        assert!(error.to_string().starts_with("write "), "{error:#}");
+        let taken = dir.path().join("taken.pdf");
+        std::fs::create_dir(&taken).unwrap();
+        let error = super::write_atomically(&taken, b"x").unwrap_err();
+        assert_eq!(error.to_string(), format!("publish {}", taken.display()));
+    }
+
+    #[test]
+    fn a_manifest_that_does_not_parse_or_names_no_project_has_no_scope() {
+        let dir = checkout("dockets: [\n");
+        assert!(super::project_scope(dir.path()).is_err());
+        let dir = checkout("host: navigator.example.com\n");
+        let error = super::project_scope(dir.path()).err().unwrap();
+        assert!(error.to_string().contains("names no Project"), "{error:#}");
+        let dir = checkout(
+            "project: acme\ndockets:\n  - 26-10042-zzz\nmatter:\n  case_number: 26-10042-ZZZ\n",
+        );
+        let scope = super::project_scope(dir.path()).ok().unwrap();
+        assert_eq!(scope.dockets, ["26-10042-zzz"]);
+    }
+
+    /// The command exits by what the run left undone.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_command_exits_by_what_the_run_left_undone() {
+        use std::process::ExitCode;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_command_exits_by_what_the_run_left_undone"
+        )) {
+            return;
+        }
+        let refused = ExitCode::from(2);
+        let bare = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(bare.path()).unwrap();
+        let nothing = || Options {
+            dry_run: true,
+            ..Options::default()
+        };
+        assert_eq!(super::run(nothing(), true).await, refused);
+        assert_eq!(super::run(nothing(), false).await, refused);
+
+        let server = upload_server(Uuid::now_v7()).await;
+        let _env = CredentialsEnv::logged_in(&server.uri());
+        let dir =
+            checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - D-26-000001-D\n");
+        std::env::set_current_dir(dir.path()).unwrap();
+        assert_eq!(super::run(nothing(), false).await, ExitCode::SUCCESS);
+        std::fs::write("notice.eml", super::efilenv::tests::NOTICE).unwrap();
+        let apply = || Options {
+            notices: vec!["notice.eml".into()],
+            host: Some(server.uri()),
+            ..Options::default()
+        };
+        assert_eq!(super::run(apply(), false).await, ExitCode::SUCCESS);
+        let failing =
+            checkout("host: navigator.example.com\nproject: acme\ndockets:\n  - D-26-000001-D\n");
+        std::env::set_current_dir(failing.path()).unwrap();
+        std::fs::write("notice.eml", super::efilenv::tests::NOTICE).unwrap();
+        refuse_rest(&server, "/documents$").await;
+        assert_eq!(super::run(apply(), false).await, refused);
+    }
 }

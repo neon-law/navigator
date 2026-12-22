@@ -368,29 +368,24 @@ fn render_with_options_and_assets(
         .map_err(|diags| PdfError::Compile(format_diagnostics(&diags)))?;
 
     let timestamp = options.creation_timestamp;
-    let month = u8::try_from(timestamp.month()).map_err(|_| {
-        PdfError::Export("creation timestamp month cannot be represented by Typst".into())
-    })?;
-    let day = u8::try_from(timestamp.day()).map_err(|_| {
-        PdfError::Export("creation timestamp day cannot be represented by Typst".into())
-    })?;
-    let hour = u8::try_from(timestamp.hour()).map_err(|_| {
-        PdfError::Export("creation timestamp hour cannot be represented by Typst".into())
-    })?;
-    let minute = u8::try_from(timestamp.minute()).map_err(|_| {
-        PdfError::Export("creation timestamp minute cannot be represented by Typst".into())
-    })?;
-    let second = u8::try_from(timestamp.second()).map_err(|_| {
-        PdfError::Export("creation timestamp second cannot be represented by Typst".into())
-    })?;
-    let Some(datetime) = typst::foundations::Datetime::from_ymd_hms(
+    // A clock field Typst cannot hold becomes one no calendar has, so the refusal below covers it.
+    let [month, day, hour, minute, second] = [
+        timestamp.month(),
+        timestamp.day(),
+        timestamp.hour(),
+        timestamp.minute(),
+        timestamp.second(),
+    ]
+    .map(|value| u8::try_from(value).unwrap_or(u8::MAX));
+    let datetime = typst::foundations::Datetime::from_ymd_hms(
         timestamp.year(),
         month,
         day,
         hour,
         minute,
         second,
-    ) else {
+    );
+    let Some(datetime) = datetime else {
         return Err(PdfError::Export(
             "creation timestamp cannot be represented by Typst".into(),
         ));
@@ -478,12 +473,13 @@ mod tests {
                 .expect("chrono represents the year"),
             ..RenderOptions::default()
         };
-        match render_with_options("Hello, world.", &options) {
-            Err(PdfError::Export(message)) => {
-                assert!(message.contains("cannot be represented by Typst"));
-            }
-            other => panic!("expected an export refusal, got {other:?}"),
-        }
+        let refusal = render_with_options("Hello, world.", &options).unwrap_err();
+        assert!(
+            matches!(&refusal, PdfError::Export(message) if message.contains("cannot be represented by Typst")),
+        );
+        let plain =
+            crate::render_with_letterhead_logo("Hello, world.", &RenderOptions::default(), None);
+        assert!(plain.unwrap().starts_with(b"%PDF"));
     }
 
     #[test]

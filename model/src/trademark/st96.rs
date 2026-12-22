@@ -198,9 +198,8 @@ mod tests {
         assert_eq!(filed.allowance_date, None);
         assert_eq!(filed.office_action_date, Some(day("2025-07-08")));
 
-        let [software, styling] = application.classes.as_slice() else {
-            panic!("two classes: {:?}", application.classes);
-        };
+        assert_eq!(application.classes.len(), 2);
+        let (software, styling) = (&application.classes[0], &application.classes[1]);
         assert_eq!(software.number, 9);
         assert_eq!(software.basis, FilingBasis::UseInCommerce);
         assert!(software
@@ -244,5 +243,41 @@ mod tests {
         let application = parse(&fixture()).unwrap();
         let yaml = serde_yaml::to_string(&application).unwrap();
         assert_eq!(crate::trademark::parse_yaml(&yaml).unwrap(), application);
+    }
+
+    #[test]
+    fn a_class_without_a_use_indicator_reads_its_basis_from_the_first_use_date() {
+        let class = |number: &str, rest: &str| {
+            format!("<GoodsServices><ClassDescription><ClassNumber>{number}</ClassNumber></ClassDescription>{rest}</GoodsServices>")
+        };
+        let xml = format!(
+            "<Transaction><Trademark>{}{}{}{}{}</Trademark></Transaction>",
+            class("009", "<NationalFilingBasis><BasisIntentToUseIndicator>true</BasisIntentToUseIndicator></NationalFilingBasis>"),
+            class("025", "<NationalFilingBasis><BasisUseIndicator>false</BasisUseIndicator></NationalFilingBasis><FirstUsedCommerceDate>20250304</FirstUsedCommerceDate>"),
+            class("045", "<GoodsServicesDescriptionText>Styling services</GoodsServicesDescriptionText>"),
+            class("nine", ""),
+            "<GoodsServices><ClassDescription><ClassificationKindCode>Domestic</ClassificationKindCode><ClassNumber>100</ClassNumber></ClassDescription></GoodsServices>",
+        );
+        let application = parse(&xml).unwrap();
+        let read: Vec<_> = application
+            .classes
+            .iter()
+            .map(|class| (class.number, class.basis))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (9, FilingBasis::IntentToUse),
+                (25, FilingBasis::UseInCommerce),
+                (45, FilingBasis::IntentToUse)
+            ]
+        );
+        assert_eq!(
+            application.classes[1].first_use_in_commerce,
+            Some(day("2025-03-04"))
+        );
+        assert_eq!(application.classes[2].identification, "Styling services");
+        assert_eq!(application.mark.text, "");
+        assert_eq!(application.owner.name, "");
     }
 }

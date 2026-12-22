@@ -1153,6 +1153,29 @@ mod tests {
     }
 
     #[test]
+    fn the_order_buttons_switch_the_timeline_between_date_and_title() {
+        let view = LawyerDetailView {
+            code: "m".into(),
+            name: "Tansy v. Tansy".into(),
+            today: "2026-12-03".into(),
+            ..Default::default()
+        };
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new_with_props(
+            MatterTimeline,
+            MatterTimelineProps { view },
+        ));
+        assert!(page.html().contains("oldest first"));
+        page.click(1);
+        let html = page.html();
+        assert!(
+            html.contains("title A–Z") && !html.contains("oldest first"),
+            "{html}"
+        );
+        page.click(0);
+        assert!(page.html().contains("oldest first"));
+    }
+
+    #[test]
     fn built_in_tabs_take_the_prototype_names() {
         assert_eq!(tab_label("Finances"), "Billing");
         assert_eq!(tab_label("Matter timeline"), "Timeline");

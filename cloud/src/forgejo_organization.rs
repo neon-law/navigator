@@ -1232,6 +1232,154 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failing_forge_names_each_organization_and_team_read() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            token_login(&server.uri(), "firm-token").await,
+            Err(ForgeError::Api { action, status: 500 })
+                if action == "reading the authenticated account"
+        ));
+        let client = client(&server);
+        assert!(matches!(
+        client.owner_logins(ORG).await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 500 })) if action == "listing the organization's teams"
+        ));
+        assert!(matches!(
+        client
+                            .ensure_repository_provisioner(ORG, "alice")
+                            .await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 500 })) if action == "listing the organization's teams"
+        ));
+        assert!(matches!(
+        client.team_member_logins(7).await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 500 })) if action == "listing the team members"
+        ));
+        assert!(matches!(
+        client.remove_team_member(7, "alice").await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 500 })) if action == "removing the team member"
+        ));
+        assert!(matches!(
+        client.ensure_team_member(7, "alice").await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 500 })) if action == "reading the team membership"
+        ));
+        assert!(matches!(
+        client.project_team(ORG, 7).await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 500 })) if action == "reading live Forgejo team membership"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_refused_write_after_a_successful_read_names_the_write() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/teams/7/members/alice"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/orgs/{ORG}/teams")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": 7, "name": "provisioning", "permission": "admin"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1/orgs/{ORG}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(org(7, "public")))
+            .mount(&server)
+            .await;
+        for verb in ["PUT", "PATCH"] {
+            Mock::given(method(verb))
+                .respond_with(ResponseTemplate::new(500))
+                .mount(&server)
+                .await;
+        }
+        let client = client(&server);
+        assert!(matches!(
+        client.ensure_team_member(7, "alice").await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 500 })) if action == "adding the team member"
+        ));
+        assert!(matches!(
+        client
+                            .ensure_repository_provisioner(ORG, "alice")
+                            .await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 500 })) if action == "adding the provisioning team member"
+        ));
+        assert!(matches!(
+        client.ensure(ORG).await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 500 })) if action == "making the organization private"
+        ));
+    }
+
+    async fn mount_rows(server: &MockServer, endpoint: &str, rows: serde_json::Value) {
+        for (page, body) in [("1", rows), ("2", json!([]))] {
+            Mock::given(method("GET"))
+                .and(path(endpoint))
+                .and(wiremock::matchers::query_param("page", page))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .mount(server)
+                .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_project_team_reconcile_stops_at_a_missing_team_a_bad_name_or_a_refused_grant() {
+        let server = MockServer::start().await;
+        let team = |id: i64| json!([{"id": id, "name": "Project readers", "permission": "read", "includes_all_repositories": false}]);
+        let repository = |name: &str| json!([{"name": name, "private": true, "archived": false}]);
+        mount_rows(&server, "/api/v1/orgs/firm-a/teams", json!([])).await;
+        mount_rows(&server, "/api/v1/orgs/firm-b/teams", team(3)).await;
+        mount_rows(&server, "/api/v1/orgs/firm-c/teams", team(4)).await;
+        mount_rows(&server, "/api/v1/orgs/firm-c/repos", json!([])).await;
+        mount_rows(&server, "/api/v1/teams/4/repos", repository("bad name")).await;
+        mount_rows(&server, "/api/v1/orgs/firm-d/teams", team(5)).await;
+        mount_rows(
+            &server,
+            "/api/v1/orgs/firm-d/repos",
+            repository("example-current"),
+        )
+        .await;
+        mount_rows(&server, "/api/v1/teams/5/repos", json!([])).await;
+        let client = client(&server);
+        let active = std::iter::once("example-current".to_owned()).collect();
+
+        assert!(matches!(
+            client.reconcile_project_team("firm-a", 3, &active, true).await,
+            Err(OrganizationError::ProjectTeam { id: 3, organization }) if organization == "firm-a"
+        ));
+        assert!(matches!(
+        client
+                            .reconcile_project_team("firm-b", 3, &active, true)
+                            .await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 404 })) if action == "reading live Forgejo team membership"
+        ));
+        assert!(matches!(
+            client
+                .reconcile_project_team("firm-c", 4, &active, true)
+                .await,
+            Err(OrganizationError::Forge(ForgeError::InvalidConfig(
+                "Forgejo Project team repository name"
+            )))
+        ));
+        assert!(matches!(
+        client
+                            .reconcile_project_team("firm-d", 5, &active, true)
+                            .await,
+        Err(OrganizationError::Forge(ForgeError::Api { action, status: 404 })) if action == "reconciling the Forgejo Project team repository grant"
+        ));
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method != "DELETE"));
+    }
+
+    #[tokio::test]
     async fn the_owner_is_added_once_to_the_owners_team() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))

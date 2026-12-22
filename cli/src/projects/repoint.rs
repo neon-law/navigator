@@ -231,6 +231,68 @@ project:
             .is_empty());
     }
 
+    /// A checkout that declares its Brand moves only its host, with no live
+    /// Project read; an unreadable manifest and one without a host are left.
+    #[tokio::test]
+    async fn a_checkout_that_declares_its_brand_keeps_it_without_a_live_read() {
+        use crate::projects::test_login::{answer, site};
+        let (firm, _login) = site(json!([])).await;
+        let canonical = firm.uri().trim_start_matches("http://").to_owned();
+        let version = json!({"canonical_host": canonical, "staging": false});
+        answer(&firm, "GET", "/version", 200, version.clone()).await;
+        let brand = wiremock::MockServer::start().await;
+        answer(&brand, "GET", "/version", 200, version).await;
+        let declared =
+            MANIFEST.replace("www.brand.example.test", &brand.uri()) + "  brand: vesta\n";
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = checkout(root.path(), &declared);
+        for (name, contents) in [("unreadable", ": ["), ("hostless", "project: hostless\n")] {
+            std::fs::create_dir(root.path().join(name)).unwrap();
+            std::fs::write(root.path().join(name).join(manifest::FILE), contents).unwrap();
+        }
+        let hosts = checkout_hosts(root.path());
+        let vesta = views::brand::BrandKey::parse("vesta").unwrap();
+        for host in [brand.uri().as_str(), vesta.environment_host(false)] {
+            assert!(hosts.iter().any(|named| named == host), "{hosts:?}");
+        }
+        crate::serving_host::learn(hosts).await;
+
+        let repointed = run(root.path(), &firm.uri(), false).await.unwrap();
+        assert_eq!(repointed.len(), 1);
+        assert_eq!(repointed[0].ownership, None);
+        let written = std::fs::read_to_string(dir.join(manifest::FILE)).unwrap();
+        assert_eq!(
+            written.trim_end(),
+            declared.replace(&brand.uri(), &canonical).trim_end()
+        );
+        let listed = firm.received_requests().await.unwrap();
+        assert!(listed
+            .iter()
+            .all(|request| request.url.path() != "/app/api/projects"));
+    }
+
+    /// A repoint that would leave the manifest with a new error writes nothing.
+    #[test]
+    fn a_repoint_that_breaks_the_manifest_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = checkout(root.path(), MANIFEST);
+        let repoint = Repoint {
+            code: "sample-matter".into(),
+            from: "www.brand.example.test".into(),
+            to: "not a hostname".into(),
+            ownership: None,
+            dir: dir.clone(),
+        };
+        let error = apply(&repoint).unwrap_err().to_string();
+        assert!(error.starts_with("sample-matter: "), "{error}");
+        assert!(error.contains("is not a hostname"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(manifest::FILE)).unwrap(),
+            MANIFEST
+        );
+    }
+
     /// A checkout whose host no deployment maps to this one stays as it is.
     #[tokio::test]
     async fn a_host_served_elsewhere_is_not_repointed() {

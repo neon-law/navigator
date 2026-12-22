@@ -301,4 +301,53 @@ mod tests {
         );
         assert!(mapped_fields(&mapping[1..], &sample_packet(), None).is_err());
     }
+
+    #[test]
+    fn a_mapping_names_one_consultation_button_and_only_known_sources() {
+        let fields = |rows: serde_json::Value| {
+            let mapping: Vec<Mapping> = serde_json::from_value(rows).unwrap();
+            mapped_fields(&mapping, &sample_packet(), None).map(|_| ())
+        };
+        let consultation = serde_json::json!(
+            {"source":"consultation","field":"service","kind":"button","values":["Consultation"]}
+        );
+        assert_eq!(
+            fields(serde_json::json!([consultation, consultation])),
+            Err("claim_consultation_mapping_invalid")
+        );
+        let unknown = serde_json::json!({"source":"shoe_size","field":"size","kind":"text"});
+        assert_eq!(
+            fields(serde_json::json!([consultation, unknown])),
+            Err("claim_mapping_invalid")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_member_is_not_found_and_an_unreachable_store_is_unavailable() {
+        let missing = store_error(&birth_date::Error::NotFound);
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            store_error(&birth_date::Error::Invalid).status(),
+            StatusCode::CONFLICT
+        );
+
+        let state = crate::expense_forms::tests::api_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        let kms: Arc<dyn cloud::RuntimeKms> = Arc::new(cloud::NoRuntimeKms);
+        let mut session =
+            crate::SessionData::fresh("synthetic-lawyer", store::persons::Role::Lawyer);
+        session.person_id = Some(Uuid::new_v4());
+        let response = download(
+            State(state),
+            Extension(kms),
+            LawyerSession(session),
+            Path((Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4())),
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 }

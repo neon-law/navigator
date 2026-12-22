@@ -6,7 +6,7 @@ use store::billed_calls::{self, BilledCallError, NewBilledCall};
 use store::postgres::PostgresDb;
 use uuid::Uuid;
 
-async fn postgres() -> Option<PostgresDb> {
+async fn postgres() -> PostgresDb {
     let port = store::test_support::postgres_test_port();
     let options = sqlx::postgres::PgConnectOptions::new()
         .host("127.0.0.1")
@@ -27,7 +27,7 @@ async fn postgres() -> Option<PostgresDb> {
         .await
         .unwrap();
     pg.migrate_embedded(None).await.unwrap();
-    Some(pg)
+    pg
 }
 
 fn completed_call(sid: &str, duration_seconds: i64) -> NewBilledCall {
@@ -60,9 +60,7 @@ fn redelivery_of(first: &NewBilledCall, duration_seconds: i64) -> NewBilledCall 
 /// the original tenths stay on the record, never a silent overwrite.
 #[tokio::test]
 async fn a_repeated_completed_event_converges_and_a_mismatch_conflicts() {
-    let Some(pg) = postgres().await else {
-        return;
-    };
+    let pg = postgres().await;
     let first_input = completed_call("CAredelivery-42", 42);
     let first = billed_calls::record(&pg, &first_input).await.unwrap();
     assert_eq!(first.tenths, 1, "42s bills one tenth");
@@ -98,9 +96,7 @@ async fn a_repeated_completed_event_converges_and_a_mismatch_conflicts() {
 /// attribution is a no-op that returns the attributed row.
 #[tokio::test]
 async fn attribution_moves_the_project_never_the_call_facts() {
-    let Some(pg) = postgres().await else {
-        return;
-    };
+    let pg = postgres().await;
     let parked_input = completed_call("CAattribution", 361);
     let parked = billed_calls::record(&pg, &parked_input).await.unwrap();
     assert_eq!(parked.tenths, 2, "6:01 bills two tenths");
@@ -147,9 +143,7 @@ async fn attribution_moves_the_project_never_the_call_facts() {
 /// shows the client reached out, and nothing is billed for it.
 #[tokio::test]
 async fn a_zero_duration_completed_call_is_recorded_with_zero_tenths() {
-    let Some(pg) = postgres().await else {
-        return;
-    };
+    let pg = postgres().await;
     let first_input = completed_call("CAzero", 0);
     let recorded = billed_calls::record(&pg, &first_input).await.unwrap();
     assert_eq!(recorded.duration_seconds, 0);
@@ -164,9 +158,7 @@ async fn a_zero_duration_completed_call_is_recorded_with_zero_tenths() {
 /// Provider redelivery may overlap the first callback before either row exists.
 #[tokio::test]
 async fn concurrent_first_callbacks_converge_without_unique_errors_and_keep_original_facts() {
-    let Some(pg) = postgres().await else {
-        return;
-    };
+    let pg = postgres().await;
     let input = completed_call("CAparallel-first-delivery", 361);
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
     let mut tasks = Vec::new();

@@ -594,4 +594,109 @@ mod tests {
             .to_string()
             .contains("lists no dockets"));
     }
+
+    #[tokio::test]
+    async fn a_checkout_supplies_the_project_and_host_for_each_docket_verb() {
+        use crate::projects::test_login::{answer, site};
+        use std::process::ExitCode;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_supplies_the_project_and_host_for_each_docket_verb"
+        )) {
+            return;
+        }
+        let (id, entry) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let (server, _login) = site(serde_json::json!([{"id": id, "code": "acme"}])).await;
+        let dir = checkout(&format!(
+            "host: {}\nproject: acme\nmatter:\n  case_number: 26-10042\n",
+            server.uri()
+        ));
+        std::env::set_current_dir(dir.path()).unwrap();
+        let continuance = || super::Continuance {
+            entry_number: "12".into(),
+            scheduled_on: "2026-12-30T09:00:00Z".into(),
+            title: Some("Continued hearing".into()),
+            party: Some("Court".into()),
+            filed_on: Some("2026-12-01".into()),
+            document: Some(entry),
+            slug: Some("filings/a.pdf".into()),
+        };
+        assert_eq!(
+            super::supersede(None, None, entry, continuance(), false).await,
+            ExitCode::FAILURE
+        );
+        let row = serde_json::json!({"id": entry, "document_asset_id": null});
+        let door = format!("/app/api/projects/{id}/docket");
+        answer(&server, "GET", &door, 200, serde_json::json!([row])).await;
+        for route in ["link-document", "supersede"] {
+            answer(
+                &server,
+                "POST",
+                &format!("{door}/{entry}/{route}"),
+                200,
+                row.clone(),
+            )
+            .await;
+        }
+        assert_eq!(
+            super::supersede(None, None, entry, continuance(), false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::link_document(None, None, entry, Some(entry), None, false).await,
+            ExitCode::SUCCESS
+        );
+        let sent = server.received_requests().await.unwrap();
+        let body = |route: &str| -> serde_json::Value {
+            let request = sent
+                .iter()
+                .rev()
+                .find(|one| one.url.path().ends_with(route));
+            request.unwrap().body_json().unwrap()
+        };
+        assert_eq!(body("supersede")["party"], "Court");
+        assert_eq!(body("supersede")["document_id"], serde_json::json!(entry));
+        assert_eq!(
+            body("link-document")["document_id"],
+            serde_json::json!(entry)
+        );
+        let case = case_coordinates(dir.path(), None).unwrap();
+        assert_eq!(case["docket_number"], "26-10042");
+
+        let outside = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(outside.path()).unwrap();
+        let error = super::coordinates(None, None).await.err().unwrap();
+        assert!(error.to_string().contains("pass --project"), "{error}");
+        let error = case_coordinates(outside.path(), None).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("run this from a Project checkout"));
+        std::fs::write(outside.path().join("navigator.yaml"), "- a list\n").unwrap();
+        assert!(case_coordinates(outside.path(), None).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_docket_site_that_stops_answering_is_named_by_the_action() {
+        let server = wiremock::MockServer::start().await;
+        let project_id = uuid::Uuid::from_u128(3);
+        let route = format!("/app/api/projects/{project_id}/docket");
+        wiremock::Mock::given(wiremock::matchers::path(route))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let mut coordinates = super::Coordinates {
+            base: server.uri(),
+            token: "synthetic".into(),
+            project_id,
+            project_code: "acme".into(),
+        };
+        let error = super::list_rows(&coordinates).await.unwrap_err();
+        assert!(
+            error.to_string().contains("parse docket response"),
+            "{error}"
+        );
+        coordinates.base = "http://127.0.0.1:1".into();
+        let error = super::list_rows(&coordinates).await.unwrap_err();
+        assert!(error.to_string().contains("list docket entry"), "{error}");
+    }
 }

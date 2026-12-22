@@ -111,3 +111,23 @@ fn write_renamed_manifest(path: &PathBuf, new_code: &str) -> Result<()> {
     staged.persist(path).context("write navigator.yaml")?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_code_the_manifest_cannot_record_leaves_the_file_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("navigator.yaml");
+        assert!(write_renamed_manifest(&path, "renamed").is_err());
+        let original = "project:\n  name: sample\n  host: site.example.test\n";
+        std::fs::write(&path, original).unwrap();
+        for code in ["~", "[", "Not A Slug"] {
+            assert!(write_renamed_manifest(&path, code).is_err(), "{code}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
+        let error = write_renamed_manifest(&path, "renamed").unwrap_err();
+        assert!(error.to_string().starts_with("Y016 (1): "), "{error}");
+    }
+}

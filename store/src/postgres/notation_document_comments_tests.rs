@@ -19,8 +19,8 @@ struct Fixture {
     storage: std::sync::Arc<dyn cloud::StorageService>,
     _dir: tempfile::TempDir,
 }
-async fn fixture() -> Option<Fixture> {
-    let (options, name) = fresh_schema().await?;
+async fn fixture() -> Fixture {
+    let (options, name) = fresh_schema().await;
     let pg = connect(&options, &name).await;
     activate_application(&pg).await;
     let (person, note, _) = workflow_fixture(&pg).await;
@@ -63,7 +63,7 @@ async fn fixture() -> Option<Fixture> {
         .id
     })
     .await;
-    Some(Fixture {
+    Fixture {
         pg,
         person,
         note,
@@ -71,7 +71,7 @@ async fn fixture() -> Option<Fixture> {
         version,
         storage,
         _dir: dir,
-    })
+    }
 }
 async fn child(f: &Fixture, parent: Uuid) -> Uuid {
     let markdown = format!("# Revised {parent}");
@@ -96,9 +96,7 @@ async fn child(f: &Fixture, parent: Uuid) -> Uuid {
 }
 #[tokio::test]
 async fn comments_keep_version_scope_and_historical_review_admission() {
-    let Some(f) = fixture().await else {
-        return;
-    };
+    let f = fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(f.pg.clone(),async {
         assert!(documents::all_comments_decided(&db,f.project,f.note,f.version).await.unwrap());
@@ -123,9 +121,7 @@ async fn comments_keep_version_scope_and_historical_review_admission() {
 }
 #[tokio::test]
 async fn carry_comments_checks_lineage_and_preserves_anchor_decisions() {
-    let Some(f) = fixture().await else {
-        return;
-    };
+    let f = fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(f.pg.clone(), async {
         let kept =
@@ -205,9 +201,7 @@ async fn carry_comments_checks_lineage_and_preserves_anchor_decisions() {
 }
 #[tokio::test]
 async fn concurrent_comment_decisions_record_exactly_one_pinned_event() {
-    let Some(f) = fixture().await else {
-        return;
-    };
+    let f = fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(f.pg.clone(),async {
         let id=documents::add_comment(&db,f.project,f.note,f.version,"anchor",f.person,"private synthetic text").await.unwrap();
@@ -228,9 +222,7 @@ async fn concurrent_comment_decisions_record_exactly_one_pinned_event() {
 }
 #[tokio::test]
 async fn failed_review_event_rolls_back_the_comment_decision() {
-    let Some(f) = fixture().await else {
-        return;
-    };
+    let f = fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(f.pg.clone(),async {
         let id=documents::add_comment(&db,f.project,f.note,f.version,"anchor",f.person,"rollback").await.unwrap();
@@ -243,9 +235,7 @@ async fn failed_review_event_rolls_back_the_comment_decision() {
 
 #[tokio::test]
 async fn missing_history_refuses_comment_writes_without_source_fallback() {
-    let Some(f) = fixture().await else {
-        return;
-    };
+    let f = fixture().await;
     let db = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(f.pg.clone(), async {
         sqlx::query(

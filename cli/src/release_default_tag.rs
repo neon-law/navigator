@@ -150,4 +150,14 @@ mod tests {
         let error = suggest(utc(2026, 8, 22), repo.path(), true).expect_err("no origin to fetch");
         assert!(format!("{error:#}").contains("fetch"));
     }
+
+    #[test]
+    fn a_suggestion_and_an_exhausted_year_both_succeed() {
+        let now = utc(2026, 8, 22);
+        let fresh = repo_with_tags(&[]);
+        assert_eq!(run(now, fresh.path(), false), ExitCode::SUCCESS);
+        let far = repo_with_tags(&["99.1.1"]);
+        assert_eq!(suggest(now, far.path(), false).unwrap(), None);
+        assert_eq!(run(now, far.path(), false), ExitCode::SUCCESS);
+    }
 }

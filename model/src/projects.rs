@@ -376,4 +376,118 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn calendar_titles_carry_the_project_code_once() {
+        use super::calendar_event_title;
+        assert_eq!(
+            calendar_event_title("sample-estate", " Hearing "),
+            "sample-estate: Hearing"
+        );
+        assert_eq!(
+            calendar_event_title("sample-estate", "sample-estate: Hearing"),
+            "sample-estate: Hearing"
+        );
+        assert_eq!(
+            calendar_event_title("sample-estate", "Hearing - sample-estate"),
+            "sample-estate: Hearing"
+        );
+        assert_eq!(
+            calendar_event_title("sample-estate", "sample-estate:"),
+            "sample-estate: Untitled event"
+        );
+    }
+
+    #[test]
+    fn links_and_provider_ids_refuse_anything_that_is_not_one_safe_token() {
+        use super::{
+            drive_folder_id_from_input, is_valid_calendar_id, is_valid_drive_folder_id,
+            is_valid_repository_url, is_valid_resource_url,
+        };
+        assert!(is_valid_resource_url("https://example.com/shared/folder"));
+        for url in [
+            "",
+            "https://example.com/a b",
+            "javascript:alert(1)",
+            "https://example.com",
+            "https://example.com/",
+            "https://someone@example.com/repository",
+            "https:///repository",
+        ] {
+            assert!(!is_valid_resource_url(url) && !is_valid_repository_url(url));
+        }
+        assert!(is_valid_drive_folder_id("1AbC-dEf_9"));
+        for id in ["", "a/b", "a?b", &"a".repeat(129)] {
+            assert!(!is_valid_drive_folder_id(id), "{id}");
+        }
+        assert!(is_valid_calendar_id("c_abc123+matter@calendar.example.com"));
+        for id in ["", "a/b", "a b", &"a".repeat(256)] {
+            assert!(!is_valid_calendar_id(id), "{id}");
+        }
+        for input in [
+            " 1AbC-dEf_9 ",
+            "https://drive.google.com/drive/folders/1AbC-dEf_9",
+            "https://drive.google.com/drive/u/0/folders/1AbC-dEf_9?usp=sharing",
+            "https://drive.google.com/open?id=1AbC-dEf_9",
+            "http://drive.google.com/folderview?usp=sharing&id=1AbC-dEf_9",
+        ] {
+            assert_eq!(
+                drive_folder_id_from_input(input).as_deref(),
+                Some("1AbC-dEf_9"),
+            );
+        }
+        for input in [
+            "not a link",
+            "ftp://drive.google.com/drive/folders/1AbC",
+            "https://docs.example.com/drive/folders/1AbC",
+            "https://drive.google.com/open?usp=sharing",
+            "https://drive.google.com/file/d/1AbC",
+            "https://drive.google.com/drive/folders/1Ab%20C",
+            "mailto:folder@example.com",
+        ] {
+            assert_eq!(drive_folder_id_from_input(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn closure_reasons_round_trip_and_split_pitch_from_active_closes() {
+        use super::ClosureReason;
+        for (reason, stored, pitch) in [
+            (ClosureReason::PitchDeclined, "pitch_declined", true),
+            (ClosureReason::PitchLapsed, "pitch_lapsed", true),
+            (ClosureReason::PitchWithdrawn, "pitch_withdrawn", true),
+            (ClosureReason::PitchSuperseded, "pitch_superseded", true),
+            (
+                ClosureReason::EngagementCompleted,
+                "engagement_completed",
+                false,
+            ),
+            (ClosureReason::ClientTerminated, "client_terminated", false),
+            (ClosureReason::FirmWithdrew, "firm_withdrew", false),
+        ] {
+            assert_eq!(reason.as_str(), stored);
+            assert_eq!(stored.parse::<ClosureReason>(), Ok(reason));
+            assert_eq!((reason.is_pitch(), reason.is_active()), (pitch, !pitch));
+        }
+        assert_eq!(
+            "abandoned".parse::<ClosureReason>().unwrap_err(),
+            "unknown closure reason `abandoned`"
+        );
+    }
+
+    #[test]
+    fn a_recorded_repository_url_is_refused_when_it_or_the_forge_root_does_not_parse() {
+        assert_eq!(
+            recorded_repository_url_refusal("https://", "sample-matter", None),
+            Some(RECORDED_REPOSITORY_URL_FORM)
+        );
+        assert_eq!(
+            recorded_repository_url_refusal(
+                "https://forge.example.test/sample-firm/sample-matter",
+                "sample-matter",
+                Some("not a forge root"),
+            ),
+            Some(RECORDED_REPOSITORY_URL_OFF_FORGE)
+        );
+    }
 }

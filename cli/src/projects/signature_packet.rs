@@ -1541,4 +1541,215 @@ mod tests {
             ExitCode::FAILURE
         );
     }
+
+    /// A part or a spec that cannot be read, parsed, or measured is refused by
+    /// the name the lawyer gave it.
+    #[test]
+    fn an_unusable_spec_or_part_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let missing = root.join("packet.yaml");
+        let said = |result: Result<(Spec, Packet)>| result.err().unwrap().to_string();
+        assert_eq!(
+            said(assemble(&missing)),
+            format!("read {}", missing.display())
+        );
+        write(root, "packet.yaml", b"parts: [");
+        assert_eq!(
+            said(assemble(&missing)),
+            format!("parse {}", missing.display())
+        );
+
+        write(root, "broken.pdf", b"not a PDF");
+        write(root, "clause.md", b"---\nkind: letter\nclauses:\n  sample: {source: no_such_clause@1}\n---\n{{> sample}}\n");
+        write(root, "notes.txt", b"text");
+        for (name, reason) in [
+            ("absent.pdf", "read absent.pdf"),
+            ("broken.pdf", "broken.pdf: "),
+            ("absent.md", "read absent.md"),
+            ("clause.md", "clause.md: "),
+            ("notes.txt", "a packet part is a .md document or a .pdf"),
+        ] {
+            let error = render_part(&root.join(name), Path::new(name))
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains(reason), "{name}: {error:#}");
+        }
+        let part = |bytes: &[u8]| Rendered {
+            label: "sample part".into(),
+            bytes: bytes.to_vec(),
+            declared: None,
+            inputs: Vec::new(),
+        };
+        let error = place(&[part(b"not a PDF")]).err().unwrap();
+        assert!(error.to_string().starts_with("sample part: "), "{error:#}");
+        let unmeasured = pdf::TextToken {
+            rect: None,
+            ..token("nlsig-client-signature-1")
+        };
+        let error = check_part(
+            "letter",
+            &[line("nlsig-client-signature-1")],
+            &[unmeasured],
+            0,
+        );
+        assert!(error
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("cannot be measured"));
+    }
+
+    /// A placement outside the page, a choice field, and an unreadable field file
+    /// each say which one.
+    #[test]
+    fn field_files_and_choices_are_named_in_errors_and_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = pdf::render("A single reviewed page").unwrap();
+        let sign = ["client@example.test=1,40,150".to_owned()];
+        let (spec, mut packet) = reviewed_pdf("notice.pdf", bytes, &sign, &[]).unwrap();
+        let fields = dir.path().join("fields.yaml");
+        let error = read_field_spec(Some(&fields), &spec, &packet).unwrap_err();
+        assert_eq!(error.to_string(), format!("read {}", fields.display()));
+        std::fs::write(&fields, "fields: {").unwrap();
+        let error = read_field_spec(Some(&fields), &spec, &packet).unwrap_err();
+        assert_eq!(error.to_string(), format!("parse {}", fields.display()));
+        std::fs::write(
+            &fields,
+            "fields:\n  - role: signer-1\n    kind: radio\n    label: plan\n    choices:\n      - value: monthly\n        position: {page: 1, x: 80, y: 240}\n      - value: yearly\n        position: {page: 1, x: 80, y: 280}\n",
+        )
+        .unwrap();
+        let read = read_field_spec(Some(&fields), &spec, &packet).unwrap();
+        let table = input_field_table(&read.fields);
+        assert!(table.contains("plan (monthly)"), "{table}");
+        packet.placements[0].tab_x = -1;
+        let error = verify_pdf_geometry(&packet, &[]).unwrap_err();
+        assert!(error.to_string().contains("outside page 1"), "{error:#}");
+
+        let draft = dir.path().join("letter.md");
+        std::fs::write(&draft, b"\xff").unwrap();
+        let source = draft.to_str().unwrap();
+        let error = onboarding_retainer(source).unwrap_err();
+        assert_eq!(error.to_string(), format!("read {source}"));
+        let (_, packet) = reviewed_pdf(
+            "notice.pdf",
+            pdf::render("Page").unwrap(),
+            &[
+                "client@example.test=1,40,150".into(),
+                "CLIENT@example.test=1,40,250".into(),
+            ],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(packet.placements[1].role, "signer-1");
+    }
+
+    /// The review link opens only over HTTPS; without a browser it is printed.
+    #[tokio::test]
+    async fn the_review_link_must_be_https_and_is_printed_without_a_browser() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_review_link_must_be_https_and_is_printed_without_a_browser"
+        )) {
+            return;
+        }
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([])).await;
+        let host = server.uri();
+        let empty = tempfile::tempdir().unwrap();
+        std::env::set_var("PATH", empty.path());
+        let draft = || serde_json::json!({"fields": []});
+        let error = submit_draft(Some("http://127.0.0.1:1"), None, draft(), true).await;
+        assert!(error.is_err());
+        for (url, outcome) in [
+            (Some("https://docusign.example.test/review"), ""),
+            (
+                Some("http://docusign.example.test/review"),
+                "secure DocuSign",
+            ),
+            (Some("not a link"), "relative URL"),
+            (None, ""),
+        ] {
+            let _answer = wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"envelopeId": "e-1", "status": "created", "senderViewUrl": url}),
+                ))
+                .mount_as_scoped(&server)
+                .await;
+            let result = submit_draft(Some(&host), None, draft(), true).await;
+            let said = result.map_or_else(|error| error.to_string(), |()| String::new());
+            assert!(said.contains(outcome), "{said}");
+            assert_eq!(said.is_empty(), outcome.is_empty(), "{said}");
+        }
+    }
+
+    /// A reviewed court form travels with the draft it was checked against, and an
+    /// output path that cannot be written is named.
+    #[tokio::test]
+    async fn a_reviewed_form_is_sent_with_its_draft_and_an_unwritable_packet_is_named() {
+        let id = uuid::Uuid::now_v7();
+        let (server, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "matter"}]))
+                .await;
+        crate::projects::test_login::answer(
+            &server,
+            "POST",
+            "/app/api/envelopes",
+            200,
+            serde_json::json!({"envelopeId": "e-1", "status": "created", "fieldsVerified": true}),
+        )
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("form.pdf");
+        let bytes = pdf::render("Synthetic form").unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let fields = dir.path().join("fields.yaml");
+        std::fs::write(
+            &fields,
+            format!(
+                "reviewed_form:\n  court_profile: sample-court\n  form_id: SAMPLE-01\n  revision: '1'\n  sha256: {}\nfields: []\n",
+                model::documents::sha256_hex(&bytes)
+            ),
+        )
+        .unwrap();
+        let host = server.uri();
+        let sign = ["signer@example.test=1,90,140".to_owned()];
+        let prepared = prepare_pdf_with_fields(
+            Some(&host),
+            "matter",
+            &path,
+            &sign,
+            &[],
+            false,
+            true,
+            None,
+            PdfFieldOptions {
+                spec: Some(&fields),
+                dry_run: false,
+            },
+        )
+        .await;
+        assert_eq!(prepared, ExitCode::SUCCESS);
+        let requests = server.received_requests().await.unwrap();
+        let sent: serde_json::Value = requests.last().unwrap().body_json().unwrap();
+        assert_eq!(sent["reviewed_form"]["form_id"], "SAMPLE-01");
+        assert_eq!(sent["filing"], true);
+        let nameless = prepare_pdf(
+            Some(&host),
+            "matter",
+            Path::new(".."),
+            &sign,
+            &[],
+            false,
+            false,
+            None,
+        );
+        assert_eq!(nameless.await, ExitCode::FAILURE);
+
+        write(dir.path(), "part.pdf", &bytes);
+        let packet = spec(dir.path(), "  - file: part.pdf\n");
+        let error = run_inner(None, &packet, Some(dir.path()), false)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), format!("write {}", dir.path().display()));
+    }
 }

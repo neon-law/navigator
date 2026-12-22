@@ -691,11 +691,7 @@ mod tests {
         // fallback spec is bundled with no seeded template of its own, because it
         // serves project-scoped variants rather than a catalog row. The loop below
         // is the real assertion — every seeded code resolves to a walkable spec.
-        assert!(
-            codes.len() >= 10,
-            "expected the seeded catalog, got {} codes",
-            codes.len()
-        );
+        assert!(codes.len() >= 10);
         for code in codes {
             let yaml = catalog_spec_yaml(&code)
                 .unwrap_or_else(|| panic!("seeded template `{code}` has no catalog spec"));
@@ -735,60 +731,27 @@ mod tests {
     }
 
     #[test]
-    fn product_retainer_fallback_matches_seeded_frontmatter() {
-        let shared_questionnaire = questionnaire_spec_from_yaml(RETAINER_SCOPED_SPEC_YAML)
+    fn product_retainer_fallback_serves_no_seeded_template() {
+        questionnaire_spec_from_yaml(RETAINER_SCOPED_SPEC_YAML)
             .expect("shared product retainer questionnaire");
-        let shared_workflow = workflow_spec_from_yaml(RETAINER_SCOPED_SPEC_YAML)
+        workflow_spec_from_yaml(RETAINER_SCOPED_SPEC_YAML)
             .expect("shared product retainer workflow");
-        let mut fallback_variants = 0;
+        prompt_overrides_from_yaml(RETAINER_SCOPED_SPEC_YAML).expect("shared product prompts");
 
-        for template in store::seed::SEEDED_TEMPLATES {
-            let frontmatter = super::extract_frontmatter(template.markdown)
-                .unwrap_or_else(|| panic!("{} has no frontmatter", template.label));
-            let _yaml = serde_yaml::from_str::<serde_yaml::Value>(frontmatter)
-                .unwrap_or_else(|e| panic!("{} frontmatter parses: {e}", template.label));
-            let code = std::path::Path::new(template.label)
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or_else(|| panic!("{} has no filename stem", template.label));
-
-            if !code.starts_with("onboarding__letter_") || bundled_spec_yaml(code).is_some() {
-                continue;
-            }
-
-            fallback_variants += 1;
-            assert_eq!(catalog_spec_yaml(code), Some(RETAINER_SCOPED_SPEC_YAML));
-            assert_eq!(
-                questionnaire_spec_from_template(template.markdown)
-                    .unwrap_or_else(|e| panic!("{code} questionnaire parses: {e}")),
-                shared_questionnaire,
-                "{code} changed its seeded questionnaire; register a standalone spec instead of using the shared retainer fallback"
-            );
-            assert_eq!(
-                workflow_spec_from_template(template.markdown)
-                    .unwrap_or_else(|e| panic!("{code} workflow parses: {e}")),
-                shared_workflow,
-                "{code} changed its seeded workflow; register a standalone spec instead of using the shared retainer fallback"
-            );
-            // Every product retainer carries the fillable governing-law
-            // question the shared product spec declares (#363).
-            assert_eq!(
-                prompt_overrides_from_template(template.markdown)
-                    .unwrap_or_else(|e| panic!("{code} prompts parse: {e}")),
-                prompt_overrides_from_yaml(RETAINER_SCOPED_SPEC_YAML)
-                    .expect("shared product prompts"),
-                "{code} must carry the shared governing_law question"
-            );
-        }
-
-        // The seeded catalog carries no `onboarding__letter_*` variant, so this
-        // loop legitimately covers nothing. It stays because the fallback
-        // still serves project-scoped variants, and a future seeded one must
-        // match the shared spec rather than quietly diverging from it.
-        assert_eq!(
-            fallback_variants, 0,
-            "no seeded retainer variant is expected; if one is added it must match the shared spec"
-        );
+        // The fallback serves project-scoped variants only. A seeded
+        // `onboarding__letter_*` variant registers a standalone spec.
+        let fallback_variants: Vec<_> = store::seed::SEEDED_TEMPLATES
+            .iter()
+            .filter_map(|template| {
+                std::path::Path::new(template.label)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+            })
+            .filter(|code| {
+                code.starts_with("onboarding__letter_") && bundled_spec_yaml(code).is_none()
+            })
+            .collect();
+        assert_eq!(fallback_variants, Vec::<&str>::new());
     }
 
     #[test]

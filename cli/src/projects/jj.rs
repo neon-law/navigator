@@ -349,4 +349,19 @@ mod tests {
         let error = require_macos("linux").unwrap_err();
         assert!(error.to_string().contains("macOS only"), "{error}");
     }
+
+    #[test]
+    fn an_unknown_signing_format_uses_gpg_and_a_missing_jj_is_named() {
+        let identity = GitIdentity {
+            sign_commits: true,
+            signing_format: Some("openpgp".into()),
+            ..author()
+        };
+        let settings = jj_settings(&identity).unwrap();
+        assert!(settings.iter().any(|(_, value)| value == "gpg"));
+        let dir = tempfile::tempdir().unwrap();
+        let absent = Command::new(dir.path().join("absent"));
+        let error = command_output(absent, dir.path(), &["log"]).unwrap_err();
+        assert_eq!(error.to_string(), "run jj log");
+    }
 }

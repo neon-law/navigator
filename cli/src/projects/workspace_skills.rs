@@ -1731,6 +1731,65 @@ async fn remove_unused_libraries(
 mod tests {
     use super::*;
 
+    /// The Codex override is written only where Git ignores it: a release
+    /// sync waits for the bump's ignore rule, any other sync names the fix, a
+    /// preserved owner is kept, and a path that is not a file is left alone.
+    #[test]
+    fn a_codex_override_waits_for_its_ignore_rule_and_keeps_a_preserved_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let rules = root.path().join(FIRM_DIRECTORY).join("sample");
+        std::fs::create_dir_all(&rules).unwrap();
+        std::fs::write(rules.join("AGENTS.md"), "# Firm rules\n").unwrap();
+        let dir = root.path().join("matter");
+        std::fs::create_dir(&dir).unwrap();
+        super::super::lifecycle::git_text(&dir, &["init", "-q"]).unwrap();
+        std::fs::write(dir.join("AGENTS.md"), "# Project rules\n").unwrap();
+        let checkout = Checkout {
+            dir: dir.clone(),
+            code: "matter".into(),
+            host: None,
+            firm: None,
+        };
+        let sync = |release: bool, firm: Option<&str>, preserve: bool| {
+            let mut report = Report::default();
+            let mut io = Writer {
+                dry_run: false,
+                release,
+                report: &mut report,
+            };
+            sync_codex_override(&mut io, root.path(), &checkout, firm, preserve).unwrap();
+            report
+        };
+        let label = format!("matter/{CODEX_OVERRIDE}");
+        let unignored = sync(false, Some("sample"), false);
+        assert_eq!(unignored.missing.len(), 1);
+        assert!(unignored.missing[0].starts_with(&format!("{label} must be untracked and ignored")));
+        let bumping = sync(true, Some("sample"), false);
+        assert!(bumping.missing.is_empty());
+        assert_eq!(
+            bumping.pending,
+            [format!("{label} is covered once the bump lands")]
+        );
+        assert!(!dir.join(CODEX_OVERRIDE).exists());
+
+        let owned = format!("{CODEX_OWNER_PREFIX}sample -->\n");
+        std::fs::write(dir.join(CODEX_OVERRIDE), &owned).unwrap();
+        assert!(sync(false, None, true).changes.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(CODEX_OVERRIDE)).unwrap(),
+            owned
+        );
+        std::fs::remove_file(dir.join(CODEX_OVERRIDE)).unwrap();
+        std::fs::create_dir(dir.join(CODEX_OVERRIDE)).unwrap();
+        let managed = sync(false, Some("sample"), false);
+        assert_eq!(
+            managed.missing,
+            [format!(
+                "{label} is locally managed and takes precedence in Codex"
+            )]
+        );
+    }
+
     #[test]
     fn a_distinct_rules_binding_does_not_replace_the_clause_library() {
         let library = "https://forge.example.test/sample/library.git";
@@ -3137,5 +3196,294 @@ mod tests {
         assert!(std::fs::symlink_metadata(rules.join("AGENTS.md")).is_err());
         assert!(!root.path().join(SKILLS).join("sample-firm").exists());
         assert!(library.is_dir());
+    }
+
+    /// Each path a pass cannot write stops it with an error, whatever layer the
+    /// path belongs to.
+    #[test]
+    fn a_pass_stops_at_the_first_path_it_cannot_write() {
+        let prepared = |blocked: &str| {
+            let root = tempfile::tempdir().unwrap();
+            project(root.path(), "alpha-matter", "sample");
+            firm_skill(root.path(), "sample", "certified-mail", "A vendor\n");
+            std::fs::write(root.path().join(".firm/sample/AGENTS.md"), "# Rules\n").unwrap();
+            let path = root.path().join(blocked);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "a file where a folder belongs\n").unwrap();
+            root
+        };
+        let scope = firms(&[("alpha-matter", "sample")]);
+        for blocked in [
+            ".agents/skills/sample",
+            CLAUDE_SKILLS,
+            "alpha-matter/.claude/skills",
+            "alpha-matter/.claude/rules",
+        ] {
+            let root = prepared(blocked);
+            let run =
+                |dry_run| materialize(root.path(), GENERIC, &scope, &BTreeSet::new(), dry_run);
+            assert!(run(true).is_ok(), "{blocked}");
+            assert!(run(false).is_err(), "{blocked}");
+            assert!(root.path().join(blocked).is_file(), "{blocked}");
+        }
+
+        let owned = |root: &Path, listing: &str| {
+            std::fs::create_dir_all(root.join(SKILLS)).unwrap();
+            std::fs::write(root.join(SKILLS).join(OWNED_FILE), listing).unwrap();
+        };
+        let root = prepared(".agents/skills/retired");
+        owned(root.path(), "skill:retired\nfirm:absent\n");
+        let run = |root: &Path| materialize(root, GENERIC, &scope, &BTreeSet::new(), false);
+        let error = run(root.path()).unwrap_err();
+        assert!(error.to_string().starts_with("remove "), "{error:#}");
+
+        let root = prepared("unrelated.txt");
+        let (name, _) = GENERIC[0];
+        owned(root.path(), &format!("skill:{name}\n"));
+        std::fs::create_dir_all(root.path().join(SKILLS).join(name).join("SKILL.md")).unwrap();
+        let error = run(root.path()).unwrap_err();
+        assert!(error.to_string().starts_with("write "), "{error:#}");
+
+        // A Firm-prefixed alias can exceed what the filesystem allows for a name.
+        let root = prepared("unrelated.txt");
+        firm_skill(root.path(), "sample", &"a".repeat(252), "Long\n");
+        let error = run(root.path()).unwrap_err();
+        assert!(error.to_string().starts_with("link "), "{error:#}");
+    }
+
+    /// A skill folder that is hidden or whose `SKILL.md` is not a file is not
+    /// linked, and a link that resolves nowhere is reported.
+    #[test]
+    fn unusable_skills_and_dangling_links_are_reported() {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path(), "alpha-matter", "sample");
+        firm_skill(root.path(), "sample", "certified-mail", "A vendor\n");
+        let skills = root.path().join(".firm/sample/skills");
+        std::fs::create_dir_all(skills.join(".cache")).unwrap();
+        std::fs::create_dir_all(skills.join("broken/SKILL.md")).unwrap();
+        let elsewhere = root.path().join("elsewhere/deeper/still");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        symlink(&elsewhere, root.path().join("alpha-matter/.claude")).unwrap();
+        let scope = firms(&[("alpha-matter", "sample")]);
+        let report = materialize(root.path(), GENERIC, &scope, &BTreeSet::new(), false).unwrap();
+        let missing = report.missing.join("\n");
+        assert!(
+            missing.contains(".firm/sample/skills/broken has no SKILL.md"),
+            "{missing}"
+        );
+        assert!(
+            missing.contains("certified-mail does not resolve to SKILL.md"),
+            "{missing}"
+        );
+        assert!(!missing.contains(".cache"), "{missing}");
+        assert_eq!(firm_rules_path(root.path(), "Not A Slug"), None);
+    }
+
+    /// A dry run counts every stale file a pass would remove and removes none.
+    #[test]
+    fn a_dry_run_names_stale_files_without_removing_them() {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path(), "alpha-matter", "sample");
+        firm_skill(root.path(), "sample", "certified-mail", "A vendor\n");
+        let release = project_scaffold::WORKSPACE_SKILLS;
+        let (name, extra) = release
+            .iter()
+            .find_map(|(name, _)| {
+                let files = project_scaffold::workspace_skills::supporting_files(name);
+                files
+                    .first()
+                    .map(|(path, _)| (*name, Path::new(path).with_file_name("stale.txt")))
+            })
+            .unwrap();
+        let catalog: Vec<_> = release
+            .iter()
+            .filter(|(skill, _)| *skill == name)
+            .copied()
+            .collect();
+        let passing = [("sample", "---\nname: sample\n---\nRelease.\n"), catalog[0]];
+        let (unscoped, scope) = (BTreeMap::new(), firms(&[("alpha-matter", "sample")]));
+        let none = BTreeSet::new();
+        materialize(root.path(), &passing, &unscoped, &none, false).unwrap();
+        let stale = root.path().join(SKILLS).join(name).join(extra);
+        std::fs::write(&stale, "left over\n").unwrap();
+        let preview = materialize(root.path(), &catalog, &scope, &none, true).unwrap();
+        let changes = preview.changes.join("\n");
+        assert!(
+            changes.contains(&format!("remove stale {SKILLS}/sample/SKILL.md")),
+            "{changes}"
+        );
+        assert!(
+            changes.contains(&format!("update {SKILLS}/{name}: 1 supporting files")),
+            "{changes}"
+        );
+        assert!(stale.is_file());
+        materialize(root.path(), &catalog, &scope, &none, false).unwrap();
+        assert!(!stale.exists());
+    }
+
+    /// A release refreshes only the checkouts it names, and leaves one whose
+    /// ignore rules arrive with the bump for that bump.
+    #[test]
+    fn a_release_pass_touches_only_its_selected_checkouts() {
+        let root = tempfile::tempdir().unwrap();
+        for code in ["alpha-matter", "beta-matter"] {
+            project(root.path(), code, "sample");
+            let dir = root.path().join(code);
+            super::super::lifecycle::git_text(&dir, &["init", "-q"]).unwrap();
+            std::fs::write(dir.join(".gitignore"), "").unwrap();
+            // A folder of the checkout's own is not one of sync's links.
+            std::fs::create_dir_all(dir.join(CLAUDE_SKILLS).join("local")).unwrap();
+        }
+        let selected = BTreeSet::from(["alpha-matter".to_owned()]);
+        let none = BTreeMap::new();
+        let report = materialize_selected(
+            root.path(),
+            GENERIC,
+            &none,
+            &selected,
+            false,
+            Some(&selected),
+        )
+        .unwrap();
+        assert_eq!(report.pending.len(), 1, "{report:?}");
+        assert!(
+            report.pending[0].starts_with("alpha-matter: "),
+            "{report:?}"
+        );
+        let all = checkouts(root.path());
+        let hosts = selected_checkouts_by_host(&all, "https://example.test", Some(&selected));
+        assert_eq!(hosts["https://example.test"].len(), 1);
+        // A checkout whose host was not read this pass gets no connector.
+        let scope = firms(&[("alpha-matter", "sample")]);
+        let mut report = Report::default();
+        sync_firm_connectors(&all, &scope, &BTreeMap::new(), false, false, &mut report).unwrap();
+        assert!(
+            report.changes.is_empty() && report.missing.is_empty(),
+            "{report:?}"
+        );
+    }
+
+    /// Bindings that disagree are listed as each host states them; two hosts of
+    /// the preferred environment that agree settle it.
+    #[test]
+    fn conflicting_bindings_are_listed_as_each_host_states_them() {
+        let row = |rules: RulesBinding| FirmLibrary {
+            firm_id: None,
+            slug: "sample".into(),
+            repository_url: None,
+            rules_repository_url: rules,
+        };
+        let rules =
+            || RulesBinding::Configured("https://forge.example.test/sample/rules.git".into());
+        let choices = BTreeMap::from([
+            (
+                "https://a.example.test".to_owned(),
+                row(RulesBinding::Missing),
+            ),
+            (
+                "https://b.example.test".to_owned(),
+                row(RulesBinding::Unconfigured),
+            ),
+            ("https://c.example.test".to_owned(), row(rules())),
+        ]);
+        let mut report = Report::default();
+        assert!(preferred_source("sample", &choices, Some(false), &mut report).is_none());
+        assert!(report.missing[0].contains("(absent)"), "{report:?}");
+        assert!(
+            report.missing[0].contains("rules_repository_url=(unconfigured)"),
+            "{report:?}"
+        );
+    }
+
+    /// A Library the release cannot verify holds it, naming the Firm and why.
+    #[tokio::test]
+    async fn each_library_a_release_cannot_verify_holds_it() {
+        let source = |library_url: Option<&str>, url: Option<&str>| FirmRulesSource {
+            id: None,
+            url: url.map(str::to_owned),
+            library: false,
+            library_url: library_url.map(str::to_owned),
+        };
+        let refused = "https://forge.example.test/refused/library.git";
+        let firms = BTreeMap::from([
+            ("Not A Slug".to_owned(), source(Some(refused), None)),
+            ("refused".to_owned(), source(Some(refused), None)),
+            ("unbound".to_owned(), source(None, Some(refused))),
+            ("unconfigured".to_owned(), source(None, None)),
+            (
+                "unreachable".to_owned(),
+                source(Some("http://127.0.0.1:1/a/library.git"), None),
+            ),
+        ]);
+        let holds = firm_library_release_holds(&firms, |url| {
+            anyhow::ensure!(url != refused, "no session for this forge");
+            super::super::forge_forgejo::ForgejoForge::new(
+                "http://127.0.0.1:1",
+                "a/library",
+                "t".into(),
+            )
+        })
+        .await;
+        assert_eq!(holds.len(), 3, "{holds:?}");
+        assert!(holds[0].contains("no session for this forge"), "{holds:?}");
+        assert!(
+            holds[1].contains("no Firm Library repository is recorded"),
+            "{holds:?}"
+        );
+    }
+
+    /// A host that fails its Firm listing leaves its checkouts as they were.
+    #[tokio::test]
+    async fn a_failing_host_leaves_every_checkout_on_it_unresolved() {
+        let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+        let root = tempfile::tempdir().unwrap();
+        hosted(
+            root.path(),
+            "alpha",
+            Some(("http://127.0.0.1:1", Some("sample"))),
+        );
+        let all = checkouts(root.path());
+        let members: Vec<_> = all.iter().collect();
+        let mut report = Report::default();
+        let mut every_host_read = true;
+        let (firms, libraries, unresolved) = resolve_host_firms(
+            "http://127.0.0.1:1",
+            &members,
+            &mut report,
+            &mut every_host_read,
+        )
+        .await;
+        assert!(firms.is_empty() && libraries.is_empty() && !every_host_read);
+        assert_eq!(
+            unresolved,
+            BTreeSet::from(["alpha".to_owned()]),
+            "{report:?}"
+        );
+
+        // A connector file that is not text is an error, not an empty config.
+        let config = root.path().join("alpha/.codex/config.toml");
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, b"\xff").unwrap();
+        let alpha = root.path().join("alpha");
+        assert!(
+            sync_firm_connector(&alpha, "https://a.example.test", false, false, &mut report)
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blocked_workspace_and_a_bracketed_host_are_named_for_sign_in() {
+        use crate::projects::workspace_sessions::check;
+        let dir = tempfile::tempdir().unwrap();
+        let _login = crate::projects::test_login::signed_in("https://site.example.test").await;
+        let error = check(dir.path(), Some("http://[::1]:9"), true)
+            .await
+            .unwrap_err();
+        let hint = "navigator site login --host 'http://[::1]:9'";
+        assert!(error.to_string().contains(hint), "{error}");
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"a file").unwrap();
+        assert!(check(&file, None, true).await.is_err());
+        assert!(check(&file.join("below"), None, true).await.is_err());
     }
 }

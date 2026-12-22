@@ -1228,7 +1228,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_filing_record_reads_back_and_clears() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let mut input = task_input(None);
@@ -1260,7 +1260,7 @@ mod tests {
 
         #[tokio::test]
         async fn editing_and_deleting_are_scoped_and_audited() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1333,7 +1333,7 @@ mod tests {
 
         #[tokio::test]
         async fn assignment_requires_a_project_participant() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1376,7 +1376,7 @@ mod tests {
 
         #[tokio::test]
         async fn transitions_move_one_step_forward_and_done_is_retained() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1424,7 +1424,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_fresh_check_off_can_be_undone_by_its_author_only() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1476,7 +1476,7 @@ mod tests {
         /// A filed Document on `project_id`, the evidence a Resolution cites.
         #[tokio::test]
         async fn repeating_an_assignee_is_a_no_op_and_none_clears_it() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1500,7 +1500,7 @@ mod tests {
 
         #[tokio::test]
         async fn undo_returns_a_check_off_made_after_separate_work_to_in_progress() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1528,7 +1528,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_deletion_in_google_checks_off_a_task_and_leaves_its_note() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;
@@ -1583,7 +1583,7 @@ mod tests {
 
         #[tokio::test]
         async fn completing_with_a_resolution_cites_a_filed_document_in_one_audited_write() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let document = filed_document(&pg, seed.project_id).await;
@@ -1634,7 +1634,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_blocker_on_an_open_task_keeps_its_state_and_due_date() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let mut input = task_input(None);
@@ -1697,7 +1697,7 @@ mod tests {
 
         #[tokio::test]
         async fn evidence_from_another_project_is_refused_and_nothing_changes() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let other = seed_project(&pg).await;
@@ -1741,7 +1741,7 @@ mod tests {
 
         #[tokio::test]
         async fn malformed_or_misplaced_blockers_are_refused() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let other = seed_project(&pg).await;
@@ -1780,7 +1780,7 @@ mod tests {
 
         #[tokio::test]
         async fn malformed_or_misplaced_resolutions_are_refused() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let other = seed_project(&pg).await;
@@ -1869,7 +1869,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_correction_and_a_reopen_append_history_and_never_overwrite_it() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let document = filed_document(&pg, seed.project_id).await;
@@ -1941,7 +1941,7 @@ mod tests {
 
         #[tokio::test]
         async fn every_mutation_appends_an_audited_event() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let actor = person(&pg, "Actor").await;

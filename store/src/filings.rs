@@ -156,4 +156,47 @@ pub async fn for_notation(
 }
 
 #[cfg(test)]
-mod tests {}
+mod tests {
+    use super::{for_notation, record, FilingError, NewFiling};
+    use crate::application_store::ApplicationStore;
+
+    #[tokio::test]
+    async fn filings_read_back_oldest_first_and_an_unreadable_instant_is_refused() {
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let notation = crate::test_support::seed_notation(&db).await;
+            let filing = |kind, submitted_at| NewFiling {
+                notation_id: notation,
+                kind,
+                office: "Nevada Secretary of State",
+                summary: "Synthetic annual list",
+                reference: Some("NV-0001"),
+                submitted_at,
+            };
+            let first = record(&db, &filing("annual_list", "2026-10-01T09:00:00-07:00"))
+                .await
+                .unwrap();
+            let second = record(&db, &filing("amendment", "2026-10-02T16:00:00Z"))
+                .await
+                .unwrap();
+            assert!(matches!(
+                record(&db, &filing("annual_list", "yesterday")).await,
+                Err(FilingError::SubmittedAt(text)) if text == "yesterday"
+            ));
+
+            let listed = for_notation(&db, notation).await.unwrap();
+            let ids: Vec<_> = listed.iter().map(|filing| filing.id).collect();
+            assert_eq!(ids, [first, second]);
+            assert_eq!(listed[0].submitted_at, "2026-10-01T16:00:00+00:00");
+            assert_eq!(
+                (listed[0].kind.as_str(), listed[0].reference.as_deref()),
+                ("annual_list", Some("NV-0001"))
+            );
+            assert!(for_notation(&db, uuid::Uuid::now_v7())
+                .await
+                .unwrap()
+                .is_empty());
+        })
+        .await;
+    }
+}

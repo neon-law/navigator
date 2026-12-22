@@ -131,9 +131,7 @@ mod tests {
 
     #[tokio::test]
     async fn mint_then_validate_resolves_identity_and_scope() {
-        let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-            return;
-        };
+        let (options, database) = crate::postgres::fixtures::fresh_schema().await;
         let pg = crate::postgres::fixtures::connect(&options, &database).await;
         crate::postgres::fixtures::activate_family(
             &pg,

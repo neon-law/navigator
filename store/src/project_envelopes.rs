@@ -220,9 +220,7 @@ mod tests {
 
     #[tokio::test]
     async fn later_progress_survives_replay_and_stays_on_the_matched_project() {
-        let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-            return;
-        };
+        let (options, database) = crate::postgres::fixtures::fresh_schema().await;
         let pg = crate::postgres::fixtures::connect(&options, &database).await;
         let (_, notation, _) = workflow_fixture(&pg).await;
         let (firm, project) = firm_for_notation(&pg, notation).await;
@@ -272,9 +270,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_prepared_onboarding_packet_keeps_its_kind_and_retainer_through_provider_reads() {
-        let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-            return;
-        };
+        let (options, database) = crate::postgres::fixtures::fresh_schema().await;
         let pg = crate::postgres::fixtures::connect(&options, &database).await;
         let (_, notation, _) = workflow_fixture(&pg).await;
         let (firm, project) = firm_for_notation(&pg, notation).await;

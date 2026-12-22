@@ -748,6 +748,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failing_forge_is_named_and_a_shared_email_matches_no_single_account() {
+        let failing = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&failing)
+            .await;
+        assert!(matches!(
+            client(&failing).verify_identity().await,
+            Err(KeySyncError::Api { action, status: 500 })
+                if action == "reading the key-sync identity"
+        ));
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/admin/users"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"login": "first-account", "email": "shared@example.test"},
+                {"login": "second-account", "email": "Shared@example.test"},
+            ])))
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            client(&server)
+                .find_login_by_email("shared@example.test")
+                .await,
+            Err(KeySyncError::AmbiguousAccount)
+        ));
+    }
+
+    #[tokio::test]
     async fn no_forgejo_account_yet_is_reported_not_an_error() {
         let server = MockServer::start().await;
         identity(&server, "navigator-key-sync").await;

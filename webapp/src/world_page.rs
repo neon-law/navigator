@@ -893,6 +893,50 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_form_stages_people_and_reads_their_resolution_back() {
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new_with_props(
+            BirthFormSection,
+            BirthFormSectionProps {
+                country_names: vec!["United Kingdom".to_string()],
+            },
+        ));
+        page.form("input", 2, "Synthetic Explorer");
+        page.form("input", 1, "2000-01-01");
+        page.form("input", 0, "London");
+        page.form("change", 1, "United Kingdom");
+        page.form("change", 0, "");
+        page.form("input", 3, "12:00");
+        let html = page.html();
+        assert!(
+            html.contains(r#"value="12:00""#) && html.contains(r#"value="London""#),
+            "{html}"
+        );
+
+        page.click(1);
+        assert!(page.html().contains("Remove Person 2"));
+        page.click(0);
+        let html = page.html();
+        assert!(
+            html.contains("Birth place resolved: London, United Kingdom"),
+            "{html}"
+        );
+        assert!(html.contains("Birth date: Enter the birth date"), "{html}");
+        assert!(html.contains("Resolve birth details"), "{html}");
+
+        page.click(2);
+        assert!(!page.html().contains("Remove Person 2"));
+        for _ in 1..MAX_PEOPLE {
+            page.click(1);
+        }
+        let html = page.html();
+        assert!(
+            html.contains("Remove Person 5") && !html.contains("Add another person"),
+            "{html}"
+        );
+    }
+
     /// Server-render `app` the way the SSR port does.
     fn render(app: fn() -> Element) -> String {
         let mut dom = VirtualDom::new(app);

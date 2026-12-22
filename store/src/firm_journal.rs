@@ -1855,9 +1855,7 @@ mod tests {
     #[tokio::test]
     async fn journal_environment_requires_activated_postgres_without_source() {
         use crate::postgres::{PostgresDb, PostgresError};
-        let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-            return;
-        };
+        let (options, database) = crate::postgres::fixtures::fresh_schema().await;
         let pg = crate::postgres::fixtures::connect(&options, &database).await;
         PostgresDb::with_test_db(pg.clone(), async {
             assert!(matches!(
