@@ -254,4 +254,17 @@ mod tests {
         let findings = verify_with(dir.path(), drive.path()).unwrap();
         assert_eq!(status_of(&findings, "blobs/memo.md.yaml"), &Status::Match);
     }
+
+    #[test]
+    fn a_directory_where_the_bytes_belong_is_named() {
+        let dir = checkout();
+        let documents = dir.path().join("documents");
+        std::fs::remove_file(documents.join("memo.md")).unwrap();
+        let folder = model::document_pointers::MatterFolder::for_kind("filing");
+        let blocked = documents.join(folder.as_str()).join("memo.md");
+        std::fs::create_dir_all(&blocked).unwrap();
+        let error = verify_with(dir.path(), &documents).unwrap_err();
+        let said = format!("{error:#}");
+        assert!(said.contains(&blocked.display().to_string()), "{said}");
+    }
 }

@@ -110,7 +110,7 @@ fn firm_report_uses_collectible_balance_per_invoice() {
 #[tokio::test]
 async fn draft_credit_reserves_only_unapplied_funds() {
     use crate::postgres::fixtures::{connect, fresh_schema};
-    let (options, database) = fresh_schema().await.unwrap();
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
     let invoice = Uuid::new_v4();
@@ -206,7 +206,7 @@ async fn draft_credit_reserves_only_unapplied_funds() {
 #[tokio::test]
 async fn replacing_an_invoice_preserves_receipts_and_requires_current_approval() {
     use crate::postgres::fixtures::{connect, fresh_schema};
-    let (options, database) = fresh_schema().await.unwrap();
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
     let original = Uuid::new_v4();
@@ -425,9 +425,7 @@ async fn an_empty_scope_and_a_bad_record_never_open_a_row() {
 #[allow(clippy::too_many_lines, clippy::large_futures)]
 async fn stripe_identity_refresh_status_and_hand_payments_follow_the_ledger() {
     use crate::postgres::fixtures::{connect, fresh_schema};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
     let project = matter.project_id;
@@ -734,9 +732,7 @@ fn draft_plan(
 #[allow(clippy::too_many_lines, clippy::large_futures)]
 async fn pending_drafts_carry_replacements_credits_and_the_firm_rollup() {
     use crate::postgres::fixtures::{connect, fresh_schema};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
@@ -1191,9 +1187,7 @@ async fn pending_drafts_carry_replacements_credits_and_the_firm_rollup() {
 #[allow(clippy::large_futures, clippy::too_many_lines)]
 async fn a_deleted_draft_returns_its_work_to_unbilled_and_a_sent_invoice_keeps_it() {
     use crate::postgres::fixtures::{connect, fresh_schema};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
     let project = matter.project_id;
@@ -1378,9 +1372,7 @@ async fn a_deleted_draft_returns_its_work_to_unbilled_and_a_sent_invoice_keeps_i
 #[tokio::test]
 async fn a_draft_is_not_deleted_off_its_project_unattributed_or_once_paid() {
     use crate::postgres::fixtures::{connect, fresh_schema};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
     let project = matter.project_id;
@@ -1441,9 +1433,7 @@ async fn a_draft_is_not_deleted_off_its_project_unattributed_or_once_paid() {
 #[tokio::test]
 async fn refunds_take_their_own_negative_row_within_net_paid() {
     use crate::postgres::fixtures::{connect, fresh_schema};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let matter = crate::firm_side::tests::matter(&pg).await;
     let project = matter.project_id;
@@ -1615,4 +1605,106 @@ async fn shared_payment_external_is_ambiguous(project: uuid::Uuid, first_invoice
         for_payment_external(&["pi_shared".into()]).await.unwrap(),
         None
     );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One invoice is walked from unshared to attached.
+async fn an_invoice_pdf_attaches_once_to_a_shared_invoice_whose_total_it_confirms() {
+    use crate::postgres::fixtures::{connect, fresh_schema};
+    let (options, database) = fresh_schema().await;
+    let pg = connect(&options, &database).await;
+    let project = crate::firm_side::tests::matter(&pg).await.project_id;
+    let document = |name: &'static str| {
+        let pg = pg.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO asset (storage_key, content_type, byte_size, sha256_hex, project_id, filename, kind, visibility)
+                 VALUES ($1, 'application/pdf', 1, $1, $2, $1, 'invoice', 'client') RETURNING id",
+            )
+            .bind(name)
+            .bind(project)
+            .fetch_one(pg.pool())
+            .await
+            .unwrap()
+        }
+    };
+    let (pdf, second_pdf) = (
+        document("invoice-1001.pdf").await,
+        document("invoice-1002.pdf").await,
+    );
+    crate::postgres::accounting::with_test_db(pg.clone(), async move {
+        let shared = |external_id: &'static str, source| NewRecord {
+            client_visible: true,
+            ..manual(source, external_id, Status::Sent, 8_000)
+        };
+        let hidden = record(
+            project,
+            None,
+            &manual(Source::Check, "1000", Status::Sent, 8_000),
+        )
+        .await
+        .unwrap();
+        let invoice = record(project, None, &shared("1001", Source::Check))
+            .await
+            .unwrap();
+        let twin = record(project, None, &shared("1002", Source::Wire))
+            .await
+            .unwrap();
+        assert!(!hidden.visible_to_client());
+        assert_eq!(invoice_pdf_storage_key(&invoice).await.unwrap(), None);
+
+        let confirmed = |document_id, number: &str, amount_cents| AttachInvoicePdf {
+            document_id,
+            invoice_number: number.into(),
+            amount_cents,
+            currency: "USD".into(),
+        };
+        let attach =
+            |invoice, input| async move { attach_invoice_pdf(project, invoice, &input).await };
+        assert_eq!(
+            refused(attach(invoice.id, confirmed(pdf, "  ", 8_000)).await),
+            "supply the number printed on the invoice PDF"
+        );
+        assert!(matches!(
+            attach(Uuid::new_v4(), confirmed(pdf, "INV-1001", 8_000)).await,
+            Err(MatterInvoiceError::NotFound)
+        ));
+        let unconfirmed =
+            "select a shared, issued non-Stripe invoice and confirm its total and currency";
+        assert_eq!(
+            refused(attach(hidden.id, confirmed(pdf, "INV-1001", 8_000)).await),
+            unconfirmed
+        );
+        assert_eq!(
+            refused(attach(invoice.id, confirmed(pdf, "INV-1001", 7_999)).await),
+            unconfirmed
+        );
+        assert_eq!(
+            refused(attach(invoice.id, confirmed(Uuid::new_v4(), "INV-1001", 8_000)).await),
+            "select an unlinked, shared invoice PDF on this Project"
+        );
+
+        for _ in 0..2 {
+            let attached = attach(invoice.id, confirmed(pdf, " INV-1001 ", 8_000))
+                .await
+                .unwrap();
+            assert_eq!(attached.invoice_document_id, Some(pdf));
+            assert_eq!(attached.invoice_number.as_deref(), Some("INV-1001"));
+        }
+        let attached = find(project, invoice.id).await.unwrap().unwrap();
+        assert_eq!(
+            invoice_pdf_storage_key(&attached).await.unwrap().as_deref(),
+            Some("invoice-1001.pdf")
+        );
+        // One PDF answers for one invoice, and an attached invoice keeps its PDF.
+        assert!(matches!(
+            attach(twin.id, confirmed(pdf, "INV-1001", 8_000)).await,
+            Err(MatterInvoiceError::Conflict("invoice document"))
+        ));
+        assert_eq!(
+            refused(attach(invoice.id, confirmed(second_pdf, "INV-1002", 8_000)).await),
+            "select an unlinked, shared invoice PDF on this Project"
+        );
+    })
+    .await;
 }

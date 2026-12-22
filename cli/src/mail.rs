@@ -5167,6 +5167,12 @@ fn disposition_report_command(notes: &Path, input: &str) -> Result<()> {
     Ok(())
 }
 
+/// A `connect` for verbs that refuse before they reach Gmail.
+#[cfg(test)]
+fn no_gmail() -> BoxFuture<'static, Result<GmailClient>> {
+    async { Err(anyhow!("Gmail was contacted")) }.boxed()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5202,9 +5208,7 @@ mod tests {
             signature: DraftSignatureOptions::default(),
         };
 
-        run_inner(action, &|| panic!("an .eml draft never connects to Gmail"))
-            .await
-            .unwrap();
+        run_inner(action, &no_gmail).await.unwrap();
 
         let raw = std::fs::read_to_string(&eml).unwrap();
         assert!(raw
@@ -5238,7 +5242,7 @@ mod tests {
             in_reply_to: None,
             signature: DraftSignatureOptions::default(),
         };
-        let error = run_inner(again, &|| panic!("no Gmail")).await.unwrap_err();
+        let error = run_inner(again, &no_gmail).await.unwrap_err();
         assert!(format!("{error:#}").contains("never replaced"), "{error:#}");
     }
 
@@ -6389,7 +6393,6 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
         .flat_map(|(paths, reason)| {
             [None, Some("draft-oversized".to_owned())].map(move |id| (paths.clone(), reason, id))
         }) {
-            let connected = std::cell::Cell::new(false);
             let error = save_draft_command(
                 DraftRequest {
                     host: None,
@@ -6404,18 +6407,11 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
                     draft_id,
                     attach,
                 },
-                || async {
-                    connected.set(true);
-                    Err(anyhow!("network reached"))
-                },
+                no_gmail,
             )
             .await
             .err()
             .unwrap();
-            assert!(
-                !connected.get(),
-                "Gmail was contacted before the size check"
-            );
             let message = error.to_string();
             assert!(message.contains(expected), "{message}");
             assert!(message.contains("nothing was sent to Gmail"), "{message}");
@@ -6563,10 +6559,8 @@ MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
             "b.png",
         ])
         .unwrap();
-        let MailAction::Draft { attach, .. } = parsed.action else {
-            panic!("draft subcommand");
-        };
-        assert_eq!(attach, vec![PathBuf::from("a.pdf"), PathBuf::from("b.png")]);
+        let expected = [PathBuf::from("a.pdf"), PathBuf::from("b.png")];
+        assert!(matches!(parsed.action, MailAction::Draft { attach, .. } if attach == expected));
     }
 
     #[test]
@@ -6929,23 +6923,20 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
     fn attachments_are_read_whole_and_refused_over_gmails_limit() {
         let directory = tempfile::tempdir().unwrap();
 
-        let Err(missing) = load_attachments(&[directory.path().join("absent.pdf")], "body") else {
-            panic!("a missing attachment must be refused");
-        };
+        let missing = load_attachments(&[directory.path().join("absent.pdf")], "body")
+            .err()
+            .unwrap();
         assert!(missing.to_string().contains("absent.pdf"));
 
-        let Err(directory_attachment) = load_attachments(&[directory.path().to_path_buf()], "body")
-        else {
-            panic!("a directory must not load as an attachment");
-        };
+        let directory_attachment = load_attachments(&[directory.path().to_path_buf()], "body")
+            .err()
+            .unwrap();
         assert!(directory_attachment.to_string().contains("is not a file"));
 
         let oversized = directory.path().join("huge.bin");
         let file = std::fs::File::create(&oversized).unwrap();
         file.set_len(30_000_000).unwrap();
-        let Err(error) = load_attachments(&[oversized], "body") else {
-            panic!("a 30MB attachment must be refused");
-        };
+        let error = load_attachments(&[oversized], "body").err().unwrap();
         assert!(error.to_string().contains("once encoded, over Gmail's"));
 
         let first = directory.path().join("first.bin");
@@ -6958,9 +6949,7 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
             .unwrap()
             .set_len(13_000_000)
             .unwrap();
-        let Err(total) = load_attachments(&[first, second], "body") else {
-            panic!("two 13MB attachments must be refused together");
-        };
+        let total = load_attachments(&[first, second], "body").err().unwrap();
         assert!(total.to_string().contains("the draft with 2 attachments"));
 
         let small = directory.path().join("exhibit.txt");
@@ -7116,18 +7105,8 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
             let mut request =
                 draft_request(body_file, &["client@example.test"], Some("Review"), None);
             request.draft_id = Some("existing-draft".into());
-            let connected = std::cell::Cell::new(false);
-            let error = save_draft_command(request, || async {
-                connected.set(true);
-                Err(anyhow!("provider must remain untouched"))
-            })
-            .await
-            .err()
-            .unwrap();
-            assert!(
-                !connected.get(),
-                "ambiguous signatures must refuse before reading or updating the existing draft"
-            );
+            // Refused before the existing draft is read or updated.
+            let error = save_draft_command(request, no_gmail).await.err().unwrap();
             let message = error.to_string();
             assert!(message.contains("signature needs review"), "{message}");
             assert!(!message.contains("NAVIGATOR_GMAIL_SIGNATURE"), "{message}");
@@ -7449,18 +7428,11 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
 
         let parsed =
             Mail::try_parse_from(["mail", "draft", "--html-body-file", "body.html"]).unwrap();
-        let MailAction::Draft {
-            body_file,
-            html_body_file,
-            ..
-        } = parsed.action
-        else {
-            panic!("draft subcommand");
-        };
-        assert_eq!(
-            (body_file, html_body_file),
-            (None, Some(PathBuf::from("body.html")))
-        );
+        assert!(matches!(
+            parsed.action,
+            MailAction::Draft { body_file: None, html_body_file: Some(html), .. }
+                if html == Path::new("body.html")
+        ));
         for args in [
             vec!["mail", "draft"],
             vec![
@@ -7494,12 +7466,10 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
                 draft_id: None,
                 attach: vec![],
             },
-            || async { Err(anyhow!("must not connect")) },
+            no_gmail,
         )
         .await;
-        let Err(missing) = missing else {
-            panic!("a missing draft body must be refused");
-        };
+        let missing = missing.err().unwrap();
         assert!(missing.to_string().contains("read draft body"));
 
         let body_file = directory.path().join("body.txt");
@@ -7518,12 +7488,10 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
                 draft_id: None,
                 attach: vec![],
             },
-            || async { Err(anyhow!("must not connect")) },
+            no_gmail,
         )
         .await;
-        let Err(empty) = empty else {
-            panic!("an empty draft body must be refused");
-        };
+        let empty = empty.err().unwrap();
         assert!(empty.to_string().contains("draft body is empty"));
     }
 
@@ -7564,11 +7532,6 @@ see docs/mail-cli.md#provision-gmail-for-navigator-mail."
             .await
             .unwrap_err();
         assert!(error.to_string().contains("pass --project"), "{error}");
-    }
-
-    /// A `connect` for verbs that refuse before they reach Gmail.
-    fn no_gmail() -> BoxFuture<'static, Result<GmailClient>> {
-        async { Err(anyhow!("Gmail was contacted")) }.boxed()
     }
 
     #[test]
@@ -9165,7 +9128,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                     MailAction::Read {
                         thread: input.into(),
                     },
-                    &|| panic!("invalid thread reference must not connect to Gmail"),
+                    &no_gmail,
                 )
                 .await
                 .unwrap_err();
@@ -9182,7 +9145,7 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
                 MailAction::Id {
                     reference: url.into(),
                 },
-                &|| panic!("mail id must not connect to Gmail"),
+                &no_gmail,
             )
             .await
             .unwrap_err();
@@ -10212,6 +10175,529 @@ Date: Fri, 30 Oct 2026 14:03:00 +0000\r\nSubject: Follow-up\r\n\r\nOwn message."
             assert_eq!(run(preview).await, ExitCode::FAILURE);
             assert!(provision_oauth_client_secret("client-id", "shh").is_err());
         }
+
+        /// Make the working directory a Git root whose manifest binds `PROJECT` to the desk's host.
+        fn enter_checkout(desk: &Desk) -> tempfile::TempDir {
+            let root = tempfile::tempdir().unwrap();
+            let manifest = format!(
+                "project:\n  name: {PROJECT}\n  host: {}\n  client_dri: Other <other@example.test>\ndockets:\n  - A-26-000001-C\n",
+                desk.server.uri()
+            );
+            std::fs::write(root.path().join(crate::projects::manifest::FILE), manifest).unwrap();
+            let init = std::process::Command::new("git")
+                .args(["init", "--quiet"])
+                .current_dir(root.path())
+                .status()
+                .unwrap();
+            assert!(init.success());
+            std::env::set_current_dir(root.path()).unwrap();
+            root
+        }
+
+        /// A one-or-more message thread whose raw copies are all `SIGNING_QUESTION`.
+        async fn signing_thread(desk: &Desk, thread: &str, messages: &[&str]) {
+            let listed: Vec<_> = messages
+                .iter()
+                .map(|id| text_message(id, &["INBOX"]))
+                .collect();
+            let at = format!("/users/me/threads/{thread}");
+            desk.answer("GET", &at, json!({ "id": thread, "messages": listed }))
+                .await;
+            for id in messages {
+                let raw = json!({
+                    "id": id, "threadId": thread, "labelIds": ["INBOX"],
+                    "raw": GMAIL_BASE64URL.encode(SIGNING_QUESTION)
+                });
+                desk.message(id, "raw", raw).await;
+            }
+        }
+
+        #[tokio::test]
+        #[allow(clippy::too_many_lines)]
+        async fn a_checkout_scopes_search_and_lands_only_a_verified_thread() {
+            if crate::test_paths::run_in_subprocess(concat!(
+                module_path!(),
+                "::a_checkout_scopes_search_and_lands_only_a_verified_thread"
+            )) {
+                return;
+            }
+            let desk = Desk::open().await;
+            let root = enter_checkout(&desk);
+            desk.answer("GET", "/users/me/threads", json!({})).await;
+            desk.run(&["search", "retainer"]).await.unwrap();
+            let searches = desk.sent("GET", "/users/me/threads").await;
+            assert_eq!(
+                query_value(&searches[0], "q"),
+                "(retainer) (from:other@example.test OR to:other@example.test OR \"A-26-000001-C\")"
+            );
+
+            let land = async |thread: &str| desk.run(&["file", thread, "--land"]).await;
+            let thread = |id: &str, message: &str| json!({ "id": id, "messages": [text_message(message, &["INBOX"])] });
+            desk.answer(
+                "GET",
+                "/users/me/threads/thread0001",
+                thread("thread0001", "message0001"),
+            )
+            .await;
+            let other = json!({ "id": "message0009", "threadId": "thread0001", "raw": "" });
+            desk.message("message0001", "raw", other).await;
+            let error = land("thread0001").await.unwrap_err().to_string();
+            assert!(error.contains("different message or a draft"), "{error}");
+
+            desk.answer(
+                "GET",
+                "/users/me/threads/thread0002",
+                thread("thread0002", "message0002"),
+            )
+            .await;
+            let bare = json!({ "id": "message0002", "threadId": "thread0002" });
+            desk.message("message0002", "raw", bare).await;
+            let error = land("thread0002").await.unwrap_err().to_string();
+            assert!(error.contains("no raw copy"), "{error}");
+
+            Mock::given(method("POST"))
+                .and(path(desk.door("mail/eml")))
+                .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "filed": [] })))
+                .up_to_n_times(1)
+                .mount(&desk.server)
+                .await;
+            mock_signing_documents(&desk.server, &desk.door("documents"), SIGNING_QUESTION).await;
+            let filed = json!({
+                "source_ref": "eml:signing-1@example.test", "deduped": false,
+                "communication_id": Uuid::now_v7(), "filed": [], "skipped": []
+            });
+            desk.answer("POST", &desk.door("mail/eml"), filed).await;
+            signing_thread(&desk, "thread0003", &["message0003"]).await;
+            let error = land("thread0003").await.unwrap_err().to_string();
+            assert!(
+                error.contains("no verified Communication receipt"),
+                "{error}"
+            );
+
+            signing_thread(&desk, "thread0004", &["message0004", "message0005"]).await;
+            let error = land("thread0004").await.unwrap_err().to_string();
+            assert!(error.contains("resolved to the same pointer"), "{error}");
+
+            // The pointers are staged in the checkout; delivery needs the Project's origin.
+            assert!(land("thread0003").await.is_err());
+            let staged = root.path().join("blobs/Emails/signing-1-example.test");
+            assert!(staged.is_dir(), "{}", staged.display());
+
+            let full = text_message("message0003", &["INBOX"]);
+            desk.message("message0003", "full", full).await;
+            desk.run(&["parse", "message0003"]).await.unwrap();
+            assert!(desk.run(&["parse", "message0003", "--land"]).await.is_err());
+            let gmail_ids: Vec<_> = desk
+                .bodies(&desk.door("mail/eml"))
+                .await
+                .iter()
+                .map(|body| body["gmail_message_id"].clone())
+                .collect();
+            assert_eq!(gmail_ids.last(), Some(&json!("message0003")));
+
+            // A saved copy in this checkout passes the checkout guard and stops at delivery.
+            std::fs::write(root.path().join("note.eml"), SIGNING_QUESTION).unwrap();
+            let error = desk
+                .run(&["parse", "note.eml", "--land"])
+                .await
+                .unwrap_err();
+            assert!(!error.to_string().contains("--land requires"), "{error:#}");
+
+            // Once the Project's main holds the exact pointers, each landing verb verifies them.
+            let bare = tempfile::tempdir().unwrap();
+            let origin = bare.path().to_str().unwrap();
+            let git = |arguments: &[&str]| {
+                let run = std::process::Command::new("git").args(arguments).output();
+                let output = run.unwrap();
+                assert!(output.status.success(), "{output:?}");
+            };
+            git(&["init", "--quiet", "--bare", origin]);
+            git(&["remote", "add", "origin", origin]);
+            let remotes = json!({
+                "origin": origin, "forgejo": null, "forgejo_status": "missing"
+            });
+            let project = json!({
+                "code": PROJECT, "status": "open", "firm_id": null, "brand": "sample",
+                "repository_remotes": remotes
+            });
+            let at = format!("/app/api/projects/{}", desk.project);
+            desk.answer("GET", &at, project).await;
+            for verb in [
+                ["file", "thread0003", "--land"],
+                ["parse", "message0003", "--land"],
+                ["parse", "note.eml", "--land"],
+            ] {
+                // Stages the verb's own pointers; delivery needs them on main.
+                let _ = desk.run(&verb).await;
+                git(&["add", "navigator.yaml", "blobs"]);
+                git(&[
+                    "-c",
+                    "user.name=Synthetic",
+                    "-c",
+                    "user.email=lawyer@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "pointers",
+                ]);
+                git(&["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+                desk.run(&verb).await.unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn a_verb_that_needs_gmail_reports_the_failed_connection() {
+            let desk = Desk::open().await;
+            let body = write_file(desk.dir.path(), "note.txt", b"Hello.");
+            let body = body.to_str().unwrap();
+            for line in [
+                &["mail", "inbox-preview"][..],
+                &["mail", "drafts"],
+                &[
+                    "mail",
+                    "draft",
+                    "--subject",
+                    "Update",
+                    "--to",
+                    "client@example.test",
+                    "--body-file",
+                    body,
+                    "--no-signature",
+                ],
+            ] {
+                let action = Cli::try_parse_from(line).unwrap().action;
+                let error = run_inner(action, &no_gmail).await.unwrap_err();
+                assert_eq!(error.to_string(), "Gmail was contacted");
+            }
+        }
+
+        /// Answer `at` with a bare refusal status.
+        async fn refuse(desk: &Desk, at: &str, status: u16) {
+            Mock::given(method("GET"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(status))
+                .mount(&desk.server)
+                .await;
+        }
+
+        #[tokio::test]
+        async fn a_conversation_link_falls_back_to_its_message_only_when_no_thread_exists() {
+            let desk = Desk::open().await;
+            let id = "112210f47de98115";
+            let link = "https://mail.google.com/mail/u/0/#inbox/NHgvNZFVxQXXXjLLNMnkPsxfnNsvVMQRDgQWNfRSckg";
+            let folder = desk.dir.path().join("saved");
+            let save = ["save", link, "--dir", folder.to_str().unwrap()];
+            Mock::given(method("GET"))
+                .and(path(format!("/users/me/threads/{id}")))
+                .respond_with(ResponseTemplate::new(500))
+                .up_to_n_times(1)
+                .mount(&desk.server)
+                .await;
+            let error = desk.run(&save).await.unwrap_err();
+            assert_eq!(error.to_string(), "read Gmail thread ID");
+
+            refuse(&desk, &format!("/users/me/threads/{id}"), 404).await;
+            let error = desk.run(&save).await.unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("after the thread ID was not found"));
+            desk.message(id, "raw", json!({ "id": id, "raw": encoded(FOLLOW_UP) }))
+                .await;
+            desk.run(&save).await.unwrap();
+            let saved = folder.join("2026.10.30_Follow-up.eml");
+            assert_eq!(
+                std::fs::read(&saved).unwrap(),
+                FOLLOW_UP,
+                "{}",
+                saved.display()
+            );
+
+            refuse(&desk, "/users/me/messages/message0500", 500).await;
+            let error = desk.run(&["save", "message0500"]).await.unwrap_err();
+            assert_eq!(error.to_string(), "read Gmail message ID");
+            desk.message("message0600", "raw", json!({ "id": "message0600" }))
+                .await;
+            let error = desk.run(&["save", "message0600"]).await.unwrap_err();
+            assert!(error.to_string().contains("came back with no raw copy"));
+
+            let undated = json!({ "id": "message0702", "internalDate": i64::MAX.to_string() });
+            let thread = json!({ "id": id, "messages": [{ "id": "message0701" }, undated] });
+            let busy = Desk::open().await;
+            busy.answer("GET", &format!("/users/me/threads/{id}"), thread)
+                .await;
+            let error = busy.run(&["parse", link, "--project", PROJECT]).await;
+            let error = error.unwrap_err().to_string();
+            assert!(error.contains("Latest message ID message0702."), "{error}");
+        }
+
+        #[tokio::test]
+        async fn a_saved_copy_names_the_path_that_cannot_hold_it() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = write_file(dir.path(), "occupied", b"");
+            let failure =
+                |path: &Path| format!("{:#}", write_saved_mail(path, b"x").err().unwrap());
+            let below = failure(&file.join("mail/2026.10.30_note.eml"));
+            assert!(
+                below.contains("create ") && below.contains("occupied"),
+                "{below}"
+            );
+            let folder = dir.path().join("2026.10.30_folder.eml");
+            std::fs::create_dir(&folder).unwrap();
+            let occupied = failure(&folder);
+            assert!(occupied.contains("2026.10.30_folder.eml"), "{occupied}");
+            let long = failure(
+                &dir.path()
+                    .join(format!("2026.10.30_{}.eml", "n".repeat(300))),
+            );
+            assert!(long.starts_with("save "), "{long}");
+            let error = load_setup(dir.path()).err().unwrap();
+            assert_eq!(error.to_string(), "read saved Gmail setup");
+        }
+
+        #[tokio::test]
+        async fn a_local_message_that_cannot_file_is_refused_by_name() {
+            let desk = Desk::open().await;
+            let host = desk.server.uri();
+            let folder = desk.dir.path().join("folder.eml");
+            std::fs::create_dir(&folder).unwrap();
+            let blank = write_file(desk.dir.path(), "blank.eml", b"no headers here");
+            for (path, refusal) in [
+                (&folder, "read "),
+                (&blank, "is not a fileable email message"),
+            ] {
+                let path = path.to_str().unwrap();
+                let parse = ["parse", path, "--project", PROJECT, "--host", &host];
+                let error = desk.run(&parse).await.unwrap_err().to_string();
+                assert!(error.contains(refusal) && error.contains(path), "{error}");
+            }
+            let threaded = [b"X-GM-THRID: 1234\r\n", FOLLOW_UP].concat();
+            let parsed = parse_eml_for_filing(&threaded).unwrap();
+            assert_eq!(parsed.gmail_thread.as_deref(), Some("1234"));
+        }
+
+        #[tokio::test]
+        async fn a_first_contact_reply_needs_one_thread_with_a_subject() {
+            let desk = Desk::open().await;
+            let gmail = GmailClient::with_base_url(
+                "synthetic".into(),
+                Url::parse(&desk.server.uri()).unwrap(),
+            );
+            let member = "member@example.test";
+            let save = || {
+                save_plan_first_contact_on(
+                    &gmail,
+                    Uuid::nil(),
+                    "<source@example.test>",
+                    member,
+                    LAWYER,
+                    "Book a time.",
+                )
+            };
+            Mock::given(method("GET"))
+                .and(path("/users/me/threads"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                .up_to_n_times(1)
+                .mount(&desk.server)
+                .await;
+            let error = save().await.unwrap_err().to_string();
+            assert!(
+                error.contains("must resolve to one Gmail thread"),
+                "{error}"
+            );
+
+            let found = json!({ "threads": [{ "id": "thread-01" }] });
+            desk.answer("GET", "/users/me/threads", found).await;
+            desk.answer("GET", "/users/me/drafts", json!({})).await;
+            let headers = json!([
+                { "name": "From", "value": member },
+                { "name": "Message-ID", "value": "<source@example.test>" }
+            ]);
+            let message = json!({ "id": "message-01", "payload": { "headers": headers } });
+            let thread = json!({ "id": "thread-01", "messages": [message] });
+            desk.answer("GET", "/users/me/threads/thread-01", thread)
+                .await;
+            let error = save().await.unwrap_err().to_string();
+            assert_eq!(error, "the Gmail thread has no subject");
+        }
+
+        #[tokio::test]
+        async fn a_signature_that_cannot_be_read_names_the_failed_step() {
+            let desk = Desk::open().await;
+            let base = desk.server.uri();
+            for (base, reason) in [
+                ("not a url", "signature request unavailable"),
+                ("http://127.0.0.1:1", "signature request unavailable"),
+                (base.as_str(), "signature read refused (404 Not Found)"),
+            ] {
+                let error = runtime_signature_on(base, "site-token", LAWYER).await;
+                assert_eq!(error.err().as_deref(), Some(reason));
+            }
+            desk.answer("GET", "/app/api/mail-signature", json!([]))
+                .await;
+            let error = runtime_signature_on(&base, "site-token", LAWYER).await;
+            assert_eq!(error.err().as_deref(), Some("invalid signature response"));
+        }
+
+        #[tokio::test]
+        async fn a_malformed_mobile_number_stays_out_of_the_draft() {
+            let desk = Desk::open().await;
+            let person = Uuid::now_v7();
+            let identity = json!({
+                "person_id": person, "name": "Synthetic Counsel", "email": LAWYER,
+                "firm": "Sample Firm", "brand": "Sample Brand"
+            });
+            desk.answer("GET", "/app/api/counsel", identity).await;
+            let phones = json!([{ "label": "mobile", "e164": "not-a-number" }]);
+            let person = json!({ "id": person, "phones": phones });
+            desk.answer("POST", "/app/api/people/resolve", person).await;
+            let error = signed_in_lawyer_mobile(Some(&desk.server.uri()))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("mobile Person Phone is invalid"), "{error}");
+        }
+
+        #[test]
+        fn a_disposition_report_names_the_file_it_cannot_open() {
+            let dir = tempfile::tempdir().unwrap();
+            let missing = dir.path().join("absent/report.csv");
+            let error = write_disposition_report(&missing, &[]).unwrap_err();
+            assert_eq!(error.to_string(), format!("open {}", missing.display()));
+            let error = read_disposition_report(&missing).err().unwrap();
+            assert_eq!(error.to_string(), format!("open {}", missing.display()));
+            let error = disposition_report_command(Path::new("/"), "[]").unwrap_err();
+            assert!(error.to_string().contains("no parent checkout"));
+        }
+
+        #[tokio::test]
+        #[allow(clippy::too_many_lines)] // One checkout across the draft verbs.
+        async fn a_checkout_draft_keeps_a_local_copy_and_its_notation_provenance() {
+            if crate::test_paths::run_in_subprocess(concat!(
+                module_path!(),
+                "::a_checkout_draft_keeps_a_local_copy_and_its_notation_provenance"
+            )) {
+                return;
+            }
+            let desk = Desk::open().await;
+            let host = desk.server.uri();
+            let root = enter_checkout(&desk);
+            std::fs::write(".gitignore", "/mail/\n").unwrap();
+            desk.answer(
+                "GET",
+                "/users/me/drafts",
+                json!({ "drafts": [{ "id": "draft-0001", "message": { "threadId": "t-1" } }] }),
+            )
+            .await;
+            desk.answer("POST", "/users/me/drafts", json!({ "id": "draft-0001" }))
+                .await;
+            let alias = json!({ "sendAsEmail": LAWYER, "signature": "Example Lawyer" });
+            desk.answer("GET", &format!("/users/me/settings/sendAs/{LAWYER}"), alias)
+                .await;
+            std::fs::write("body.txt", "Please review.").unwrap();
+            let draft = [
+                "draft",
+                "--subject",
+                "Update",
+                "--to",
+                "other@example.test",
+                "--body-file",
+                "body.txt",
+            ];
+            desk.run(&[&draft[..], &["--no-signature", "--project", PROJECT]].concat())
+                .await
+                .unwrap();
+            let copies = || std::fs::read_dir(root.path().join("mail")).unwrap().count();
+            assert_eq!(copies(), 1);
+            let kept = drafts::receipt(LAWYER, "draft-0001").unwrap();
+            assert_eq!(kept.project.as_deref(), Some(PROJECT));
+
+            desk.run(&[&draft[..], &["--gmail-signature"]].concat())
+                .await
+                .unwrap();
+            let lookup = desk.sent("GET", "/app/api/mail-signature").await;
+            assert!(
+                lookup.is_empty(),
+                "Gmail's own signature needs no site lookup"
+            );
+            let missing = [&draft[..], &["--no-signature", "--attach", "absent.pdf"]].concat();
+            let error = desk.run(&missing).await.unwrap_err();
+            assert_eq!(error.to_string(), "resolve absent.pdf");
+
+            // The draft carries no Project receipt: its recipient places it.
+            std::fs::remove_file(drafts::receipt_path(LAWYER, "draft-0001")).unwrap();
+            let raw = b"To: other@example.test\r\nSubject: Update\r\n\r\nPlease review.\r\n";
+            let unsent = json!({ "id": "draft-0001", "message": {
+                "labelIds": ["DRAFT"], "raw": encoded(raw)
+            }});
+            Mock::given(method("GET"))
+                .and(path("/users/me/drafts/draft-0001"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(unsent))
+                .up_to_n_times(2)
+                .mount(&desk.server)
+                .await;
+            let gmail = GmailClient::with_base_url("synthetic".into(), Url::parse(&host).unwrap());
+            let rows = drafts::list(&gmail, Some(PROJECT)).await.unwrap();
+            assert_eq!(serde_json::to_value(&rows).unwrap()[0]["project"], PROJECT);
+
+            // New attachments replace the draft's own and keep its text.
+            desk.answer(
+                "PUT",
+                "/users/me/drafts/draft-0001",
+                json!({ "id": "draft-0001" }),
+            )
+            .await;
+            let attach = ["draft", "--draft-id", "draft-0001", "--attach", "body.txt"];
+            desk.run(&attach).await.unwrap();
+            let sent = desk.sent("PUT", "/users/me/drafts/draft-0001").await;
+            let sent: serde_json::Value = serde_json::from_slice(&sent[0].body).unwrap();
+            let sent = GMAIL_BASE64URL
+                .decode(sent["message"]["raw"].as_str().unwrap())
+                .unwrap();
+            let sent = mail_parser::MessageParser::default().parse(&sent).unwrap();
+            assert_eq!(sent.attachments().count(), 1);
+            assert_eq!(sent.body_text(0).unwrap().trim(), "Please review.");
+
+            refuse(&desk, "/users/me/drafts/draft-0001", 500).await;
+            assert!(desk.run(&["drafts"]).await.is_err());
+            let receipt = drafts::receipt_path(LAWYER, "draft-0001");
+            std::fs::create_dir_all(&receipt).unwrap();
+            let error = desk.run(&["drafts"]).await.unwrap_err();
+            assert_eq!(error.to_string(), "read draft provenance");
+
+            let failing = [&draft[..], &["--no-signature"]].concat();
+            std::fs::remove_dir_all("mail").unwrap();
+            std::fs::write("mail", "").unwrap();
+            let error = desk.run(&failing).await.unwrap_err();
+            assert!(
+                error.to_string().contains("its Project copy failed"),
+                "{error}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_checkout_supplies_the_project_and_host_a_mail_verb_omits() {
+            if crate::test_paths::run_in_subprocess(concat!(
+                module_path!(),
+                "::a_checkout_supplies_the_project_and_host_a_mail_verb_omits"
+            )) {
+                return;
+            }
+            let desk = Desk::open().await;
+            let _root = enter_checkout(&desk);
+            desk.answer("GET", "/users/me/threads", json!({})).await;
+            desk.run(&["sync", "--kind", "letter"]).await.unwrap();
+            let searches = desk.sent("GET", "/users/me/threads").await;
+            let query = query_value(&searches[0], "q");
+            assert_eq!(query, format!("label:\"{PROJECT}\" -in:drafts"));
+
+            std::fs::write("navigator.yaml", format!("host: {}\n", desk.server.uri())).unwrap();
+            desk.run(&["search", "retainer"]).await.unwrap();
+            let searches = desk.sent("GET", "/users/me/threads").await;
+            assert_eq!(query_value(&searches[1], "q"), "retainer");
+        }
     }
     #[tokio::test]
     async fn plan_reply_retry_recovers_the_draft_without_another_provider_write() {
@@ -10900,10 +11386,6 @@ mod site_selected_verb_tests {
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, ResponseTemplate};
 
-    fn never() -> BoxFuture<'static, Result<GmailClient>> {
-        panic!("this verb refuses before it connects to Gmail")
-    }
-
     async fn outlook_site() -> (wiremock::MockServer, crate::projects::test_login::Login) {
         let project = Uuid::from_u128(4);
         let (server, login) =
@@ -10932,7 +11414,7 @@ mod site_selected_verb_tests {
                 project: None,
                 secret: None,
             },
-            &never,
+            &no_gmail,
         )
         .await
         .unwrap_err();
@@ -10948,7 +11430,7 @@ mod site_selected_verb_tests {
                 project: None,
                 secret: None,
             },
-            &never,
+            &no_gmail,
         )
         .await
         .unwrap_err();
@@ -10964,7 +11446,7 @@ mod site_selected_verb_tests {
                 project: None,
                 secret: None,
             },
-            &never,
+            &no_gmail,
         )
         .await
         .unwrap_err();
@@ -10993,7 +11475,7 @@ mod site_selected_verb_tests {
                 project: Some("example".into()),
                 host: Some(server.uri()),
             },
-            &never,
+            &no_gmail,
         )
         .await
         .unwrap();
@@ -11002,7 +11484,7 @@ mod site_selected_verb_tests {
             MailAction::Drafts {
                 project: Some("Not A Code".into()),
             },
-            &never,
+            &no_gmail,
         )
         .await
         .unwrap_err();
@@ -11094,7 +11576,7 @@ mod site_selected_verb_tests {
                 project: None,
                 secret: None,
             },
-            &never,
+            &no_gmail,
         )
         .await;
         if cfg!(target_os = "macos") {
@@ -11144,10 +11626,6 @@ mod site_selected_verb_tests {
 mod offline_verb_tests {
     use super::*;
 
-    fn never() -> BoxFuture<'static, Result<GmailClient>> {
-        panic!("this verb never connects to Gmail")
-    }
-
     #[tokio::test]
     async fn mail_id_prints_the_api_id_without_a_login() {
         assert_eq!(
@@ -11174,7 +11652,7 @@ mod offline_verb_tests {
                 all: false,
                 host: None,
             },
-            &never,
+            &no_gmail,
         )
         .await
         .unwrap_err();
@@ -11188,7 +11666,7 @@ mod offline_verb_tests {
             MailAction::DispositionReport {
                 dir: dir.path().join("notes"),
             },
-            &never,
+            &no_gmail,
         )
         .await
         .unwrap_err();

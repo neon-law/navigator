@@ -796,20 +796,12 @@ mod tests {
                 .lock()
                 .expect("ranges")
                 .push(request.range_start);
-            match request.range_start {
-                Some(5) => Ok(FetchResponse {
-                    status: 206,
-                    body: handler_document[5..].to_vec(),
-                }),
-                start => {
-                    let from = usize::try_from(start.unwrap_or_default())
-                        .expect("a recorded range start fits usize");
-                    Ok(FetchResponse {
-                        status: 206,
-                        body: handler_document[from..].to_vec(),
-                    })
-                }
-            }
+            let from = usize::try_from(request.range_start.unwrap_or_default())
+                .expect("a recorded range start fits usize");
+            Ok(FetchResponse {
+                status: 206,
+                body: handler_document[from..].to_vec(),
+            })
         };
         let fetcher = MockFetcher::with_handler(Arc::new(handler));
         let dir = staging_dir("resume");

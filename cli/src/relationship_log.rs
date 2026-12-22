@@ -164,4 +164,55 @@ mod tests {
             request.request_id
         );
     }
+
+    #[tokio::test]
+    async fn a_lost_observation_prints_the_id_that_retries_it() {
+        let request = ObservationInput {
+            request_id: Uuid::now_v7(),
+            scope: "project",
+            project_id: Uuid::nil(),
+            subject: "entity",
+            subject_id: Some(Uuid::nil()),
+            person_email: None,
+            action: "witness",
+            detail: "Synthetic detail",
+        };
+        let lost = send("http://127.0.0.1:1", "synthetic", &request).await;
+        let error = lost.err().unwrap().to_string();
+        assert!(error.contains(&request.request_id.to_string()), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_entity_is_observed_and_two_subjects_are_refused() {
+        let project = Uuid::from_u128(1);
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": project, "code": "sample-matter"}
+        ]))
+        .await;
+        let entity = Uuid::from_u128(2);
+        let (id, request_id) = (Uuid::from_u128(3), Uuid::from_u128(4));
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::body_partial_json(serde_json::json!({
+                "subject": "entity", "subject_id": entity, "project_id": project
+            })))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": id})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let args = |person: Option<Uuid>| Add {
+            project: Some("sample-matter".into()),
+            person,
+            person_email: None,
+            entity: Some(entity),
+            action: "co_counsel".into(),
+            detail: "Synthetic detail".into(),
+            request_id: Some(request_id),
+            host: crate::HostOpt {
+                host: Some(server.uri()),
+            },
+        };
+        assert_eq!(add(args(None)).await.unwrap().id, id);
+        let both = add(args(Some(id))).await.err().unwrap().to_string();
+        assert!(both.contains("exactly one of"), "{both}");
+    }
 }

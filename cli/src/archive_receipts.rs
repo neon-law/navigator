@@ -334,4 +334,29 @@ mod tests {
             "a refusal is an error, never an open gate"
         );
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_accepted_request_succeeds_before_its_receipt_is_verified() {
+        let server = MockServer::start().await;
+        let _creds = logged_in(&server.uri());
+        for state in ["pending", "verified"] {
+            server.reset().await;
+            Mock::given(method("POST"))
+                .and(path("/app/api/archive-receipts"))
+                .respond_with(
+                    ResponseTemplate::new(202).set_body_json(receipt("production", state)),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let target = Target {
+                host: server.uri(),
+                tag: "26.12.9".into(),
+                rollout_id: None,
+                phase: "pre".into(),
+            };
+            let exit = run(ArchiveReceiptCmd::Request { target }).await;
+            assert_eq!(exit, ExitCode::SUCCESS, "{state}");
+        }
+    }
 }

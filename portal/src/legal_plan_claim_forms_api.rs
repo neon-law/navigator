@@ -216,6 +216,48 @@ pub(super) async fn download(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn a_scoped_session_never_reaches_a_claim_form() {
+        let state = crate::expense_forms::tests::api_state(
+            store::application_store::ApplicationStore::uninitialized(),
+        )
+        .await;
+        let mut scoped = crate::SessionData::fresh("synthetic-ci", store::persons::Role::Lawyer);
+        scoped.scope = Some(crate::session::SessionScope::Document(
+            crate::session::DocumentScope {
+                project_id: Uuid::new_v4(),
+                project_code: "synthetic".into(),
+            },
+        ));
+        let refused = authorize(
+            &state,
+            &scoped,
+            Uuid::new_v4(),
+            FirmCapability::ManageLegalPlans,
+        )
+        .await;
+        assert!(matches!(refused, Err(ApiError::NotFound)));
+    }
+
+    #[test]
+    fn a_blank_source_or_a_field_bound_twice_is_refused() {
+        let blank = pdf::acroform::blank_acroform_with(&[pdf::acroform::FieldSpec::Text {
+            name: "member".into(),
+        }]);
+        let check = |rows: serde_json::Value| {
+            let mapping: Vec<Mapping> = serde_json::from_value(rows).unwrap();
+            validate_fields(&blank, &mapping)
+        };
+        let member = serde_json::json!({"source":"member_name","field":"member","kind":"text"});
+        assert_eq!(check(serde_json::json!([member])), Ok(()));
+        assert_eq!(
+            check(serde_json::json!([member, member])),
+            Err("field_mapping")
+        );
+        let unnamed = serde_json::json!({"source":" ","field":"member","kind":"text"});
+        assert_eq!(check(serde_json::json!([unnamed])), Err("field_mapping"));
+    }
+
     #[test]
     fn each_store_refusal_has_its_own_status_and_code() {
         for (refusal, status) in [

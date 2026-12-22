@@ -252,6 +252,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreachable_store_answers_unavailable_and_is_never_cached() {
+        let state = admin_state(store::application_store::ApplicationStore::uninitialized()).await;
+        let response = download(
+            State(state),
+            Path(("synthetic-matter".into(), Uuid::new_v4())),
+            session(Uuid::new_v4(), Role::Client),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)] // One matter carries every visibility case the download refuses.
     async fn a_client_downloads_the_shared_issued_pdf_and_everyone_else_gets_not_found() {
         store::test_support::with_postgres(async {

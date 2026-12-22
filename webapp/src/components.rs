@@ -265,13 +265,13 @@ mod leaf_contract {
     fn components_import_no_app_crate() {
         for (path, source) in component_sources() {
             for needle in FORBIDDEN {
+                let shown = path.display();
                 assert!(
                     !source.contains(needle),
-                    "{} reaches for `{needle}`. The Dioxus Components theme is a leaf: \
+                    "{shown} reaches for `{needle}`. The Dioxus Components theme is a leaf: \
                      components take data and callbacks as props, and a navigable component \
                      takes an `href` and renders a plain anchor. Move the application \
                      dependency to the page that mounts the component.",
-                    path.display(),
                 );
             }
         }
@@ -349,14 +349,14 @@ mod leaf_contract {
             })
             .collect();
 
+        let listed = missing.join("\n  ");
         assert!(
             missing.is_empty(),
-            "these public components are not rendered in `/design`:\n  {}\n\
+            "these public components are not rendered in `/design`:\n  {listed}\n\
              The gallery is what the accessibility gate audits, so a component \
              missing here is a component no browser test ever renders. Show it \
              in `webapp/src/design.rs` (or make it private, if it only ever \
              renders through another component).",
-            missing.join("\n  "),
         );
     }
 
@@ -433,11 +433,11 @@ mod leaf_contract {
                     .map(move |name| format!("{name} (read by {file})"))
             })
             .collect();
+        let listed = missing.join("\n  ");
         assert!(
             missing.is_empty(),
             "these `--nav-*` tokens are read but `server/public/css/tokens.css` does not \
-             declare them:\n  {}\nDeclare each in tokens.css, with a dark value when it differs.",
-            missing.join("\n  "),
+             declare them:\n  {listed}\nDeclare each in tokens.css, with a dark value when it differs.",
         );
     }
 
@@ -496,12 +496,11 @@ mod leaf_contract {
                 continue;
             }
             for (number, line) in source.lines().enumerate() {
+                let (shown, at) = (path.display(), number + 1);
                 assert!(
                     !literal_color(line),
-                    "{}:{} declares a literal colour:\n{line}\nUse a `--nav-*` token: a literal \
+                    "{shown}:{at} declares a literal colour:\n{line}\nUse a `--nav-*` token: a literal \
                      value pins one brand's identity into shared code.",
-                    path.display(),
-                    number + 1,
                 );
             }
         }
@@ -673,21 +672,18 @@ mod control_contract {
                 .iter()
                 .find(|(file, _)| path.ends_with(file))
                 .map_or(0, |(_, count)| *count);
+            let (shown, found) = (path.display(), raw.len());
+            let first = raw.first().map_or(0, |control| control.0);
             assert!(
-                raw.len() <= budget,
-                "{}: {} raw control(s), budget {budget}. A page names the field; the library \
+                found <= budget,
+                "{shown}: {found} raw control(s), budget {budget}. A page names the field; the library \
                  renders the control — use `Field`/`FormCard` (components/form.rs) or carry a \
-                 `nav-*` class. First offender: line {}.",
-                path.display(),
-                raw.len(),
-                raw.first().map_or(0, |control| control.0),
+                 `nav-*` class. First offender: line {first}.",
             );
             assert!(
-                raw.len() == budget,
-                "{}: raw controls fell to {} under a budget of {budget} — lower the row in \
+                found == budget,
+                "{shown}: raw controls fell to {found} under a budget of {budget} — lower the row in \
                  RAW_CONTROL_DEBT (delete it at zero) so the ratchet holds.",
-                path.display(),
-                raw.len(),
             );
         }
     }
@@ -782,20 +778,17 @@ mod control_contract {
                 .iter()
                 .find(|(file, _)| path.ends_with(file))
                 .map_or(0, |(_, count)| *count);
+            let (shown, found) = (path.display(), lines.len());
+            let first = lines.first().copied().unwrap_or(0);
             assert!(
-                lines.len() <= budget,
-                "{}: {} glyph icon(s), budget {budget}. Draw it with `Icon {{ name: IconName::… }}` \
-                 (components/icon.rs), or `BackBreadcrumb` for a back link. First offender: line {}.",
-                path.display(),
-                lines.len(),
-                lines.first().copied().unwrap_or(0),
+                found <= budget,
+                "{shown}: {found} glyph icon(s), budget {budget}. Draw it with `Icon {{ name: IconName::… }}` \
+                 (components/icon.rs), or `BackBreadcrumb` for a back link. First offender: line {first}.",
             );
             assert!(
-                lines.len() == budget,
-                "{}: glyph icons fell to {} under a budget of {budget} — lower the row in \
+                found == budget,
+                "{shown}: glyph icons fell to {found} under a budget of {budget} — lower the row in \
                  GLYPH_ICON_DEBT (delete it at zero) so the ratchet holds.",
-                path.display(),
-                lines.len(),
             );
         }
     }
@@ -806,11 +799,10 @@ mod control_contract {
         for entry in std::fs::read_dir(&root).expect("read components") {
             let path = entry.expect("components entry").path();
             let lines = glyph_icon_lines(&code_of(&path));
+            let shown = path.display();
             assert!(
                 lines.is_empty(),
-                "{}: a library component draws a glyph icon at line {:?}; use `Icon`.",
-                path.display(),
-                lines,
+                "{shown}: a library component draws a glyph icon at line {lines:?}; use `Icon`.",
             );
         }
     }

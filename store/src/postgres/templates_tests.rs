@@ -7,11 +7,11 @@ use crate::template_source::TemplateSourceError;
 use crate::templates::{self, Scope, Version};
 use uuid::Uuid;
 
-async fn database() -> Option<PostgresDb> {
-    let (options, name) = fresh_schema().await?;
+async fn database() -> PostgresDb {
+    let (options, name) = fresh_schema().await;
     let pg = connect(&options, &name).await;
     activate_application(&pg).await;
-    Some(pg)
+    pg
 }
 
 fn version(title: &str, asset_id: Option<Uuid>) -> Version {
@@ -56,9 +56,7 @@ async fn assert_scope_title(
 
 #[tokio::test]
 async fn template_versions_keep_the_first_provenance_and_pinned_notation() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let (person, notation, _) = workflow_fixture(&pg).await;
     let project = project_for_notation(&pg, notation).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -174,9 +172,7 @@ async fn scope_fixture(pg: &PostgresDb) -> (Uuid, Uuid, Uuid, Uuid) {
 
 #[tokio::test]
 async fn template_scope_resolution_keeps_other_firms_private() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let (firm, project, other, unowned) = scope_fixture(&pg).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
     let (_dir, storage) = storage().await;
@@ -245,9 +241,7 @@ async fn template_scope_resolution_keeps_other_firms_private() {
 
 #[tokio::test]
 async fn concurrent_identical_template_versions_share_one_current_row() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(pg.clone(), async {
         let (left, right) = tokio::join!(
@@ -271,9 +265,7 @@ async fn concurrent_identical_template_versions_share_one_current_row() {
 
 #[tokio::test]
 async fn a_failed_template_insert_preserves_the_current_version() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(pg.clone(), async {
         let first = templates::save_version(&unavailable, None, "atomic", version("Original", None)).await.unwrap().into_model();
@@ -289,9 +281,7 @@ async fn a_failed_template_insert_preserves_the_current_version() {
 
 #[tokio::test]
 async fn template_history_admission_precedes_content_and_question_writes() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let (_, notation, _) = workflow_fixture(&pg).await;
     let project = project_for_notation(&pg, notation).await;
     sqlx::query(
@@ -336,9 +326,7 @@ async fn template_history_admission_precedes_content_and_question_writes() {
 
 #[tokio::test]
 async fn template_source_persists_and_reads_a_pinned_version_without_source() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let (_, notation, _) = workflow_fixture(&pg).await;
     let project = project_for_notation(&pg, notation).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -398,9 +386,7 @@ async fn assign_brand(pg: &PostgresDb, firm: Uuid, project: Uuid, brand: &str) {
 
 #[tokio::test]
 async fn project_drafts_pin_only_the_owning_firms_clause_versions() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let (firm, project, other, other_project) = scope_fixture(&pg).await;
     assign_brand(&pg, firm, project, "synthetic-clause-owner").await;
     assign_brand(&pg, other, other_project, "synthetic-clause-neighbor").await;
@@ -497,9 +483,7 @@ async fn project_drafts_pin_only_the_owning_firms_clause_versions() {
 
 #[tokio::test]
 async fn every_changed_spec_field_appends_and_whitespace_kind_is_normalized() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
     let (_dir, storage) = storage().await;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -552,9 +536,7 @@ async fn every_changed_spec_field_appends_and_whitespace_kind_is_normalized() {
 
 #[tokio::test]
 async fn body_checks_missing_assets_content_and_notation_pins() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
     let (_dir, storage) = storage().await;
     PostgresDb::with_test_db(pg.clone(), async {
@@ -634,9 +616,7 @@ async fn body_checks_missing_assets_content_and_notation_pins() {
 
 #[tokio::test]
 async fn an_unpinned_version_is_retained_when_a_pinned_version_is_appended() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let (_, notation, _) = workflow_fixture(&pg).await;
     let project = project_for_notation(&pg, notation).await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -685,9 +665,7 @@ async fn an_unpinned_version_is_retained_when_a_pinned_version_is_appended() {
 
 #[tokio::test]
 async fn different_concurrent_versions_keep_one_current_and_all_saved_versions() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
     PostgresDb::with_test_db(pg.clone(), async {
         let (a, b, c) = tokio::join!(
@@ -759,9 +737,7 @@ fn repo_with(project: &str, files: &[(&str, &[u8])]) -> (repos::RepoStore, tempf
 
 #[tokio::test]
 async fn repository_blueprint_aliases_keep_the_same_version_and_first_commit() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let project = repository_project(&pg).await;
     let (project, code) = (project.id, project.code);
     let unavailable = crate::application_store::ApplicationStore::uninitialized();
@@ -800,9 +776,7 @@ async fn repository_blueprint_aliases_keep_the_same_version_and_first_commit() {
 
 #[tokio::test]
 async fn repository_errors_and_invalid_drafts_refuse_persistence() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let project = repository_project(&pg).await;
     let (project, code) = (project.id, project.code);
     let unavailable = crate::application_store::ApplicationStore::uninitialized();

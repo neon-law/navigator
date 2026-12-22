@@ -72,10 +72,17 @@ async fn fresh_assets_bucket() -> Arc<dyn StorageService> {
 /// documents bucket, unused by this door) so a test can prove the door
 /// never reaches it.
 async fn fixture_on(documents_storage: Option<Arc<dyn StorageService>>) -> Fixture {
+    fixture_with(documents_storage, fresh_assets_bucket().await).await
+}
+
+/// Build a fixture whose public assets bucket is `assets_storage`.
+async fn fixture_with(
+    documents_storage: Option<Arc<dyn StorageService>>,
+    assets_storage: Arc<dyn StorageService>,
+) -> Fixture {
     // The door authorizes from the session alone and writes only object
     // storage, so it is driven without any database behind the handle.
     let state = portal::test_support::app_state(ApplicationStore::uninitialized()).await;
-    let assets_storage = fresh_assets_bucket().await;
     let api_state = ApiState {
         jev: None,
         application_store: state.application_store.clone(),
@@ -492,4 +499,57 @@ async fn changed_bytes_at_the_same_key_are_republished() {
         .await
         .unwrap();
     assert_eq!(stored.bytes, b"second");
+}
+
+/// A public assets bucket that accepts writes it cannot serve back, or that
+/// cannot be read at all.
+struct UnreadableStorage {
+    readable_as_absent: bool,
+}
+
+#[async_trait::async_trait]
+impl StorageService for UnreadableStorage {
+    async fn put(
+        &self,
+        _key: &str,
+        _bytes: &[u8],
+        _content_type: &str,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+    async fn get(&self, key: &str) -> Result<StoredObject, StorageError> {
+        if self.readable_as_absent {
+            Err(StorageError::NotFound(key.to_string()))
+        } else {
+            Err(StorageError::Unsupported("synthetic read outage"))
+        }
+    }
+    async fn delete(&self, _key: &str) -> Result<(), StorageError> {
+        Ok(())
+    }
+    async fn signed_url(&self, _key: &str, _expires_in: Duration) -> Result<String, StorageError> {
+        Err(StorageError::Unsupported("unused"))
+    }
+}
+
+#[tokio::test]
+async fn a_bucket_that_cannot_be_read_written_or_read_back_is_a_server_error() {
+    let unread: Arc<dyn StorageService> = Arc::new(UnreadableStorage {
+        readable_as_absent: false,
+    });
+    let unwritten: Arc<dyn StorageService> = Arc::new(FailingStorage);
+    let unconfirmed: Arc<dyn StorageService> = Arc::new(UnreadableStorage {
+        readable_as_absent: true,
+    });
+    for (bucket, outage) in [
+        (unread, "preflight read"),
+        (unwritten, "write"),
+        (unconfirmed, "read-back"),
+    ] {
+        let fixture = fixture_with(None, bucket).await;
+        let body = request_body("brand/mark.svg", b"<svg/>", "image/svg+xml");
+        let (status, json) = post(&fixture.app, Some(&fixture.admin_session), body).await;
+        assert_eq!(status, 500, "{outage}");
+        assert_eq!(json["error"], "internal", "{outage}");
+    }
 }

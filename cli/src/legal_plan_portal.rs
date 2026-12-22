@@ -825,11 +825,7 @@ mod tests {
     #[test]
     fn default_location_is_the_home_plan_portals_file() {
         let path = Bindings::default_location().path;
-        assert!(
-            path.ends_with(".navigator-plan-portals.json"),
-            "{}",
-            path.display()
-        );
+        assert!(path.ends_with(".navigator-plan-portals.json"), "{path:?}");
     }
 
     #[cfg(not(target_os = "macos"))]

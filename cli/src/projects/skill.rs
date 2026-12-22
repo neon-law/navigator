@@ -561,6 +561,19 @@ mod tests {
     }
 
     #[test]
+    fn use_stops_on_a_draft_it_cannot_read_and_an_empty_catalog_names_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        scaffold(dir.path(), "host: www.neonlaw.com\nproject: acme\n");
+        std::fs::create_dir_all(dir.path().join("drafts/onboarding__letter.md")).unwrap();
+        assert_eq!(
+            run_use(dir.path(), "nv", "estates"),
+            std::process::ExitCode::from(2)
+        );
+        assert!(dir.path().join("drafts/onboarding__letter.md").is_dir());
+        assert!(unresolved_message(&[], "nv", "estates").ends_with("the catalog is empty"));
+    }
+
+    #[test]
     fn a_second_use_of_the_same_pin_does_not_duplicate_it() {
         let dir = tempfile::tempdir().unwrap();
         scaffold(dir.path(), "host: www.neonlaw.com\nproject: acme\n");
@@ -720,5 +733,23 @@ mod tests {
             &format!("host: {}\nproject: absent\n{pins}", server.uri()),
         );
         record_kit_version(dir.path(), "nv", "estates").await;
+    }
+
+    #[test]
+    fn a_scaffold_blocked_by_an_existing_path_or_an_unknown_code_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = scaffold_notation(dir.path(), "no-such-notation").unwrap_err();
+        assert!(error.contains("`no-such-notation` not found"), "{error}");
+        let drafts = dir.path().join("drafts");
+        std::os::unix::fs::symlink(dir.path().join("gone/drafts"), &drafts).unwrap();
+        let error = scaffold_notation(dir.path(), "onboarding__letter").unwrap_err();
+        assert!(error.starts_with("create "), "{error}");
+        std::fs::remove_file(&drafts).unwrap();
+        std::fs::create_dir(&drafts).unwrap();
+        let target = drafts.join("onboarding__letter.md");
+        std::os::unix::fs::symlink(dir.path().join("gone/letter.md"), &target).unwrap();
+        let error = scaffold_notation(dir.path(), "onboarding__letter").unwrap_err();
+        assert!(error.starts_with("write "), "{error}");
+        assert!(error.contains("onboarding__letter.md"), "{error}");
     }
 }

@@ -1066,6 +1066,131 @@ mod tests {
         assert!(!filled.contains("<script>"), "{filled}");
     }
 
+    fn mounted(questions: Vec<DemoQuestion>) -> crate::test_events::Mounted {
+        crate::test_events::Mounted::new(VirtualDom::new_with_props(
+            QuestionnaireDemo,
+            QuestionnaireDemoProps {
+                questions,
+                template_html: String::new(),
+                embed_document: true,
+                firm_legal_name: None,
+                pdf_action: Some("/pdf".to_string()),
+            },
+        ))
+    }
+
+    #[test]
+    fn answering_stepping_and_resetting_move_the_questionnaire() {
+        let mut page = mounted(vec![
+            interactive("custom_text", "Describe the matter.", Vec::new()),
+            interactive("custom_yes_no", "Is it urgent?", Vec::new()),
+            interactive("custom_phone", "Best number?", Vec::new()),
+        ]);
+        for row in 0..3 {
+            page.mount(row);
+        }
+        page.keydown(0, Key::Character("a".to_string()));
+        let html = page.html();
+        assert!(
+            html.contains(r#"tabindex="0" title="Describe the matter.""#),
+            "{html}"
+        );
+        page.keydown(0, Key::ArrowDown);
+        let html = page.html();
+        assert!(
+            html.contains(r#"tabindex="0" title="Is it urgent?""#),
+            "{html}"
+        );
+
+        page.form("input", 0, "Tansy");
+        let html = page.html();
+        assert!(html.contains("1 answered"), "{html}");
+        assert!(
+            html.contains(r#"name="custom_text__demo" value="Tansy""#),
+            "{html}"
+        );
+
+        page.click(1);
+        assert!(page.html().contains("Question 2 of 3"));
+        page.form("change", 0, "");
+        let html = page.html();
+        assert!(
+            html.contains(r#"name="custom_yes_no__demo" value="true""#),
+            "{html}"
+        );
+        page.click(5);
+        assert!(page.html().contains("Question 1 of 3"));
+        page.click(4);
+        let html = page.html();
+        assert!(html.contains("Question 3 of 3"), "{html}");
+        assert!(
+            html.contains("That is every question this notation asks."),
+            "{html}"
+        );
+        page.click(0);
+        let html = page.html();
+        assert!(
+            html.contains("Question 1 of 3") && html.contains("0 answered"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_typed_answer_counts_the_question_as_answered() {
+        let mut page = mounted(vec![interactive(
+            "custom_phone",
+            "Best number?",
+            Vec::new(),
+        )]);
+        assert!(page.html().contains("0 answered"));
+        page.form("input", 0, "555-0100");
+        let html = page.html();
+        assert!(html.contains("1 answered"), "{html}");
+        assert!(
+            html.contains(r#"name="custom_phone__demo" value="555-0100""#),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn schedule_rows_are_edited_added_and_removed() {
+        let mut question = interactive("schedule", "List each license.", vec![]);
+        question.columns = vec![
+            DemoColumn {
+                name: "product".to_string(),
+                label: "Product".to_string(),
+                value_type: "text".to_string(),
+            },
+            DemoColumn {
+                name: "seats".to_string(),
+                label: "Seats".to_string(),
+                value_type: "number".to_string(),
+            },
+        ];
+        let mut page = mounted(vec![question]);
+        page.form("input", 0, "Widget");
+        let html = page.html();
+        assert!(
+            html.contains(r#"value="Widget""#) && !html.contains("Remove row"),
+            "{html}"
+        );
+        page.click(2);
+        assert_eq!(page.html().matches("Remove row").count(), 2);
+        page.form("input", 3, "7");
+        let html = page.html();
+        assert!(
+            html.contains(r#"value="7""#) && html.contains(r#"value="Widget""#),
+            "{html}"
+        );
+        page.click(3);
+        let html = page.html();
+        assert!(
+            html.contains(r#"value="7""#) && !html.contains(r#"value="Widget""#),
+            "{html}"
+        );
+        assert!(!html.contains("Remove row"), "{html}");
+    }
+
     #[test]
     fn helpers_cover_choice_labels_schedule_cells_and_unclosed_tokens() {
         let yes = interactive("custom_yes_no", "Counsel?", vec![]);

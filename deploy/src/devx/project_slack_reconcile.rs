@@ -142,4 +142,19 @@ mod tests {
             assert!(Command::try_parse_from(args).is_err());
         }
     }
+
+    /// `run` builds its own runtime, so it runs off the async worker while
+    /// the fixture's database stays in scope.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_decision_is_refused_without_the_current_active_ownership_epoch() {
+        store::test_support::with_postgres(async {
+            let parsed = Command::try_parse_from(argv()).unwrap();
+            let error = tokio::task::block_in_place(|| run(parsed.operation)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Project Slack reconciliation requires the current active ownership epoch"
+            );
+        })
+        .await;
+    }
 }

@@ -396,9 +396,7 @@ mod tests {
 
     #[tokio::test]
     async fn entered_time_bills_at_once_and_time_that_cannot_be_priced_stays_pending() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let fixture = crate::firm_side::tests::matter(&pg).await;
         let (project, lawyer) = (fixture.project_id, fixture.lawyer);

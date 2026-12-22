@@ -9,9 +9,9 @@ use crate::review_documents::{
 };
 use uuid::Uuid;
 
-pub(super) async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+pub(super) async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 pub(super) fn draft<'a>(notation_id: Uuid, kind: &'a str, body: &'a str) -> NewReviewDocument<'a> {
@@ -25,7 +25,7 @@ pub(super) fn draft<'a>(notation_id: Uuid, kind: &'a str, body: &'a str) -> NewR
 
 #[tokio::test]
 async fn review_document_create_and_reads_round_trip_in_postgres() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let application_store = ApplicationStore::uninitialized();
     let notation_id = Uuid::new_v4();
 
@@ -67,7 +67,7 @@ async fn review_document_create_and_reads_round_trip_in_postgres() {
 
 #[tokio::test]
 async fn upsert_draft_refreshes_a_draft_and_never_a_reviewed_one() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let application_store = ApplicationStore::uninitialized();
     let notation_id = Uuid::new_v4();
 
@@ -114,7 +114,7 @@ async fn upsert_draft_refreshes_a_draft_and_never_a_reviewed_one() {
 
 #[tokio::test]
 async fn the_notation_kind_slot_is_unique_in_postgres() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let application_store = ApplicationStore::uninitialized();
     let notation_id = Uuid::new_v4();
 

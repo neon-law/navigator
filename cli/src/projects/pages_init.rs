@@ -1068,4 +1068,41 @@ lenses:\n      lawyer: [authority_table, boundary_note, provenance_statement]\n\
         assert_eq!(init(true, true).await, ExitCode::SUCCESS);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
     }
+
+    #[test]
+    fn an_unknown_practice_area_seeds_nothing_and_a_block_joins_an_unterminated_manifest() {
+        assert!(propose(&areas(&["maritime"]), &[], &[], false).is_empty());
+        let draft = DraftFile {
+            path: "drafts/onboarding__letter.md".into(),
+            kind: Some("onboarding".into()),
+        };
+        let pages = propose(&areas(&["litigation"]), &[draft], &[], false);
+        let block = render(&pages);
+        let contents = NESTED.trim_end();
+        let updated = apply(contents, &block, false).unwrap();
+        assert!(updated.starts_with(NESTED), "{updated}");
+        let mut pages = Vec::new();
+        super::push_page(&mut pages, Kind::Pleading, "pleading", "Pleading", None);
+        assert!(pages.is_empty(), "a kind without a skeleton is no page");
+        let error = validate(
+            "pages:\n  - slug: docket\n    kind: docket_deadline_board\n    title: Docket\n    lenses:\n      lawyer: [instrument_set]\n",
+        )
+        .unwrap_err();
+        assert!(error.lines().count() > 1, "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_manifest_without_a_host_reads_no_live_section_and_drafts_sort_by_path() {
+        let parsed = manifest::parse("project: acme\n").unwrap();
+        assert!(super::live_sections(&parsed).await.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let drafts = dir.path().join("drafts");
+        std::fs::create_dir(&drafts).unwrap();
+        for name in ["b.md", "a.md", "notes.txt"] {
+            std::fs::write(drafts.join(name), "text").unwrap();
+        }
+        let found = scan_drafts(dir.path());
+        let paths: Vec<_> = found.iter().map(|draft| draft.path.as_str()).collect();
+        assert_eq!(paths, ["drafts/a.md", "drafts/b.md"]);
+    }
 }

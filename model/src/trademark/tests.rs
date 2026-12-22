@@ -498,3 +498,84 @@ fn a_referenced_entry_whose_status_is_not_added_is_reported() {
     assert_eq!(status[0].location, "classes[0].id_manual");
     assert!(status[0].message.contains("has status M"));
 }
+
+#[test]
+fn the_input_sheet_shows_gaps_licenses_and_each_identification_kind() {
+    use super::{FilingBasis, License, LicenseKind, MarkType, SpecimenKind};
+    let mut application = application();
+    application.mark.mark_type = MarkType::SpecialForm;
+    application.mark.text = "EXAMPLE|MARK".into();
+    application.signer = None;
+    application.license = Some(License {
+        kind: LicenseKind::RelatedCompany,
+        pointer: " blobs/licenses/control.pdf.yaml ".into(),
+    });
+    let mut intent = application.classes[0].clone();
+    intent.number = 45;
+    intent.basis = FilingBasis::IntentToUse;
+    let mut physical = application.classes[0].clone();
+    physical.number = 25;
+    physical.specimens[0].kind = SpecimenKind::Physical;
+    application.classes[0].first_use = None;
+    application.classes[0].specimens[0].url = None;
+    application.classes[0].specimens[0].accessed_on = None;
+    application.classes.extend([intent, physical]);
+    let mut report = check(&application, extract(), today());
+    report.identifications[0].kind = IdMatchKind::Exact;
+    report.identifications[1].kind = IdMatchKind::FreeForm;
+    let quote = quote(&application, &report, Some(50_000));
+    let fields = sheet::fields(&application, &report, &quote);
+    let value = |label: &str| {
+        fields
+            .iter()
+            .find(|field| field.label == label)
+            .map(|field| field.value.as_str())
+    };
+    assert_eq!(
+        value("Mark type"),
+        Some("Special form (attach the drawing)")
+    );
+    assert_eq!(
+        value("Class 9 ID Manual entry"),
+        Some("ex-009-0001 (as written)")
+    );
+    assert_eq!(
+        value("Class 45 ID Manual entry"),
+        Some("Free-form wording (surcharge applies)")
+    );
+    assert_eq!(
+        value("Class 9 date of first use anywhere"),
+        Some("(missing)")
+    );
+    assert_eq!(value("Class 9 specimen 1 URL"), Some("(missing)"));
+    assert_eq!(value("Class 9 specimen 1 access date"), Some("(missing)"));
+    assert_eq!(value("Class 45 basis"), Some("Section 1(b), intent to use"));
+    assert_eq!(value("Class 45 date of first use anywhere"), None);
+    assert!(value("Class 25 specimen 1 file").is_some());
+    assert_eq!(value("Class 25 specimen 1 URL"), None);
+    assert_eq!(
+        value("Use by a related company"),
+        Some("Related-company use (15 U.S.C. 1055); evidence blobs/licenses/control.pdf.yaml")
+    );
+    assert_eq!(
+        value("Signatory"),
+        Some("(record a `signer` before filing)")
+    );
+    assert!(fields.iter().all(|field| !field.label.contains("Firm fee")));
+    let markdown = sheet::render(&application, &report, &quote);
+    assert!(markdown.starts_with("# Trademark Center input sheet: EXAMPLE|MARK\n"));
+    assert!(markdown.contains("| Mark | EXAMPLE\\|MARK |"));
+
+    application.license = Some(License {
+        kind: LicenseKind::WrittenLicense,
+        pointer: "blobs/licenses/license.pdf.yaml".into(),
+    });
+    let fields = sheet::fields(&application, &report, &quote);
+    let control = fields
+        .iter()
+        .find(|field| field.label == "Use by a related company")
+        .unwrap();
+    assert!(control
+        .value
+        .starts_with("Use under a written license (15 U.S.C. 1055)"));
+}

@@ -11,9 +11,7 @@ use uuid::Uuid;
     reason = "one synthetic Firm lifecycle scenario verifies atomic create, membership transfer, and Brand rules"
 )]
 async fn firm_creation_is_atomic_in_postgres_and_preserves_the_admin_dri_membership() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let jurisdiction = Uuid::new_v4();
     let entity_type = Uuid::new_v4();
@@ -261,9 +259,7 @@ async fn firm_creation_is_atomic_in_postgres_and_preserves_the_admin_dri_members
     reason = "one synthetic PostgreSQL lifecycle test verifies Firm, membership, Brand listing, and deletion guards"
 )]
 async fn postgres_tenancy_crud_lists_and_guards_preserve_scope() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let jurisdiction = Uuid::new_v4();
     let entity_type = Uuid::new_v4();
@@ -556,9 +552,7 @@ async fn seed_entity_and_people(pg: &crate::postgres::PostgresDb) -> TenancySeed
     reason = "one scenario drives the firm and membership wrapper seams and every guard branch"
 )]
 async fn firm_membership_wrappers_authorize_and_guard_tenancy() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let seed = seed_entity_and_people(&pg).await;
 
@@ -1106,9 +1100,7 @@ async fn firm_membership_wrappers_authorize_and_guard_tenancy() {
     reason = "one scenario drives the brand wrapper seams with their authorization and referential guards"
 )]
 async fn brand_wrappers_authorize_and_guard_the_brand_seams() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let seed = seed_entity_and_people(&pg).await;
     let firm = tenancy::create_firm_on(

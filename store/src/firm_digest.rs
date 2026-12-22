@@ -670,8 +670,8 @@ mod database {
         attorney: Uuid,
     }
 
-    async fn world() -> Option<World> {
-        let (options, database) = fresh_schema().await?;
+    async fn world() -> World {
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let firm_id = Uuid::new_v4();
         let slug = format!("digest-{}", Uuid::new_v4().simple());
@@ -685,12 +685,12 @@ mod database {
         .await
         .unwrap_or_else(|error| panic!("firm row: {error}"));
         let attorney = person(&pg, "Digest Attorney").await;
-        Some(World {
+        World {
             entity_id: entity(&pg).await,
             firm_id,
             pg,
             attorney,
-        })
+        }
     }
 
     /// Jurisdiction and entity-type names are globally unique, and a test
@@ -855,9 +855,7 @@ mod database {
 
     #[tokio::test]
     async fn open_matters_split_on_the_plan_columns() {
-        let Some(world) = world().await else {
-            return;
-        };
+        let world = world().await;
         matter(
             &world.pg,
             world.firm_id,
@@ -897,9 +895,7 @@ mod database {
 
     #[tokio::test]
     async fn needs_you_requires_an_unanswered_old_inbound() {
-        let Some(world) = world().await else {
-            return;
-        };
+        let world = world().await;
         let now = Utc.with_ymd_and_hms(2026, 11, 9, 12, 0, 0).unwrap(); // Monday
         let matter_id = matter(
             &world.pg,
@@ -925,9 +921,7 @@ mod database {
 
     #[tokio::test]
     async fn minutes_roll_up_by_attorney_line_and_stage() {
-        let Some(world) = world().await else {
-            return;
-        };
+        let world = world().await;
         let plan_matter = matter(
             &world.pg,
             world.firm_id,
@@ -984,9 +978,7 @@ mod database {
 
     #[tokio::test]
     async fn a_bad_timestamp_is_a_typed_error_never_a_silent_skip() {
-        let Some(world) = world().await else {
-            return;
-        };
+        let world = world().await;
         let matter_id = matter(
             &world.pg,
             world.firm_id,

@@ -706,4 +706,28 @@ END:VCALENDAR
             ExitCode::FAILURE
         );
     }
+
+    /// An older revision of a live invitation changes nothing, and an agenda event
+    /// that moved from its original start matches the invitation by its new start.
+    #[test]
+    fn an_older_revision_is_ignored_and_a_moved_event_matches_by_start() {
+        let ics = |sequence: u8, start: &str| {
+            event(&format!(
+                "UID:moved@example.test\nSEQUENCE:{sequence}\nDTSTART:{start}\n"
+            ))
+        };
+        let mut events = read_ics(ics(2, "20300602T160000Z").as_bytes()).unwrap();
+        events.extend(read_ics(ics(1, "20300601T160000Z").as_bytes()).unwrap());
+        let kept = latest(events);
+        assert_eq!(kept.len(), 1);
+        let (invitation, ambiguous) = &kept[0];
+        assert!(!ambiguous);
+        assert_eq!(invitation.sequence, 2);
+        let report = json!({"comparison": {"coverage": "verified", "events": [{
+            "original_start": {"dateTime": "2030-06-01T16:00:00Z"},
+            "start": {"dateTime": "2030-06-02T16:00:00Z"}, "sequence": 2,
+            "reminders": {"useDefault": false},
+        }]}});
+        assert_eq!(classify(invitation, &report), "missing_reminder");
+    }
 }

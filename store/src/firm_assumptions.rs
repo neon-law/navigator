@@ -570,7 +570,7 @@ mod tests {
 
     #[tokio::test]
     async fn firm_instructions_require_a_principal_and_keep_editor_history() {
-        let (options, database) = fresh_schema().await.expect("disposable PostgreSQL");
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let own_firm = firm(&pg).await;
         let other_firm = firm(&pg).await;
@@ -607,9 +607,7 @@ mod tests {
 
     #[tokio::test]
     async fn notion_database_selection_is_exclusive_and_reads_the_latest_version() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let first_firm = firm(&pg).await;
         let second_firm = firm(&pg).await;
@@ -678,9 +676,7 @@ mod tests {
 
     #[tokio::test]
     async fn assumptions_are_versioned_append_only_and_firm_scoped() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let firm_id = firm(&pg).await;
         let admin = person(&pg).await;
@@ -734,9 +730,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_assumption_is_readable_only_inside_its_firm() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let firm_id = firm(&pg).await;
         let other_firm = firm(&pg).await;
@@ -786,9 +780,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_assumption_renders_blank() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let firm_id = firm(&pg).await;
         assert!(super::list(&pg, firm_id).await.unwrap().is_empty());

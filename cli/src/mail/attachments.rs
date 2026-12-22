@@ -677,4 +677,26 @@ Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain
             "a.txt\t3 bytes\tsha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\twritten"
         );
     }
+
+    #[test]
+    fn attachments_that_cannot_land_name_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"plain").unwrap();
+        let found = extract(FIXTURE, &all()).unwrap();
+        let below = write_all(&file, &found).unwrap_err();
+        assert!(below.to_string().starts_with("read "), "{below}");
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink("absent/target", &dangling).unwrap();
+        let blocked = write_all(&dangling, &found).unwrap_err();
+        assert!(blocked.to_string().starts_with("create "), "{blocked}");
+        assert!(!glob_matches("report.pdf", "letter.pdf"));
+
+        let into = dir.path().join("into");
+        std::fs::create_dir(&into).unwrap();
+        let name = &found[0].name;
+        std::os::unix::fs::symlink("absent/target", into.join(name)).unwrap();
+        let taken = write_all(&into, &found[..1]).unwrap_err();
+        assert!(taken.to_string().contains(name.as_str()), "{taken}");
+    }
 }

@@ -390,7 +390,7 @@ mod tests {
 
         #[tokio::test]
         async fn create_persists_a_reviewed_handoff_the_workbench_can_list() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let store = ApplicationStore::uninitialized();
@@ -449,7 +449,7 @@ mod tests {
 
         #[tokio::test]
         async fn create_refuses_a_missing_communication_or_deadline_source() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let store = ApplicationStore::uninitialized();

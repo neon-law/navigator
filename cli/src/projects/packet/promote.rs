@@ -513,7 +513,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let missing = root.join("absent/soffice");
-        assert!(LibreOffice::first_of([missing.clone()])
+        assert!(LibreOffice::first_of(vec![missing.clone()])
             .err()
             .unwrap()
             .to_string()
@@ -523,7 +523,7 @@ mod tests {
             "fork-soffice",
             "echo 'Collabora Office 24.04'",
         );
-        assert!(LibreOffice::first_of([fork])
+        assert!(LibreOffice::first_of(vec![fork])
             .err()
             .unwrap()
             .to_string()
@@ -533,8 +533,17 @@ mod tests {
             "soffice",
             "echo 'LibreOffice 25.8.3.2 a1b2c3'",
         );
-        let found = LibreOffice::first_of([missing, real.clone()]).unwrap();
+        let found = LibreOffice::first_of(vec![missing, real.clone()]).unwrap();
         assert_eq!(found.program, real);
+        let inert = root.join("notes.txt");
+        std::fs::write(&inert, "not a program").unwrap();
+        let error = LibreOffice::first_of(vec![inert.clone()]).err().unwrap();
+        assert!(error.to_string().ends_with("notes.txt --version"));
+        let error = LibreOffice { program: inert }
+            .render(Path::new("/w/2026.12.10_motion.docx"), root)
+            .unwrap_err();
+        assert!(error.to_string().ends_with("notes.txt"), "{error:#}");
+        assert!(rendered_path(Path::new("/"), root).is_err());
     }
 
     #[test]
@@ -750,5 +759,82 @@ printf 'composed' > "$7/synthetic-notice.pdf"
             .unwrap_err()
             .to_string()
             .contains("did not render"));
+    }
+
+    #[test]
+    fn a_paper_whose_word_source_or_destination_is_unusable_is_held_by_path() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let held = |dir: &Path| {
+            let values = Values {
+                case_number: Some("00-0-00000-00".into()),
+                dates: Vec::new(),
+            };
+            let outcomes = promote(dir, &values, &Lines, today).unwrap();
+            let (_, outcome) = outcomes
+                .into_iter()
+                .find(|(paper, _)| paper.title == "motion-to-modify")
+                .unwrap();
+            format!("{outcome:?}")
+        };
+        let dir = packet();
+        let beside = dir
+            .path()
+            .join("Pre-Filing/2026.12.09_motion-to-modify.docx");
+        std::fs::write(&beside, b"not a Word package").unwrap();
+        let reason = held(dir.path());
+        assert!(reason.contains("stamp "), "{reason}");
+        std::fs::remove_file(&beside).unwrap();
+        let ready = dir.path().join("File-Ready");
+        std::fs::create_dir_all(&ready).unwrap();
+        let to = ready.join("2026.12.10_motion-to-modify.pdf");
+        std::os::unix::fs::symlink(dir.path().join("gone/paper.pdf"), &to).unwrap();
+        let reason = held(dir.path());
+        assert!(reason.contains("write "), "{reason}");
+        assert!(reason.contains("motion-to-modify.pdf"), "{reason}");
+    }
+
+    #[test]
+    fn a_rendering_that_passes_its_checks_is_promoted_by_the_verb() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_rendering_that_passes_its_checks_is_promoted_by_the_verb"
+        )) {
+            return;
+        }
+        let today = NaiveDate::from_ymd_opt(2026, 12, 10).unwrap();
+        let values = Values {
+            case_number: Some("00-0-00000-00".into()),
+            dates: Vec::new(),
+        };
+        // The stand-in prints the page an earlier promotion rendered.
+        let rendered = packet();
+        promote(rendered.path(), &values, &Lines, today).unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            rendered
+                .path()
+                .join("File-Ready/2026.12.10_motion-to-modify.pdf"),
+            bin.path().join("page.pdf"),
+        )
+        .unwrap();
+        crate::media_transcribe::tests::fake_tool(
+            bin.path(),
+            "soffice",
+            r#"[ "$1" = "--version" ] && { echo 'LibreOffice 25.8.3.2'; exit 0; }
+    cp "$(dirname "$0")/page.pdf" "$7/$(basename "$8" .docx).pdf""#,
+        );
+        std::env::set_var("PATH", format!("{}:/usr/bin:/bin", bin.path().display()));
+        let dir = packet();
+        for paper in std::fs::read_dir(dir.path().join("Pre-Filing")).unwrap() {
+            let path = paper.unwrap().path();
+            if !path.to_string_lossy().contains("motion-to-modify") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        assert_eq!(run(dir.path(), &values), ExitCode::SUCCESS);
+        let ready = dir.path().join("File-Ready");
+        let file_name = |one: std::io::Result<std::fs::DirEntry>| one.unwrap().file_name();
+        let mut names = std::fs::read_dir(ready).unwrap().map(file_name);
+        assert!(names.any(|name| name.to_string_lossy().ends_with("_motion-to-modify.pdf")));
     }
 }

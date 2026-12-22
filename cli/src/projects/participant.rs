@@ -257,4 +257,30 @@ mod tests {
                 .unwrap();
         }
     }
+
+    #[tokio::test]
+    async fn a_checkout_supplies_the_project_and_host_for_participants() {
+        use crate::projects::test_login::{answer, site};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_supplies_the_project_and_host_for_participants"
+        )) {
+            return;
+        }
+        let id = Uuid::from_u128(1);
+        let (server, _login) = site(serde_json::json!([{"id": id, "code": "acme"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let error = coordinates(None, None).await.unwrap_err();
+        assert!(error.to_string().contains("pass --project"), "{error}");
+
+        let manifest = format!("host: {}\nproject: acme\n", server.uri());
+        std::fs::write("navigator.yaml", manifest).unwrap();
+        let route = format!("/app/api/projects/{id}/participants");
+        answer(&server, "GET", &route, 200, serde_json::json!([])).await;
+        assert_eq!(list(None, None, None).await, ExitCode::SUCCESS);
+
+        let error = post_participant("http://127.0.0.1:1", "synthetic", id, id).await;
+        assert!(error.is_err());
+    }
 }

@@ -242,4 +242,36 @@ mod tests {
         let error = check_snapshot_links(root).unwrap_err();
         assert!(format!("{error:#}").contains("resolve a tracked symlink"));
     }
+
+    #[test]
+    fn a_revision_the_repository_lacks_is_not_checked_out() {
+        let repo = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let missing = scratch.path().join("absent");
+        let error = super::checkout(&missing, "HEAD", scratch.path()).unwrap_err();
+        assert!(!error.to_string().is_empty());
+        let run = |args: &[&str]| super::git_text(repo.path(), args).unwrap();
+        run(&["init", "--quiet", "-b", "main"]);
+        std::fs::write(repo.path().join("notes.md"), "kept\n").unwrap();
+        run(&["add", "notes.md"]);
+        run(&[
+            "-c",
+            "user.name=Synthetic",
+            "-c",
+            "user.email=synthetic@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "Base",
+        ]);
+        super::checkout(repo.path(), "HEAD", scratch.path()).unwrap();
+        assert!(scratch.path().join("notes.md").is_file());
+        assert!(super::checkout(repo.path(), "HEAD", scratch.path()).is_err());
+        assert_eq!(
+            super::run(scratch.path(), "no-such-revision"),
+            std::process::ExitCode::FAILURE
+        );
+    }
 }

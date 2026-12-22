@@ -1462,6 +1462,14 @@ const SEARCH: &str = r#"<svg viewBox="0 0 24 24" width="16" height="16" fill="no
 mod tests {
     use super::*;
 
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_firm_membership_reads_as_the_role_the_rates_page_shows() {
+        assert_eq!(role_label(Some("lawyer")), "Attorney");
+        assert_eq!(role_label(Some("clerk")), "Clerk");
+        assert_eq!(role_label(None), "On the firm’s matters");
+    }
+
     fn common() -> Common {
         Common {
             role: ViewerRole::Lawyer,

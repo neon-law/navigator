@@ -1315,4 +1315,19 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_managed_destination_without_its_pointer_names_the_managed_shape() {
+        let root = tempfile::tempdir().unwrap();
+        let path = Path::new("documents/copy.pdf");
+        let stray = Path::new("notes/stray.txt");
+        let error = refuse_destination_in_documents(root.path(), stray, path).unwrap_err();
+        assert!(error.to_string().contains("documents/<name>"), "{error}");
+        let unnamed = slug_from_pointer(root.path(), Path::new("blobs/notes.txt")).unwrap_err();
+        assert!(unnamed.to_string().contains("names no `.yaml` pointer"));
+        assert_eq!(
+            lexical(Path::new("/m"), Path::new("./a/./b")),
+            Path::new("/m/a/b")
+        );
+    }
 }

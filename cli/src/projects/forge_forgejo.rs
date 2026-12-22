@@ -1036,10 +1036,8 @@ mod tests {
     fn release_remote_uses_the_configured_forgejo_root() -> Result<()> {
         let root = "https://forge.example.test/git/";
         assert_eq!(
-            ForgejoForge::remote_repository(
-                root,
-                "https://forge.example.test/git/firm/matter.git"
-            )?,
+            ForgejoForge::remote_repository(root, "https://forge.example.test/git/firm/matter.git")
+                .unwrap(),
             "firm/matter"
         );
         assert_eq!(
@@ -1780,5 +1778,86 @@ mod tests {
         forge.reconcile_policy(false).await.unwrap();
         forge.require_review_team("reviewers", true).await.unwrap();
         forge.require_review_team("reviewers", false).await.unwrap();
+    }
+
+    #[test]
+    fn an_unset_root_falls_back_to_the_remotes_own_host() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_unset_root_falls_back_to_the_remotes_own_host"
+        )) {
+            return;
+        }
+        let bind = |remote: &str| {
+            ForgejoForge::from_remote_with(remote, |root: &str| {
+                assert_eq!(root, "https://forge.example.test");
+                Ok("fixture".to_owned())
+            })
+        };
+        std::env::remove_var("NAVIGATOR_FORGEJO_ROOT_URL");
+        let forge = bind("git@forge.example.test:firm/matter.git").unwrap();
+        assert_eq!(forge.repository, "firm/matter");
+        assert!(bind("not a remote").is_err());
+        std::env::set_var("NAVIGATOR_FORGEJO_ROOT_URL", "https://forge.example.test");
+        let forge = bind("https://forge.example.test/firm/matter.git").unwrap();
+        assert_eq!(forge.repository, "firm/matter");
+        assert!(bind("https://other.example.test/firm/matter.git").is_err());
+        assert!(bind("git@other.example.test:firm/matter.git").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_full_page_of_jobs_or_reviews_reads_the_next_one() {
+        let server = MockServer::start().await;
+        let page = |leaf: &'static str, number: &'static str, body: serde_json::Value| {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1/repos/{REPOSITORY}/{leaf}")))
+                .and(query_param("page", number))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+                .mount(&server)
+        };
+        let job = |head: &str| json!({"name": "ship", "status": "success", "head_sha": head, "workflow_id": "cd.yml", "run_number": 3});
+        let others = vec![job("other"); 50];
+        page("actions/tasks", "1", json!({"workflow_runs": others})).await;
+        page(
+            "actions/tasks",
+            "2",
+            json!({"workflow_runs": [job("merged")]}),
+        )
+        .await;
+        let elsewhere = pull_with(&json!({"head": {"sha": "head", "ref": "other"}}));
+        page("pulls", "1", json!(vec![elsewhere; 50])).await;
+        page("pulls", "2", json!([pull_with(&json!({}))])).await;
+        let runs = json!({"workflow_runs": [
+            {"id": 4, "index_in_repo": 3, "commit_sha": "merged", "workflow_id": "cd.yml",
+             "event": "push", "html_url": "https://forge.example/actions/runs/3", "status": "success"}
+        ]});
+        answer(
+            &server,
+            "GET",
+            &format!("repos/{REPOSITORY}/actions/runs"),
+            runs,
+        )
+        .await;
+        let forge = ForgejoForge::new(&server.uri(), REPOSITORY, "t".into()).unwrap();
+        let run = forge.deployment("merged").await.unwrap().unwrap();
+        assert_eq!(run.jobs.len(), 1);
+        let request = ReviewRequest {
+            head_branch: "change".into(),
+            base_branch: "main".into(),
+            title: "A change".into(),
+            body: String::new(),
+        };
+        assert_eq!(forge.open_review(request).await.unwrap().number, 7);
+    }
+
+    #[tokio::test]
+    async fn the_main_revision_is_the_branchs_commit() {
+        let server = MockServer::start().await;
+        let forge = ForgejoForge::new(&server.uri(), REPOSITORY, "t".into()).unwrap();
+        assert!(forge.main_revision().await.is_err());
+        let route = format!("repos/{REPOSITORY}/branches/main");
+        answer(&server, "GET", &route, json!({"commit": {"id": "abc"}})).await;
+        assert_eq!(forge.main_revision().await.unwrap(), "abc");
     }
 }

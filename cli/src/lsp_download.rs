@@ -458,4 +458,73 @@ mod tests {
         );
         drop(runtime);
     }
+
+    #[tokio::test]
+    async fn a_release_lookup_or_write_that_fails_names_its_step() {
+        let client = reqwest::Client::new();
+        let find = |base: String| {
+            let client = client.clone();
+            async move {
+                let found = find_asset_url(&client, &base, "sample/tool", "26.9.23", "a.tar.gz");
+                format!("{:#}", found.await.unwrap_err())
+            }
+        };
+        assert!(find("http://127.0.0.1:1".into())
+            .await
+            .starts_with("GET http"));
+        for (status, step) in [(500, "GET http"), (200, "parse the `26.9.23` release")] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(status).set_body_string("not json"))
+                .mount(&server)
+                .await;
+            let error = find(server.uri()).await;
+            assert!(error.starts_with(step), "{error}");
+        }
+
+        let server = release(200, tar_gz("navigator-lsp", b"binary")).await;
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("file");
+        std::fs::write(&file, b"plain").unwrap();
+        let below = Some(file.join("bin"));
+        let error = download(&server.uri(), LINUX, "26.9.23", below, None).await;
+        assert!(format!("{:#}", error.unwrap_err()).starts_with("create "));
+        let error = write_executable(home.path(), b"binary").unwrap_err();
+        assert!(format!("{error:#}").starts_with("create "), "{error:#}");
+    }
+
+    #[test]
+    fn a_download_for_this_machine_reports_success() {
+        let host = (std::env::consts::OS, std::env::consts::ARCH);
+        let archive = lsp_release_archive_for_host(host.0, host.1);
+        let asset = lsp_release_asset_name("26.9.23", archive.unwrap());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = runtime.block_on(MockServer::start());
+        let archive = tar_gz("navigator-lsp", b"binary");
+        let link = format!("{}/download", server.uri());
+        let body = serde_json::json!({
+            "assets": [{"name": asset, "browser_download_url": link}]
+        });
+        let routes = [
+            (
+                format!("/repos/{RELEASES_REPO}/releases/tags/26.9.23"),
+                body.to_string().into_bytes(),
+            ),
+            ("/download".to_string(), archive),
+        ];
+        for (route, bytes) in routes {
+            let reply = ResponseTemplate::new(200).set_body_bytes(bytes);
+            let mock = Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(reply);
+            runtime.block_on(mock.mount(&server));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let code = run_download_from(&server.uri(), "26.9.23", Some(dir.path().to_path_buf()));
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            std::fs::read(dir.path().join("navigator-lsp")).unwrap(),
+            b"binary"
+        );
+    }
 }

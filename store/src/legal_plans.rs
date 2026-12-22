@@ -1186,7 +1186,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_plan_is_readable_only_inside_its_firm() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let first = firm(&pg).await;
             let second = firm(&pg).await;
@@ -1213,7 +1213,7 @@ mod tests {
             use super::super::{configure, filing_rule, FilingRule, PlanBillingConfiguration};
             use model::plan_filing::FilingTrigger;
 
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let first = firm(&pg).await;
             let second = firm(&pg).await;
@@ -1304,7 +1304,7 @@ mod tests {
             use super::super::{configure, current_fees, PlanBillingConfiguration};
             use model::plan_filing::FeeScheduleEntry;
 
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let first = firm(&pg).await;
             let second = firm(&pg).await;
@@ -1376,7 +1376,7 @@ mod tests {
 
         #[tokio::test]
         async fn fee_resolution_takes_the_latest_effective_row() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let firm_id = firm(&pg).await;
             let plan = create(&pg, firm_id, &plan()).await.unwrap();
@@ -1468,7 +1468,7 @@ mod tests {
 
         #[tokio::test]
         async fn the_database_refuses_foreign_plans_and_mutation() {
-            let (options, database) = fresh_schema().await.unwrap();
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let own = firm(&pg).await;
             let other = firm(&pg).await;

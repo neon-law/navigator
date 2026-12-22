@@ -822,4 +822,34 @@ mod tests {
         };
         assert_eq!(run(merge).await, ExitCode::SUCCESS);
     }
+
+    #[tokio::test]
+    async fn a_role_change_and_a_contact_without_a_project_succeed() {
+        let server = MockServer::start().await;
+        let _login = signed_in(&server.uri()).await;
+        let person = uuid::Uuid::from_u128(7);
+        Mock::given(method("POST"))
+            .and(path("/app/api/people"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": person })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": person, "role": "clerk", "email": "c@example.test",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let base = server.uri();
+        super::create_contact(Some(&base), None, "Contact", "c@example.test", "client")
+            .await
+            .unwrap();
+        let change = PersonCmd::SetRole {
+            person_id: person,
+            role: "clerk".into(),
+            host: host(&server),
+        };
+        assert_eq!(run(change).await, ExitCode::SUCCESS);
+    }
 }

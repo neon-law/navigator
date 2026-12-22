@@ -60,9 +60,7 @@ async fn bare_asset(pg: &PostgresDb) -> assets::Asset {
     reason = "one verified historical graph restored and replayed under strict ordinary writes"
 )]
 async fn verified_history_restores_orphans_without_widening_normal_writes() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (person, note, _) = workflow_fixture(&pg).await;
     let project: Uuid = sqlx::query_scalar("SELECT project_id FROM notation WHERE id=$1")
@@ -183,9 +181,7 @@ async fn verified_history_restores_orphans_without_widening_normal_writes() {
 
 #[tokio::test]
 async fn reset_winning_before_archive_lease_refuses_completion_and_retry_converges() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (_, note, _) = workflow_fixture(&pg).await;
     activate_family(&pg, Family::Notation).await;
@@ -231,9 +227,7 @@ async fn reset_winning_before_archive_lease_refuses_completion_and_retry_converg
 
 #[tokio::test]
 async fn queued_reset_cannot_deadlock_inner_archive_writes_or_remove_restored_facts() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (_, note, _) = workflow_fixture(&pg).await;
     activate_family(&pg, Family::Notation).await;

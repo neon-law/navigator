@@ -1052,4 +1052,55 @@ mod tests {
         assert_eq!(placed.len(), 1);
         assert_eq!(std::fs::read(placed[0].path()).unwrap(), b"flat");
     }
+
+    /// A checkout whose tree cannot be created or inspected names the path.
+    #[test]
+    fn a_tree_that_cannot_be_made_names_its_path() {
+        let root = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("absent/target", root.path().join("documents")).unwrap();
+        let error = ensure_tree(root.path()).unwrap_err();
+        assert!(format!("{error:#}").contains("documents"), "{error:#}");
+        let file = root.path().join("file");
+        std::fs::write(&file, b"plain").unwrap();
+        let error = format!("{:#}", ensure_tree(&file).unwrap_err());
+        assert!(error.starts_with("inspect "), "{error}");
+
+        let from = file.with_file_name("source.pdf");
+        std::fs::write(&from, b"bytes").unwrap();
+        let below = file.join("below/copy.pdf");
+        let error = format!(
+            "{:#}",
+            move_file(root.path(), &from, &below, false).unwrap_err()
+        );
+        assert!(error.starts_with("create "), "{error}");
+        assert!(from.is_file(), "the bytes stay where they were");
+        let outside = display(Path::new("elsewhere"), Path::new("a/source.pdf"));
+        assert_eq!(outside, "a/source.pdf");
+    }
+
+    /// A pointer filed beside the Project's own documents, and bytes that
+    /// already sit where their pointer places them, are left alone.
+    #[test]
+    fn migration_leaves_sibling_and_already_placed_bytes_alone() {
+        let root = checkout_with_pointer("onboarding/letter_signed.pdf", None);
+        let own = root.path().join("blobs/evidence/photo.pdf.yaml");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, migration_pointer()).unwrap();
+        let photo = root.path().join("documents/evidence/photo.pdf");
+        std::fs::create_dir_all(photo.parent().unwrap()).unwrap();
+        std::fs::write(&photo, b"bytes").unwrap();
+        let relocation = relocate_bytes(root.path(), false).unwrap();
+        assert!(relocation.moves.is_empty());
+        assert!(std::fs::read_to_string(&own)
+            .unwrap()
+            .contains("folder: evidence"));
+        migrate_folder_tree(root.path(), false).unwrap();
+        assert_eq!(std::fs::read(&photo).unwrap(), b"bytes");
+        let live = [
+            ("onboarding/letter_signed.pdf".into(), "exhibit".to_string()),
+            ("evidence/photo.pdf".into(), "exhibit".to_string()),
+        ];
+        let moved = relocate_unpointed(root.path(), &live, |_| false).unwrap();
+        assert!(moved.is_empty());
+    }
 }

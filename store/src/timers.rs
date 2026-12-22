@@ -354,9 +354,7 @@ mod tests {
 
         #[tokio::test]
         async fn one_open_timer_per_attorney_firm_wide() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let started = start_timer(
@@ -389,9 +387,7 @@ mod tests {
 
         #[tokio::test]
         async fn only_a_participant_may_start_a_timer() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             assert!(matches!(
@@ -402,9 +398,7 @@ mod tests {
 
         #[tokio::test]
         async fn stop_creates_the_entry_and_clears_the_timer_in_one_transaction() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let started = start_timer(&pg, seed.attorney, seed.project_id, None)
@@ -445,9 +439,7 @@ mod tests {
 
         #[tokio::test]
         async fn only_the_running_attorney_may_stop_or_discard() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             seed_participant(&pg, seed.project_id, seed.outsider).await;
@@ -476,9 +468,7 @@ mod tests {
 
         #[tokio::test]
         async fn discard_removes_the_timer_without_an_entry() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let started = start_timer(&pg, seed.attorney, seed.project_id, None)
@@ -500,9 +490,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_timer_left_running_past_a_day_is_refused() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             // Seed a stale timer directly: started two days ago.

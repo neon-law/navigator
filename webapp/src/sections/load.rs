@@ -388,19 +388,79 @@ mod tests {
             (super::PageLens::Clerk, 0),
         ] {
             context.lens = lens;
-            let super::SectionView::OpenFacts(view) =
-                super::load(super::Section::OpenFacts, &context)
-            else {
-                panic!("expected open facts")
-            };
-            assert_eq!(view.facts.len(), len);
-            let super::SectionView::ClaimsAndDefenses(view) =
-                super::load(super::Section::ClaimsAndDefenses, &context)
-            else {
-                panic!("expected claims and defenses")
-            };
-            assert_eq!(view.outline.len(), len);
+            let facts = super::load(super::Section::OpenFacts, &context);
+            assert!(
+                matches!(&facts, super::SectionView::OpenFacts(view) if view.facts.len() == len),
+                "{facts:?}"
+            );
+            let claims = super::load(super::Section::ClaimsAndDefenses, &context);
+            assert!(
+                matches!(&claims, super::SectionView::ClaimsAndDefenses(view) if view.outline.len() == len),
+                "{claims:?}"
+            );
         }
+    }
+
+    #[test]
+    fn every_lens_states_its_boundary_and_a_synced_page_its_provenance() {
+        use super::{load, LoadContext, PageLens, Section, SectionRow, SectionView};
+
+        for (lens, opening) in [
+            (PageLens::Client, "This page is a summary"),
+            (PageLens::Lawyer, "Firm working view."),
+            (PageLens::Clerk, "Supervised view."),
+        ] {
+            let note = load(Section::BoundaryNote, &LoadContext::empty(lens));
+            assert!(
+                matches!(&note, SectionView::BoundaryNote(view) if view.text.starts_with(opening)),
+                "{note:?}"
+            );
+        }
+
+        let mut context = LoadContext::empty(PageLens::Lawyer);
+        let unsynced = load(Section::ProvenanceStatement, &context);
+        assert!(
+            matches!(&unsynced, SectionView::ProvenanceStatement(view) if view.as_of.is_empty()),
+            "{unsynced:?}"
+        );
+        context.synced_at = "2026-12-01".into();
+        context.slug = "overview".into();
+        let synced = load(Section::ProvenanceStatement, &context);
+        assert!(
+            matches!(&synced, SectionView::ProvenanceStatement(view) if view.as_of == "2026-12-01" && view.examined.contains("`overview` page")),
+            "{synced:?}"
+        );
+
+        context.deadlines = vec![
+            crate::sections::records::DeadlineCard {
+                due: "2026-12-05".into(),
+                authority: "Synthetic scheduling order".into(),
+                state: "Upcoming".into(),
+                ..Default::default()
+            },
+            crate::sections::records::DeadlineCard {
+                overdue: true,
+                ..Default::default()
+            },
+        ];
+        let ahead = SectionRow {
+            label: "2026-12-05".into(),
+            detail: "Synthetic scheduling order".into(),
+            status: "Upcoming".into(),
+        };
+        assert_eq!(
+            load(Section::KeyDatesStrip, &context),
+            SectionView::KeyDatesStrip(vec![ahead])
+        );
+        let docketed = SectionRow {
+            label: "2026-12-09".into(),
+            ..SectionRow::default()
+        };
+        context.key_dates = vec![docketed.clone()];
+        assert_eq!(
+            load(Section::KeyDatesStrip, &context),
+            SectionView::KeyDatesStrip(vec![docketed])
+        );
     }
 
     #[test]
@@ -421,12 +481,10 @@ mod tests {
         ];
         let mut context = LoadContext::empty(PageLens::Lawyer);
         context.eligibility = rows.clone();
-        let SectionView::EligibilityChecklist(loaded) =
-            load(Section::EligibilityChecklist, &context)
-        else {
-            panic!("expected eligibility checklist")
-        };
-        assert_eq!(loaded, rows);
+        assert_eq!(
+            load(Section::EligibilityChecklist, &context),
+            SectionView::EligibilityChecklist(rows)
+        );
     }
 
     #[test]
@@ -445,11 +503,10 @@ mod tests {
         ] {
             let mut context = LoadContext::empty(lens);
             context.notations.workstreams = vec![row.clone()];
-            let SectionView::WorkstreamCards(rows) = load(Section::WorkstreamCards, &context)
-            else {
-                panic!("expected workstream cards");
-            };
-            assert_eq!(rows, expected);
+            assert_eq!(
+                load(Section::WorkstreamCards, &context),
+                SectionView::WorkstreamCards(expected)
+            );
         }
     }
 }
@@ -485,25 +542,21 @@ mod evidence_tests {
     fn the_lawyer_lens_reads_the_populated_index() {
         let mut cx = LoadContext::empty(PageLens::Lawyer);
         cx.evidence = populated();
-        match load(Section::EvidenceIndex, &cx) {
-            SectionView::EvidenceIndex(view) => {
-                assert_eq!(view, populated());
-            }
-            other => panic!("wrong view: {other:?}"),
-        }
+        assert_eq!(
+            load(Section::EvidenceIndex, &cx),
+            SectionView::EvidenceIndex(populated())
+        );
     }
 
     #[test]
     fn a_client_lens_never_carries_the_index() {
         let mut cx = LoadContext::empty(PageLens::Client);
         cx.evidence = populated();
-        match load(Section::EvidenceIndex, &cx) {
-            SectionView::EvidenceIndex(view) => {
-                assert_eq!(view.claims, Vec::new());
-                assert_eq!(view.unclaimed, Vec::new());
-            }
-            other => panic!("wrong view: {other:?}"),
-        }
+        let view = load(Section::EvidenceIndex, &cx);
+        assert!(
+            matches!(&view, SectionView::EvidenceIndex(index) if index.claims.is_empty() && index.unclaimed.is_empty()),
+            "{view:?}"
+        );
     }
 }
 
@@ -528,14 +581,13 @@ mod outcome_projection_tests {
         for lens in [PageLens::Lawyer, PageLens::Client, PageLens::Clerk] {
             let mut cx = LoadContext::empty(lens);
             cx.outcome_projection = populated();
-            let SectionView::OutcomeProjection(view) = load(Section::OutcomeProjection, &cx) else {
-                panic!("wrong view");
-            };
-            if lens == PageLens::Lawyer {
-                assert_eq!(view, populated());
+            let expected = if lens == PageLens::Lawyer {
+                populated()
             } else {
-                assert_eq!(view, OutcomeProjectionView::default(), "{lens:?}");
-            }
+                OutcomeProjectionView::default()
+            };
+            let view = load(Section::OutcomeProjection, &cx);
+            assert_eq!(view, SectionView::OutcomeProjection(expected), "{lens:?}");
         }
     }
 }

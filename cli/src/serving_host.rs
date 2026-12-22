@@ -269,4 +269,20 @@ mod tests {
         let missing = MockServer::start().await;
         assert_eq!(canonical_host(&missing.uri()).await, None);
     }
+
+    #[tokio::test]
+    async fn an_unreadable_store_and_a_lost_canonical_host_change_nothing() {
+        let brand = deployment(Some("127.0.0.1:1"), false).await;
+        let error = serving_base(&brand.uri()).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .starts_with("read http://127.0.0.1:1/version"));
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("navigator.json");
+        std::fs::write(&store, "not json").unwrap();
+        let _store =
+            crate::test_paths::Override::new(&crate::test_paths::CREDENTIALS, store.clone());
+        learn([brand.uri()]).await;
+        assert_eq!(std::fs::read_to_string(&store).unwrap(), "not json");
+    }
 }

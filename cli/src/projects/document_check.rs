@@ -3022,11 +3022,7 @@ mod tests {
             .current_dir(dir.path())
             .output()
             .unwrap();
-        assert!(
-            tracked.status.success(),
-            "the mail Pointer must be tracked: {}",
-            String::from_utf8_lossy(&tracked.stderr)
-        );
+        assert!(tracked.status.success(), "the mail Pointer must be tracked");
         mount_integrity(
             &server,
             project_id,
@@ -4654,15 +4650,13 @@ mod tests {
         );
         assert!(
             errors[0].message.contains("is not a usable folder name"),
-            "{}",
-            errors[0].message
+            "{errors:?}"
         );
         assert!(
             errors[1]
                 .message
                 .contains("does not match the invoice filename pattern"),
-            "{}",
-            errors[1].message
+            "{errors:?}"
         );
     }
 
@@ -4788,8 +4782,7 @@ mod tests {
             errors[0].message.contains(
                 "files as `2026.10.12_complaint.pdf`, which `Discovery/2026.10.12_complaint.pdf` already",
             ),
-            "{}",
-            errors[0].message
+            "{errors:?}"
         );
     }
 
@@ -5062,5 +5055,203 @@ mod tests {
             Some(Local::Unusable { .. })
         ));
         assert_eq!(errors[0].location, "blobs/pleadings/summons.pdf.yaml");
+    }
+
+    /// A failed live read is reported as what it is: a chain the integrity report
+    /// omitted, a chain with no revisions, or no document at all.
+    #[tokio::test]
+    async fn an_unclaimed_pointer_says_what_its_live_chain_answers() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        for name in ["deleted", "empty", "live", "refused"] {
+            let pointer = pointer_yaml(Uuid::now_v7(), SHA);
+            write_tree(dir.path(), &format!("blobs/{name}.pdf.yaml"), &pointer);
+        }
+        mount_integrity(&server, project_id, serde_json::json!({"assets": []})).await;
+        let at = "2026-09-05T12:00:00Z";
+        mount_revisions_chain(&server, project_id, "empty.pdf", Vec::new()).await;
+        let live = revision_json(asset_id, 1, at, SHA, true);
+        mount_revisions_chain(&server, project_id, "live.pdf", vec![live]).await;
+        let mut deleted = revision_json(asset_id, 1, at, SHA, true);
+        deleted["deleted_at"] = serde_json::json!(at);
+        mount_revisions_chain(&server, project_id, "deleted.pdf", vec![deleted]).await;
+        let outcome = check(dir.path(), &client(&server, project_id), false, false)
+            .await
+            .unwrap();
+        let said: Vec<_> = outcome
+            .errors
+            .iter()
+            .map(|error| error.message.as_str())
+            .collect();
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert!(said[0].contains("--project <code>"), "{said:?}");
+        assert_eq!(said[1], NO_LIVE_DOCUMENT);
+        assert!(
+            said[2].contains("missing from the integrity report"),
+            "{said:?}"
+        );
+        assert_eq!(said[3], NO_LIVE_DOCUMENT);
+    }
+
+    /// A chain no pointer can describe, an unusable pointer, and a transcript
+    /// with no source linkage are findings, and nothing is written for them.
+    #[tokio::test]
+    async fn a_chain_with_no_operative_revision_and_an_unlinked_transcript_are_findings() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        write_tree(dir.path(), "blobs/broken.pdf.yaml", "kind: [\n");
+        write_tree(
+            dir.path(),
+            "blobs/extended.pdf.yaml",
+            &pointer_yaml(asset_id, SHA),
+        );
+        let (transcript, broken) = (Uuid::now_v7(), Uuid::now_v7());
+        let mut row = asset(transcript, Some("retired.pdf"), true, None);
+        row["kind"] = serde_json::json!("transcript");
+        row["derived_from"] = serde_json::json!({"document_id": "unknown"});
+        let rows = [
+            row,
+            asset(broken, Some("broken.pdf"), true, None),
+            asset(asset_id, Some("extended.pdf"), true, None),
+        ];
+        mount_integrity(&server, project_id, serde_json::json!({"assets": rows})).await;
+        let at = "2026-09-05T12:00:00Z";
+        let chain = |id, operative| {
+            let mut revision = revision_json(id, 1, at, SHA, operative);
+            revision["filename"] = serde_json::json!("broken.pdf");
+            vec![revision]
+        };
+        mount_revisions_chain(&server, project_id, "retired.pdf", chain(transcript, false)).await;
+        mount_revisions_chain(&server, project_id, "broken.pdf", chain(broken, true)).await;
+        // The head the site no longer serves is not an extension to adopt.
+        let mut head = revision_json(Uuid::now_v7(), 2, "2026-09-07T12:00:00Z", SHA, false);
+        head["deleted_at"] = serde_json::json!(at);
+        head["filename"] = serde_json::json!("extended.pdf");
+        let mut named = revision_json(asset_id, 1, at, SHA, true);
+        named["filename"] = serde_json::json!("extended.pdf");
+        named["visibility"] = serde_json::json!("client");
+        mount_revisions_chain(&server, project_id, "extended.pdf", vec![head, named]).await;
+        let outcome = check(dir.path(), &client(&server, project_id), true, false)
+            .await
+            .unwrap();
+        let said: Vec<_> = outcome
+            .errors
+            .iter()
+            .map(|error| error.message.as_str())
+            .collect();
+        assert!(
+            said.iter()
+                .any(|said| said.contains("linkage is incomplete")),
+            "{said:?}"
+        );
+        assert!(
+            outcome
+                .errors
+                .iter()
+                .any(|error| error.location == "blobs/broken.pdf.yaml"),
+            "{said:?}"
+        );
+        assert!(
+            !outcome.fixes.iter().any(|fix| fix.path.contains("broken")),
+            "{:?}",
+            outcome.fixes
+        );
+        assert!(
+            !outcome.fixes.iter().any(|fix| fix.path.contains("retired")),
+            "{:?}",
+            outcome.fixes
+        );
+
+        // The whole-checkout check stops at a legacy layout before any live read.
+        let legacy = tempfile::tempdir().unwrap();
+        write_tree(legacy.path(), "documents/.gitignore", "*\n");
+        let unread = check(legacy.path(), &client(&server, project_id), false, false)
+            .await
+            .unwrap();
+        assert!(unread.errors[0].message.contains("blobs/ layout"));
+    }
+
+    /// Large reads report their progress and answer in the order asked.
+    #[tokio::test]
+    async fn a_large_revision_read_answers_every_slug_in_order() {
+        let (server, project_id, asset_id) = server().await;
+        let revision = revision_json(asset_id, 1, "2026-09-05T12:00:00Z", SHA, true);
+        Mock::given(method("GET"))
+            .and(path(revisions_route(project_id)))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"kind": "filing", "revisions": [revision]})),
+            )
+            .mount(&server)
+            .await;
+        let client = client(&server, project_id);
+        let session = LiveSession::new(&client, None);
+        let slugs: Vec<String> = (0..=CHAIN_PROGRESS_EVERY)
+            .map(|n| format!("{n}.pdf"))
+            .collect();
+        let answered = session.list_each(&slugs).await;
+        assert!(answered.iter().map(|(slug, _)| *slug).eq(slugs.iter()));
+        assert!(answered.iter().all(|(_, read)| read.is_ok()));
+        let merged = serde_json::from_value(serde_json::json!({"assets": []})).unwrap();
+        report_integrity_progress(&merged, true);
+    }
+
+    /// A changed pointer that is gone, is reached through a link, or holds no
+    /// pointer is refused; one for an archived authority needs no live read.
+    #[tokio::test]
+    async fn a_changed_pointer_that_cannot_be_read_is_refused_by_path() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = client(&server, project_id);
+        let authority = format!(
+            "{}authority_id: {}\n",
+            pointer_yaml(asset_id, SHA).replace("kind: filing", "kind: ''"),
+            Uuid::now_v7()
+        );
+        write_tree(dir.path(), "blobs/authority.pdf.yaml", &authority);
+        std::fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", dir.path().join("blobs/linked")).unwrap();
+        for (relative, reason) in [
+            ("blobs/authority.pdf.yaml", ""),
+            ("blobs/gone.pdf.yaml", "could not read blobs/gone.pdf.yaml"),
+            (
+                "blobs/linked/a.pdf.yaml",
+                "could not read blobs/linked/a.pdf.yaml",
+            ),
+        ] {
+            let checked = check_one_changed_pointer(dir.path(), &client, Path::new(relative)).await;
+            let said = checked
+                .err()
+                .map_or_else(String::new, |error| error.to_string());
+            assert!(
+                said.contains(reason) && said.is_empty() == reason.is_empty(),
+                "{relative}: {said}"
+            );
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let error = pointer_changes(dir.path(), "main", None).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("could not find changed pointers"),
+            "{error:#}"
+        );
+
+        let blocked = dir.path().join("elsewhere/file");
+        std::fs::write(&blocked, "x").unwrap();
+        let pointer = DocumentPointer::from_yaml(&pointer_yaml(asset_id, SHA)).unwrap();
+        let below = blocked.join("a.pdf.yaml");
+        let error = apply_fix(true, &below, "a", REWRITE, &pointer, &mut Vec::new()).unwrap_err();
+        assert_eq!(error.to_string(), format!("create {}", blocked.display()));
+        // A tree root below a file cannot be inspected, and a mount root that is
+        // a file cannot be read.
+        let error = check_documents_root(&blocked.join("documents"))
+            .err()
+            .unwrap();
+        assert!(error.to_string().starts_with("inspect "), "{error:#}");
+        let error = resolve_drive_local_in("sample-matter", &blocked).unwrap_err();
+        assert!(error.to_string().starts_with("read "), "{error:#}");
     }
 }

@@ -523,6 +523,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_search_narrows_the_notations_by_code_or_title() {
+        let mut found = view("", "ENGAGEMENT");
+        found.view = "notations".into();
+        let html = dioxus_ssr::render_element(forms_body(&found));
+        assert!(html.contains("Engagement letter"), "{html}");
+        let mut missed = view("", "subpoena");
+        missed.view = "notations".into();
+        let html = dioxus_ssr::render_element(forms_body(&missed));
+        assert!(!html.contains("Engagement letter"), "{html}");
+    }
+
     /// A matter's own template is listed under the matter's code, and a run of it names the matter and sorts first.
     #[cfg(feature = "server")]
     #[tokio::test]

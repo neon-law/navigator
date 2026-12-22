@@ -435,4 +435,22 @@ Closes ENG-106
         );
         assert_eq!(pull_request_body("pull_request", "not json"), None);
     }
+
+    /// CI hands a pull-request run its event as a file; the body in it is
+    /// what the gate reads.
+    #[test]
+    fn the_runners_event_file_supplies_the_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let event = dir.path().join("event.json");
+        let payload = serde_json::json!({"pull_request": {"body": APPLY_PENDING}});
+        std::fs::write(&event, payload.to_string()).unwrap();
+        std::env::set_var("GITHUB_EVENT_NAME", "pull_request");
+        std::env::set_var("GITHUB_EVENT_PATH", &event);
+        let found = super::refusals_for_this_pull_request();
+        std::env::set_var("GITHUB_EVENT_PATH", dir.path());
+        let unread = super::refusals_for_this_pull_request();
+        assert_eq!(found.len(), refusals(APPLY_PENDING).len());
+        assert!(!found.is_empty());
+        assert!(unread.is_empty());
+    }
 }

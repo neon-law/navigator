@@ -605,9 +605,7 @@ mod tests {
 
         #[tokio::test]
         async fn set_stage_refuses_a_stage_outside_the_firms_vocabulary() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let firm_id = firm(&pg).await;
             let project_id = seed(&pg, Some(firm_id)).await;
@@ -635,9 +633,7 @@ mod tests {
 
         #[tokio::test]
         async fn every_transition_appends_history_and_the_chain_stays_honest() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let firm_id = firm(&pg).await;
             let project_id = seed(&pg, Some(firm_id)).await;
@@ -701,9 +697,7 @@ mod tests {
 
         #[tokio::test]
         async fn the_database_itself_refuses_history_tampering_and_cross_firm_writes() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let firm_id = firm(&pg).await;
             let project_id = seed(&pg, Some(firm_id)).await;
@@ -762,9 +756,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_firm_sets_and_clears_a_stages_default_odds() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let firm_id = firm(&pg).await;
             let vocabulary = vocabulary(&pg, firm_id).await;
@@ -814,9 +806,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_matter_without_a_firm_has_no_vocabulary_to_move_through() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let project_id = seed(&pg, None).await;
             let firm_id = firm(&pg).await;

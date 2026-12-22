@@ -385,4 +385,63 @@ mod tests {
         let unreadable = super::certificate_for(&notice, &contents, false).unwrap_err();
         assert!(unreadable.starts_with("read "), "{unreadable}");
     }
+
+    #[tokio::test]
+    async fn a_checkout_supplies_the_project_and_host_for_service_records() {
+        use crate::projects::test_login::{answer, site};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_supplies_the_project_and_host_for_service_records"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::from_u128(1);
+        let (server, _login) = site(serde_json::json!([{"id": id, "code": "acme"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let error = super::records(None, None).await.unwrap_err();
+        assert!(error.to_string().contains("pass --project"), "{error}");
+
+        let manifest = format!("host: {}\nproject: acme\n", server.uri());
+        std::fs::write("navigator.yaml", manifest).unwrap();
+        assert_eq!(
+            super::list(None, None).await,
+            std::process::ExitCode::FAILURE
+        );
+        let route = format!("/app/api/projects/{id}/service");
+        let rows = serde_json::json!([{"recipient": "Example Counsel"}]);
+        answer(&server, "GET", &route, 200, rows.clone()).await;
+        assert_eq!(super::records(None, None).await.unwrap(), rows);
+
+        let client = reqwest::Client::new();
+        let error = super::call(client.get("http://127.0.0.1:1/"), "list").await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("list service record"), "{error}");
+    }
+
+    #[test]
+    fn a_certificate_names_the_pointer_or_manifest_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let pleading = dir.path().join("certificate.md");
+        let contents = "---\nserved_document: documents/motion.pdf\n---\nText\n";
+        std::fs::write(&pleading, contents).unwrap();
+        let certificate = |contents: &str| super::certificate_for(&pleading, contents, false);
+        let error = certificate(contents).unwrap_err();
+        assert!(error.contains("found above this pleading"), "{error}");
+        assert_eq!(
+            certificate("---\nserved_document: documents/\n---\n"),
+            Ok(None)
+        );
+
+        std::fs::write(dir.path().join("navigator.yaml"), "project: acme\n").unwrap();
+        let slug = std::path::Path::new("motion.pdf");
+        let pointer = crate::document_sync::pointer_path_for_slug(dir.path(), slug);
+        std::fs::create_dir_all(&pointer).unwrap();
+        let error = certificate(contents).unwrap_err();
+        assert!(error.contains("blobs/motion.pdf.yaml: "), "{error}");
+        std::fs::remove_dir(&pointer).unwrap();
+        std::fs::write(&pointer, "- not a pointer\n").unwrap();
+        let error = certificate(contents).unwrap_err();
+        assert!(error.contains("blobs/motion.pdf.yaml: "), "{error}");
+    }
 }

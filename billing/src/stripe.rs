@@ -917,6 +917,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_advance_draft_is_marked_carries_its_cost_and_must_read_back_as_reserved() {
+        let cost = Uuid::now_v7();
+        let request = InvoiceRequest {
+            contact_id: None,
+            contact_name: "Synthetic Client".into(),
+            contact_email: "synthetic@example.test".into(),
+            reference: "Matter synthetic".into(),
+            line_items: vec![InvoiceLine {
+                description: "Advance deposit".into(),
+                quantity: 1,
+                unit_amount_cents: 500,
+                account_code: crate::ADVANCE_DEPOSIT_ACCOUNT_CODE.into(),
+                project_cost_id: Some(cost),
+                cost_source_reference: None,
+            }],
+            issued_date: None,
+            due_date: chrono::NaiveDate::from_ymd_opt(2026, 11, 30),
+        };
+        for (invoice_id, refusal) in [
+            ("ii_not_an_invoice", "invalid invoice"),
+            ("in_synthetic", "does not match the reserved invoice"),
+        ] {
+            let server = MockServer::start().await;
+            let mut client = StripeInvoiceClient::new("sk_test_synthetic", false).unwrap();
+            client.base = Url::parse(&format!("{}/v1/", server.uri())).unwrap();
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path("/v1/invoices"))
+                .and(matchers::body_string_contains("navigator_advance%5D=true"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"id": invoice_id, "livemode": false})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path("/v1/invoiceitems"))
+                .and(matchers::body_string_contains(cost.to_string()))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"id": "ii_synthetic", "livemode": false})),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path("/v1/invoices/in_synthetic"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "in_synthetic", "livemode": false, "auto_advance": false,
+                    "status": "draft", "currency": "usd", "total": 499
+                })))
+                .mount(&server)
+                .await;
+            let error = client
+                .create_draft(Uuid::nil(), &request, "cus_synthetic")
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(refusal), "{error}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_trust_draft_keeps_all_items_in_the_reviewed_connected_account() {
         let server = MockServer::start().await;
         let account_read = Mock::given(matchers::method("GET")).and(matchers::path("/v1/account"));

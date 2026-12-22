@@ -168,3 +168,95 @@ async fn completed_receipts_are_immutable_and_lost_claims_are_reclaimed() {
         Err(ReceiptError::InvalidRolloutId)
     ));
 }
+
+#[tokio::test]
+async fn a_scheduled_capture_is_admitted_once_per_slot_and_queues_one_slack_delivery() {
+    let (pg, operator) = database().await;
+    let now = Utc::now();
+    let slot = now - Duration::hours(1);
+    assert!(matches!(
+        receipts::request_scheduled(&pg, "staging", "not a release", slot).await,
+        Err(ReceiptError::InvalidRelease)
+    ));
+    let reserved = |rollout: &'static str, release: &'static str, phase| {
+        receipts::request(&pg, "staging", release, rollout, phase, operator, now)
+    };
+    assert!(matches!(
+        reserved("fleet-26.12.9", "26.12.9", Phase::Scheduled).await,
+        Err(ReceiptError::ReservedSchedule)
+    ));
+    assert!(matches!(
+        reserved("scheduled-archive-staging-1", "26.12.9", Phase::Pre).await,
+        Err(ReceiptError::ReservedSchedule)
+    ));
+    assert!(matches!(
+        reserved("fleet-26.12.9", "december", Phase::Pre).await,
+        Err(ReceiptError::InvalidRelease)
+    ));
+    assert_eq!(
+        receipts::latest_scheduled_cutoff(&pg, "staging", now)
+            .await
+            .unwrap(),
+        None
+    );
+
+    for _ in 0..2 {
+        receipts::request_scheduled(&pg, "staging", "26.12.9", slot)
+            .await
+            .unwrap();
+    }
+    let claim = receipts::claim_next(&pg, now).await.unwrap().unwrap();
+    assert_eq!(claim.receipt.phase, Phase::Scheduled);
+    assert!(receipts::claim_next(&pg, now).await.unwrap().is_none());
+    assert!(matches!(
+        receipts::record_sealed(&pg, Uuid::now_v7(), &serde_json::json!({})).await,
+        Err(ReceiptError::NotClaimed)
+    ));
+    assert!(receipts::pending_slack_deliveries(&pg, "staging")
+        .await
+        .unwrap()
+        .is_empty());
+
+    let generation = Uuid::now_v7();
+    let verified = facts(generation);
+    receipts::record_verified(&pg, claim.id, &verified, now)
+        .await
+        .unwrap();
+    // PostgreSQL keeps microseconds, so the cutoff is compared at that precision.
+    let cutoff = receipts::latest_scheduled_cutoff(&pg, "staging", now)
+        .await
+        .unwrap();
+    assert_eq!(
+        cutoff.map(|at| at.timestamp_micros()),
+        Some(verified.navigator_cutoff_at.timestamp_micros())
+    );
+    assert_eq!(
+        receipts::latest_scheduled_cutoff(&pg, "production", now)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        receipts::pending_slack_deliveries(&pg, "staging")
+            .await
+            .unwrap(),
+        [generation]
+    );
+    let queued = receipts::slack_delivery_receipt(&pg, "staging", generation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued.verified.unwrap().generation_id, generation);
+
+    receipts::finish_slack_delivery(&pg, "staging", generation, true)
+        .await
+        .unwrap();
+    assert!(receipts::pending_slack_deliveries(&pg, "staging")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(receipts::slack_delivery_receipt(&pg, "staging", generation)
+        .await
+        .unwrap()
+        .is_none());
+}

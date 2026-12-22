@@ -1504,4 +1504,34 @@ mod tests {
             "Clause `firm_example` reserves an empty heading"
         );
     }
+
+    #[test]
+    fn a_clause_question_needs_one_end_edge_and_a_reserved_heading_needs_its_clause() {
+        let library = super::parse_library(
+            "firm_notice@1:\n  kind: letter\n  heading: Notice\n  inputs:\n    recipient: {types: [person], prompt: Who receives notice?}\n  body: Notice goes to {{recipient}}.\n",
+        )
+        .unwrap();
+        let draft = |questionnaire: &str| {
+            format!("---\nkind: letter\nquestionnaire:\n{questionnaire}clauses:\n  notice: {{source: firm_notice@1, inputs: {{recipient: person__recipient}}}}\n---\n{{{{> notice}}}}\n")
+        };
+        let merged = super::compile_for_firm(&draft("  BEGIN: {_: END}\n"), &library).unwrap();
+        assert!(merged.contains("person__recipient"), "{merged}");
+        assert!(merged.contains("Who receives notice?"), "{merged}");
+        let forked = draft("  BEGIN: {yes: person__a, _: END}\n  person__a: {_: END}\n");
+        assert_eq!(
+            super::compile_for_firm(&forked, &library).unwrap_err(),
+            "Clause questions require one questionnaire edge to END"
+        );
+        let restated = "---\nkind: letter\nquestionnaire:\n  BEGIN: {_: END}\nclauses: {}\n---\n## IX. Notice:\n\nOur own notice wording.\n";
+        let refusal = super::compile_for_firm(restated, &library).unwrap_err();
+        assert!(refusal.contains("firm_notice"), "{refusal}");
+        assert_eq!(
+            super::normalize_heading(" 7. Fees and Costs: "),
+            "fees and costs"
+        );
+        assert_eq!(
+            super::normalize_heading("Notice. Generally"),
+            "notice. generally"
+        );
+    }
 }

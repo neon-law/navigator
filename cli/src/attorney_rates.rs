@@ -521,4 +521,11 @@ mod tests {
             "{error}"
         );
     }
+
+    #[tokio::test]
+    async fn a_lost_request_names_what_it_was_doing() {
+        let lost = reqwest::Client::new().get("http://127.0.0.1:1/");
+        let error = request(lost, "list Attorney Rates").await.unwrap_err();
+        assert_eq!(error.to_string(), "list Attorney Rates through Navigator");
+    }
 }

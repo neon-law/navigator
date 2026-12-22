@@ -409,6 +409,43 @@ mod tests {
     }
 
     #[test]
+    fn chart_controls_select_a_body_and_gate_the_aspect_results() {
+        let mut positions = fixture_positions();
+        positions[1].longitude_speed_deg_per_day = Some(0.0);
+        let second = format!(
+            "aria-pressed=\"true\">{} {}</button>",
+            positions[1].glyph, positions[1].name
+        );
+        let mut page = crate::test_events::Mounted::new(VirtualDom::new_with_props(
+            AstrologyChart,
+            AstrologyChartProps {
+                positions,
+                illustrative: false,
+                house_cusps: None,
+            },
+        ));
+        let html = page.html();
+        let enabled = html.matches("checked=true").count();
+        assert!(
+            !html.contains(&second) && html.contains("Hide aspects"),
+            "{html}"
+        );
+        page.click(2);
+        let html = page.html();
+        assert!(
+            html.contains(&second) && html.contains("Stationary"),
+            "{html}"
+        );
+        page.click(0);
+        assert!(page.html().contains("Show aspects"));
+        page.form("input", 0, "40");
+        assert!(page.html().contains("Enter an aspect orb from 0° to 10°."));
+        page.form("input", 1, "false");
+        assert_eq!(page.html().matches("checked=true").count(), enabled - 1);
+        assert_eq!(position_label(f64::NAN), "Unavailable");
+    }
+
+    #[test]
     fn positions_read_in_truncated_degrees_and_minutes() {
         assert_eq!(position_label(161.956_4), "11°57′ Virgo (162.0° longitude)");
         assert_eq!(position_label(29.999_9), "29°59′ Aries (30.0° longitude)");

@@ -534,3 +534,23 @@ async fn a_skill_audit_fails_closed_on_invalid_detections_and_oversized_lines() 
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn an_analyzer_that_cannot_answer_in_json_fails_closed() {
+    let server = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("not json"))
+        .mount(&server)
+        .await;
+    for (base, expected) in [
+        (server.uri(), "local PII analyzer returned invalid JSON"),
+        (
+            "http://127.0.0.1:1".to_owned(),
+            "local PII analyzer request failed",
+        ),
+    ] {
+        let request = reqwest::Client::new().get(base);
+        let reply = crate::pii_audit::response::<serde_json::Value>(request).await;
+        assert_eq!(reply.unwrap_err().to_string(), expected);
+    }
+}

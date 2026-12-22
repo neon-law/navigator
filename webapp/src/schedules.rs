@@ -351,6 +351,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_run_now_outcome_flashes_on_the_page_and_an_unknown_one_does_not() {
+        let slug = cron_jobs()
+            .iter()
+            .find_map(|job| job.slug)
+            .expect("a job can be run now");
+        for (outcome, message) in [
+            ("queued", " queued."),
+            ("not_queued", " could not be queued."),
+        ] {
+            let notice = resolve_notice(Some(&format!("{outcome}:{slug}")));
+            assert_eq!(
+                notice.as_ref().map(|notice| notice.queued),
+                Some(outcome == "queued")
+            );
+            let html =
+                dioxus_ssr::render_element(schedules_body(&SchedulesView { notice, ..view() }));
+            assert!(html.contains(message), "{outcome}: {html}");
+        }
+        assert!(resolve_notice(Some(&format!("mystery:{slug}"))).is_none());
+    }
+
     /// The manifest directory `ops ship` embeds and renders.
     fn exports_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/deploy/k8s/exports")
@@ -427,12 +449,11 @@ mod tests {
         );
 
         let html = dioxus_ssr::render_element(schedules_body(&view()));
+        let (rows, manifests) = (cron_jobs().len(), rendered.len());
         assert_eq!(
-            cron_jobs().len(),
-            rendered.len() + 1,
-            "the page renders {} rows for {} rendered CronJobs and one DBOS schedule",
-            cron_jobs().len(),
-            rendered.len()
+            rows,
+            manifests + 1,
+            "the page renders {rows} rows for {manifests} rendered CronJobs and one DBOS schedule"
         );
         for job in cron_jobs() {
             assert!(

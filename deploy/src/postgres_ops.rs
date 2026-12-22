@@ -358,6 +358,41 @@ mod tests {
         .await;
     }
 
+    /// Each command builds its own runtime, so it runs off the async worker
+    /// while the fixture's database stays in scope.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn commands_read_the_admitted_database_and_report_its_graph() {
+        store::test_support::with_postgres(async {
+            let command = |command| tokio::task::block_in_place(|| run(command));
+            assert_eq!(command(PostgresCmd::Health), ExitCode::SUCCESS);
+            assert_eq!(
+                command(PostgresCmd::Ready { json: true }),
+                ExitCode::SUCCESS
+            );
+            assert_eq!(
+                command(PostgresCmd::Ready { json: false }),
+                ExitCode::SUCCESS
+            );
+            assert_eq!(
+                command(PostgresCmd::Graph(GraphCmd::Rebuild)),
+                ExitCode::SUCCESS
+            );
+            assert_eq!(
+                command(PostgresCmd::Graph(GraphCmd::Parity)),
+                ExitCode::SUCCESS
+            );
+            assert_eq!(
+                command(PostgresCmd::ActivateDbos {
+                    environment: "staging".to_owned(),
+                    operator_writers_held: true,
+                    acknowledge_discard: true,
+                }),
+                ExitCode::from(UNAVAILABLE)
+            );
+        })
+        .await;
+    }
+
     #[test]
     fn postgres_commands_fail_closed_when_postgres_is_unconfigured() {
         if std::env::var_os("NAVIGATOR_POSTGRES_HOST").is_some() {

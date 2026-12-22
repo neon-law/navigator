@@ -225,6 +225,50 @@ mod tests {
     use crate::project_slack_deliveries::{self, DeliveryError};
 
     #[tokio::test]
+    async fn activation_refuses_malformed_environments_and_unfinished_notation_work() {
+        crate::test_support::with_captured_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let too_long = "s".repeat(129);
+            for environment in ["", " synthetic", "synthetic ", too_long.as_str()] {
+                assert!(matches!(
+                    activate_without_capture(&pg, environment).await,
+                    Err(HandoverError::InvalidEnvironment)
+                ));
+            }
+            assert!(matches!(
+                require_native_ownership(&pg).await,
+                Err(HandoverError::Conflict)
+            ));
+            assert!(matches!(
+                verify_runtime_ownership(&pg).await,
+                Err(HandoverError::Conflict)
+            ));
+
+            let pending = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO notation_transition (id,notation_id,request_fingerprint) VALUES ($1,$2,'synthetic')",
+            )
+            .bind(pending)
+            .bind(Uuid::new_v4())
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            assert!(matches!(
+                activate_without_capture(&pg, "synthetic").await,
+                Err(HandoverError::PendingNativeOperation)
+            ));
+            sqlx::query("DELETE FROM notation_transition WHERE id=$1")
+                .bind(pending)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(activate_without_capture(&pg, "synthetic").await.unwrap(), 0);
+            require_native_ownership(&pg).await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn no_capture_activates_once_and_refuses_unverified_historical_delivery() {
         crate::test_support::with_captured_postgres(async {
             let pg = PostgresDb::application().await.unwrap();

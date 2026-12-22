@@ -270,4 +270,12 @@ mod tests {
         assert!(applied.contains("The Firm agrees to provide"));
         assert!(applied.contains("section of this agreement."));
     }
+
+    #[test]
+    fn an_edited_file_that_cannot_be_read_changes_nothing() {
+        let (dir, template, _) = work_dir();
+        let absent = dir.path().join("absent.docx");
+        assert_eq!(run(&template, &absent, false), ExitCode::from(2));
+        assert_eq!(fs::read_to_string(&template).unwrap(), TEMPLATE);
+    }
 }

@@ -622,13 +622,10 @@ mod tests {
                 attachment_type: "receipt".into(),
                 url: url.into(),
             };
-            assert!(
-                matches!(
-                    client.receipt(&attachment).await,
-                    Err(MercuryError::Invalid)
-                ),
-                "{url}"
-            );
+            assert!(matches!(
+                client.receipt(&attachment).await,
+                Err(MercuryError::Invalid)
+            ));
         }
 
         let oversized = MockServer::start().await;

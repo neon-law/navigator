@@ -1099,7 +1099,7 @@ mod database {
 
     #[tokio::test]
     async fn matter_counts_are_firm_keyed_and_count_events_in_the_window() {
-        let (options, database) = fresh_schema().await.unwrap();
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;
@@ -1201,7 +1201,7 @@ mod database {
 
     #[tokio::test]
     async fn sla_misses_come_from_the_firm_s_own_budgets() {
-        let (options, database) = fresh_schema().await.unwrap();
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;
@@ -1306,7 +1306,7 @@ mod database {
 
     #[tokio::test]
     async fn minutes_by_stage_follow_the_firm_s_stage_positions() {
-        let (options, database) = fresh_schema().await.unwrap();
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;
@@ -1476,7 +1476,7 @@ mod database {
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // One pricing-to-margin scenario, fixtures and assertions together.
     async fn economics_resolve_the_effective_fee_and_the_entry_pieces() {
-        let (options, database) = fresh_schema().await.unwrap();
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;
@@ -1621,7 +1621,7 @@ mod database {
     #[tokio::test]
     #[allow(clippy::too_many_lines)] // One cohort-classification scenario, fixtures and assertions together.
     async fn template_effect_splits_the_cohorts_by_first_use() {
-        let (options, database) = fresh_schema().await.unwrap();
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let a = seed_firm(&pg).await;
         let b = seed_firm(&pg).await;

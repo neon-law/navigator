@@ -384,9 +384,7 @@ mod tests {
 
         #[tokio::test]
         async fn only_a_firm_side_participant_records_or_reads_an_outcome() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = matter(&pg).await;
             for outsider in [m.client, m.clerk, m.outside_lawyer] {
@@ -408,9 +406,7 @@ mod tests {
 
         #[tokio::test]
         async fn one_outcome_per_matter_and_a_correction_supersedes_it() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = matter(&pg).await;
             assert!(matches!(
@@ -449,9 +445,7 @@ mod tests {
 
         #[tokio::test]
         async fn the_database_refuses_a_second_original_a_fork_and_edits() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = matter(&pg).await;
             let original = record(&pg, m.project_id, m.lawyer, &settled())

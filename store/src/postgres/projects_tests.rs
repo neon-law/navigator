@@ -8,8 +8,8 @@ pub(super) struct Fixture {
     pub(super) input: NewProject,
 }
 
-pub(super) async fn fixture() -> Option<Fixture> {
-    let (options, database) = fresh_schema().await?;
+pub(super) async fn fixture() -> Fixture {
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let jurisdiction = Uuid::new_v4();
     let entity_type = Uuid::new_v4();
@@ -38,7 +38,7 @@ pub(super) async fn fixture() -> Option<Fixture> {
         .unwrap();
     crate::postgres::fixtures::activate_family(&pg, crate::postgres::history::Family::Notation)
         .await;
-    Some(Fixture {
+    Fixture {
         pg,
         input: NewProject {
             code: "synthetic-project".into(),
@@ -50,16 +50,14 @@ pub(super) async fn fixture() -> Option<Fixture> {
             jurisdiction_id: Some(jurisdiction),
             description: Some("Synthetic description".into()),
         },
-    })
+    }
 }
 
 #[tokio::test]
 async fn firm_source_inventory_pages_through_closed_and_unprovisioned_projects() {
     use super::projects::{create_on, firm_project_sources_on};
 
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let firm = input.firm_id.unwrap();
     let open = create_on(&pg, &input).await.unwrap();
     let closed = create_on(
@@ -93,9 +91,7 @@ async fn firm_source_inventory_pages_through_closed_and_unprovisioned_projects()
 async fn visible_project_lists_and_code_lookups_respect_participation_side() {
     use crate::access::{visible_firm_project_by_code, visible_projects};
     use crate::persons::Role;
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let viewer = insert_person(&pg, "admin").await;
     let other = insert_person(&pg, "lawyer").await;
     for (code, name, membership) in [
@@ -177,9 +173,7 @@ async fn visible_project_lists_and_code_lookups_respect_participation_side() {
 #[tokio::test]
 async fn preview_candidates_resolve_primary_and_alias_within_the_review_scope() {
     use super::projects as records;
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let firm_id = input.firm_id.unwrap();
     let other_firm = Uuid::now_v7();
     let other_entity = Uuid::now_v7();
@@ -266,9 +260,7 @@ async fn preview_candidates_resolve_primary_and_alias_within_the_review_scope() 
 
 #[tokio::test]
 async fn project_code_is_immutable_in_postgres_even_for_direct_sql() {
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO project (id,code,name,status,brand,entity_id) VALUES ($1,$2,$3,$4,$5,$6)",
@@ -311,9 +303,7 @@ async fn project_code_is_immutable_in_postgres_even_for_direct_sql() {
 async fn native_project_records_preserve_identity_and_optional_resources() {
     use super::projects as records;
     use records::ProjectError;
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let created = records::create_on(&pg, &input).await.unwrap();
     assert_eq!(created.id.get_version_num(), 4);
     assert_eq!(
@@ -422,9 +412,7 @@ async fn native_project_records_preserve_identity_and_optional_resources() {
 #[tokio::test]
 async fn concurrent_code_creation_has_one_winner_and_fixture_callers_adopt_it() {
     use super::projects as records;
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let (first, second) = tokio::join!(
         records::create_on(&pg, &input),
         records::create_on(&pg, &input)
@@ -479,9 +467,7 @@ async fn native_project_operations_propagate_database_failure() {
 #[tokio::test]
 async fn repository_writes_preserve_the_winning_pointer_and_first_stamps() {
     use super::projects as records;
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let project = records::create_on(&pg, &input).await.unwrap();
     let first = "https://forge.example/synthetic/first";
     let second = "https://forge.example/synthetic/second";
@@ -542,9 +528,7 @@ async fn repository_writes_preserve_the_winning_pointer_and_first_stamps() {
 #[tokio::test]
 async fn source_initialization_records_an_absent_repository_without_erasing_metadata() {
     use super::projects as records;
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let project = records::create_on(&pg, &input).await.unwrap();
     let at = "2026-10-01T00:00:00Z";
     let url = "https://forge.example/synthetic/source";
@@ -569,9 +553,7 @@ async fn source_initialization_records_an_absent_repository_without_erasing_meta
 async fn lifecycle_history_and_current_project_state_commit_together() {
     use super::project_lifecycle::{append, baseline, history, lock, StatusTransition};
 
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let project = super::projects::create_on(&pg, &input).await.unwrap();
     let at = chrono::Utc::now();
     let actor = Uuid::new_v4();
@@ -674,9 +656,7 @@ async fn approved_email_domain_gates_firm_and_project_grants() {
     use crate::firms::{FirmEdit, FirmError, FirmMembership, NewPersonFirmRole};
     use crate::persons::Role;
 
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let firm_id = input.firm_id.unwrap();
     let project = super::projects::create_on(&pg, &input).await.unwrap();
     let approved: Uuid = sqlx::query_scalar(
@@ -745,9 +725,7 @@ async fn renaming_a_project_code_is_unique_per_firm_and_records_the_follow_up() 
         apply_repository_url, complete_follow_up, load, rename_on, RenameCodeError,
     };
 
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let created = records::create_on(&pg, &input).await.unwrap();
     sqlx::query("UPDATE project SET repository_url=$2 WHERE id=$1")
         .bind(created.id)
@@ -937,9 +915,7 @@ async fn a_deleted_project_restores_once_and_a_changed_row_is_a_conflict() {
     use super::projects as records;
     use crate::assets::RowRestore;
 
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let created = records::create_on(&pg, &input).await.unwrap();
     let directory = records::matter_directory_on(&pg, crate::persons::Role::Owner, None)
         .await

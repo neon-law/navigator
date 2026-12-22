@@ -1393,4 +1393,71 @@ mod tests {
             assert_eq!(skipped, ExitCode::SUCCESS, "{outside:?}");
         }
     }
+
+    #[tokio::test]
+    async fn each_private_terms_refusal_is_named_without_the_body() {
+        let id = uuid::Uuid::now_v7();
+        let client = reqwest::Client::new();
+        for (status, reason) in [
+            (404, "unavailable to this firm-side session"),
+            (401, "unavailable or expired"),
+            (409, "linked Project record is missing"),
+            (422, "identifier data is invalid"),
+            (503, "could not resolve private terms"),
+            (418, "refused the private-terms read"),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::any())
+                .respond_with(ResponseTemplate::new(status).set_body_string("Sample Person"))
+                .mount(&server)
+                .await;
+            let error = read_private_terms(&client, &server.uri(), "t", id)
+                .await
+                .err()
+                .unwrap();
+            assert!(error.contains(reason), "{error}");
+            assert!(!error.contains("Sample Person"), "{error}");
+        }
+        let error = read_private_terms(&client, "http://127.0.0.1:1", "t", id)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error, "could not read private terms");
+    }
+
+    #[tokio::test]
+    async fn public_brand_assets_are_checked_only_in_the_source_checkout() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::public_brand_assets_are_checked_only_in_the_source_checkout"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let sources = || Sources {
+            public_brand_assets: true,
+            ..Sources::default()
+        };
+        let check = |all| run_as(sources(), &[], &[], all, None, "contributor@example.com");
+        assert_eq!(check(true).await, ExitCode::from(2));
+        for args in [
+            &["init", "--quiet", "-b", "sample-branch"][..],
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://forge.example.test/a/b.git",
+            ],
+        ] {
+            git(dir.path(), args).unwrap();
+        }
+        assert_eq!(check(false).await, ExitCode::from(2));
+        assert_eq!(check(true).await, ExitCode::from(2));
+        let sections = sources().read().unwrap();
+        assert_eq!(
+            sections,
+            [("branch name".to_owned(), "sample-branch\n".to_owned())]
+        );
+    }
 }

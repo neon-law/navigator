@@ -364,6 +364,14 @@ mod tests {
     use super::{path_segments, policy_input, PolicyClient, PolicyError};
     use serde_json::json;
 
+    #[test]
+    fn a_return_path_keeps_its_slashes_and_escapes_what_would_split_a_query() {
+        assert_eq!(
+            super::percent_encode_path("/app/a b?c=1&d=2#e+f%"),
+            "/app/a%20b%3Fc=1%26d=2%23e%2Bf%25"
+        );
+    }
+
     const POLICY: &str = r"
         package navigator.authz
         import rego.v1

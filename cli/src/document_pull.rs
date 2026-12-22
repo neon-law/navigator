@@ -205,4 +205,19 @@ mod tests {
         assert_eq!(line_changes("a\nb\nc", "c\na\nb"), (0, 0));
         assert_eq!(line_changes("a\nb", "a\nb\nb"), (1, 0));
     }
+
+    #[test]
+    fn a_copy_that_cannot_be_set_aside_names_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let gone = root.path().join("documents/gone.pdf");
+        let error = super::set_aside(root.path(), &gone, "stamp").unwrap_err();
+        assert!(error.to_string().contains("gone.pdf"), "{error}");
+        let file = root.path().join("file");
+        std::fs::write(&file, b"plain").unwrap();
+        let error = super::set_aside(&file, &file.join("documents/a.pdf"), "stamp").unwrap_err();
+        assert!(error.to_string().starts_with("create "), "{error}");
+        let image = root.path().join("photo.png");
+        std::fs::write(&image, b"png").unwrap();
+        assert_eq!(super::text_of(&image), None);
+    }
 }

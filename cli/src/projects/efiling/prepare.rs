@@ -174,3 +174,34 @@ pub async fn prepare(host: Option<&str>, preparation: Preparation) -> ExitCode {
         }))
     }.await)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_envelope_is_prepared_only_from_a_captioned_checkout_in_a_reviewed_court() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("motion.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4").unwrap();
+        let preparation = || Preparation {
+            pdf: pdf.clone(),
+            code: "MOT".into(),
+            description: "Motion".into(),
+            submission_date: "2026-12-10".parse().unwrap(),
+            service_notice: dir.path().join("absent.eml"),
+        };
+        let refused = ExitCode::FAILURE;
+        assert_eq!(prepare(None, preparation()).await, refused);
+        let caption = "matter:\n  court: [District Court, Elsewhere County]\n  case_number: X-1\n";
+        for manifest in [
+            "project: [\n".to_owned(),
+            "project: sample\n".to_owned(),
+            caption.to_owned(),
+            format!("project: sample\n{caption}"),
+        ] {
+            std::fs::write(dir.path().join("navigator.yaml"), manifest).unwrap();
+            assert_eq!(prepare(None, preparation()).await, refused);
+        }
+    }
+}

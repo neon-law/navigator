@@ -158,4 +158,18 @@ mod tests {
         std::fs::write(&input, "{}").unwrap();
         assert!(body(&input, true).is_err());
     }
+
+    #[test]
+    fn a_remittance_file_that_cannot_be_used_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.json");
+        let error = super::body(&gone, false).unwrap_err();
+        assert!(error.to_string().starts_with("read "), "{error}");
+        std::fs::write(&gone, "not json").unwrap();
+        let error = super::body(&gone, false).unwrap_err();
+        assert_eq!(error.to_string(), "the remittance file must be JSON");
+        let mut slot = serde_json::json!("absent.pdf");
+        let error = super::attach(&mut slot, dir.path()).unwrap_err();
+        assert!(error.to_string().contains("absent.pdf"), "{error}");
+    }
 }

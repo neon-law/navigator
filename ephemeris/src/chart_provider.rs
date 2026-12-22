@@ -403,13 +403,7 @@ mod tests {
             self.0
                 .get(name)
                 .cloned()
-                .ok_or_else(|| crate::EphemerisError::Io {
-                    path: name.to_owned(),
-                    source: std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "synthetic missing kernel",
-                    ),
-                })
+                .ok_or_else(|| crate::EphemerisError::MissingDataDir(name.into()))
         }
     }
 
@@ -473,18 +467,18 @@ mod tests {
         .expect("verified synthetic provider")
     }
 
+    fn exact_time() -> LocalBirthTime {
+        LocalBirthTime {
+            local: NaiveDate::from_ymd_opt(2000, 1, 1)
+                .and_then(|date| date.and_hms_milli_opt(11, 58, 55, 816))
+                .expect("synthetic J2000 clock"),
+            zone: chrono_tz::UTC,
+            offset_seconds: None,
+        }
+    }
+
     fn request() -> crate::AstrologyChartRequest {
-        crate::AstrologyChartRequest::new(
-            BirthTime::Exact(LocalBirthTime {
-                local: NaiveDate::from_ymd_opt(2000, 1, 1)
-                    .and_then(|date| date.and_hms_milli_opt(11, 58, 55, 816))
-                    .expect("synthetic J2000 clock"),
-                zone: chrono_tz::UTC,
-                offset_seconds: None,
-            }),
-            0.0,
-            0.0,
-        )
+        crate::AstrologyChartRequest::new(BirthTime::Exact(exact_time()), 0.0, 0.0)
     }
 
     #[test]
@@ -549,9 +543,7 @@ mod tests {
             unknown.positions.is_none() && unknown.angles.is_none(),
             "unknown time must not fabricate a chart instant"
         );
-        let BirthTime::Exact(local) = request().birth_time else {
-            panic!("exact synthetic input")
-        };
+        let local = exact_time();
         input.birth_time = BirthTime::Approximate {
             local,
             uncertainty_seconds: NonZeroU32::new(600).expect("uncertainty"),
@@ -714,12 +706,10 @@ mod tests {
         let mut input = request();
         input.latitude_deg = 75.0;
         input.settings.houses = crate::HouseSystem::Placidus;
-        assert!(
-            matches!(
-                provider.calculate(&input),
-                Err(crate::ChartError::UnsupportedSetting(_))
-            ),
-            "unsupported high-latitude houses must never be replaced silently"
-        );
+        let refused = provider.calculate(&input);
+        assert!(matches!(
+            refused,
+            Err(crate::ChartError::UnsupportedSetting(_))
+        ));
     }
 }

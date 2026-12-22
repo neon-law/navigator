@@ -9,9 +9,7 @@ use uuid::Uuid;
 async fn answer_json_null_nested_values_and_chronology_are_preserved() {
     use crate::answers::{self, NewAnswer};
     use serde_json::json;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (person, notation, question) = workflow_fixture(&pg).await;
     crate::postgres::fixtures::activate_family(&pg, Family::Notation).await;
@@ -105,9 +103,7 @@ async fn answer_json_null_nested_values_and_chronology_are_preserved() {
 #[tokio::test]
 async fn workflow_satellites_preserve_replay_ordering_and_attribution() {
     use crate::{notation_clauses, notation_events, notation_sources};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (person, notation, _) = workflow_fixture(&pg).await;
     crate::postgres::fixtures::activate_family(&pg, Family::Notation).await;
@@ -208,9 +204,7 @@ async fn workflow_satellites_preserve_replay_ordering_and_attribution() {
 async fn notation_pins_state_compare_and_swap_and_archive_replay_are_durable() {
     use crate::notations::{self, NewNotation};
     use serde_json::json;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (person, seed, _) = workflow_fixture(&pg).await;
     let (template, project): (Uuid, Uuid) =
@@ -302,9 +296,7 @@ async fn notation_pins_state_compare_and_swap_and_archive_replay_are_durable() {
 
 #[tokio::test]
 async fn notation_accessors_refuse_provisional_rows_before_scope_completion() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (_, notation, _) = workflow_fixture(&pg).await;
     let project: Uuid = sqlx::query_scalar("SELECT project_id FROM notation WHERE id=$1")
@@ -350,9 +342,7 @@ async fn automatic_reset_keeps_notation_drafts_at_or_after_the_cutoff() {
     use crate::notation_reset::{self, ResetOutcome};
     use chrono::{DateTime, TimeDelta, Utc};
 
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (_, older, _) = workflow_fixture(&pg).await;
     let (_, exact, _) = workflow_fixture(&pg).await;
@@ -412,9 +402,7 @@ async fn reset_rolls_back_children_on_failure_then_retries_without_cross_notatio
         answers::{self, NewAnswer},
         notation_clauses, notation_events, notation_sources,
     };
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (person, notation, question) = workflow_fixture(&pg).await;
     let (_, other, _) = workflow_fixture(&pg).await;
@@ -448,9 +436,7 @@ async fn reset_rolls_back_children_on_failure_then_retries_without_cross_notatio
 async fn archived_questionnaire_snapshots_distinguish_missing_json_null_and_nested_values() {
     use crate::notations::{self, NewNotation};
     use serde_json::json;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (person, seed, _) = workflow_fixture(&pg).await;
     let (template, project): (Uuid, Uuid) =
@@ -497,9 +483,7 @@ async fn document_root_edits_and_archive_replay_use_postgres_without_source_pare
         notation_reset::{self, ResetOutcome},
     };
     use std::sync::Arc;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (person, notation, _) = workflow_fixture(&pg).await;
     let (_, other, _) = workflow_fixture(&pg).await;
@@ -654,9 +638,7 @@ async fn asset_metadata_lifecycle_and_note_key_protection_are_postgres_authorita
     };
     use serde_json::json;
     use std::sync::Arc;
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (person, notation, _) = workflow_fixture(&pg).await;
     let project: Uuid = sqlx::query_scalar("SELECT project_id FROM notation WHERE id=$1")
@@ -761,9 +743,7 @@ async fn asset_metadata_lifecycle_and_note_key_protection_are_postgres_authorita
 
 #[tokio::test]
 async fn native_notation_query_shapes_preserve_project_person_and_template_isolation() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     let (person_a, a, _) = workflow_fixture(&pg).await;
@@ -854,9 +834,7 @@ async fn retired_notation_keeps_history_and_releases_its_template_for_replacemen
     use crate::notation_machine_state::operations;
     use crate::notations::{self, NewNotation, NotationError, RETIRED};
 
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (person, id, question) = workflow_fixture(&pg).await;
     crate::postgres::fixtures::activate_family(&pg, Family::Notation).await;

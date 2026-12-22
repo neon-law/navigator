@@ -579,4 +579,86 @@ mod tests {
             "{error:#}"
         );
     }
+
+    /// A packet of two papers and one settled recipient, below a checkout's
+    /// `documents/`, so each paper has a slug.
+    fn filed_packet(recipients: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("documents/Motions/M");
+        for name in ["2026.12.01_motion.pdf", "2026.12.01_declaration.pdf"] {
+            let paper = folder.join("File-Ready").join(name);
+            std::fs::create_dir_all(paper.parent().unwrap()).unwrap();
+            std::fs::write(paper, b"%PDF-1.4 synthetic").unwrap();
+        }
+        let declarant = "declarant:\n  name: Pat Sample\n  business_address: 300 Sample Road, Sampleton\n  executed_at: Sampleton\n";
+        std::fs::write(
+            folder.join(super::super::MANIFEST),
+            format!("{recipients}{declarant}"),
+        )
+        .unwrap();
+        (root, folder)
+    }
+
+    /// Each recipient and paper becomes one Service record; conflicts and a
+    /// missing service date stop before the first one.
+    #[tokio::test]
+    async fn recording_posts_one_service_record_per_paper_and_recipient() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::recording_posts_one_service_record_per_paper_and_recipient"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::now_v7();
+        let (server, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "acme"}]))
+                .await;
+        let host = server.uri();
+        let mail = "recipients:\n  - name: Opposing Counsel\n    role: opposing_counsel\n    method: mail\n    address: 100 Sample Street, Sampleton\n";
+        let (root, folder) = filed_packet(mail);
+        std::fs::write(
+            root.path().join("navigator.yaml"),
+            format!("project:\n  host: {host}\n  name: acme\n"),
+        )
+        .unwrap();
+        std::env::set_current_dir(root.path()).unwrap();
+        let service = wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path(format!(
+                "/app/api/projects/{id}/service"
+            )))
+            .respond_with(
+                wiremock::ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": id})),
+            )
+            .mount_as_scoped(&server)
+            .await;
+        let record = || Request {
+            dry_run: false,
+            served_on: NaiveDate::from_ymd_opt(2026, 12, 10),
+            host: Some(&host),
+            ..request(&folder)
+        };
+        let recorded = serve(record()).await;
+        assert_eq!(service.received_requests().await.len(), 2, "{recorded:?}");
+        assert_eq!(recorded.unwrap(), ExitCode::SUCCESS);
+        drop(service);
+        assert!(serve(record()).await.is_err());
+    }
+
+    /// Initial service is assembled only as a dry run, with every recipient's
+    /// capacity recorded.
+    #[tokio::test]
+    async fn initial_service_needs_a_dry_run_and_each_recipients_capacity() {
+        let initial = "court: wa-clark-superior\nnew_case:\n  cover_sheet: cover.pdf\n  initiating_paper: petition.pdf\n  initial_papers: [petition]\n  service_papers: [petition]\n";
+        let party = "recipients:\n  - name: Synthetic Recipient\n    method: personal\n    address: 100 Sample Street, Sampleton\n";
+        let (_root, folder) = filed_packet(&format!("{initial}{party}"));
+        let error = serve(Request {
+            dry_run: false,
+            ..request(&folder)
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("--dry-run"), "{error:#}");
+        let error = serve(request(&folder)).await.unwrap_err();
+        assert!(error.to_string().contains("capacity"), "{error:#}");
+    }
 }

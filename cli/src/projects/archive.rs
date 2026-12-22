@@ -1244,4 +1244,122 @@ mod tests {
         assert!(posted(&site, "/lifecycle").await.is_empty());
         forgejo.verify().await;
     }
+
+    /// Each open Deadline is planned, applied unless the run is dry, and printed.
+    /// Closing without a checkout files the no-snapshot record.
+    #[tokio::test]
+    async fn closing_without_a_checkout_plans_deadlines_and_files_the_no_snapshot_record() {
+        let (open, closed) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+        let (site, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": open, "code": "matter"}, {"id": closed, "code": "old", "status": "closed"},
+        ]))
+        .await;
+        let answer = crate::projects::test_login::answer;
+        let route = format!("/app/api/projects/{open}/deadlines");
+        answer(&site, "GET", &route, 200, serde_json::json!([])).await;
+        accept_close_and_filing(&site).await;
+        let host = site.uri();
+        let options = |dry_run| CloseOptions {
+            reason: ClosureReason::FirmWithdrew,
+            effective_at: None,
+            no_archive: false,
+            dry_run,
+            deadlines: None,
+            no_repository: true,
+        };
+        let root = tempfile::tempdir().unwrap();
+        for dry_run in [true, false] {
+            assert_eq!(
+                close(Some(&host), "matter", root.path(), options(dry_run)).await,
+                ExitCode::SUCCESS
+            );
+        }
+        let filed = posted(&site, "/documents").await;
+        assert_eq!(filed.len(), 1);
+        assert_eq!(filed[0]["slug"], "closed_without_repository.txt");
+        assert_eq!(filed[0]["metadata"]["repository_snapshot"], "not_filed");
+        let error = close_without_repository(Some(&host), "old", options(false))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("status closed"), "{error:#}");
+    }
+
+    /// Every status a close can read, for a routine reason and the others: the
+    /// refusal it raises, or the warnings it prints and closes anyway.
+    #[tokio::test]
+    async fn each_closeout_status_is_refused_warned_about_or_quiet() {
+        use ClosureReason::{EngagementCompleted, FirmWithdrew, PitchDeclined};
+        let id = uuid::Uuid::now_v7();
+        let (site, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "matter"}]))
+                .await;
+        let host = site.uri();
+        let settled = serde_json::json!({
+            "legal_plan_payment_blockers": [], "billing_complete": true,
+            "testimonial_complete": true, "billing_open": [],
+        });
+        let mut unfinished = settled.clone();
+        unfinished["billing_complete"] = serde_json::json!(false);
+        let failed = serde_json::json!({"error": "billing unavailable"});
+        let unpaid = serde_json::json!({"legal_plan_payment_blockers": ["claim 7 is unpaid"]});
+        let mut warnings = Vec::new();
+        let mut warn = |line: &str| warnings.push(line.to_owned());
+        for (status, closeout, reason, refusal) in [
+            (500, &settled, EngagementCompleted, "Could not verify"),
+            (200, &failed, EngagementCompleted, "billing unavailable"),
+            (200, &unpaid, EngagementCompleted, "claim 7 is unpaid"),
+            (500, &settled, FirmWithdrew, ""),
+            (200, &unfinished, EngagementCompleted, ""),
+            (200, &settled, EngagementCompleted, ""),
+            (200, &settled, PitchDeclined, ""),
+        ] {
+            let _answer = Mock::given(method("GET"))
+                .and(path(format!("/app/api/projects/{id}/status")))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_json(serde_json::json!({"closeout": closeout})),
+                )
+                .mount_as_scoped(&site)
+                .await;
+            let outcome = check_closeout(Some(&host), "matter", reason, &mut warn).await;
+            let shown = outcome.map_or_else(|error| error.to_string(), |()| String::new());
+            assert!(shown.contains(refusal), "{shown}");
+            assert_eq!(shown.is_empty(), refusal.is_empty(), "{shown}");
+        }
+        assert!(warnings[0].contains("could not read the Closeout Checks"));
+        assert!(warnings[1].contains("finish the Closeout Checks"));
+        assert!(warnings.last().unwrap().contains("Settle billing"));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_forge_after_the_archive_write_is_a_failed_readback() {
+        let server = MockServer::start().await;
+        let base = "/api/v1/repos/firm/matter";
+        for (route, body) in [
+            (
+                base.to_owned(),
+                serde_json::json!({"private": true, "archived": false,
+                    "default_branch": "main", "full_name": "firm/matter"}),
+            ),
+            (
+                format!("{base}/branches/main"),
+                serde_json::json!({"name": "main", "commit": {"id": HEAD}}),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+        }
+        let forges = Forges {
+            forgejo: ForgejoForge::new(&server.uri(), "firm/matter", "mock-token".into()).unwrap(),
+        };
+        let error = forges.apply(HEAD).await.unwrap_err();
+        assert!(
+            error.to_string().starts_with("archive readback failed"),
+            "{error:#}"
+        );
+    }
 }

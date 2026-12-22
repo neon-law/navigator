@@ -5591,6 +5591,194 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unreachable_calendar_service_names_the_call_that_failed() {
+        let calendar = GoogleCalendar::from_parts(
+            Arc::new(StaticToken),
+            "http://127.0.0.1:1",
+            "owner@calendar.test",
+        );
+        assert!(matches!(
+            calendar.calendar_exists("cal").await,
+            Err(CalendarError::Request { action, .. }) if action == "reading a calendar"
+        ));
+        assert!(matches!(
+            calendar.recorded_calendar_problem("acme", "cal").await,
+            Err(CalendarError::Request { action, .. })
+                if action == "verifying the recorded Project Calendar owner and name"
+        ));
+        assert!(matches!(
+            calendar.calendar_etag("cal").await,
+            Err(CalendarError::Request { action, .. }) if action == "reading the calendar version"
+        ));
+        assert!(matches!(
+            calendar.grant_reader("cal", "reader@example.com").await,
+            Err(CalendarError::Request { action, .. }) if action == "granting calendar access"
+        ));
+        assert!(matches!(
+            calendar
+                .set_member_role("cal", "reader@example.com", CalendarRole::Writer)
+                .await,
+            Err(CalendarError::Request { action, .. }) if action == "sharing a calendar"
+        ));
+        assert!(matches!(
+            calendar.delete_event("cal", &previous()).await,
+            Err(CalendarError::Request { action, .. }) if action == "deleting an event"
+        ));
+        assert!(matches!(
+            calendar.event("cal", "evt_1").await,
+            Err(CalendarError::Request { action, .. }) if action == "reading an event"
+        ));
+        assert!(matches!(
+            calendar.stop_channel("channel", "resource").await,
+            Err(CalendarError::Request { action, .. })
+                if action == "stopping a calendar push channel"
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_calendar_reply_names_the_call_that_read_it() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_string("not a calendar document"))
+            .mount(&server)
+            .await;
+        let mut calendar = google(&server);
+        assert!(matches!(
+            calendar.create_calendar("acme", "America/Chicago").await,
+            Err(CalendarError::Response { action, .. }) if action == "creating a calendar"
+        ));
+        assert!(matches!(
+            calendar.recorded_calendar_problem("acme", "cal").await,
+            Err(CalendarError::Response { action, .. })
+                if action == "verifying the recorded Project Calendar owner and name"
+        ));
+        assert!(matches!(
+            calendar.calendar_etag("cal").await,
+            Err(CalendarError::Response { action, .. }) if action == "reading the calendar version"
+        ));
+        assert!(matches!(
+            calendar.insert_event("cal", &event()).await,
+            Err(CalendarError::Response { action, .. }) if action == "inserting an event"
+        ));
+        assert!(matches!(
+            calendar.patch_event("cal", &previous(), &event()).await,
+            Err(CalendarError::Response { action, .. }) if action == "updating an event"
+        ));
+        assert!(matches!(
+            calendar.event("cal", "evt_1").await,
+            Err(CalendarError::Response { action, .. }) if action == "reading an event"
+        ));
+        assert!(matches!(
+            calendar
+                .watch_events("cal", "channel", "https://example.com/hook", "opaque")
+                .await,
+            Err(CalendarError::Response { action, .. })
+                if action == "opening a calendar push channel"
+        ));
+        // Only a deployment that marks its calendars reads the resource body.
+        assert!(calendar.calendar_exists("cal").await.unwrap());
+        calendar.namespace = Some("staging");
+        assert!(matches!(
+            calendar.calendar_exists("cal").await,
+            Err(CalendarError::Response { action, .. }) if action == "reading a calendar"
+        ));
+        assert!(matches!(
+            calendar
+                .reconcile_calendar_timezone("acme", "cal", "America/Chicago")
+                .await,
+            Err(CalendarError::Response { action, .. })
+                if action == "reading the managed Project Calendar time zone"
+        ));
+    }
+
+    #[test]
+    fn an_all_day_event_is_upcoming_through_its_own_date_and_reads_back_as_a_civil_date() {
+        let mut all_day = event();
+        let today = chrono::Utc::now()
+            .with_timezone(all_day.start.offset())
+            .date_naive();
+        all_day.timing = super::EventTiming::AllDay(today + chrono::Days::new(1));
+        assert!(all_day.upcoming());
+        all_day.timing = super::EventTiming::AllDay(today - chrono::Days::new(2));
+        assert!(!all_day.upcoming());
+        let read = super::ProjectCalendarEventTime::from(super::EventTime::Date(today));
+        assert_eq!(read.date, Some(today.to_string()));
+        assert_eq!(read.date_time, None);
+    }
+
+    #[tokio::test]
+    async fn a_refused_calendar_read_reports_the_status_of_each_lookup() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let calendar = google(&server);
+        // The booking check accepts only ids on Google's group-calendar host.
+        let booking = ["c_42", "group.calendar.google.com"].join("@");
+        assert!(matches!(
+            calendar
+                .verify_booking_calendar(&booking)
+                .await,
+            Err(CalendarError::Api { action, status: 500 })
+                if action == "verifying the attorney's booking calendar"
+        ));
+        assert!(matches!(
+            calendar.find_calendar("acme").await,
+            Err(CalendarError::Api { action, status: 500 }) if action == "listing calendars"
+        ));
+        assert!(matches!(
+            calendar.members("cal").await,
+            Err(CalendarError::Api { action, status: 500 }) if action == "listing calendar sharing"
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_written_event_missing_its_fields_or_identity_is_never_the_baseline() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/calendars/bare/events"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "evt_1", "etag": "written"})),
+            )
+            .mount(&server)
+            .await;
+        let calendar = google(&server);
+        assert!(matches!(
+            calendar.insert_event("bare", &event()).await,
+            Err(CalendarError::UnverifiedEvent)
+        ));
+
+        let mut inserted = serde_json::json!(event_body(&event()));
+        inserted["id"] = "evt_1".into();
+        inserted["etag"] = "written".into();
+        Mock::given(method("POST"))
+            .and(path("/calendars/swapped/events"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(inserted))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/calendars/swapped/events/evt_1"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "evt_2"})),
+            )
+            .mount(&server)
+            .await;
+        assert!(matches!(
+            calendar.insert_event("swapped", &event()).await,
+            Err(CalendarError::UnverifiedEvent)
+        ));
+
+        let mut cancelled = event();
+        cancelled.cancelled = true;
+        assert_eq!(
+            serde_json::json!(event_body(&cancelled))["status"],
+            "cancelled"
+        );
+    }
+
+    #[tokio::test]
     async fn the_fake_finds_patches_and_deletes_mirrored_events() {
         let calendar = FakeCalendar::default();
         let created = calendar

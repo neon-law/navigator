@@ -3,16 +3,16 @@ use super::*;
 use crate::assistant_turns::postgres_tests::person;
 use crate::postgres::fixtures::{connect, fresh_schema};
 
-async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 const PERIOD: &str = "2026-11";
 
 #[tokio::test]
 async fn grant_converges_and_the_crossing_debit_completes_then_exhausts() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let subscriber = person(&pg).await;
     assert_eq!(postgres::find(&pg, subscriber, PERIOD).await.unwrap(), None);
 
@@ -59,7 +59,7 @@ async fn grant_converges_and_the_crossing_debit_completes_then_exhausts() {
 /// crossing one completes, and every later one is refused.
 #[tokio::test]
 async fn parallel_debits_apply_exactly_once() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let subscriber = person(&pg).await;
     let debits = (0..10).map(|_| {
         let pg = pg.clone();

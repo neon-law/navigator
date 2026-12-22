@@ -557,4 +557,27 @@ mod tests {
         assert_eq!(super::fence_marker("~~~~ rust"), Some(('~', 4, false)));
         assert_eq!(super::fence_marker("``"), None);
     }
+
+    #[test]
+    fn the_gate_names_each_file_that_would_change_or_cannot_be_read() {
+        let root = tempfile::tempdir().unwrap();
+        let manifest = root.path().join("navigator.yaml");
+        std::fs::write(&manifest, "project:\n        name: sample-matter\n").unwrap();
+        let found = super::gate(root.path(), |_| true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].location, "navigator.yaml");
+        assert!(found[0].message.contains("run navigator format"));
+        assert!(super::gate(root.path(), |_| false).is_empty());
+
+        std::fs::write(&manifest, b"\xff\xfe").unwrap();
+        let unread = super::gate(root.path(), |_| true);
+        assert!(unread[0].message.contains("read navigator.yaml"));
+
+        std::fs::remove_file(&manifest).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("library.yaml"), "a: 1\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("clauses")).unwrap();
+        let escaped = super::gate(root.path(), |_| true);
+        assert!(escaped[0].message.contains("resolves outside"));
+    }
 }

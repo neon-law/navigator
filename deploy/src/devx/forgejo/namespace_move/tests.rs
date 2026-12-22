@@ -425,3 +425,38 @@ fn a_move_with_an_invalid_or_identical_namespace_stops_before_reading_the_forge(
     args.organization_id = 0;
     assert_eq!(refused(&args), "invalid namespace coordinates");
 }
+
+#[test]
+fn a_move_needs_the_installation_https_origin_and_the_git_credential_helper() {
+    const ROOT: &str = "NAVIGATOR_FORGEJO_ROOT_URL";
+    let refused = |args: &FirmNamespaceMove| format!("{:#}", run(args).unwrap_err());
+    for origin in [
+        "http://forge.example.test/",
+        "https://forge.example.test/path",
+        "https://forge.example.test/?page=1",
+        "https://operator@forge.example.test/",
+    ] {
+        std::env::set_var(ROOT, origin);
+        assert_eq!(
+            refused(&move_args(false)),
+            "expected the installation HTTPS origin",
+            "{origin}"
+        );
+    }
+    std::env::set_var(ROOT, "https://forge.example.test/");
+    let mut args = move_args(false);
+    args.token_stdin = true;
+    assert_eq!(
+        refused(&args),
+        "use the Forgejo origin's Git OAuth credential helper"
+    );
+    // An accepted origin goes on to the database, which this process has none of.
+    if std::env::var_os("NAVIGATOR_POSTGRES_HOST").is_none() {
+        let error = refused(&move_args(false));
+        assert!(
+            !error.contains("origin") && !error.contains("helper"),
+            "{error}"
+        );
+    }
+    std::env::remove_var(ROOT);
+}

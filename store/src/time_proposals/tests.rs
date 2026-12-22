@@ -67,9 +67,7 @@ async fn project_report(
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // The acceptance walk: add, retry, edit, approve, read back.
 async fn backfilled_time_is_edited_approved_and_read_back_once() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let fixture = priced_matter(&pg).await;
     let project = fixture.project_id;
@@ -203,9 +201,7 @@ async fn backfilled_time_is_edited_approved_and_read_back_once() {
 
 #[tokio::test]
 async fn proposals_refuse_future_work_outside_timekeepers_and_reused_requests() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let fixture = priced_matter(&pg).await;
     let project = fixture.project_id;
@@ -287,9 +283,7 @@ async fn proposals_refuse_future_work_outside_timekeepers_and_reused_requests() 
 
 #[tokio::test]
 async fn staged_jujutsu_time_is_reviewed_through_the_same_verbs() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let fixture = priced_matter(&pg).await;
     let project = fixture.project_id;
@@ -416,9 +410,7 @@ async fn seed_record(pg: &PostgresDb, fixture: &crate::firm_side::tests::Matter)
 
 #[tokio::test]
 async fn backfill_proposes_each_dated_record_once_and_approves_none() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let fixture = priced_matter(&pg).await;
     let project = fixture.project_id;
@@ -498,9 +490,7 @@ async fn backfill_proposes_each_dated_record_once_and_approves_none() {
 
 #[tokio::test]
 async fn grouped_jujutsu_review_is_atomic_and_replay_creates_no_extra_time() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let fixture = priced_matter(&pg).await;
     let project = fixture.project_id;
@@ -554,9 +544,7 @@ async fn grouped_jujutsu_review_is_atomic_and_replay_creates_no_extra_time() {
 
 #[tokio::test]
 async fn saving_multiple_rows_for_review_is_atomic_and_replayable() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let matter = priced_matter(&pg).await;
     let request = NewProposal {
@@ -622,9 +610,7 @@ async fn saving_multiple_rows_for_review_is_atomic_and_replayable() {
 
 #[tokio::test]
 async fn typed_time_keeps_its_activity_apart_from_the_description() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let fixture = priced_matter(&pg).await;
     let project = fixture.project_id;
@@ -688,9 +674,7 @@ async fn typed_time_keeps_its_activity_apart_from_the_description() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn review_refuses_denials_edited_minutes_zero_billable_time_and_out_of_range_rates() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let fixture = priced_matter(&pg).await;
     let project = fixture.project_id;

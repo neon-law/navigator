@@ -7,9 +7,7 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn billing_batch_retries_keep_the_frozen_attempt_and_refuse_stale_fee_compositions() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (actor, notation, _) = workflow_fixture(&pg).await;
     let (_, project) = firm_for_notation(&pg, notation).await;
@@ -182,9 +180,7 @@ async fn assert_stripe_draft_identity(pg: &super::PostgresDb, batch: MatterBilli
 
 #[tokio::test]
 async fn an_operating_batch_commits_with_its_retained_approval() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (actor, notation, _) = workflow_fixture(&pg).await;
     let (firm, project) = firm_for_notation(&pg, notation).await;

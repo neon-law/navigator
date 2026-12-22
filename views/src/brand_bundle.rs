@@ -511,6 +511,23 @@ mod tests {
     }
 
     #[test]
+    fn a_parsed_manifest_validates_against_the_directory_that_owns_its_files() {
+        let dir = tempdir().unwrap();
+        let brand = "version: 1\nbrand:\n  primary_domain: acme.example\n";
+        let valid: BrandManifest = serde_yaml::from_str(brand).unwrap();
+        validate_manifest(&valid, dir.path()).expect("a manifest naming no files is complete");
+        let absent: BrandManifest =
+            serde_yaml::from_str(&format!("{brand}assets:\n  firm_logo: absent.svg\n")).unwrap();
+        let error = validate_manifest(&absent, dir.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("is missing") && error.contains("absent.svg"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn reports_every_invalid_field_together() {
         let dir = write_bundle("version: 99\nportal_only: true\nbrand:\n  firm: ''\n  support_email: not-an-email\n  base_url: relative\n  primary_domain: https://acme.example/path\nassets:\n  firm_logo: ../escape.svg\n  firm_logo_raster: absent.png\n  static_files:\n    ../escape.css: absent.css\n    '{wildcard}.css': absent.css\n");
         let error = BrandBundle::load(dir.path()).unwrap_err().to_string();

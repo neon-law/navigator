@@ -311,6 +311,23 @@ mod tests {
         assert!(bare.content == TemplateDetailContent::default());
     }
 
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_gallery_entry_renders_the_injected_index() {
+        let mut dom = VirtualDom::new(GalleryEntry);
+        dom.provide_root_context(InjectedGallery(GalleryContent {
+            title: "Sample templates".to_owned(),
+            cards: Vec::new(),
+        }));
+        let html = crate::public_chrome::in_public_request(|_| {}, async {
+            dom.rebuild_in_place();
+            dom.wait_for_suspense().await;
+            dioxus_ssr::render(&dom)
+        })
+        .await;
+        assert!(html.contains("<h1>Sample templates</h1>"), "{html}");
+    }
+
     fn chrome() -> PublicChrome {
         PublicChrome {
             brand_name: "Neon Law".to_string(),

@@ -52,9 +52,7 @@ async fn matter(pg: &crate::postgres::PostgresDb) -> (Uuid, Uuid) {
 
 #[tokio::test]
 async fn an_existing_person_is_referenced_as_a_government_official() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (project, person) = matter(&pg).await;
     let idle = ApplicationStore::uninitialized();

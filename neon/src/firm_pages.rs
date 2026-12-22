@@ -2050,10 +2050,10 @@ mod home_page_tests {
                 .as_ref()
                 .is_some_and(|bare| bare.heading == "Coming Soon");
 
+            let key_name = key.as_str();
             assert!(
                 authored_design || holding_design || coming_soon,
-                "{} has no designed or Coming Soon home surface",
-                key.as_str()
+                "{key_name} has no designed or Coming Soon home surface",
             );
         }
     }
@@ -2061,6 +2061,16 @@ mod home_page_tests {
 
 #[cfg(test)]
 mod guieb_shook_home_tests {
+    #[tokio::test]
+    async fn a_brand_with_no_public_home_answers_its_services_path_not_found() {
+        let mut request = axum::http::Request::new(axum::body::Body::empty());
+        request
+            .extensions_mut()
+            .insert(views::brand::BrandKey::DeleteYourData);
+        let response = super::retired_services(request).await;
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
     #[test]
     fn guieb_shook_home_does_not_open_the_account_invitation() {
         let content = super::resolve_firm_home_content(&views::brand::GUIEB_SHOOK_BRANDING);
@@ -2530,67 +2540,57 @@ mod notation_catalog_tests {
         for shelf in ["forms", "neon_law"] {
             collect_markdown_paths(&notations_root.join(shelf), &templates_root, &mut paths);
         }
+        let shelved = paths.len();
         assert!(
-            paths.len() >= 20,
-            "the legal shelves hold {} templates — the sweep only makes sense over the real catalog",
-            paths.len()
+            shelved >= 20,
+            "the legal shelves hold {shelved} templates — the sweep only makes sense over the real catalog"
         );
 
         let mut degraded: Vec<String> = Vec::new();
         for path in &paths {
             let source =
                 fs::read_to_string(templates_root.join(path)).expect("shelf template exists");
-            let mut problems: Vec<String> = Vec::new();
-
-            let composed = match rules::clauses::compile(&source) {
-                Ok(composed) => Some(composed),
-                Err(error) => {
-                    problems.push(format!("clause composition failed: {error}"));
-                    None
-                }
-            };
-
-            let document = composed.as_deref().map(views::harvard_outline::parse);
-            let frontmatter = document
-                .as_ref()
-                .and_then(|doc| doc.frontmatter.clone())
-                .unwrap_or_default();
-            match views::questionnaire_preview::parse(&frontmatter) {
-                Err(failure) => problems.push(format!(
-                    "questionnaire failed to parse: {}",
-                    failure.message
-                )),
-                Ok(questions) if questions.is_empty() => {
-                    problems.push("the questionnaire resolved to no demo questions".to_string());
-                }
-                Ok(questions) => {
-                    if !questions
-                        .iter()
-                        .any(views::questionnaire_preview::PreviewQuestion::is_interactive)
-                    {
-                        problems.push(
-                            "every resolved step is non-interactive — nothing to answer"
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-
-            if let Some(composed) = composed {
-                let document = views::harvard_outline::parse(&composed);
-                if document.units.is_empty() {
-                    problems.push("the compiled body is empty".to_string());
-                }
-            }
-
-            for problem in problems {
-                degraded.push(format!("{path}: {problem}"));
-            }
+            let composed = rules::clauses::compile(&source);
+            let document = views::harvard_outline::parse(composed.as_deref().unwrap_or_default());
+            let frontmatter = document.frontmatter.clone().unwrap_or_default();
+            let questions = views::questionnaire_preview::parse(&frontmatter);
+            let failure = questions.as_ref().err().map(|failure| &failure.message);
+            let asked = questions.as_deref().unwrap_or_default();
+            let checks = [
+                (
+                    composed.is_ok(),
+                    format!("clause composition failed: {:?}", composed.as_ref().err()),
+                ),
+                (
+                    questions.is_ok(),
+                    format!("questionnaire failed to parse: {failure:?}"),
+                ),
+                (
+                    questions.is_err() || !asked.is_empty(),
+                    "the questionnaire resolved to no demo questions".to_string(),
+                ),
+                (
+                    asked.is_empty()
+                        || asked
+                            .iter()
+                            .any(views::questionnaire_preview::PreviewQuestion::is_interactive),
+                    "every resolved step is non-interactive — nothing to answer".to_string(),
+                ),
+                (
+                    composed.is_err() || !document.units.is_empty(),
+                    "the compiled body is empty".to_string(),
+                ),
+            ];
+            degraded.extend(
+                checks.into_iter().filter_map(|(holds, problem)| {
+                    (!holds).then_some(format!("{path}: {problem}"))
+                }),
+            );
         }
+        let report = degraded.join("\n");
         assert!(
             degraded.is_empty(),
-            "the sweep surfaced silently-degrading templates:\n{}",
-            degraded.join("\n")
+            "the sweep surfaced silently-degrading templates:\n{report}"
         );
     }
 

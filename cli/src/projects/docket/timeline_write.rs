@@ -341,4 +341,23 @@ mod tests {
         write_after(dir.path(), "acme", &row()).unwrap();
         assert!(has_records(dir.path()).unwrap());
     }
+
+    #[test]
+    fn a_row_or_record_that_cannot_be_read_is_named_before_any_plan() {
+        let dir = checkout("project: acme\n");
+        let folder = dir.path().join("documents").join(FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut untitled = row();
+        untitled["title"] = Value::Null;
+        write_after(dir.path(), "acme", &untitled).unwrap();
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        let error = plan(dir.path(), &[untitled]).unwrap_err();
+        assert!(error.to_string().contains("entry has no title"), "{error}");
+        std::fs::write(folder.join("DKT 0009 - Broken.yaml"), [0xff, 0xfe]).unwrap();
+        let error = plan(dir.path(), &[row()]).unwrap_err();
+        assert!(
+            error.to_string().contains("DKT 0009 - Broken.yaml"),
+            "{error}"
+        );
+    }
 }

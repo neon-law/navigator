@@ -518,9 +518,7 @@ mod tests {
 
         #[tokio::test]
         async fn matter_override_wins_then_firm_default_then_none() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let on = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
@@ -568,9 +566,7 @@ mod tests {
 
         #[tokio::test]
         async fn the_matter_rate_card_lists_its_lawyers_and_clerks_with_their_resolved_rates() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let on = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
@@ -628,9 +624,7 @@ mod tests {
 
         #[tokio::test]
         async fn the_latest_effective_rate_governs_and_future_rates_wait() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let jan = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
@@ -660,9 +654,7 @@ mod tests {
 
         #[tokio::test]
         async fn rate_rows_reject_updates_but_captured_entries_keep_their_snapshot() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let on = Utc::now().date_naive();
@@ -748,9 +740,7 @@ mod tests {
         #[tokio::test]
         async fn each_saved_entry_keeps_the_scope_its_rate_came_from() {
             use crate::time_proposals::{list, StatusFilter};
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let jan = chrono::NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
@@ -821,9 +811,7 @@ mod tests {
 
         #[tokio::test]
         async fn the_flat_fee_is_the_matters_current_agreement() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             assert_eq!(flat_fee_cents(&pg, seed.project_id).await.unwrap(), None);
@@ -849,9 +837,7 @@ mod tests {
         #[tokio::test]
         async fn timekeepers_are_the_firm_side_and_a_default_needs_exactly_one_firm() {
             use super::super::{has_single_rate_firm, is_matter_timekeeper, timekeepers};
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let client = Uuid::new_v4();
@@ -925,9 +911,7 @@ mod tests {
         #[allow(clippy::too_many_lines)]
         async fn importing_a_project_seed_is_insert_only_and_lists_rate_history() {
             use super::super::{import_project_seed, rates_for_person, resolve_hourly_rates_cents};
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let seed = seed(&pg).await;
             let email: String = sqlx::query_scalar("SELECT email FROM person WHERE id=$1")

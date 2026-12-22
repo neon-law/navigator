@@ -875,11 +875,8 @@ mod tests {
             ])
             .output()
             .expect("run git check-attr");
-        assert!(
-            out.status.success(),
-            "git check-attr failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git check-attr failed: {stderr}");
         // Output shape: `<path>: filter: <value>`; take the value.
         String::from_utf8_lossy(&out.stdout)
             .rsplit(": ")
@@ -970,11 +967,8 @@ mod tests {
             .args([&["-C", repo.to_str().unwrap()], args].concat())
             .output()
             .expect("run git");
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args:?} failed: {stderr}");
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -1208,5 +1202,92 @@ mod tests {
         )
         .is_err());
         assert!(tolerate_unowned_mount(Ok(()), root).is_ok());
+    }
+
+    const LIBRA: Author<'static> = Author {
+        name: "Libra",
+        email: "libra@example.com",
+    };
+
+    #[test]
+    fn a_code_named_repo_commits_reads_and_expunges_like_a_uuid_named_one() {
+        let root = TempDir::new().unwrap();
+        let store = RepoStore::new(root.path());
+        assert_eq!(store.root(), root.path());
+        let code = "sample-estate";
+        assert_eq!(
+            store.path_for_code(code),
+            root.path().join("sample-estate.git")
+        );
+        assert_eq!(store.head_oid_code(code).unwrap(), None);
+        assert!(store.read_head_tree_code(code).unwrap().is_empty());
+        let repo = store.ensure_code(code).unwrap();
+        assert_eq!(repo, store.path_for_code(code));
+
+        let files: [(&str, &[u8]); 2] = [("sealed.txt", b"sealed"), ("keep.txt", b"kept")];
+        let first = store
+            .commit_as_code(code, LIBRA, "file two documents", &files)
+            .unwrap();
+        assert_eq!(
+            store.head_oid_code(code).unwrap().as_deref(),
+            Some(first.as_str())
+        );
+        let mut tree = store.read_head_tree_code(code).unwrap();
+        tree.sort();
+        assert_eq!(
+            tree,
+            [
+                ("keep.txt".to_string(), b"kept".to_vec()),
+                ("sealed.txt".to_string(), b"sealed".to_vec())
+            ]
+        );
+
+        let outcome = store.expunge_path_code(code, "sealed.txt").unwrap();
+        assert_eq!(outcome.path, "sealed.txt");
+        assert_eq!(outcome.head_before.as_deref(), Some(first.as_str()));
+        assert_ne!(outcome.head_after, outcome.head_before);
+        assert_eq!(
+            store.read_head_tree_code(code).unwrap(),
+            [("keep.txt".to_string(), b"kept".to_vec())]
+        );
+    }
+
+    #[test]
+    fn a_failed_git_invocation_names_its_command_and_stderr() {
+        let root = TempDir::new().unwrap();
+        let store = RepoStore::new(root.path());
+        let project = Uuid::now_v7();
+        let repo = store.ensure(project).unwrap();
+        std::fs::remove_dir_all(repo.join("objects")).unwrap();
+        let error = store
+            .commit_as(project, LIBRA, "file", &[("a.txt", b"a")])
+            .unwrap_err();
+        assert!(
+            matches!(&error, RepoError::Git { command, stderr } if command.contains("hash-object") && !stderr.is_empty()),
+        );
+        assert!(error.to_string().starts_with("git -C "));
+
+        let missing = root.path().join("absent.git");
+        let error = run_git(&["-C", missing.to_str().unwrap(), "rev-parse", "HEAD"]).unwrap_err();
+        assert!(
+            matches!(&error, RepoError::Git { command, .. } if command.ends_with("rev-parse HEAD")),
+        );
+        assert_eq!(
+            RepoError::RootUnset.to_string(),
+            "git repo root env NAVIGATOR_GIT_REPO_ROOT is not set"
+        );
+    }
+
+    #[test]
+    fn only_a_permission_denial_on_the_root_is_tolerated() {
+        let path = Path::new("/mounted/root");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(tolerate_unowned_mount(Err(RepoError::Io(denied)), path).is_ok());
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(matches!(
+            tolerate_unowned_mount(Err(RepoError::Io(missing)), path),
+            Err(RepoError::Io(_))
+        ));
+        assert!(tolerate_unowned_mount(Ok(()), path).is_ok());
     }
 }

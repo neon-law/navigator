@@ -402,7 +402,7 @@ mod tests {
 
     /// A disposable database on the test PostgreSQL server, migrated to
     /// head — the same fixture the workflows-service DBOS lane uses.
-    async fn pg() -> Option<PostgresDb> {
+    async fn pg() -> PostgresDb {
         let port = crate::test_support::postgres_test_port();
         let options = |database: &str| {
             PgConnectOptions::new()
@@ -435,14 +435,14 @@ mod tests {
         pg.migrate_embedded(None)
             .await
             .expect("migrate the test database");
-        Some(pg)
+        pg
     }
 
     const SPEC: &str = "states:\n  BEGIN: {}\n";
 
     #[tokio::test]
     async fn start_is_idempotent_and_transitions_cas_through_the_machine() {
-        let Some(pg) = pg().await else { return };
+        let pg = pg().await;
         let notation = Uuid::now_v7();
 
         assert!(start_machine(&pg, notation, "questionnaire", SPEC, false)
@@ -490,7 +490,7 @@ mod tests {
 
     #[tokio::test]
     async fn machines_are_isolated_by_kind_and_missing_starts_error() {
-        let Some(pg) = pg().await else { return };
+        let pg = pg().await;
         let notation = Uuid::now_v7();
 
         start_machine(&pg, notation, "workflow", SPEC, false)
@@ -512,7 +512,7 @@ mod tests {
 
     #[tokio::test]
     async fn import_backfills_and_never_overwrites() {
-        let Some(pg) = pg().await else { return };
+        let pg = pg().await;
         let notation = Uuid::now_v7();
 
         let first = import(&pg, notation, "workflow", SPEC, "lawyer_review", false)
@@ -544,7 +544,7 @@ mod tests {
 
     #[tokio::test]
     async fn lane_serializes_holders_and_times_out_bounded() {
-        let Some(pg) = pg().await else { return };
+        let pg = pg().await;
         let notation = Uuid::now_v7();
 
         let lane = acquire_lane(&pg, notation).await.expect("acquire the lane");
@@ -590,7 +590,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_lane_guard_releases_the_lock() {
-        let Some(pg) = pg().await else { return };
+        let pg = pg().await;
         let notation = Uuid::now_v7();
 
         let lane = acquire_lane(&pg, notation).await.expect("acquire");

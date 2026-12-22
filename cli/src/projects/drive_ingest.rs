@@ -202,4 +202,40 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn the_command_plans_an_import_and_exits_two_when_the_site_refuses() {
+        use crate::projects::test_login::{answer, site};
+        let (server, _login) = site(serde_json::json!([])).await;
+        let host = server.uri();
+        let import = |dry| super::run(Some(&host), "matter-one", dry);
+        assert_eq!(import(true).await, ExitCode::from(2));
+        let route = "/app/projects/matter-one/documents/drive-import";
+        let report = serde_json::from_str(REPORT).unwrap();
+        answer(&server, "POST", route, 200, report).await;
+        assert_eq!(import(true).await, ExitCode::SUCCESS);
+        assert_eq!(import(false).await, ExitCode::SUCCESS);
+        assert_eq!(
+            super::run(Some("signed-out.example.test"), "matter-one", true).await,
+            ExitCode::from(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_site_and_an_unreadable_report_are_named() {
+        let error = import("http://127.0.0.1:1", "synthetic", "matter-one", false).await;
+        assert!(error
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("POST drive import"));
+        let server = door().await;
+        mount(&server, 200, "not json").await;
+        let error = import(&server.uri(), "synthetic", "matter-one", false).await;
+        let error = error.err().unwrap().to_string();
+        assert!(
+            error.contains("parse the drive import report: not json"),
+            "{error}"
+        );
+    }
 }

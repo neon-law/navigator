@@ -825,6 +825,58 @@ mod tests {
         Ok(())
     }
 
+    /// A source that answers without credentials reports whether its main
+    /// exists, and a checkout is ready only on the site's own repository.
+    #[tokio::test]
+    async fn an_open_source_reports_its_main_and_a_checkout_must_point_at_it() -> Result<()> {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let root = tempfile::tempdir()?;
+        let server = MockServer::start().await;
+        git(root.path(), &["init", "--quiet"]).await?;
+        let remote = format!("{}/forge/project.git", server.uri());
+        git(root.path(), &["remote", "add", "origin", &remote]).await?;
+        let refs = format!("{} refs/heads/main\n", "a".repeat(40));
+        let advertised = format!(
+            "001e# service=git-upload-pack\n0000{:04x}{refs}0000",
+            refs.len() + 4
+        );
+        for (name, body, kind) in [
+            (
+                "open",
+                advertised,
+                "application/x-git-upload-pack-advertisement",
+            ),
+            ("empty", String::new(), "text/plain"),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/forge/{name}.git/info/refs")))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, kind))
+                .mount(&server)
+                .await;
+        }
+        let empty = format!("{}/forge/empty.git", server.uri());
+        let open = format!("{}/forge/open.git", server.uri());
+        for (origin, source) in [
+            (&open, "main is present"),
+            (&empty, "main is empty; rerun setup"),
+        ] {
+            let status = serde_json::json!({"repository_remotes": {"origin": origin}});
+            assert_eq!(inspect(&status).await["source"], source);
+        }
+        let elsewhere = serde_json::json!({ "origin": empty });
+        assert_eq!(
+            local_forgejo_access(Some(root.path()), &elsewhere).await,
+            "Forgejo remote differs from the site's repository; run project setup"
+        );
+        git(root.path(), &["remote", "set-url", "origin", &empty]).await?;
+        assert_eq!(
+            local_forgejo_access(Some(root.path()), &elsewhere).await,
+            "Forgejo main is missing; run project setup"
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn bootstrap_stops_when_main_cannot_be_fetched() -> Result<()> {
         let verify = tempfile::tempdir()?;

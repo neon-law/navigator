@@ -284,6 +284,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One Firm's check is walked through each kind of evidence.
     async fn records_alias_evidence_and_excludes_the_other_firm() {
         let (options, _) = crate::postgres::fixtures::test_postgres();
         let fixture = crate::test_support::PostgresFixture::create(options)
@@ -365,10 +366,70 @@ mod tests {
             .await
             .unwrap();
             assert!(empty.matches.is_empty());
+
+            sqlx::query(
+                "INSERT INTO person (name, email, originating_firm_id)
+                 VALUES ('Amber Astronomer', 'amber@example.test', $1)",
+            )
+            .bind(firms[0])
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let by_name = |emails: Vec<String>| Query {
+                names: vec!["Astronomer".into()],
+                aliases: Vec::new(),
+                emails,
+            };
+            assert!(matches!(
+                record(
+                    &db,
+                    Role::Lawyer,
+                    actor,
+                    firms[0],
+                    by_name(vec!["no-address".into()])
+                )
+                .await,
+                Err(Error::InvalidQuery)
+            ));
+            let tied = record(&db, Role::Lawyer, actor, firms[0], by_name(Vec::new()))
+                .await
+                .unwrap();
+            let names: Vec<_> = tied
+                .matches
+                .iter()
+                .map(|found| found.name.as_str())
+                .collect();
+            assert_eq!(names, ["Amber Astronomer", "Indigo Astronomer"]);
+            assert!(tied.matches.iter().all(|found| found.score == 70));
         })
         .await
         .unwrap();
         fixture.close().await.unwrap();
+    }
+
+    #[test]
+    fn correspondence_matches_only_a_whole_multiword_name_and_an_empty_query_matches_nothing() {
+        let candidate = |name: &str| Candidate {
+            source: "Person".into(),
+            record_id: Uuid::nil(),
+            subject_id: Uuid::nil(),
+            name: name.into(),
+            project_id: None,
+            relationship: String::new(),
+            other_names: Vec::new(),
+            emails: Vec::new(),
+        };
+        let words = tokens("Regarding Sample Contact and the bakery lease");
+        assert_eq!(
+            match_correspondence(&candidate("Sample Contact"), &words),
+            Some((70, "whole name in correspondence"))
+        );
+        assert_eq!(match_correspondence(&candidate("Contact"), &words), None);
+        assert_eq!(
+            match_correspondence(&candidate("Sample Vendor"), &words),
+            None
+        );
+        assert_eq!(compare(&[], &words), None);
     }
 
     #[test]

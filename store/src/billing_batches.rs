@@ -548,6 +548,53 @@ mod tests {
     }
 
     #[test]
+    fn the_stripe_destination_extends_the_digest_only_when_it_is_fully_known() {
+        use super::invoice_destination_digest as extend;
+        let firm = uuid::Uuid::from_u128(7);
+        assert_eq!(extend("abc".into(), None, Some(firm)), "abc");
+        assert_eq!(extend("abc".into(), Some(true), None), "abc");
+        assert_eq!(
+            extend("abc".into(), Some(true), Some(firm)),
+            format!("abc/stripe/{firm}/true")
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_contingency_term_in_force_reserves_fees_for_recovery() {
+        crate::test_support::with_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let (firm, author) = crate::test_support::seed_firm_with_new_brand(&db, "synthetic-batches").await;
+            let project = crate::test_support::seed_project_on_firm(&db, Some(firm), "Synthetic Recovery")
+                .await
+                .id;
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let on = |date: &str| date.parse::<chrono::NaiveDate>().unwrap();
+            assert!(!super::costs_only(&pg, project, on("2026-11-04")).await.unwrap());
+            for (effective_on, rate) in [("2026-11-01", None), ("2026-12-01", Some(25_000))] {
+                sqlx::query(
+                    "INSERT INTO contingency_term (project_id, effective_on, costs_deducted, rate_cents_per_hour,
+                     fee_agreement_notation_id, author_person_id) VALUES ($1,$2,'after_fee',$3,$4,$5)",
+                )
+                .bind(project)
+                .bind(on(effective_on))
+                .bind(rate)
+                .bind(uuid::Uuid::now_v7())
+                .bind(author)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            }
+            assert!(!super::costs_only(&pg, project, on("2026-10-31")).await.unwrap());
+            assert!(super::costs_only(&pg, project, on("2026-11-04")).await.unwrap());
+            // The later hybrid term permits hourly billing again.
+            assert!(!super::costs_only(&pg, project, on("2026-12-04")).await.unwrap());
+            let unknown = super::by_id_for_project(&pg, project, uuid::Uuid::now_v7()).await;
+            assert_eq!(unknown.unwrap(), None);
+        })
+        .await;
+    }
+
+    #[test]
     fn cost_review_distinguishes_delimiters_inside_description_and_payee() {
         let first = [a_cost(40_200, "Filing fee;County")];
         let mut second = [a_cost(40_200, "Filing fee")];

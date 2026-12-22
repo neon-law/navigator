@@ -485,6 +485,29 @@ printf '1\n00:00:02,000 --> 00:00:04,000\nSynthetic | speech\n\n' > "$7.srt""#;
     }
 
     #[test]
+    fn a_draft_inside_a_project_checkout_belongs_under_documents() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_draft_inside_a_project_checkout_belongs_under_documents"
+        )) {
+            return;
+        }
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path().canonicalize().unwrap();
+        std::fs::write(
+            root.join(crate::projects::manifest::FILE),
+            "project: sample-estate\n",
+        )
+        .unwrap();
+        std::env::set_current_dir(&root).unwrap();
+        let refused = new_draft_path(&root.join("review.md")).unwrap_err();
+        assert!(refused.to_string().contains("documents/"), "{refused}");
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = new_draft_path(&outside.path().join("review.md")).unwrap();
+        assert_eq!(elsewhere.file_name().unwrap(), "review.md");
+    }
+
+    #[test]
     fn local_audio_pipeline_binds_a_timecoded_draft_to_the_source() {
         if ["ffmpeg", "ffprobe"]
             .iter()

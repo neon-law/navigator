@@ -244,4 +244,68 @@ mod tests {
             assert!(error.to_string().contains(message), "{error}");
         }
     }
+
+    #[tokio::test]
+    async fn a_verification_runs_from_the_checkout_and_reports_the_sites_answer() {
+        use crate::projects::test_login::{answer, site};
+        use std::process::ExitCode;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_verification_runs_from_the_checkout_and_reports_the_sites_answer"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::from_u128(1);
+        let (server, _login) = site(json!([{"id": id, "code": "acme"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let verify = |as_json| {
+            super::run(super::VerifyArgs {
+                host: None,
+                project_code: None,
+                method: "wet_signature",
+                client_signed_on: "2026-10-01".parse().unwrap(),
+                firm_signed_on: None,
+                envelope_id: None,
+                asset: None,
+                apply: false,
+                as_json,
+            })
+        };
+        assert_eq!(verify(false).await, ExitCode::FAILURE);
+        for manifest in ["- a list\n", "host: signed-out.example.test\n"] {
+            std::fs::write("navigator.yaml", manifest).unwrap();
+            assert_eq!(verify(false).await, ExitCode::FAILURE);
+        }
+        std::fs::write(
+            "navigator.yaml",
+            format!("host: {}\nproject: acme\n", server.uri()),
+        )
+        .unwrap();
+        let status = json!({"onboarding": {"documents": [{"id": id}]}});
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}/status"),
+            200,
+            status,
+        )
+        .await;
+        let route = format!("/app/api/projects/{id}/onboarding/verify");
+        Mock::given(method("POST"))
+            .and(path(&route))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({"error": "conflict"})))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert_eq!(verify(false).await, ExitCode::FAILURE);
+        let reply = json!({"applied": false, "method": "wet_signature"});
+        answer(&server, "POST", &route, 200, reply).await;
+        assert_eq!(verify(false).await, ExitCode::SUCCESS);
+        assert_eq!(verify(true).await, ExitCode::SUCCESS);
+        let sent = server.received_requests().await.unwrap();
+        let body: serde_json::Value = sent.last().unwrap().body_json().unwrap();
+        assert_eq!(body["asset_id"], json!(id));
+        assert_eq!(body["apply"], false);
+    }
 }

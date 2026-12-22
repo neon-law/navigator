@@ -788,4 +788,56 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("reviewed --due-on"), "{error}");
     }
+
+    #[tokio::test]
+    async fn a_checkout_supplies_the_host_that_reads_a_proposals_authority() {
+        use std::process::ExitCode;
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_supplies_the_host_that_reads_a_proposals_authority"
+        )) {
+            return;
+        }
+        let server = server().await;
+        let _login = crate::projects::test_login::signed_in(&server.uri()).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        std::fs::write("navigator.yaml", format!("host: {}\n", server.uri())).unwrap();
+        let proposal = |rule: &str| ProposalArgs {
+            rule: rule.into(),
+            ..args()
+        };
+        let missing = propose(None, None, proposal("missing.json")).await;
+        assert_eq!(missing, ExitCode::FAILURE);
+        std::fs::write("rule.json", "[]").unwrap();
+        let malformed = propose(None, None, proposal("rule.json")).await;
+        assert_eq!(malformed, ExitCode::FAILURE);
+        std::fs::write(
+            "rule.json",
+            serde_json::to_vec(&json!({"trigger":"synthetic event",
+            "offset_days":2, "basis":"court_days", "authority_kind":"court_rule",
+            "authority_id":"00000000-0000-4000-8000-000000000001"}))
+            .unwrap(),
+        )
+        .unwrap();
+        let proposed = propose(None, None, proposal("rule.json")).await;
+        assert_eq!(proposed, ExitCode::SUCCESS);
+    }
+
+    #[tokio::test]
+    async fn an_offset_beyond_the_calendar_is_refused() {
+        let mut rule = rule();
+        rule.offset_days = i64::MAX;
+        let error = execute("http://127.0.0.1:1", "synthetic", None, &args(), &rule).await;
+        assert!(error
+            .unwrap_err()
+            .to_string()
+            .contains("offset is out of range"));
+        rule.offset_days = 100_000_000;
+        let error = execute("http://127.0.0.1:1", "synthetic", None, &args(), &rule).await;
+        assert!(error
+            .unwrap_err()
+            .to_string()
+            .contains("date is out of range"));
+    }
 }

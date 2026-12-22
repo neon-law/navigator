@@ -17,9 +17,9 @@ fn message(sent_at: DateTime<Utc>) -> NewSentEmail {
     }
 }
 
-async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 fn noon(day: NaiveDate) -> DateTime<Utc> {
@@ -52,7 +52,7 @@ async fn count(pg: &PostgresDb) -> i64 {
 
 #[tokio::test]
 async fn a_recorded_send_reads_back_with_its_person_and_receipt() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let written = record(&pg, &message(Utc::now())).await.unwrap();
     assert!(written.person_id.is_some());
     assert_eq!(written.sg_message_id.as_deref(), Some("synthetic-receipt"));
@@ -67,7 +67,7 @@ async fn a_recorded_send_reads_back_with_its_person_and_receipt() {
 
 #[tokio::test]
 async fn the_database_refuses_to_change_or_remove_a_sent_email() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let written = record(&pg, &message(Utc::now())).await.unwrap();
 
     let update = sqlx::query("UPDATE sent_email SET body = 'rewritten' WHERE id = $1")
@@ -110,7 +110,7 @@ async fn the_database_refuses_to_change_or_remove_a_sent_email() {
 
 #[tokio::test]
 async fn an_unexported_old_row_cannot_be_deleted_even_by_the_purge_setting() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let old = Utc::now() - TimeDelta::days(400);
     let written = record(&pg, &message(old)).await.unwrap();
     let mut tx = pg.0.begin().await.unwrap();
@@ -132,7 +132,7 @@ async fn an_unexported_old_row_cannot_be_deleted_even_by_the_purge_setting() {
 
 #[tokio::test]
 async fn a_closed_day_is_pending_until_exported_and_again_when_it_gains_a_row() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let today = Utc::now().date_naive();
     let closed = today - Days::new(2);
     record(&pg, &message(noon(closed))).await.unwrap();
@@ -156,7 +156,7 @@ async fn a_closed_day_is_pending_until_exported_and_again_when_it_gains_a_row() 
 
 #[tokio::test]
 async fn the_purge_removes_only_exported_days_past_a_year_and_keeps_service_evidence() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let now = Utc::now();
     let (_, last_day) = retention_cutoff(now);
     let old_day = last_day - Days::new(3);
@@ -230,7 +230,7 @@ async fn the_purge_removes_only_exported_days_past_a_year_and_keeps_service_evid
 
 #[tokio::test]
 async fn a_day_that_gained_rows_since_its_export_is_not_purged() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let now = Utc::now();
     let (_, last_day) = retention_cutoff(now);
     let day = last_day - Days::new(1);

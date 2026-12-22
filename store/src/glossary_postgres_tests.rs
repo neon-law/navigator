@@ -10,9 +10,9 @@ use crate::postgres::catalog;
 use crate::postgres::fixtures::{connect, fresh_schema};
 use crate::postgres::PostgresDb;
 
-async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 /// The canonical seed materializes the authored vocabulary, and running it
@@ -20,9 +20,7 @@ async fn database() -> Option<PostgresDb> {
 /// row rather than creating a rival one under the same slug.
 #[tokio::test]
 async fn materialize_is_idempotent_and_updates_in_place() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let application_store = ApplicationStore::uninitialized();
     catalog::with_test_db(pg, async move {
         let written = materialize(&application_store, terms())
@@ -70,9 +68,7 @@ async fn materialize_is_idempotent_and_updates_in_place() {
 /// restating the definition, and that slug resolves.
 #[tokio::test]
 async fn a_term_referenced_by_slug_resolves_to_its_definition() {
-    let Some(pg) = database().await else {
-        return;
-    };
+    let pg = database().await;
     let application_store = ApplicationStore::uninitialized();
     catalog::with_test_db(pg, async move {
         materialize(&application_store, terms())

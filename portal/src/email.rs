@@ -332,23 +332,17 @@ mod tests {
     fn select_backend_requires_api_key_for_sendgrid_backend() {
         // `Arc<dyn EmailService>` is !Debug, so `.unwrap_err` won't
         // compile — match instead.
-        match select_backend(lookup(&[("NAVIGATOR_EMAIL_BACKEND", "sendgrid")])) {
-            Err(EmailConfigError::MissingApiKey) => {}
-            Err(error) => panic!("expected MissingApiKey, got {error:?}"),
-            Ok(_) => panic!("expected MissingApiKey, got Ok(<EmailService>)"),
-        }
+        let selected = select_backend(lookup(&[("NAVIGATOR_EMAIL_BACKEND", "sendgrid")]));
+        assert!(matches!(selected, Err(EmailConfigError::MissingApiKey)));
     }
 
     #[test]
     fn select_backend_rejects_empty_api_key_for_sendgrid_backend() {
-        match select_backend(lookup(&[
+        let selected = select_backend(lookup(&[
             ("NAVIGATOR_EMAIL_BACKEND", "sendgrid"),
             ("SENDGRID_API_KEY", ""),
-        ])) {
-            Err(EmailConfigError::MissingApiKey) => {}
-            Err(error) => panic!("expected MissingApiKey, got {error:?}"),
-            Ok(_) => panic!("expected MissingApiKey, got Ok(<EmailService>)"),
-        }
+        ]));
+        assert!(matches!(selected, Err(EmailConfigError::MissingApiKey)));
     }
 
     #[test]
@@ -372,6 +366,30 @@ mod tests {
                 .unwrap_err()
         });
         assert!(matches!(err, EmailError::InvalidRecipient(_)));
+    }
+
+    #[test]
+    fn select_backend_admits_only_the_official_hosts_over_https_at_the_root() {
+        let select = |base_url: &str| {
+            select_backend(lookup(&[
+                ("NAVIGATOR_EMAIL_BACKEND", "sendgrid"),
+                ("SENDGRID_API_KEY", "SG.test"),
+                ("SENDGRID_BASE_URL", base_url),
+            ]))
+        };
+        assert!(select("https://api.eu.sendgrid.com/").is_ok());
+        assert!(select("https://api.sendgrid.com").is_ok());
+        for refused in [
+            "https://api.sendgrid.com/v3",
+            "http://api.sendgrid.com",
+            "https://sendgrid.example.com",
+        ] {
+            let result = select(refused);
+            assert!(
+                matches!(result, Err(EmailConfigError::InvalidBaseUrl)),
+                "{refused}"
+            );
+        }
     }
 
     #[test]

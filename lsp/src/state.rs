@@ -633,11 +633,7 @@ mod tests {
             },
         };
         let out = server.did_open(params);
-        if let Outgoing::Notification { method, .. } = &out {
-            assert_eq!(method, "textDocument/publishDiagnostics");
-        } else {
-            panic!("expected notification, got {out:?}");
-        }
+        assert_eq!(notification(out).0, "textDocument/publishDiagnostics");
     }
 
     #[test]
@@ -837,10 +833,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
         let uri = Uri::from_str(GITHUB_URI).unwrap();
         server
             .hover(&uri, Position { line, character })
-            .map(|h| match h.contents {
-                lsp_types::HoverContents::Markup(m) => m.value,
-                other => panic!("expected markup hover, got {other:?}"),
-            })
+            .map(|hover| markup(hover).value)
     }
 
     /// Hovering a change-surface choice explains what that surface means and
@@ -951,17 +944,13 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 },
             )
             .expect("expected a question-type hover");
-        match h.contents {
-            lsp_types::HoverContents::Markup(m) => {
-                assert!(
-                    m.value.contains("registered question type"),
-                    "got: {}",
-                    m.value
-                );
-                assert!(m.value.contains("entity"), "got: {}", m.value);
-            }
-            other => panic!("expected markup hover, got {other:?}"),
-        }
+        let m = markup(h);
+        assert!(
+            m.value.contains("registered question type"),
+            "got: {}",
+            m.value
+        );
+        assert!(m.value.contains("entity"), "got: {}", m.value);
     }
 
     /// A template whose `entity__company` state has no `prompts:` override —
@@ -981,9 +970,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 },
             )
             .expect("expected a prompt hover");
-        let lsp_types::HoverContents::Markup(m) = h.contents else {
-            panic!("expected markup hover");
-        };
+        let m = markup(h);
         assert!(m.value.contains("**Prompt**"), "got: {}", m.value);
         assert!(
             m.value.contains("inherited from the question bank"),
@@ -1016,9 +1003,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 },
             )
             .expect("expected a type-description hover");
-        let lsp_types::HoverContents::Markup(m) = h.contents else {
-            panic!("expected markup hover");
-        };
+        let m = markup(h);
         assert!(!m.value.contains("**Prompt**"), "got: {}", m.value);
         assert!(
             m.value.contains("registered question type"),
@@ -1040,9 +1025,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 text: bad,
             },
         });
-        let Outgoing::Notification { params, .. } = out else {
-            panic!("expected notification");
-        };
+        let (_, params) = notification(out);
         let codes: Vec<String> = params["diagnostics"]
             .as_array()
             .unwrap()
@@ -1068,9 +1051,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
             },
         };
         let out = server.did_open(params);
-        let Outgoing::Notification { method, params } = out else {
-            panic!("expected notification")
-        };
+        let (method, params) = notification(out);
         assert_eq!(method, "textDocument/publishDiagnostics");
         let v: lsp_types::PublishDiagnosticsParams = serde_json::from_value(params).unwrap();
         assert_eq!(v.uri, uri);
@@ -1096,9 +1077,7 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 text: "ok\n  hard tab\n".to_string(),
             }],
         });
-        let Outgoing::Notification { params, .. } = out else {
-            panic!("expected notification")
-        };
+        let (_, params) = notification(out);
         let v: lsp_types::PublishDiagnosticsParams = serde_json::from_value(params).unwrap();
         assert!(
             !v.diagnostics.iter().any(|d| matches!(
@@ -1153,17 +1132,13 @@ Reviewed by the council: {{custom_yes_no__engineering_council}}
                 },
             )
             .expect("expected hover");
-        match h.contents {
-            lsp_types::HoverContents::Markup(m) => {
-                assert!(m.value.contains("M010"), "got: {}", m.value);
-                assert!(
-                    m.value.contains("Hard tabs"),
-                    "should include rule description, got: {}",
-                    m.value
-                );
-            }
-            _ => panic!("expected markup hover"),
-        }
+        let m = markup(h);
+        assert!(m.value.contains("M010"), "got: {}", m.value);
+        assert!(
+            m.value.contains("Hard tabs"),
+            "should include rule description, got: {}",
+            m.value
+        );
     }
 
     #[test]
@@ -1203,11 +1178,23 @@ workflow:\n  \
 kind: filing\n\
 ---\n\nBody.\n";
 
-    fn hover_markup(server: &Server, uri: &Uri, line: u32, character: u32) -> Option<String> {
-        match server.hover(uri, Position { line, character })?.contents {
-            lsp_types::HoverContents::Markup(m) => Some(m.value),
-            _ => panic!("expected markup hover"),
+    /// The Markdown a hover carries.
+    fn markup(hover: lsp_types::Hover) -> lsp_types::MarkupContent {
+        serde_json::from_value(serde_json::to_value(hover.contents).expect("hover serializes"))
+            .expect("expected markup hover")
+    }
+
+    /// The method and parameters of a server notification.
+    fn notification(out: Outgoing) -> (String, serde_json::Value) {
+        match out {
+            Outgoing::Notification { method, params } => (method, params),
+            Outgoing::Response { .. } => panic!("expected notification"),
         }
+    }
+
+    fn hover_markup(server: &Server, uri: &Uri, line: u32, character: u32) -> Option<String> {
+        let hover = server.hover(uri, Position { line, character })?;
+        Some(markup(hover).value)
     }
 
     #[test]
@@ -1261,6 +1248,14 @@ kind: filing\n\
         let uri = Uri::from_str("file:///wf.md").unwrap();
         // Line 3 `  BEGIN:` — a marker, not a catalog step, no violation.
         assert!(hover_markup(&server, &uri, 3, 3).is_none());
+    }
+
+    #[test]
+    fn a_position_past_the_end_of_the_document_completes_nothing() {
+        let mut server = Server::new();
+        open(&mut server, GITHUB_URI, GITHUB_NOTATION);
+        let uri = Uri::from_str(GITHUB_URI).unwrap();
+        assert!(server.completion(&uri, Position::new(9_999, 0)).is_empty());
     }
 
     #[test]

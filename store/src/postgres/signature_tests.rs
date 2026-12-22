@@ -13,9 +13,9 @@ use crate::verifications::{self, axis_status, stale_after_revision};
 use rules::citation::{Axis, AxisStatus};
 use uuid::Uuid;
 
-async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 /// The engine the SurrealDB fallback would need. Every dispatched path in
@@ -27,9 +27,7 @@ fn application_store() -> ApplicationStore {
 
 #[tokio::test]
 async fn signature_record_request_is_idempotent_in_postgres() {
-    let Some((pg, _, notation_id)) = notation_fixture().await else {
-        return;
-    };
+    let (pg, _, notation_id) = notation_fixture().await;
     let db = application_store();
 
     with_test_db(pg, async {
@@ -64,9 +62,7 @@ async fn signature_record_request_is_idempotent_in_postgres() {
 
 #[tokio::test]
 async fn signature_stamp_signed_marks_completion_and_is_a_no_op_for_unknown_envelopes() {
-    let Some((pg, _, notation_id)) = notation_fixture().await else {
-        return;
-    };
+    let (pg, _, notation_id) = notation_fixture().await;
     let db = application_store();
 
     with_test_db(pg, async {
@@ -109,9 +105,7 @@ async fn signature_stamp_signed_marks_completion_and_is_a_no_op_for_unknown_enve
 
 #[tokio::test]
 async fn signer_completion_records_each_role_once_while_the_envelope_is_live() {
-    let Some((pg, _, notation_id)) = notation_fixture().await else {
-        return;
-    };
+    let (pg, _, notation_id) = notation_fixture().await;
     let db = application_store();
 
     with_test_db(pg, async {
@@ -159,9 +153,7 @@ async fn signer_completion_records_each_role_once_while_the_envelope_is_live() {
 
 #[tokio::test]
 async fn terminal_stamps_are_readable_but_not_completed_and_monotonic() {
-    let Some((pg, _, notation_id)) = notation_fixture().await else {
-        return;
-    };
+    let (pg, _, notation_id) = notation_fixture().await;
     let db = application_store();
 
     with_test_db(pg, async {
@@ -219,9 +211,7 @@ async fn terminal_stamps_are_readable_but_not_completed_and_monotonic() {
 
 #[tokio::test]
 async fn a_provider_timestamp_that_does_not_parse_is_refused() {
-    let Some((pg, _, notation_id)) = notation_fixture().await else {
-        return;
-    };
+    let (pg, _, notation_id) = notation_fixture().await;
     let db = application_store();
 
     with_test_db(pg, async {
@@ -241,7 +231,7 @@ async fn a_provider_timestamp_that_does_not_parse_is_refused() {
 
 #[tokio::test]
 async fn verification_records_unverified_axes_and_transitions_stale_in_postgres() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let db = application_store();
 
     with_test_db(pg, async {
@@ -301,9 +291,7 @@ async fn verification_records_unverified_axes_and_transitions_stale_in_postgres(
 
 #[tokio::test]
 async fn notarization_records_idempotently_stamps_and_names_its_asset_in_postgres() {
-    let Some((pg, _, notation_id)) = notation_fixture().await else {
-        return;
-    };
+    let (pg, _, notation_id) = notation_fixture().await;
     let db = application_store();
 
     with_test_db(pg, async {
@@ -349,9 +337,7 @@ async fn notarization_records_idempotently_stamps_and_names_its_asset_in_postgre
 
 #[tokio::test]
 async fn a_notarization_timestamp_that_does_not_parse_is_refused() {
-    let Some((pg, _, notation_id)) = notation_fixture().await else {
-        return;
-    };
+    let (pg, _, notation_id) = notation_fixture().await;
     let db = application_store();
 
     with_test_db(pg, async {
@@ -376,9 +362,7 @@ async fn a_notarization_timestamp_that_does_not_parse_is_refused() {
 
 #[tokio::test]
 async fn provider_envelope_replay_cannot_cross_project_notations() {
-    let Some((pg, original_project, original)) = notation_fixture().await else {
-        return;
-    };
+    let (pg, original_project, original) = notation_fixture().await;
     let db = application_store();
     let other_project = Uuid::new_v4();
     let other_project_notation = Uuid::new_v4();

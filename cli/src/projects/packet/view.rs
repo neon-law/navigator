@@ -358,4 +358,35 @@ service_papers: [petition]",
         let html = render(dir.path()).unwrap();
         assert!(html.contains("role=\"alert\""), "{html}");
     }
+
+    #[test]
+    fn the_page_names_the_case_lists_drafts_and_survives_a_packet_without_papers() {
+        let dir = packet();
+        let mut manifest = Manifest::read(dir.path()).unwrap();
+        manifest.case_number = Some("00-0-00000-00".into());
+        std::fs::write(
+            dir.path().join(super::super::MANIFEST),
+            serde_yaml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        std::fs::copy(
+            dir.path()
+                .join("Pre-Filing/2026.12.09_motion-to-modify.pdf"),
+            dir.path()
+                .join("Drafts/2026.12.09_motion-to-modify-draft-v.2.pdf"),
+        )
+        .unwrap();
+        let html = render(dir.path()).unwrap();
+        assert!(html.contains("Case No. 00-0-00000-00"), "{html}");
+        assert!(html.contains("motion-to-modify-draft-v.2.pdf"), "{html}");
+
+        for folder in ["Drafts", "Pre-Filing", "File-Ready"] {
+            let _ = std::fs::remove_dir_all(dir.path().join(folder));
+        }
+        let html = render(dir.path()).unwrap();
+        assert!(html.contains("No PDF to show"), "{html}");
+        let _ = std::fs::remove_file(dir.path().join(PAGE));
+        std::fs::create_dir(dir.path().join(PAGE)).unwrap();
+        assert_eq!(run(dir.path(), false), ExitCode::from(2));
+    }
 }

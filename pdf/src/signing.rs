@@ -290,4 +290,163 @@ mod tests {
             assert!(check(&changed).unwrap_err().contains("page 1"));
         }
     }
+
+    fn placement(label: &str, page: usize, x: u32, width: Option<u32>) -> FixedPlacement<'_> {
+        FixedPlacement {
+            label,
+            page,
+            x,
+            y: 60,
+            width,
+        }
+    }
+
+    fn edited_page(edit: impl FnOnce(&mut Document, ObjectId)) -> Vec<u8> {
+        let mut doc = Document::load_mem(&crate::blank_acroform(&[])).unwrap();
+        let page = doc.get_pages()[&1];
+        edit(&mut doc, page);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn fixed_placements_check_every_tab_against_its_own_page() {
+        let blank = crate::blank_acroform(&[]);
+        assert!(validate_fixed_placements(b"not a pdf", []).is_ok());
+        assert!(validate_fixed_placements(b"not a pdf", [placement("date", 1, 40, None)]).is_err());
+        let two = [
+            placement("date", 1, 40, None),
+            placement("name", 1, 80, Some(100)),
+        ];
+        assert!(validate_fixed_placements(&blank, two).is_ok());
+        for (tab, refusal) in [
+            (placement("wide", 1, 600, Some(100)), "wide: outside page 1"),
+            (placement("far", 1, 612, None), "far: outside page 1"),
+            (placement("absent", 2, 40, None), "absent: outside page 2"),
+        ] {
+            assert_eq!(
+                validate_fixed_placements(&blank, [tab]).unwrap_err(),
+                refusal
+            );
+        }
+    }
+
+    #[test]
+    fn fixed_placements_accept_a_matching_crop_and_refuse_unreadable_geometry() {
+        let media = || Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]);
+        let check =
+            |bytes: &[u8]| validate_fixed_placements(bytes, [placement("date", 1, 40, None)]);
+        let same_crop = edited_page(|doc, page| {
+            let page = doc.get_dictionary_mut(page).unwrap();
+            page.set("CropBox", media());
+            page.set("UserUnit", Object::Integer(1));
+            page.set("Rotate", Object::Integer(360));
+        });
+        assert!(check(&same_crop).is_ok());
+        let short_box = edited_page(|doc, page| {
+            let short = Object::Array(vec![0.into(), 0.into(), 612.into()]);
+            doc.get_dictionary_mut(page).unwrap().set("MediaBox", short);
+        });
+        assert!(check(&short_box)
+            .unwrap_err()
+            .contains("standard point geometry"));
+        let shifted = edited_page(|doc, page| {
+            let shifted = Object::Array(vec![10.into(), 0.into(), 612.into(), 792.into()]);
+            doc.get_dictionary_mut(page)
+                .unwrap()
+                .set("MediaBox", shifted);
+        });
+        assert!(check(&shifted)
+            .unwrap_err()
+            .contains("standard point geometry"));
+        let cyclic = edited_page(|doc, page| {
+            let parent = doc
+                .get_dictionary(page)
+                .unwrap()
+                .get(b"Parent")
+                .unwrap()
+                .clone();
+            let parent = parent.as_reference().unwrap();
+            doc.get_dictionary_mut(page).unwrap().remove(b"MediaBox");
+            let pages = doc.get_dictionary_mut(parent).unwrap();
+            pages.remove(b"MediaBox");
+            pages.set("Parent", Object::Reference(parent));
+        });
+        assert!(check(&cyclic)
+            .unwrap_err()
+            .contains("standard point geometry"));
+    }
+
+    fn anchored(lines: &[(&str, i32, i32)]) -> Vec<u8> {
+        crate::acroform::with_signing_lines(crate::blank_acroform(&[]), lines).unwrap()
+    }
+
+    #[test]
+    fn measured_anchors_report_duplicates_and_gaps_per_signer_field() {
+        let pdf = anchored(&[
+            ("nlsig-client-signature-1", 80, 700),
+            ("nlsig-client-signature-3", 80, 600),
+            ("nlsig-client-signature-3", 80, 500),
+            ("nlsig-client-date-1", 300, 700),
+            ("nlsig-client-stamp-1", 300, 600),
+            ("nlsig-client-date-0", 300, 500),
+            ("nlsig-client-date-x", 300, 400),
+            ("nlsig--date-2", 300, 300),
+            ("nlsig-date-4", 300, 200),
+        ]);
+        let measured = measure(&pdf).unwrap();
+        let mut anchors: Vec<_> = measured.fields.iter().map(|f| f.anchor.as_str()).collect();
+        anchors.sort_unstable();
+        assert_eq!(
+            anchors,
+            [
+                "nlsig-client-date-1",
+                "nlsig-client-signature-1",
+                "nlsig-client-signature-3",
+                "nlsig-client-signature-3"
+            ]
+        );
+        assert_eq!(measured.duplicate_anchors, ["nlsig-client-signature-3"]);
+        assert_eq!(measured.missing_anchors, ["nlsig-client-signature-2"]);
+        let first = &measured.fields[0];
+        assert_eq!(
+            (first.role.as_str(), first.field.as_str()),
+            ("client", "signature")
+        );
+        assert_eq!(first.page, 1);
+        assert!(first.x >= 79.0 && first.x <= 81.0 && first.y < first.page_height);
+    }
+
+    #[test]
+    fn measurement_refuses_pdfs_without_usable_anchors() {
+        assert!(matches!(
+            measure(b"not a pdf"),
+            Err(PlacementError::Read(_))
+        ));
+        assert!(matches!(
+            measure(&anchored(&[("nlsig-client-stamp-1", 80, 700)])),
+            Err(PlacementError::NoAnchors)
+        ));
+        assert!(matches!(
+            measure(&anchored(&[("nlsig-client-date-9000", 80, 700)])),
+            Err(PlacementError::TooManyOrdinals)
+        ));
+        let mut doc = Document::load_mem(&anchored(&[("nlsig-client-date-1", 80, 700)])).unwrap();
+        let fonts: Vec<_> = doc
+            .objects
+            .iter()
+            .filter(|(_, object)| object.as_dict().is_ok_and(|d| d.has(b"Widths")))
+            .map(|(id, _)| *id)
+            .collect();
+        for font in fonts {
+            doc.get_dictionary_mut(font).unwrap().remove(b"Widths");
+        }
+        let mut unmeasured = Vec::new();
+        doc.save_to(&mut unmeasured).unwrap();
+        assert!(matches!(
+            measure(&unmeasured),
+            Err(PlacementError::Unmeasured(anchor)) if anchor == "nlsig-client-date-1"
+        ));
+    }
 }

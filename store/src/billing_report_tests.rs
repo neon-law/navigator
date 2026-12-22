@@ -35,9 +35,7 @@ async fn billing_matter(pg: &PostgresDb) -> (crate::firm_side::tests::Matter, Pr
 
 #[tokio::test]
 async fn reports_time_by_authenticated_timekeeper_and_project_totals_once() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, project) = billing_matter(&pg).await;
     sqlx::query("INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')")
@@ -279,9 +277,7 @@ async fn check_reconciled_claim(
 
 #[tokio::test]
 async fn contingency_without_recovery_still_lists_the_agreement_and_its_tier() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, project) = billing_matter(&pg).await;
     let on = Utc::now().date_naive();
@@ -340,9 +336,7 @@ async fn contingency_without_recovery_still_lists_the_agreement_and_its_tier() {
 
 #[tokio::test]
 async fn only_a_completed_engagement_projects_the_full_flat_fee() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, mut project) = billing_matter(&pg).await;
     attorney_rates::set_flat_fee(&pg, project.id, 50_000)
@@ -402,9 +396,7 @@ async fn only_a_completed_engagement_projects_the_full_flat_fee() {
 
 #[tokio::test]
 async fn pending_annotations_are_actions_for_their_timekeeper_in_both_billing_views() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, project) = billing_matter(&pg).await;
     sqlx::query("INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')")
@@ -546,9 +538,7 @@ async fn two_matching_plan_claims(
 #[tokio::test]
 async fn approval_prices_only_the_selected_plan_claim_and_replaces_attested_time() {
     use billing_annotations::{Annotation, Decision};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, project) = billing_matter(&pg).await;
     let firm = project.firm_id.unwrap();
@@ -640,9 +630,7 @@ async fn configured_plan_keeps_benefit_filing_and_deadlines_independent() {
     use crate::plan_claims::{self, Authorization, Change, Event, Service, Work};
     use model::plan_filing::PlanBillingConfiguration;
 
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, project) = billing_matter(&pg).await;
     let firm = project.firm_id.unwrap();
@@ -915,9 +903,7 @@ async fn configured_plan_keeps_benefit_filing_and_deadlines_independent() {
 
 #[tokio::test]
 async fn pending_proposals_are_the_timekeepers_review_action() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, project) = billing_matter(&pg).await;
     sqlx::query("INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')")
@@ -994,9 +980,7 @@ async fn pending_proposals_are_the_timekeepers_review_action() {
 async fn hybrid_estimates_price_matching_time_and_a_recorded_outcome_is_cash() {
     use crate::matter_outcomes::{MatterResult, NewMatterOutcome};
     use crate::outcome_estimates::{NewOutcomeEstimate, OutcomeOdds, OutcomeSet};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, project) = billing_matter(&pg).await;
     let on = Utc::now().date_naive();
@@ -1118,9 +1102,7 @@ async fn hybrid_estimates_price_matching_time_and_a_recorded_outcome_is_cash() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn hourly_zero_rates_and_flat_fees_without_a_remainder_stay_unverifiable() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, mut project) = billing_matter(&pg).await;
     let on = Utc::now().date_naive();
@@ -1256,9 +1238,7 @@ async fn hourly_zero_rates_and_flat_fees_without_a_remainder_stay_unverifiable()
 #[allow(clippy::too_many_lines)]
 async fn plan_claims_without_a_fee_or_a_firm_scope_stay_out_of_verified_fees() {
     use plan_claims::{Authorization, Change, Event, Service, Work};
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let (fixture, mut project) = billing_matter(&pg).await;
     let on = Utc::now().date_naive();

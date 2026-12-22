@@ -194,6 +194,25 @@ mod tests {
     }
 
     #[test]
+    fn each_refusal_names_what_to_correct_in_the_manifest() {
+        let key = BrandKey::ALL[0];
+        for (error, expected) in [
+            (
+                LetterheadError::UnknownBrand("ghost".into()),
+                "`project.brand: ghost`",
+            ),
+            (
+                LetterheadError::UnknownHost("ghost.example".into()),
+                "`project.host: ghost.example`",
+            ),
+            (LetterheadError::Undeclared, "requires `project.host`"),
+            (LetterheadError::InvalidBrandHost(key), key.as_str()),
+        ] {
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
     fn every_registered_host_and_apex_resolves_to_its_brand() {
         for key in BrandKey::ALL.iter().copied() {
             for host in key.hosts() {
@@ -208,5 +227,12 @@ mod tests {
                 assert_eq!(resolve_brand(None, Some(apex)), Ok(key), "{apex}");
             }
         }
+    }
+
+    #[test]
+    fn a_store_failure_carries_the_reason_the_store_gave() {
+        let error = LetterheadError::Store("no answer".to_owned());
+        let expected = "the deployment's letterhead store failed: no answer";
+        assert_eq!(error.to_string(), expected);
     }
 }

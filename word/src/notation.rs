@@ -1406,4 +1406,18 @@ mod tests {
         let after = from_markdown(&super::TrustedNotationMarkdown::from_governed_store(edited));
         assert_eq!(fingerprint(&after), fingerprint(&before));
     }
+
+    #[test]
+    fn unknown_marker_vocabulary_reads_as_absent() {
+        assert!(super::parse_scheme("alpha").is_none() && super::parse_scheme("roman").is_some());
+        assert!(super::parse_kind("sidebar").is_none() && super::parse_kind("table").is_some());
+        assert!(
+            super::parse_story_kind("margin").is_none()
+                && super::parse_story_kind("header").is_some()
+        );
+        assert!(super::parse_break("section").is_none() && super::parse_break("page").is_some());
+        assert!(super::parse_field("nested").is_none() && super::parse_field("simple").is_some());
+        assert!(super::parse_inline(&[("kind".to_string(), "sparkle".to_string())]).is_none());
+        assert_eq!(super::quoted("first  \n\nsecond"), "> first  \n>\n> second");
+    }
 }

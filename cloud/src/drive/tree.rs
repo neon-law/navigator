@@ -1422,13 +1422,10 @@ mod tests {
                 _ => {}
             }
             children(&server, "root", serde_json::json!({"files":[entry]})).await;
-            assert!(
-                matches!(
-                    google(&server).list_tree("root").await,
-                    Err(DriveError::TreeBoundary)
-                ),
-                "invalid provider field {field}"
-            );
+            assert!(matches!(
+                google(&server).list_tree("root").await,
+                Err(DriveError::TreeBoundary)
+            ));
         }
         let server = MockServer::start().await;
         root_metadata(&server).await;

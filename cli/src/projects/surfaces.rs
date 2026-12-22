@@ -434,4 +434,34 @@ mod tests {
             .await
             .is_err());
     }
+
+    #[tokio::test]
+    async fn an_unreachable_or_unreadable_surface_door_is_named() {
+        let id = Uuid::from_u128(1);
+        let down = "http://127.0.0.1:1";
+        let failed = |error| match error {
+            ReconcileDoorError::Failed(reason) | ReconcileDoorError::Unavailable(reason) => reason,
+        };
+        let reason = failed(
+            post_reconcile_classified(down, "synthetic", id)
+                .await
+                .unwrap_err(),
+        );
+        assert!(reason.contains("/app/api/project-surfaces/"), "{reason}");
+        let error = get_handles(down, "synthetic", id).await.err().unwrap();
+        assert!(
+            error.to_string().starts_with("GET http://127.0.0.1:1/"),
+            "{error}"
+        );
+
+        let server = MockServer::start().await;
+        Mock::given(path(format!("/app/api/project-surfaces/{id}")))
+            .respond_with(ResponseTemplate::new(422).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let answered = post_reconcile_classified(&server.uri(), "synthetic", id).await;
+        let reason = failed(answered.unwrap_err());
+        assert!(reason.contains("422"), "{reason}");
+        assert!(get_handles(&server.uri(), "synthetic", id).await.is_err());
+    }
 }

@@ -1897,6 +1897,7 @@ mod tests {
                 "owner_person_id": owner,
                 "internal_lead_days": 7,
                 "client_lead_days": 3,
+                "reminder_minutes": [1440, 60],
                 "replay_key": "replay-1",
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -1930,7 +1931,7 @@ mod tests {
                 Some(category.into()),
                 Some(7),
                 Some(3),
-                None,
+                Some("1h, 1d".into()),
                 Some("replay-1".into()),
                 Some(&calendar),
                 Some("Courtroom 4"),
@@ -1982,6 +1983,7 @@ mod tests {
                 "category": null,
                 "internal_lead_days": 5,
                 "client_lead_days": null,
+                "reminder_minutes": null,
                 "description": "Moved by stipulation",
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": id})))
@@ -2011,7 +2013,7 @@ mod tests {
                 Some(category.into()),
                 Some(5),
                 Some(2),
-                None,
+                Some("default".into()),
                 None,
                 None,
             )
@@ -2160,6 +2162,17 @@ mod tests {
         );
         assert_eq!(super::cancel(host, Some(CODE), id).await, ExitCode::SUCCESS);
         assert_eq!(super::reopen(host, Some(CODE), id).await, ExitCode::FAILURE);
+    }
+
+    /// A host that refuses the connection fails the sync outright.
+    #[tokio::test]
+    async fn a_sync_that_cannot_reach_its_host_fails() {
+        let host = "http://127.0.0.1:9";
+        let _login = crate::projects::test_login::signed_in(host).await;
+        assert_eq!(
+            super::sync(Some(host), Some(CODE), false).await,
+            ExitCode::FAILURE
+        );
     }
 
     #[tokio::test]
@@ -2941,5 +2954,57 @@ mod tests {
         let hearing = super::hearing_details(minutes, Some("Department 1".into()), None).unwrap();
         assert_eq!(hearing.duration_minutes, minutes);
         assert_eq!(hearing.location.as_deref(), Some("Department 1"));
+    }
+
+    /// The tightest bound wins, and a date with no midnight in the viewer's zone
+    /// is refused by name.
+    #[test]
+    fn each_due_bound_tightens_the_last_and_a_missing_midnight_is_named() {
+        let at = |value: &str| value.parse::<DateTime<Utc>>().unwrap();
+        let date = |value: &str| Some(value.parse().unwrap());
+        let bound = |due_by, today, overdue, now: &str| {
+            super::due_upper_bound(due_by, today, overdue, at(now), chrono_tz::America::Havana)
+        };
+        let noon = "2026-01-10T17:00:00Z";
+        let by_date = bound(date("2026-01-20"), false, false, noon).unwrap();
+        let by_today = bound(date("2026-01-20"), true, false, noon).unwrap();
+        let by_now = bound(date("2026-01-20"), true, true, noon).unwrap();
+        assert_eq!(by_date, Some(at("2026-01-21T05:00:00Z")));
+        assert_eq!(by_today, Some(at("2026-01-11T05:00:00Z")));
+        assert_eq!(by_now, Some(at(noon)));
+        let refused = |bound: anyhow::Result<_>| bound.unwrap_err().to_string();
+        let named = refused(bound(date("2026-03-07"), false, false, noon));
+        assert_eq!(named, "`2026-03-07` has no midnight in America/Havana");
+        let named = refused(bound(None, true, false, "2026-03-07T17:00:00Z"));
+        assert_eq!(named, "today has no midnight in America/Havana");
+    }
+
+    /// Without `--project` the list spans every matter, and an empty status
+    /// filter means open rows.
+    #[tokio::test]
+    async fn a_list_without_a_project_or_status_reads_every_open_row() {
+        let server = inventory_site(serde_json::json!({"projects": [], "deadlines": []})).await;
+        let _login = test_login::signed_in(&server.uri()).await;
+        let mut every = options(Some(server.uri()), true);
+        every.status = Vec::new();
+        assert_eq!(super::list(every).await, std::process::ExitCode::SUCCESS);
+        let mut unreadable = options(Some(server.uri()), true);
+        unreadable.due_by = Some("tomorrow".into());
+        let error = super::cross_matter_list(unreadable).await.unwrap_err();
+        assert!(
+            error.to_string().contains("--due-by must be YYYY-MM-DD"),
+            "{error:#}"
+        );
+        let request = reqwest::Client::new().get("http://127.0.0.1:1");
+        let error = super::call(request, "list").await.unwrap_err();
+        assert_eq!(error.to_string(), "list deadline");
+        let choices = [
+            super::DeadlineChoice::Complete,
+            super::DeadlineChoice::Cancel,
+        ];
+        assert_eq!(
+            choices.map(super::DeadlineChoice::as_str),
+            ["complete", "cancel"]
+        );
     }
 }

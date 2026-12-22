@@ -1288,11 +1288,11 @@ mod tests {
                 ("Privacy", branding.privacy_url),
                 ("Terms", branding.terms_url),
             ] {
+                let key_name = key.as_str();
                 assert_eq!(
                     html.matches(&format!(">{label}")).count(),
                     usize::from(!href.is_empty()),
-                    "{} links {label} once: {html}",
-                    key.as_str()
+                    "{key_name} links {label} once: {html}",
                 );
             }
         }
@@ -1310,32 +1310,32 @@ mod tests {
                 views::brand::scope(branding, async { chrome_for(&branding.firm, Vec::new()) })
                     .await;
             let html = render_chrome(chrome);
+            let key_name = key.as_str();
             assert!(
                 !html.contains("site-footer__provider"),
-                "{}: {html}",
-                key.as_str()
+                "{key_name}: {html}",
             );
             let tagline = html
                 .split("site-footer__tagline")
                 .nth(1)
                 .and_then(|rest| rest.split("</p>").next())
                 .unwrap_or_else(|| panic!("{} has no tagline: {html}", key.as_str()));
+            let key_name = key.as_str();
             assert!(
                 tagline.contains("Everyone deserves access to justice.")
                     && tagline.find("Everyone deserves access to justice.")
                         < tagline.find("Made with ❤️ in 🗽."),
-                "{}: {html}",
-                key.as_str()
+                "{key_name}: {html}",
             );
+            let key_name = key.as_str();
             assert!(
                 !tagline.contains("<br"),
-                "{} stacks the lines in CSS, not a break: {html}",
-                key.as_str()
+                "{key_name} stacks the lines in CSS, not a break: {html}",
             );
+            let key_name = key.as_str();
             assert!(
                 html.contains(views::assets::GUIEB_SHOOK_GVC_BADGE_KEY),
-                "{}: {html}",
-                key.as_str()
+                "{key_name}: {html}",
             );
             assert!(
                 html.find("site-footer__gvc-badge") > html.find("site-footer__membership-link")
@@ -1400,12 +1400,13 @@ mod tests {
             let chrome = chrome_for(&branding.firm, Vec::new());
 
             if branding.firm.site_name == branding.firm.legal_entity {
+                let key_name = key.as_str();
                 assert!(
                     chrome.attribution.is_empty(),
-                    "{} already wears the firm's name and needs no line",
-                    key.as_str()
+                    "{key_name} already wears the firm's name and needs no line",
                 );
             } else {
+                let key_name = key.as_str();
                 assert_eq!(
                     chrome.attribution,
                     if *key == views::brand::BrandKey::Daybridge {
@@ -1413,8 +1414,7 @@ mod tests {
                     } else {
                         "A practice of Guieb & Shook P.C."
                     },
-                    "{} has the expected attribution treatment",
-                    key.as_str()
+                    "{key_name} has the expected attribution treatment",
                 );
             }
         }

@@ -833,4 +833,53 @@ mod tests {
             "{backfill}"
         );
     }
+
+    #[test]
+    fn a_named_day_and_an_explicit_bill_reach_the_request() {
+        let id = Uuid::now_v7().to_string();
+        let (_, _, body) = parse(&["edit", &id, "--performed-on", "2026-11-21"])
+            .request()
+            .unwrap();
+        assert_eq!(body.unwrap(), json!({"performed_on": "2026-11-21"}));
+        let (_, _, body) = parse(&["approve", &id, "--charge", "bill"])
+            .request()
+            .unwrap();
+        assert_eq!(body.unwrap()["decision"], "bill");
+        let words = [
+            (Status::PendingReview, "pending_review"),
+            (Status::Approved, "approved"),
+            (Status::Unbilled, "unbilled"),
+            (Status::Billed, "billed"),
+            (Status::Discarded, "discarded"),
+        ];
+        for (status, word) in words {
+            let list = TimeCmd::List {
+                status: Some(status),
+            };
+            let (_, path, _) = list.request().unwrap();
+            assert_eq!(path, format!("time-entry-proposals?status={word}"));
+        }
+        let written = render_backfill(&json!({"proposals": [
+            {"performed_on": "2026-11-20", "minutes": 6, "proposal_id": "proposal-9"}
+        ]}))
+        .unwrap();
+        assert!(written.ends_with("· proposal-9\n"), "{written}");
+    }
+
+    #[tokio::test]
+    async fn the_time_list_prints_rows_and_a_refusal_fails_the_command() {
+        use crate::projects::test_login::{answer, site};
+        let id = Uuid::now_v7();
+        let (server, _login) = site(json!([{"id": id, "code": "sample"}])).await;
+        let list = || TimeCmd::List { status: None };
+        let host = server.uri();
+        let code = run(Some(&host), Some("sample"), false, list()).await;
+        assert_eq!(code, ExitCode::FAILURE);
+        let route = format!("/app/api/projects/{id}/time-entry-proposals");
+        answer(&server, "GET", &route, 200, json!([])).await;
+        for as_json in [false, true] {
+            let code = run(Some(&host), Some("sample"), as_json, list()).await;
+            assert_eq!(code, ExitCode::SUCCESS);
+        }
+    }
 }

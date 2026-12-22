@@ -228,6 +228,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_poll_waits_the_interval_and_refuses_an_unreadable_status() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/operations/abc"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"done": false})))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/operations/abc"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let client = GcpClient::new(Arc::new(StaticToken("t".into())))
+            .with_base_url(GcpService::ServiceUsage, server.uri());
+        let error = wait_with_interval(
+            &client,
+            GcpService::ServiceUsage,
+            &json!({"name": "operations/abc"}),
+            "/v1/{name}",
+            std::time::Duration::from_millis(1),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            super::SetupError::Json {
+                what: "operation poll response",
+                ..
+            }
+        ));
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn retries_compute_poll_while_api_activation_propagates() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))

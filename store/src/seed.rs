@@ -4819,7 +4819,7 @@ mod tests {
     #[tokio::test]
     async fn reference_seeds_are_idempotent_under_the_postgres_catalog_authority() {
         crate::test_support::with_postgres(async {
-            let (options, database) = crate::postgres::fixtures::fresh_schema().await.unwrap();
+            let (options, database) = crate::postgres::fixtures::fresh_schema().await;
             let pg = crate::postgres::fixtures::connect(&options, &database).await;
             let db = crate::application_store::ApplicationStore::uninitialized();
             let seed = || async {
@@ -6547,6 +6547,7 @@ records:
                 "Business Corporation"
             );
             assert_shared_entity_is_protected(&db, &project, actor.id, party).await;
+            assert_unsound_reference_changes_are_refused(&db, project.id, actor.id, party).await;
             for (reason, change) in [
                 (
                     "counterparty_entity",
@@ -6669,6 +6670,65 @@ records:
             .await,
             Err(ReferenceChangeError::SharedEntity)
         ));
+    }
+
+    async fn assert_unsound_reference_changes_are_refused(
+        db: &crate::application_store::ApplicationStore,
+        project: uuid::Uuid,
+        actor: uuid::Uuid,
+        entity: crate::project_references::Party,
+    ) {
+        use crate::project_references::{
+            change, reference, Party, ProjectReferenceError, ReferenceChange, ReferenceChangeError,
+        };
+        let retype = |new_reason: &str| ReferenceChange::Retype {
+            new_reason: new_reason.into(),
+        };
+        let unknown_project = uuid::Uuid::now_v7();
+        assert!(matches!(
+            change(
+                unknown_project,
+                actor,
+                entity,
+                "counterparty_entity",
+                &ReferenceChange::Remove
+            )
+            .await,
+            Err(ReferenceChangeError::NotFound)
+        ));
+        assert!(matches!(
+            change(project, actor, entity, "counterparty_entity", &retype("friend")).await,
+            Err(ReferenceChangeError::Reference(ProjectReferenceError::UnknownReason(reason))) if reason == "friend"
+        ));
+        let same = retype(" counterparty_entity ");
+        assert!(
+            !change(project, actor, entity, "counterparty_entity", &same)
+                .await
+                .unwrap()
+        );
+
+        let person = Party::person(actor);
+        for reason in ["signatory", "expert"] {
+            reference(db, project, person, reason).await.unwrap();
+        }
+        assert!(matches!(
+            change(project, actor, person, "signatory", &retype("expert")).await,
+            Err(ReferenceChangeError::Duplicate)
+        ));
+        let entity_type = ReferenceChange::CorrectEntityType {
+            entity_type: "Business Corporation".into(),
+        };
+        assert!(matches!(
+            change(project, actor, person, "signatory", &entity_type).await,
+            Err(ReferenceChangeError::PersonHasNoEntityType)
+        ));
+        for reason in ["signatory", "expert"] {
+            assert!(
+                change(project, actor, person, reason, &ReferenceChange::Remove)
+                    .await
+                    .unwrap()
+            );
+        }
     }
 
     fn reference_person_yaml(email: &str, reason: &str) -> String {

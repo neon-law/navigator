@@ -2069,4 +2069,101 @@ mod tests {
         let error = super::declare_legal_plan(&nested, "sample-estate", None).unwrap_err();
         assert_eq!(error.to_string(), "the site returned a different Project");
     }
+
+    #[test]
+    fn the_private_slack_channel_is_a_resource_url_in_the_live_patch() {
+        let patch = |url| super::live_patch(LiveFields::default(), Some(url));
+        let sent = patch(" https://slack.example.com/private ").unwrap();
+        assert_eq!(
+            json!(sent),
+            json!({"internal_slack_channel_url": "https://slack.example.com/private"})
+        );
+        assert!(patch("not a url").is_err());
+        assert!(patch("not provisioned").unwrap().is_empty());
+        let fields = LiveFields {
+            description: Some(" Synthetic matter "),
+            calendar_id: Some("c_0123@group.calendar.example.com"),
+            ..LiveFields::default()
+        };
+        let sent = super::live_patch(fields, None).unwrap();
+        assert_eq!(sent["description"], "Synthetic matter");
+        let bad = LiveFields {
+            calendar_id: Some("not a calendar"),
+            ..LiveFields::default()
+        };
+        assert!(super::live_patch(bad, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_manifest_that_does_not_parse_or_a_refused_clear_changes_nothing() {
+        let (server, _login) = site(json!([])).await;
+        let host = server.uri();
+        let (dir, path) = checkout("project: [\n");
+        assert!(outcome(dir.path(), request(&host)).await.is_err());
+        assert!(super::declare_legal_plan(dir.path(), CODE, Some("Sample")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "project: [\n");
+
+        let original = manifest_on("site.example.test");
+        std::fs::write(&path, &original).unwrap();
+        let clear = SetRequest {
+            supplied: [None, None, Some("none"), None],
+            ..request(&host)
+        };
+        let error = outcome(dir.path(), clear).await.unwrap_err();
+        assert!(error.contains("slack reference refused (404"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn an_empty_drive_folder_clears_the_manifest_key_and_the_live_row() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": CODE}])).await;
+        let route = format!("/app/api/projects/{id}");
+        answer(&server, "PATCH", &route, 200, json!({})).await;
+        let original = format!(
+            "{}  drive_folder_id: 1QaBcD_2-efGhIjKlMnOpQrStUv\n",
+            manifest_on("site.example.test")
+        );
+        let (dir, path) = checkout(&original);
+        let host = server.uri();
+        let clear = SetRequest {
+            live_fields: LiveFields {
+                drive_folder_id: Some(""),
+                ..LiveFields::default()
+            },
+            ..request(&host)
+        };
+        outcome(dir.path(), clear).await.unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, manifest_on("site.example.test"));
+    }
+
+    #[tokio::test]
+    async fn a_supplied_notion_page_must_match_the_live_project() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) =
+            site(json!([{"id": id, "code": CODE, "firm_id": FIRM, "brand": "sample"}])).await;
+        let live = |page: &str| {
+            json!({
+                "code": CODE, "repository_url": null, "lawyer_dri": [], "client_dri": [],
+                "private_slack_channel": null, "private_notion_page": page,
+                "calendar_id": null, "legal_plan": null, "dangling_dri_person_ids": [],
+            })
+        };
+        let route = format!("/app/api/project-surfaces/{id}");
+        answer(&server, "GET", &route, 200, live(" ")).await;
+        let (dir, _path) = checkout(&manifest_on("site.example.test"));
+        let host = server.uri();
+        let command = || SetRequest {
+            from_live: true,
+            supplied: [None, None, None, Some("https://notion.example.com/other")],
+            ..request(&host)
+        };
+        let error = outcome(dir.path(), command()).await.unwrap_err();
+        assert!(error.contains("disagrees with the live Project"), "{error}");
+        let supplied = "https://notion.example.com/other";
+        let handles = serde_json::from_value(live(supplied)).unwrap();
+        super::check_notion_coordinate(CODE, supplied, &handles).unwrap();
+        assert!(super::check_notion_coordinate("other", supplied, &handles).is_err());
+    }
 }

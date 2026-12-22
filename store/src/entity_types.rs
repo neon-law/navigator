@@ -195,6 +195,16 @@ mod tests {
         .await;
     }
 
+    #[test]
+    fn a_driver_failure_is_a_catalog_failure() {
+        assert!(matches!(
+            EntityTypeError::from(sqlx::Error::PoolClosed),
+            EntityTypeError::Postgres(crate::postgres::catalog::CatalogError::Query(
+                sqlx::Error::PoolClosed
+            ))
+        ));
+    }
+
     #[tokio::test]
     async fn a_duplicate_name_is_reported_as_the_name_being_taken() {
         with_postgres(async {

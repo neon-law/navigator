@@ -401,4 +401,21 @@ mod tests {
         .await;
         assert_eq!(refused, std::process::ExitCode::FAILURE);
     }
+
+    #[tokio::test]
+    async fn a_project_host_without_a_session_asks_for_the_sign_in() {
+        let _login = crate::test_paths::stored_login("http://127.0.0.1:1");
+        let error = super::for_project("http://127.0.0.1:9", "NV")
+            .err()
+            .unwrap();
+        assert!(
+            error.to_string().contains("sign in to the Project's"),
+            "{error}"
+        );
+        let stopped = super::run_lookup(async { Ok("lost".parse::<u8>().unwrap()) });
+        assert!(stopped
+            .unwrap_err()
+            .to_string()
+            .contains("stopped unexpectedly"));
+    }
 }

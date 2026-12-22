@@ -687,4 +687,16 @@ mod tests {
             "{findings:#?}"
         );
     }
+
+    #[test]
+    fn markdown_drafts_are_skipped_and_a_blocked_folder_is_an_error() {
+        assert!(!is_packet_file(Path::new("..")));
+        let dir = tempfile::tempdir().unwrap();
+        let filing = dir.path().join("2026.12.01 Motion");
+        write(&filing, "Drafts/notes.md", b"Notes");
+        assert!(check_filing(&filing).unwrap().is_empty());
+        let blocked = dir.path().join("blocked");
+        write(&blocked, "Drafts", b"a file");
+        assert!(check_filing(&blocked).is_err());
+    }
 }

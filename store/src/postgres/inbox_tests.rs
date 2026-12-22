@@ -49,7 +49,7 @@ struct Fixture {
 
 #[tokio::test]
 async fn personal_inbox_sharing_is_scoped_and_revocable() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         sqlx::query(
             "INSERT INTO person_firm_role (person_id, firm_id, membership)
@@ -374,13 +374,72 @@ async fn tags_and_suggestions_grant_nothing(f: &Fixture, world: &MailboxWorld) {
 }
 
 #[tokio::test]
+async fn a_draft_submission_is_claimed_once_by_its_mailbox_owner_and_then_records_its_draft() {
+    use crate::inbox_draft_submissions::{begin, cancel, claim, complete, find, Scope, Submission};
+    let f = fixture().await;
+    PostgresDb::with_test_db(f.pg.clone(), async {
+        let world = seed_mailbox_world(&f).await;
+        sqlx::query(
+            "UPDATE inbox_conversation SET provider_thread_ref = 'gmail:thread-1' WHERE id = $1",
+        )
+        .bind(world.private.conversation_id)
+        .execute(f.pg.pool())
+        .await
+        .unwrap();
+        let scope = |submission, actor| Scope {
+            submission,
+            actor,
+            conversation: world.private.conversation_id,
+            mailbox: world.mailbox,
+            message: world.private.message_id,
+            thread: "thread-1",
+        };
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+
+        // A teammate without the mailbox opens no submission on its mail.
+        let denied = begin(scope(Uuid::new_v4(), world.teammate), "Synthetic reply.").await;
+        assert!(matches!(denied, Err(InboxError::NotFound)));
+        let unknown = find(scope(first, f.lawyer)).await.unwrap();
+        assert!(unknown.is_none());
+
+        for _ in 0..2 {
+            let begun = begin(scope(first, f.lawyer), "Synthetic reply.")
+                .await
+                .unwrap();
+            assert!(matches!(begun, Submission::Pending));
+        }
+        assert!(matches!(
+            complete(scope(first, f.lawyer), "draft-1").await,
+            Err(InboxError::NotFound)
+        ));
+        let body = claim(scope(first, f.lawyer)).await.unwrap();
+        assert_eq!(body.as_deref(), Some("Synthetic reply."));
+        assert_eq!(claim(scope(first, f.lawyer)).await.unwrap(), None);
+        let claimed = find(scope(first, f.lawyer)).await.unwrap();
+        assert!(matches!(claimed, Some(Submission::Claimed)));
+        complete(scope(first, f.lawyer), "draft-1").await.unwrap();
+        let created = begin(scope(first, f.lawyer), "Synthetic reply.")
+            .await
+            .unwrap();
+        assert!(matches!(created, Submission::Created(id) if id == "draft-1"));
+
+        begin(scope(second, f.lawyer), "Withdrawn reply.")
+            .await
+            .unwrap();
+        cancel(scope(second, f.lawyer)).await.unwrap();
+        assert_eq!(claim(scope(second, f.lawyer)).await.unwrap(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
 #[expect(
     clippy::too_many_lines,
     reason = "one mailbox scenario walks visibility, grants, and revocation in order"
 )]
 async fn personal_mail_reaches_only_its_owner_and_explicit_grants() {
     use crate::inbox::{mailboxes, work};
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let world = seed_mailbox_world(&f).await;
         let shared = (&world.shared, "Synthetic shared subject");
@@ -506,7 +565,7 @@ async fn personal_mail_reaches_only_its_owner_and_explicit_grants() {
 
 #[tokio::test]
 async fn inbox_case_evidence_suggests_a_project_without_attributing_the_message() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let case = crate::cases::NewCase {
             project_id: f.project,
@@ -558,7 +617,7 @@ async fn inbox_case_evidence_suggests_a_project_without_attributing_the_message(
 
 #[tokio::test]
 async fn firm_inbox_work_requires_the_teammate_to_have_intake_access() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         use crate::inbox::work::{update_work, WorkChange};
 
@@ -599,7 +658,7 @@ async fn firm_inbox_work_requires_the_teammate_to_have_intake_access() {
 
 #[tokio::test]
 async fn inbox_copies_and_review_state_follow_the_receiving_mailbox() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         use crate::inbox::{mailboxes, work};
         sqlx::query(
@@ -815,7 +874,7 @@ async fn check_shared_inbox_review(
 
 #[tokio::test]
 async fn native_triage_assignment_respects_source_and_target_scope() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let saved = pg_inbox::ingest_inbound_on(
             &f.pg,
@@ -936,7 +995,7 @@ async fn native_review_admin(f: &Fixture) -> Uuid {
 
 #[tokio::test]
 async fn native_contact_link_preserves_a_persons_existing_number() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let original = format!("+{}", 15_555_550_125_u64);
         let incoming = format!("+{}", 15_555_550_126_u64);
@@ -994,7 +1053,7 @@ async fn native_contact_link_preserves_a_persons_existing_number() {
 
 #[tokio::test]
 async fn native_contact_link_records_confirmed_phone_and_conversation_identity() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let account = format!("+{}", 15_550_100_001_u64);
         let number = format!("+{}", 15_555_550_127_u64);
@@ -1043,7 +1102,7 @@ async fn native_contact_link_records_confirmed_phone_and_conversation_identity()
 
 #[tokio::test]
 async fn native_voice_ingest_preserves_transcripts_and_provider_replay() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let provider_id = format!("synthetic-call-{}", Uuid::now_v7());
         let mut input = inbound(
@@ -1086,7 +1145,7 @@ async fn native_voice_ingest_preserves_transcripts_and_provider_replay() {
 
 #[tokio::test]
 async fn native_sms_requires_consent_and_reuses_the_private_thread() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let account = format!("+{}", 15_550_100_000_u64);
         let recipient = format!("+{}", 15_555_550_123_u64);
@@ -1161,7 +1220,7 @@ async fn native_sms_requires_consent_and_reuses_the_private_thread() {
 
 #[tokio::test]
 async fn native_contact_link_is_idempotent_and_refuses_number_takeover() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let account = format!("+{}", 15_550_100_000_u64);
         let number = format!("+{}", 15_555_550_124_u64);
@@ -1323,8 +1382,8 @@ async fn assert_email_conversation_cannot_be_linked_as_phone(f: &Fixture, email:
 // Builds the full cross-store world: PostgreSQL schema plus reference rows
 // and the mem-Surreal firm/project/participation graph.
 #[allow(clippy::too_many_lines)]
-async fn fixture() -> Option<Fixture> {
-    let (options, database) = fresh_schema().await?;
+async fn fixture() -> Fixture {
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     crate::postgres::fixtures::activate_application(&pg).await;
     let db = ApplicationStore::from(pg.clone());
@@ -1406,7 +1465,7 @@ async fn fixture() -> Option<Fixture> {
     })
     .await;
 
-    Some(Fixture {
+    Fixture {
         pg,
         db,
         firm,
@@ -1414,7 +1473,7 @@ async fn fixture() -> Option<Fixture> {
         lawyer,
         project,
         entity,
-    })
+    }
 }
 
 /// A second Project under the fixture's Firm for re-attribution.
@@ -1854,9 +1913,7 @@ async fn assert_alias_resolved_sender_person(f: Fixture) {
 /// conversation or second ingress row survives.
 #[tokio::test]
 async fn concurrent_replays_dedup_race_safely() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let pg = Arc::new(fixture.pg);
         let db = fixture.db;
@@ -1905,9 +1962,7 @@ async fn concurrent_replays_dedup_race_safely() {
 /// does.
 #[tokio::test]
 async fn threading_partitions_by_the_surreal_key() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let base = inbound(
             fixture.firm,
@@ -1991,9 +2046,7 @@ async fn threading_partitions_by_the_surreal_key() {
 /// provider thread id across senders, within one Project only.
 #[tokio::test]
 async fn threaded_ingest_joins_referenced_conversations_within_the_project() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let other_project = seed_project(
             &fixture.pg,
@@ -2094,9 +2147,7 @@ async fn threaded_ingest_joins_referenced_conversations_within_the_project() {
 /// existing ids — LAW-238's idempotent import contract.
 #[tokio::test]
 async fn replay_reports_existing_ids_and_exits_clean() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let inbound = inbound(
             fixture.firm,
@@ -2123,9 +2174,7 @@ async fn replay_reports_existing_ids_and_exits_clean() {
 /// and historical outbound mail is never dispatched.
 #[tokio::test]
 async fn lawyer_sent_imports_ingest_outbound_with_author() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let ingested = pg_inbox::ingest_message_on(
             &fixture.pg,
@@ -2171,9 +2220,7 @@ async fn lawyer_sent_imports_ingest_outbound_with_author() {
 /// second projection is a dedup no-op.
 #[tokio::test]
 async fn attribution_projects_moves_and_dedups() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let ingested = pg_inbox::ingest_inbound_on(
             &fixture.pg,
@@ -2253,9 +2300,7 @@ async fn attribution_projects_moves_and_dedups() {
 async fn email_import_survives_replay_without_a_message_id() {
     use crate::inbox_import::{EmailAdapter, ImportSource as _};
 
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         // No Message-ID header: the digest fallback is the only identity.
         let raw = b"From: Clerk <clerk@court.example>\r\n\
@@ -2300,9 +2345,7 @@ async fn email_import_survives_replay_without_a_message_id() {
 async fn linkedin_import_threads_one_conversation_per_export_thread() {
     use crate::inbox_import::{ImportSource as _, LinkedInAdapter};
 
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
     let csv = "CONVERSATION ID,FROM,SENDER PROFILE URL,TO,DATE,SUBJECT,CONTENT\r\n\
                conv-1,Jordan Cliente,https://linkedin.com/in/jordan,Me,2026-10-29 10:00:00 UTC,,Can we talk about the retainer?\r\n\
@@ -2389,9 +2432,7 @@ async fn linkedin_import_threads_one_conversation_per_export_thread() {
 /// survives the read path — bytes never live in a row, only the key.
 #[tokio::test]
 async fn raw_storage_key_persists_on_imported_messages() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let mut ingest = inbound(
             fixture.firm,
@@ -2421,9 +2462,7 @@ async fn raw_storage_key_persists_on_imported_messages() {
 /// message resolve through MailProvenance, not this slot.
 #[tokio::test]
 async fn attachment_slot_is_first_wins() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let ingested = pg_inbox::ingest_inbound_on(
             &fixture.pg,
@@ -2625,9 +2664,7 @@ async fn assert_promotional_opt_out_suppresses_only_promotional(fixture: Fixture
 /// result never regresses, and reconciliation only surfaces unresolved rows.
 #[tokio::test]
 async fn alert_lifecycle_reserves_once_and_never_regresses() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let ingested = pg_inbox::ingest_inbound_on(
             &fixture.pg,
@@ -2680,9 +2717,7 @@ async fn alert_lifecycle_reserves_once_and_never_regresses() {
 /// An unsupported channel is refused before any row is written.
 #[tokio::test]
 async fn unsupported_channels_are_refused() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let error = pg_inbox::ingest_inbound_on(
             &fixture.pg,
@@ -2813,7 +2848,7 @@ async fn assigned_email(fixture: &Fixture, provider_id: &str) -> crate::inbox::I
 
 #[tokio::test]
 async fn native_email_relay_loses_authority_when_participation_is_removed() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
     let ingested = assigned_email(&f, "relay-authority").await;
     let email_id = Uuid::now_v7();
@@ -2983,9 +3018,7 @@ async fn assert_native_receipts(fixture: &Fixture, message_id: Uuid) {
 
 #[tokio::test]
 async fn native_dispatch_retains_each_outcome_and_never_resends_uncertain_messages() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let ingested = assigned_email(&fixture, "native-dispatch").await;
         let note = pg_inbox::post_note_on(
@@ -3100,9 +3133,7 @@ async fn assert_native_concurrent_dispatchers_send_one_provider_request(fixture:
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // The same inbox fixture verifies privacy and read markers.
 async fn native_project_queries_preserve_scope_and_read_markers() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let ingested = assigned_email(&fixture, "native-thread").await;
         let listed = pg_inbox::list_intake_on(&fixture.pg, &fixture.db, fixture.owner)
@@ -3330,9 +3361,7 @@ async fn assert_acknowledgment_lifecycle(
 
 #[tokio::test]
 async fn native_social_replies_keep_private_threads_private_through_dispatch() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     PostgresDb::with_test_db(fixture.pg.clone(), async {
         let mut input = inbound(
             fixture.firm,
@@ -3560,9 +3589,7 @@ async fn assert_native_attachment_scope(fixture: Fixture) {
 
 #[tokio::test]
 async fn bare_attachment_ids_and_metadata_are_not_firm_receipt_evidence() {
-    let Some(f) = fixture().await else {
-        return;
-    };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
     let asset = Uuid::now_v7();
     let sha = crate::assets::sha256_hex(b"synthetic bytes received elsewhere");
@@ -3621,9 +3648,7 @@ async fn bare_attachment_ids_and_metadata_are_not_firm_receipt_evidence() {
 
 #[tokio::test]
 async fn project_inbox_attachment_has_an_internal_pointer_after_replay() {
-    let Some(f) = fixture().await else {
-        return;
-    };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let directory = tempfile::tempdir().unwrap();
         let storage: Arc<dyn cloud::StorageService> =
@@ -3671,9 +3696,7 @@ async fn project_inbox_attachment_has_an_internal_pointer_after_replay() {
 
 #[tokio::test]
 async fn trusted_clean_bytes_claims_are_firm_scoped_and_do_not_bypass_exact_project() {
-    let Some(f) = fixture().await else {
-        return;
-    };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
     ensure_receipt_firm_entity(&f).await;
     let directory = tempfile::tempdir().unwrap();
@@ -3809,7 +3832,7 @@ async fn ensure_receipt_firm_entity(f: &Fixture) {
 
 #[tokio::test]
 async fn existing_x_rows_survive_the_linkedin_import_migration() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let input = inbound(
             f.firm,
@@ -4245,7 +4268,7 @@ async fn fi_import_lock_prevents_assignment_until_destination_verification_finis
 
 #[tokio::test]
 async fn native_relay_requires_a_current_person_eligible_role_and_native_thread() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let missing_thread = Uuid::now_v7();
         assert!(
@@ -5377,7 +5400,7 @@ async fn assert_application_inbox_entries(fixture: Fixture) {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn a_client_reads_only_their_own_thread_without_notes_or_unsent_drafts() {
-    let Some(f) = fixture().await else { return };
+    let f = fixture().await;
     PostgresDb::with_test_db(f.pg.clone(), async {
         let client = persons::create(
             &f.db,

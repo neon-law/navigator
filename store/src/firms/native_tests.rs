@@ -12,8 +12,8 @@ struct Fixture {
     other_entity: Uuid,
 }
 
-async fn fixture() -> Option<Fixture> {
-    let (options, database) = fresh_schema().await?;
+async fn fixture() -> Fixture {
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let mut jurisdictions = Vec::new();
     for (name, code) in [
@@ -74,21 +74,19 @@ async fn fixture() -> Option<Fixture> {
         .execute(pg.pool())
         .await
         .unwrap();
-    Some(Fixture {
+    Fixture {
         pg,
         owner: people[0].0,
         admin: people[1].0,
         lawyer: people[2].0,
         entity: entities[0],
         other_entity: entities[1],
-    })
+    }
 }
 
 #[tokio::test]
 async fn an_owner_may_be_the_admin_dri() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     crate::postgres::tenancy::with_test_authority(fixture.pg.clone(), true, async {
         let store = crate::test_support::uninitialized_store();
         let opened = create(
@@ -154,9 +152,7 @@ async fn an_owner_may_be_the_admin_dri() {
 
 #[tokio::test]
 async fn membership_refuses_a_dangling_person_or_firm() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     crate::postgres::tenancy::with_test_authority(fixture.pg.clone(), true, async {
         let store = crate::test_support::uninitialized_store();
         let firm = create(
@@ -204,9 +200,7 @@ async fn membership_refuses_a_dangling_person_or_firm() {
 
 #[tokio::test]
 async fn project_firm_id_round_trips() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     crate::postgres::tenancy::with_test_authority(fixture.pg.clone(), true, async {
         let store = crate::test_support::uninitialized_store();
         let firm = create(
@@ -247,9 +241,7 @@ async fn project_firm_id_round_trips() {
 
 #[tokio::test]
 async fn create_refuses_a_dangling_firm_id() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     crate::postgres::tenancy::with_test_authority(fixture.pg.clone(), true, async {
         let store = crate::test_support::uninitialized_store();
         let missing = Uuid::now_v7();
@@ -277,9 +269,7 @@ async fn create_refuses_a_dangling_firm_id() {
 
 #[tokio::test]
 async fn create_requires_a_live_entity_and_refuses_a_second_firm_on_it() {
-    let Some(fixture) = fixture().await else {
-        return;
-    };
+    let fixture = fixture().await;
     crate::postgres::tenancy::with_test_authority(fixture.pg.clone(), true, async {
         let store = crate::test_support::uninitialized_store();
         let missing = Uuid::now_v7();

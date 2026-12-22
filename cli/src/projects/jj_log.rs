@@ -242,4 +242,18 @@ mod tests {
         );
         assert_eq!(brief_timestamp("unknown shape"), "unknown shape");
     }
+
+    #[test]
+    fn a_failed_jj_log_carries_its_own_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = run(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("run `navigator jj setup` first"), "{error}");
+        std::fs::create_dir(dir.path().join(".jj")).unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let script = "#!/bin/sh\necho 'synthetic log failure' >&2\nexit 1\n";
+        crate::media_transcribe::tests::fake_tool(tools.path(), "jj", script);
+        let _jj = crate::test_paths::Override::new(&crate::test_paths::JJ, tools.path().join("jj"));
+        let error = run(dir.path()).unwrap_err().to_string();
+        assert_eq!(error, "jj log failed: synthetic log failure");
+    }
 }

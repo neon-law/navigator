@@ -478,4 +478,24 @@ mod tests {
         // Single-digit minutes are zero-padded inside an hour.
         assert_eq!(humanize_remaining(3600 + 5 * 60), "1h05m");
     }
+
+    #[test]
+    fn a_store_that_cannot_be_read_or_written_names_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"plain").unwrap();
+        let empty = Credentials::default();
+        let refused = |path: &Path| format!("{:#}", save(path, &empty).unwrap_err());
+        assert!(refused(&file.join("below/credentials.json")).starts_with("create "));
+        let unread = load(dir.path()).err().unwrap();
+        assert!(unread.to_string().starts_with("read "), "{unread}");
+        let occupied = dir.path().join("credentials.json");
+        std::fs::create_dir(&occupied).unwrap();
+        assert!(refused(&occupied).starts_with("rename "));
+        std::fs::remove_file(dir.path().join("credentials.json.tmp")).unwrap();
+        std::fs::create_dir(dir.path().join("credentials.json.tmp")).unwrap();
+        assert!(refused(&occupied).starts_with("write "));
+        let here = resolve_credentials_path(None, None, None);
+        assert_eq!(here, PathBuf::from("./.navigator.json"));
+    }
 }

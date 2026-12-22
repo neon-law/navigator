@@ -408,4 +408,17 @@ mod tests {
         );
         assert_eq!(run(GlossaryCmd::Notion), ExitCode::SUCCESS);
     }
+
+    #[test]
+    fn a_site_path_becomes_absolute_and_broken_links_stay_as_written() {
+        let linked = super::rewrite_links("See [the map](/public/map.svg).");
+        assert_eq!(
+            linked,
+            "See [the map](https://www.neonlaw.com/public/map.svg)."
+        );
+        assert_eq!(
+            super::rewrite_links("Open [label](never"),
+            "Open [label](never"
+        );
+    }
 }

@@ -332,9 +332,7 @@ mod tests {
 
     macro_rules! with_postgres {
         ($pg:ident, $application_store:ident, $body:block) => {{
-            let Some($pg) = crate::postgres::matter::tests::database().await else {
-                return;
-            };
+            let $pg = crate::postgres::matter::tests::database().await;
             let $application_store = ApplicationStore::uninitialized();
             crate::postgres::matter::with_test_db($pg.clone(), async $body).await;
             $pg.0.close().await;

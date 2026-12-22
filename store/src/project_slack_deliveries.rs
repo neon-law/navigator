@@ -142,6 +142,29 @@ pub async fn record_posted(
 
 #[cfg(test)]
 mod tests {
+    use super::{validate_event, DeliveryError};
+
+    #[test]
+    fn only_the_client_view_and_numbered_main_pushes_are_delivery_events() {
+        assert!(validate_event("client_view", "client-view").is_ok());
+        assert!(validate_event("main_push", "abc1234:1").is_ok());
+        for (kind, key) in [
+            ("client_view", "abc1234:1"),
+            ("main_push", "client-view"),
+            ("main_push", "abc1234:0"),
+            ("main_push", "ABC1234:1"),
+            ("main_push", "abc12:1"),
+            ("comment", "abc1234:1"),
+        ] {
+            let refused = matches!(validate_event(kind, key), Err(DeliveryError::InvalidEvent));
+            assert!(refused, "{kind} {key}");
+        }
+        assert!(matches!(
+            DeliveryError::from(sqlx::Error::PoolClosed),
+            DeliveryError::Storage
+        ));
+    }
+
     #[test]
     #[allow(clippy::cast_possible_truncation)]
     fn lane_key_preserves_the_existing_runtime_bits() {

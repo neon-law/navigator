@@ -713,7 +713,7 @@ fn repository_urls_agree(live: &str, here: &str) -> bool {
 mod tests {
     use super::{
         can_mint_ci_session_for, check_live_handles, disagreement, is_pull_request_ref,
-        manifest_host, LiveMatter,
+        live_status, manifest_host, LiveMatter,
     };
 
     use std::sync::LazyLock;
@@ -1946,5 +1946,186 @@ mod tests {
         assert!(super::section_data_findings(dir.path(), base, "token")
             .await
             .is_empty());
+    }
+
+    /// A checkout bound to `host` whose live row and coordinates agree, with a
+    /// pages block that asks for the section counts.
+    fn agreeing_dir(host: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let pages = Y023_MANIFEST.split_once("pages:\n").unwrap().1;
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!(
+                "version: 26.10.6\nproject:\n  host: {host}\n  name: acme\n  firm: {Y023_PROJECT}\n  brand: sample\n  lawyer_dri: lawyer@example.com\n  client_dri: client@example.com\n  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\npages:\n{pages}"
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// Mount one JSON answer to `GET route`.
+    async fn get_answer(site: &MockServer, route: &str, status: u16, body: serde_json::Value) {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(site)
+            .await;
+    }
+
+    /// The local live check passes only when the row and the coordinates agree;
+    /// each earlier stop is inconclusive.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_signed_in_live_check_reports_each_way_it_can_stop() {
+        use std::process::ExitCode;
+        let refused = ExitCode::from(1);
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(live_status(empty.path(), false).await, refused);
+        let site = MockServer::start().await;
+        let dir = agreeing_dir(&site.uri());
+        {
+            let _login = crate::projects::test_login::signed_in("http://127.0.0.1:1").await;
+            assert_eq!(live_status(dir.path(), false).await, refused);
+            assert!(super::check_ownership_before_fixes(dir.path())
+                .await
+                .is_err());
+        }
+        let _login = crate::projects::test_login::signed_in(&site.uri()).await;
+        // The site refuses the inventory.
+        let error = super::check_live_with_token(dir.path(), &site.uri(), "t").await;
+        assert!(error
+            .unwrap_err()
+            .to_string()
+            .contains("serves no Navigator workspace"));
+        let down = MockServer::start().await;
+        get_answer(&down, "/app/api/projects", 503, serde_json::json!("down")).await;
+        let error = super::check_live_with_token(dir.path(), &down.uri(), "t").await;
+        assert!(error.unwrap_err().to_string().contains("failed: 503"));
+
+        let row = serde_json::json!([{"id": Y023_PROJECT, "code": "acme", "status": "open",
+            "firm_id": Y023_PROJECT, "brand": "sample"}]);
+        get_answer(&site, "/app/api/projects", 200, row).await;
+        let counts = serde_json::json!({"docket": 0, "deadlines": 0, "documents": 0});
+        let route = format!("/app/api/projects/{Y023_PROJECT}/section-counts");
+        get_answer(&site, &route, 200, counts).await;
+        // The coordinates cannot be read yet.
+        assert_eq!(live_status(dir.path(), false).await, refused);
+        let live = serde_json::json!({"code": "acme", "repository_url": null,
+            "lawyer_dri": ["lawyer@example.com"], "client_dri": ["client@example.com"],
+            "private_slack_channel": null, "private_notion_page": null});
+        let route = format!("/app/api/project-surfaces/{Y023_PROJECT}");
+        get_answer(&site, &route, 200, live).await;
+        assert_eq!(live_status(dir.path(), false).await, ExitCode::SUCCESS);
+        super::check_ownership_before_fixes(dir.path())
+            .await
+            .unwrap();
+    }
+
+    /// Ownership and the live checks each name the manifest field they need.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_manifest_missing_a_coordinate_is_named_before_any_live_read() {
+        let site = MockServer::start().await;
+        let _login = crate::projects::test_login::signed_in(&site.uri()).await;
+        get_answer(&site, "/app/api/projects", 200, serde_json::json!([])).await;
+        let base = site.uri();
+        let dir = tempfile::tempdir().unwrap();
+        let write = |contents: String| std::fs::write(dir.path().join("navigator.yaml"), contents);
+        let said = |result: anyhow::Result<()>| result.unwrap_err().to_string();
+
+        assert_eq!(
+            super::manifest_host(dir.path()).unwrap_err(),
+            "navigator.yaml is missing"
+        );
+        let unread = said(super::check_live_with_token(dir.path(), &base, "t").await);
+        assert!(unread.starts_with("read "), "{unread}");
+        let unparsed = said(super::check_live_handles(dir.path(), &base, "t").await);
+        assert_eq!(unparsed, "cannot parse navigator.yaml");
+        write("project: [\n".into()).unwrap();
+        assert!(super::check_live_with_token(dir.path(), &base, "t")
+            .await
+            .is_err());
+        write("brand: sample\n".into()).unwrap();
+        assert_eq!(
+            super::manifest_host(dir.path()).unwrap_err(),
+            "navigator.yaml has no host"
+        );
+        write(format!("host: {base}\n")).unwrap();
+        let unnamed = said(super::check_live_handles(dir.path(), &base, "t").await);
+        assert_eq!(unnamed, "navigator.yaml has no project.name");
+        let unnamed = said(super::check_live_with_token(dir.path(), &base, "t").await);
+        assert_eq!(unnamed, "navigator.yaml has no project:");
+        write(format!(
+            "project:\n  host: {base}\n  name: acme\n  brand: sample\n"
+        ))
+        .unwrap();
+        let absent = said(super::check_ownership_before_fixes(dir.path()).await);
+        assert_eq!(absent, "no live row for the declared Project");
+        write(format!("host: {base}\nproject: acme\n")).unwrap();
+        super::check_ownership_before_fixes(dir.path())
+            .await
+            .unwrap();
+
+        // A Project the session cannot see has no counts to report.
+        let pages = agreeing_dir(&base);
+        assert!(super::section_data_findings(pages.path(), &base, "t")
+            .await
+            .is_empty());
+        let id = uuid::Uuid::nil();
+        let error = super::live_counts("http://127.0.0.1:1", "t", id)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("section-counts"), "{error:#}");
+    }
+
+    /// Each coordinate that differs is named, and the Notion page says how.
+    #[test]
+    fn each_differing_coordinate_is_named_with_the_notion_detail() {
+        let manifest = |extra: &str| {
+            crate::projects::manifest::parse(&format!(
+                "project:\n  host: h.example.com\n  name: acme\n{extra}"
+            ))
+            .unwrap()
+        };
+        let live = |page: Option<&str>| {
+            serde_json::from_value::<model::project_surfaces::ProjectHandles>(serde_json::json!({
+                "code": "acme", "repository_url": null, "lawyer_dri": ["lawyer@example.com"],
+                "client_dri": [], "private_slack_channel": null, "private_notion_page": page,
+                "legal_plan": "Sample Plan", "notion_collaboration": false,
+            }))
+            .unwrap()
+        };
+        let page = Some("https://notion.example.com/live");
+        for (extra, live_page, expected) in [
+            (
+                "  lawyer_dri: other@example.com\n  legal_plan: Other Plan\n",
+                page,
+                "lawyer_dri",
+            ),
+            ("  legal_plan: Other Plan\n", page, "legal_plan"),
+            ("", page, "manifest has no value. Live Project has a page"),
+            (
+                "  private_notion_page: https://notion.example.com/old\n",
+                page,
+                "manifest records a URL. Live Project has a different URL",
+            ),
+            (
+                "  private_notion_page: https://notion.example.com/old\n",
+                None,
+                "Live Project has no page",
+            ),
+            (
+                "  private_notion_page: not provisioned\n",
+                page,
+                "records not provisioned",
+            ),
+            ("", page, "no Notion collaboration connection"),
+        ] {
+            let error = super::check_manifest_handles(&manifest(extra), &live(live_page));
+            let error = error.unwrap_err().to_string();
+            assert!(error.contains(expected), "{extra}: {error}");
+        }
+        let agreed = manifest("  lawyer_dri: LAWYER@example.com\n  legal_plan: sample plan\n");
+        let error = super::check_manifest_handles(&agreed, &live(page)).unwrap_err();
+        assert!(!error.to_string().contains("legal_plan"), "{error}");
     }
 }

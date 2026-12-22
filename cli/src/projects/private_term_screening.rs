@@ -138,4 +138,51 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn an_incomplete_screening_never_reads_as_clean() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+        let sections = [("draft".to_string(), "Gloam".to_string())];
+        let server = MockServer::start().await;
+        let base = server.uri();
+        let screen = |sections| scan(&base, "synthetic", &[], sections, false);
+        let error = screen(&sections[..]).await.unwrap_err().to_string();
+        assert!(error.contains("screening refused (404"), "{error}");
+        Mock::given(path("/app/api/private-term-screening"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+        let error = screen(&sections[..]).await.unwrap_err().to_string();
+        assert!(
+            error.contains("invalid private-term screening response"),
+            "{error}"
+        );
+        let error = screen(&[]).await.unwrap_err().to_string();
+        assert!(
+            error.contains("invalid private-term screening response"),
+            "{error}"
+        );
+        let error = scan("http://127.0.0.1:1", "synthetic", &[], &sections, false).await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("could not reach"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_draft_past_the_screening_budget_is_refused_before_any_request() {
+        let base = "http://127.0.0.1:1";
+        let words = (0..=screening::MAX_CHECK_CANDIDATES)
+            .map(|word| format!("w{word}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let many = [("draft".to_string(), words)];
+        let error = scan(base, "synthetic", &[], &many, false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("candidate budget"), "{error}");
+        let long = [("draft".to_string(), "x-".repeat(6000))];
+        let error = scan(base, "synthetic", &[], &long, false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("budget"), "{error}");
+    }
 }

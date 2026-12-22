@@ -807,4 +807,48 @@ license:
         assert_eq!(run(wording("Wardrobe")).await, ExitCode::SUCCESS);
         assert_eq!(run(wording("zzzz")).await, ExitCode::SUCCESS);
     }
+
+    /// Importing a saved record writes the application beside it and exits zero.
+    #[tokio::test]
+    async fn a_saved_tsdr_record_imports_into_the_checkout() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_saved_tsdr_record_imports_into_the_checkout"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let record = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../model/tests/fixtures/trademark/st96-info.xml");
+        let sandbox = dir.path().join(".sandbox");
+        std::fs::create_dir_all(sandbox.join("tsdr")).unwrap();
+        std::fs::copy(&record, sandbox.join("tsdr/sn99000001.xml")).unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 5);
+        for (serial, xml) in [
+            (Some("99000001".to_string()), None),
+            (None, Some(record.clone())),
+        ] {
+            let action = TrademarkCmd::Import {
+                path: "trademarks/mark.yaml".into(),
+                serial,
+                xml,
+                sandbox: Some(sandbox.clone()),
+                as_of: day,
+                host: None,
+            };
+            assert_eq!(run(action).await, ExitCode::SUCCESS);
+        }
+        assert!(dir.path().join("trademarks/mark.yaml").is_file());
+        let action = TrademarkCmd::File {
+            path: "trademarks/missing.yaml".into(),
+            firm_fee_per_class: None,
+            serial: None,
+            receipt: None,
+            sandbox: Some(sandbox),
+            as_of: None,
+            host: None,
+        };
+        assert_eq!(run(action).await, ExitCode::FAILURE);
+    }
 }

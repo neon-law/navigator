@@ -1084,6 +1084,39 @@ mod tests {
         assert!(deadline_row(&project, &deadline("firm", None), zone).is_none());
     }
 
+    #[test]
+    fn a_remote_request_is_on_time_only_when_filed_by_the_cutoff() {
+        let project = synthetic_project();
+        let requested = |at: &str| -> Deadline {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::from_u128(4), "project_id": project.id, "title": "Motion hearing",
+                "due_at": "2030-07-16T17:00:00Z",
+                "authority_kind": "court_setting", "authority": "Synthetic setting",
+                "calendar_role": "hearing", "category": "hearing", "status": "open",
+                "source": "lawyer", "inserted_at": "2030-01-01T00:00:00Z",
+                "updated_at": "2030-01-01T00:00:00Z",
+                "hearing": {
+                    "duration_minutes": 30, "location": null,
+                    "attendance": {
+                        "mode": null, "remote_allowed": true, "in_person_reason": null,
+                        "request_cutoff": "2030-07-09T17:00:00Z", "remote_requested_at": at,
+                    },
+                },
+            }))
+            .unwrap()
+        };
+        let zone = chrono_tz::America::Los_Angeles;
+        let row = |at: &str| deadline_row(&project, &requested(at), zone).unwrap();
+        let early = row("2030-07-08T17:00:00Z");
+        assert_eq!(early.remote_request_on_time, Some(true));
+        assert_eq!(early.duration_minutes, Some(30));
+        assert_eq!(early.travel_minutes, None);
+        assert_eq!(
+            row("2030-07-10T17:00:00Z").remote_request_on_time,
+            Some(false)
+        );
+    }
+
     mod store_backed {
         use super::*;
         use model::hearing_work::{BriefInput, CoverageAction, HearingRevision, ReportInput};

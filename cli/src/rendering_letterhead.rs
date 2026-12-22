@@ -394,4 +394,57 @@ mod tests {
             .expect_err("a non-row body is a refusal");
         assert!(reason.contains("not a resolved letterhead row"), "{reason}");
     }
+
+    /// Each run caches under its own directory, so one test process never
+    /// reads another's row.
+    #[tokio::test]
+    async fn a_letterhead_row_that_cannot_be_read_or_cached_names_its_source() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let cache = tempfile::tempdir().unwrap();
+        std::env::set_var(super::CACHE_ROOT_ENV, cache.path());
+        let server = MockServer::start().await;
+        for (key, status, body) in [
+            ("down", 500, String::new()),
+            ("garbled", 200, "<html>".to_string()),
+            ("vesta", 200, served_row()),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/app/api/brands/{key}/letterhead")))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .mount(&server)
+                .await;
+        }
+        let base = server.uri();
+        let fetch = |key: &'static str, ci: bool| super::fetch_row(&base, None, key, ci);
+        let down = fetch("down", false).await.unwrap_err();
+        assert!(down.contains("/brands/down/letterhead: 500"), "{down}");
+        let garbled = fetch("garbled", false).await.unwrap_err();
+        assert!(
+            garbled.contains("not a resolved letterhead row"),
+            "{garbled}"
+        );
+
+        let row = fetch("vesta", false).await.unwrap().unwrap();
+        assert_eq!(row.wordmark, "Vesta Estate Planning");
+        assert!(fetch("vesta", true).await.unwrap().is_some());
+        let cached = super::cache_path(&base, "vesta").unwrap();
+        std::fs::write(&cached, "not json").unwrap();
+        let stale = fetch("vesta", true).await.unwrap_err();
+        assert!(
+            stale.starts_with("parsing the cached letterhead row"),
+            "{stale}"
+        );
+        std::fs::remove_file(&cached).unwrap();
+        std::fs::create_dir(&cached).unwrap();
+        let blocked = fetch("vesta", false).await.unwrap_err();
+        assert!(blocked.starts_with("write "), "{blocked}");
+
+        let file = cache.path().join("file");
+        std::fs::write(&file, b"plain").unwrap();
+        std::env::set_var(super::CACHE_ROOT_ENV, &file);
+        let below = super::cache_put(&base, "vesta", "{}").unwrap_err();
+        std::env::remove_var(super::CACHE_ROOT_ENV);
+        assert!(below.contains(&file.display().to_string()), "{below}");
+    }
 }

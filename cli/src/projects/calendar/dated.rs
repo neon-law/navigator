@@ -414,4 +414,51 @@ mod tests {
         report["timezone"] = json!("America/New_York");
         print(&report);
     }
+
+    /// Task rows without a Project are dropped, later Tasks are left for their own
+    /// day, and the printed agenda carries the busy window and submission time.
+    #[test]
+    fn tasks_join_the_day_they_fall_due() {
+        let (day, start, end, now) = dates(
+            "2026-11-24",
+            chrono_tz::America::New_York,
+            "2026-11-24T15:00:00Z".parse().unwrap(),
+        )
+        .unwrap();
+        let mut report = assemble(
+            day,
+            start,
+            end,
+            now,
+            Ok(json!({"complete": true, "deadlines": []})),
+            Ok(json!([])),
+        );
+        let task = |title: &str, due: Value| {
+            json!({"id": title, "title": title, "state": "todo", "due_on": due,
+                "project_code": "sample-litigation", "project_id": "p-1"})
+        };
+        let mut orphan = task("Orphan", json!("2026-11-24"));
+        orphan["project_code"] = Value::Null;
+        let mut tasks = task::HostTasks::default();
+        tasks.rows.extend([
+            orphan,
+            task("Today", json!("2026-11-24")),
+            task("Late", json!("2026-11-20")),
+            task("Later", json!("2026-12-24")),
+            task("Undated", Value::Null),
+        ]);
+        append_tasks(&mut report, "https://navigator.example.com", day, Ok(tasks));
+        let titles = |field: &str| -> Vec<String> {
+            let rows = report[field].as_array().unwrap();
+            rows.iter().map(|row| row["title"].to_string()).collect()
+        };
+        assert_eq!(titles("entries"), ["\"Today\""]);
+        assert_eq!(titles("overdue"), ["\"Late\""]);
+        assert_eq!(report["undated_tasks"][0]["count"], 1);
+        assert_eq!(report["complete"], true);
+        report["entries"][0]["submit_by"] = json!("1:00 PM");
+        report["entries"][0]["priority"] = json!(true);
+        report["entries"][0]["busy_window"] = json!(["9:00 AM", "10:00 AM"]);
+        print(&report);
+    }
 }

@@ -1110,4 +1110,27 @@ mod tests {
             .await;
         assert_eq!(run(Some(&host), true, true).await, ExitCode::FAILURE);
     }
+
+    #[tokio::test]
+    async fn a_failed_read_says_whether_the_site_was_reachable() {
+        let refused = reqwest::Client::new()
+            .get("http://127.0.0.1:1/")
+            .send()
+            .await;
+        let refused = read_failure(&refused.unwrap_err().into());
+        assert_eq!(refused["reason"], "unavailable");
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::any())
+            .respond_with(wiremock::ResponseTemplate::new(418))
+            .mount(&server)
+            .await;
+        let refused = reqwest::get(server.uri()).await.unwrap().error_for_status();
+        let refused = read_failure(&refused.unwrap_err().into());
+        assert_eq!(refused["reason"], "read_failed");
+        let other = read_failure(&anyhow::anyhow!("synthetic"));
+        assert_eq!(
+            (&other["reason"], &other["error"]),
+            (&json!("read_failed"), &json!("synthetic"))
+        );
+    }
 }

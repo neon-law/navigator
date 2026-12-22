@@ -214,9 +214,7 @@ mod tests {
 
     #[tokio::test]
     async fn seeds_converge_and_never_reprice_the_firm() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let firm_id = Uuid::new_v4();
         sqlx::query(

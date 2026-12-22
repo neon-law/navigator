@@ -853,7 +853,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn preparation_effort_defaults_and_revision_edges_follow_the_stored_row() {
-        let (options, database) = fresh_schema().await.unwrap();
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let (project_id, _) = project(&pg).await;
         let start = "2026-11-02T17:00:00+00:00";

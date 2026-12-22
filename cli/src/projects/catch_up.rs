@@ -658,6 +658,101 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
             error.contains("rebased manifest names another Project"),
             "{error}"
         );
+        let error = format!(
+            "{:#}",
+            verify_gates(&root, &host, "sample-matter")
+                .await
+                .unwrap_err()
+        );
+        assert!(error.contains("offline Project gate failed"), "{error}");
+    }
+
+    /// A working copy that already holds a conflict is listed for review path
+    /// by path before anything is fetched, and the run reports it unclean.
+    #[tokio::test]
+    async fn a_conflicted_working_copy_is_listed_for_review_before_any_fetch() {
+        let scratch = tempfile::tempdir().unwrap();
+        let workspace = scratch.path().canonicalize().unwrap();
+        let Some(_jj) = jj_fixture(&workspace).await else {
+            return;
+        };
+        let id = uuid::Uuid::new_v4();
+        let recorded = "https://forge.example.test/firm/sample-matter.git";
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"id": id, "code": "sample-matter", "status": "open", "repository_url": recorded},
+        ]))
+        .await;
+        let route = format!("/app/api/projects/{id}");
+        let remotes = serde_json::json!({"repository_remotes": {"origin": recorded}});
+        crate::projects::test_login::answer(&server, "GET", &route, 200, remotes).await;
+        let manifest = format!(
+            "project:\n  name: sample-matter\n  host: {}\n",
+            server.uri()
+        );
+        let (source, checkout) = checkout_of(&workspace, "sample-matter", &manifest).await;
+        fs::write(checkout.join("notes.md"), "Local work.\n").unwrap();
+        fs::write(source.join("notes.md"), "Reviewed work.\n").unwrap();
+        commit(&source, "Main edit").await;
+        let contested = Outcome::NeedsReview(vec!["notes.md".to_owned()]);
+        assert_eq!(rebase_working_copy(&checkout).await.unwrap(), contested);
+        fixture_command(&checkout, "git", &["remote", "set-url", "origin", recorded]).await;
+
+        assert!(!catch_up(Some(&workspace), Some(&server.uri()))
+            .await
+            .unwrap());
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.iter().any(|request| request.url.path() == route));
+        assert_eq!(
+            paths_at(&checkout, CONFLICT_PATHS).await.unwrap(),
+            ["notes.md"]
+        );
+    }
+
+    /// A conflicted file resolves to the side that carries the other, and
+    /// stays contested when either side is absent or is not a YAML mapping.
+    #[tokio::test]
+    async fn a_resolution_needs_a_yaml_mapping_on_every_side() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        init_git(root).await;
+        let pointer = "blobs/example.pdf.yaml";
+        fs::create_dir(root.join("blobs")).unwrap();
+        let mut commits = Vec::new();
+        for contents in [
+            "version: 1\n",
+            "receipt: synthetic\nversion: 1\n",
+            "- listed\n",
+        ] {
+            fs::write(root.join(pointer), contents).unwrap();
+            commit(root, "Pointer").await;
+            let head = command(root, "git", &["rev-parse", "HEAD"]).await.unwrap();
+            commits.push(head.trim().to_owned());
+        }
+        let (smaller, larger, listed) = (&commits[0], &commits[1], &commits[2]);
+        assert_eq!(
+            pointer_resolution(root, smaller, larger, pointer)
+                .await
+                .unwrap(),
+            Some(larger.as_str())
+        );
+        assert_eq!(
+            pointer_resolution(root, smaller, listed, pointer)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            pointer_resolution(root, smaller, larger, "blobs/absent.yaml")
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            manifest_resolution(root, smaller, larger, listed, pointer)
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     /// A colocated clone of a fresh origin whose `navigator.yaml` is `manifest`.
@@ -761,5 +856,31 @@ exec "${NAVIGATOR_TEST_JJ_BIN:-jj}" "$@"
                 );
             }
         }
+    }
+
+    /// With no workspace named, the current checkout supplies the Project and host.
+    #[tokio::test]
+    async fn one_checkout_is_brought_up_to_date_from_inside_it() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::one_checkout_is_brought_up_to_date_from_inside_it"
+        )) {
+            return;
+        }
+        let (server, _login) = crate::projects::test_login::site(serde_json::json!([
+            {"code": "another-matter", "status": "open"},
+            {"code": "sample-matter", "status": "open"},
+        ]))
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        assert_eq!(run(None, None).await, ExitCode::from(2));
+        let manifest = MANIFEST.replace("www.example.test", &server.uri());
+        fs::write("navigator.yaml", manifest).unwrap();
+        assert!(!catch_up(None, None).await.unwrap());
+        let asked = server.received_requests().await.unwrap();
+        assert!(!asked
+            .iter()
+            .any(|request| request.url.path().contains("another-matter")));
     }
 }

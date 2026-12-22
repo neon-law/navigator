@@ -1431,4 +1431,10 @@ mod tests {
                    "amount_cents": 125_050, "currency": "USD"})
         );
     }
+
+    #[test]
+    fn an_option_without_a_line_number_is_refused() {
+        let error = numbered("no number", 2).unwrap_err().to_string();
+        assert!(error.contains("name the line number first"), "{error}");
+    }
 }

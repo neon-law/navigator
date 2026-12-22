@@ -424,7 +424,10 @@ pub async fn update(
 
 #[cfg(test)]
 mod tests {
-    use super::{create, create_authority, first_line, update, NewAuthorityArgs};
+    use super::{
+        create, create_authority, first_line, update, update_authority, NewAuthorityArgs,
+        UpdateAuthorityArgs,
+    };
     use crate::credentials::{self, Credentials, HostCredential};
     use crate::test_paths::{Override, CREDENTIALS};
     use std::process::ExitCode;
@@ -867,5 +870,48 @@ mod tests {
         );
         let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
         assert_eq!(body["archive_base64"], "c3ludGhldGljIHN0YXR1dGUgYnl0ZXM=");
+    }
+
+    #[tokio::test]
+    async fn a_lost_request_names_its_method_and_route() {
+        let base = "http://127.0.0.1:1";
+        let _env = CredentialsEnv::logged_in(base);
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let created = create_authority(
+            Some(base),
+            &NewAuthorityArgs {
+                class: "case_law",
+                citation: "1 Sample 1",
+                title: "Cruller v. Prine",
+                short_cite: None,
+                publisher: None,
+                issued_on: None,
+                canonical_url: None,
+                checked_on: None,
+                file: file.path(),
+                content_type: None,
+            },
+        )
+        .await;
+        let error = created.err().unwrap().to_string();
+        assert_eq!(error, format!("POST {base}/app/api/authorities"));
+        let updated = update_authority(
+            Some(base),
+            &UpdateAuthorityArgs {
+                id: None,
+                citation: Some("1 Sample 1"),
+                title: None,
+                short_cite: None,
+                publisher: None,
+                issued_on: None,
+                canonical_url: None,
+                checked_on: None,
+                file: None,
+                content_type: None,
+            },
+        )
+        .await;
+        let error = updated.err().unwrap().to_string();
+        assert_eq!(error, format!("PATCH {base}/app/api/authorities"));
     }
 }

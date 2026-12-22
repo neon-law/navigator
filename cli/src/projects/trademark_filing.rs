@@ -887,4 +887,219 @@ classes:
         )
         .unwrap();
     }
+
+    const NEW_FILING_TSDR: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+    <ns2:TrademarkTransaction xmlns:ns1="http://www.wipo.int/standards/XMLSchema/ST96/Common" xmlns:ns2="http://www.wipo.int/standards/XMLSchema/ST96/Trademark">
+      <ns2:Trademark>
+    <ns1:ApplicationNumber><ns1:ApplicationNumberText>99000003</ns1:ApplicationNumberText></ns1:ApplicationNumber>
+    <ns2:ApplicationDate>2026-12-04-05:00</ns2:ApplicationDate>
+    <ns2:MarkCurrentStatusExternalDescriptionText>New application.</ns2:MarkCurrentStatusExternalDescriptionText>
+      </ns2:Trademark>
+    </ns2:TrademarkTransaction>
+    "#;
+
+    /// Write a dated ID Manual under a private cache, so `file` can quote fees.
+    async fn id_manual(root: &std::path::Path) {
+        let export = root.join("id-manual.csv");
+        std::fs::write(
+            &export,
+            "Term ID,Class,Description,Status\n009-9002,9,Downloadable mobile applications for {specify the function},A\n",
+        )
+        .unwrap();
+        std::env::set_var("XDG_CACHE_HOME", root.join(".cache"));
+        let refresh = crate::projects::trademark::TrademarkCmd::IdRefresh {
+            from: export,
+            version_date: chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
+        };
+        let refreshed = crate::projects::trademark::run(refresh).await;
+        assert_eq!(refreshed, std::process::ExitCode::SUCCESS);
+    }
+
+    /// One run walks every step to the invoice; each interruption resumes at the
+    /// step it stopped on, and a finished run changes nothing.
+    #[tokio::test]
+    async fn a_filing_run_walks_each_step_and_resumes_where_it_stopped() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_filing_run_walks_each_step_and_resumes_where_it_stopped"
+        )) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let sandbox = root.join(".sandbox");
+        let desk = super::Desk::new(Some(sandbox.clone()), None);
+        let specimen = root.join("documents/specimens/app-listing.png");
+        std::fs::create_dir_all(specimen.parent().unwrap()).unwrap();
+        std::fs::write(specimen, b"synthetic").unwrap();
+        let receipt = root.join("receipt.pdf");
+        std::fs::write(&receipt, b"%PDF-1.4 receipt").unwrap();
+        let licensed = APPLICATION.replace(
+            "accessed_on: 2026-11-30",
+            "accessed_on: 2026-11-30\n        platform_seller: Pat Example",
+        )
+            + "license:\n  kind: written_license\n  pointer: blobs/2025.01.10_license.pdf.yaml\n";
+        let first = root.join("trademarks/first.yaml");
+        std::fs::create_dir_all(first.parent().unwrap()).unwrap();
+        let submitted = || super::Submission {
+            serial: "99000003".into(),
+            receipt: receipt.clone(),
+        };
+
+        let error = super::file(root, &first, &desk, day, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), format!("read {}", first.display()));
+        std::fs::write(&first, "mark: [").unwrap();
+        let error = super::file(root, &first, &desk, day, None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("is not a Trademark Application"));
+        std::fs::write(&first, &licensed).unwrap();
+        std::env::set_var("XDG_CACHE_HOME", root.join("no-manual"));
+        let error = super::file(root, &first, &desk, day, None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("ID Manual"), "{error:#}");
+        id_manual(root).await;
+
+        // Stop at the signature screen, then wait for the lawyer.
+        for _ in 0..2 {
+            super::file(root, &first, &desk, day, Some(500), None)
+                .await
+                .unwrap();
+        }
+        let stopped = std::fs::read_to_string(&first).unwrap();
+        assert!(stopped.contains("- entry") && !stopped.contains("- submission"));
+        // The submission is recorded before the missing TSDR record stops the run.
+        let error = super::file(root, &first, &desk, day, None, Some(submitted()))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("sandbox TSDR record"),
+            "{error:#}"
+        );
+        let again = super::file(root, &first, &desk, day, None, Some(submitted())).await;
+        assert!(again.unwrap_err().to_string().contains("already recorded"));
+        std::fs::create_dir_all(sandbox.join("tsdr")).unwrap();
+        std::fs::write(sandbox.join("tsdr/sn99000003.xml"), NEW_FILING_TSDR).unwrap();
+        super::file(root, &first, &desk, day, None, None)
+            .await
+            .unwrap();
+        let done = std::fs::read_to_string(&first).unwrap();
+        assert!(done.contains("- invoice"), "{done}");
+        super::file(root, &first, &desk, day, None, None)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), done);
+
+        // A submission given up front carries one run through every step.
+        let second = root.join("trademarks/second.yaml");
+        std::fs::write(&second, &licensed).unwrap();
+        super::file(root, &second, &desk, day, Some(500), Some(submitted()))
+            .await
+            .unwrap();
+        assert!(std::fs::read_to_string(&second)
+            .unwrap()
+            .contains("- invoice"));
+
+        // A run past its submission with no serial number cannot read TSDR.
+        let unnumbered = std::fs::read_to_string(&second).unwrap();
+        let unnumbered: String = unnumbered
+            .split_inclusive('\n')
+            .filter(|line| !line.contains("serial_number:"))
+            .filter(|line| !["- import", "- task", "- invoice"].contains(&line.trim()))
+            .collect();
+        std::fs::write(&second, unnumbered).unwrap();
+        let error = super::file(root, &second, &desk, day, None, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no serial number"), "{error:#}");
+    }
+
+    /// Every read and write the import makes names the path that failed.
+    #[tokio::test]
+    async fn an_import_names_the_record_or_file_it_could_not_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let desk = super::Desk::new(Some(root.join(".sandbox")), None);
+        let path = root.join("mark.yaml");
+        let unserialled = NEW_FILING_TSDR
+            .lines()
+            .filter(|line| !line.contains("ApplicationNumber"))
+            .collect::<String>();
+        for (xml, reason) in [
+            ("not a record", "the TSDR record"),
+            (unserialled.as_str(), "names no serial number"),
+        ] {
+            let error = super::import(root, &path, xml, &desk, day)
+                .await
+                .err()
+                .unwrap();
+            assert!(error.to_string().contains(reason), "{error:#}");
+        }
+        std::fs::write(&path, "mark: [").unwrap();
+        let error = super::import(root, &path, NEW_FILING_TSDR, &desk, day).await;
+        assert!(error
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("is not a Trademark Application"));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let error = super::import(root, &path, NEW_FILING_TSDR, &desk, day).await;
+        assert_eq!(
+            error.err().unwrap().to_string(),
+            format!("read {}", path.display())
+        );
+        let error = super::write_application(&path, &application()).unwrap_err();
+        assert_eq!(error.to_string(), format!("write {}", path.display()));
+
+        let folder = root.join("documents").join(super::RECORD_FOLDER);
+        let taken = folder.join("2026.12.05_note.md");
+        std::fs::create_dir_all(&taken).unwrap();
+        let error = super::stage_document(root, "note", "md", b"x", day).unwrap_err();
+        assert_eq!(error.to_string(), format!("write {}", taken.display()));
+        std::fs::create_dir(root.join("tasks.jsonl")).unwrap();
+        let error = super::append(root, "tasks.jsonl", &[]).unwrap_err();
+        assert_eq!(error.to_string(), "open sandbox tasks.jsonl");
+    }
+
+    /// The signed-in desk opens the Task and queues the proposals on the site.
+    #[tokio::test]
+    async fn the_live_desk_writes_tasks_and_proposals_to_the_site() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_live_desk_writes_tasks_and_proposals_to_the_site"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::now_v7();
+        let (server, _login) =
+            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "acme"}]))
+                .await;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            format!("project:\n  host: {}\n  name: acme\n", server.uri()),
+        )
+        .unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"items": []})),
+            )
+            .mount(&server)
+            .await;
+        let desk = super::Desk::new(None, Some(server.uri()));
+        let due = chrono::NaiveDate::from_ymd_opt(2030, 3, 4).unwrap();
+        desk.open_task("Synthetic task", due, "Body").await.unwrap();
+        desk.queue_deadlines(vec![
+            serde_json::json!({"request_id": id, "draft": {"title": "Synthetic"}}),
+        ])
+        .await
+        .unwrap();
+    }
 }

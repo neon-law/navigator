@@ -78,8 +78,8 @@ pub(crate) async fn activate_application(pg: &PostgresDb) {
     }
 }
 
-pub(crate) async fn notation_fixture() -> Option<(PostgresDb, Uuid, Uuid)> {
-    let (options, database) = fresh_schema().await?;
+pub(crate) async fn notation_fixture() -> (PostgresDb, Uuid, Uuid) {
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     let jurisdiction = Uuid::now_v7();
     let entity_type = Uuid::now_v7();
@@ -114,7 +114,7 @@ pub(crate) async fn notation_fixture() -> Option<(PostgresDb, Uuid, Uuid)> {
         .bind(template).execute(pg.pool()).await.unwrap();
     sqlx::query("INSERT INTO notation(id,template_id,person_id,project_id,state) VALUES ($1,$2,$3,$4,'END')")
         .bind(notation).bind(template).bind(person).bind(project).execute(pg.pool()).await.unwrap();
-    Some((pg, project, notation))
+    (pg, project, notation)
 }
 
 pub(crate) fn test_postgres() -> (PgConnectOptions, String) {
@@ -130,7 +130,7 @@ pub(crate) fn test_postgres() -> (PgConnectOptions, String) {
 }
 
 /// A fresh database holding only the canonical schema.
-pub(crate) async fn fresh_schema() -> Option<(PgConnectOptions, String)> {
+pub(crate) async fn fresh_schema() -> (PgConnectOptions, String) {
     let (options, admin_database) = test_postgres();
     let admin = sqlx::PgPool::connect_with(options.clone().database(&admin_database))
         .await
@@ -162,7 +162,7 @@ pub(crate) async fn fresh_schema() -> Option<(PgConnectOptions, String)> {
     // application session; test sessions connect as the superuser, so the
     // equivalent rides on the connect options.
     let options = options.options([("session_preload_libraries", "age")]);
-    Some((options, database))
+    (options, database)
 }
 
 pub(crate) async fn connect(options: &PgConnectOptions, database: &str) -> PostgresDb {

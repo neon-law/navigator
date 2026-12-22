@@ -1170,4 +1170,132 @@ mod tests {
         assert_eq!(run(None, Some("sample"), true).await, ExitCode::SUCCESS);
         assert_eq!(run(None, Some("absent"), false).await, ExitCode::FAILURE);
     }
+
+    #[test]
+    fn a_checkout_with_an_unreadable_filing_folder_is_not_read_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(!has_filings(root).unwrap());
+        std::fs::create_dir(root.join("documents")).unwrap();
+        let folder = root.join("documents/Docket Filings");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(".DS_Store"), b"x").unwrap();
+        assert!(!has_filings(root).unwrap());
+        std::fs::create_dir(root.join("blobs")).unwrap();
+        let asset = uuid::Uuid::now_v7();
+        std::fs::write(root.join("blobs/letter.pdf.yaml"), pointer_yaml(asset)).unwrap();
+        assert!(!has_filings(root).unwrap());
+        let filed = pointer_yaml(asset).replace("kind: letter", "kind: pleading");
+        std::fs::write(root.join("blobs/letter.pdf.yaml"), filed).unwrap();
+        assert!(has_filings(root).unwrap());
+        std::fs::write(folder.join("order.pdf"), b"%PDF").unwrap();
+        assert!(has_filings(root).unwrap());
+    }
+
+    #[test]
+    fn a_resolved_filing_prints_its_new_name() {
+        let row = |new_name: Option<&str>, exempt| Row {
+            old_slug: "di-1-order.pdf".into(),
+            new_name: new_name.map(str::to_owned),
+            reason: None,
+            exempt,
+        };
+        let text = render(&[
+            row(Some("DKT 0001 - Order.pdf"), false),
+            row(None, true),
+            row(None, false),
+        ]);
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "di-1-order.pdf -> DKT 0001 - Order.pdf",
+                "di-1-order.pdf -> EXEMPT: unknown",
+                "di-1-order.pdf -> UNRESOLVED: unknown",
+                "3 filing(s), 1 unresolved; nothing was renamed",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn linking_a_document_in_its_checkout_renames_refiles_and_refuses_an_occupied_name() {
+        use crate::projects::test_login::answer;
+        let asset = uuid::Uuid::now_v7();
+        let target = "DKT 0001 - Order.pdf";
+        let document = |slug: Value, folder: Value| {
+            json!([{
+                "id": asset, "byte_size": 4, "sha256_hex": "a".repeat(64), "filename": "order.pdf",
+                "kind": "letter", "visibility": "internal", "slug": slug, "folder": folder,
+                "inserted_at": "2026-01-01T00:00:00Z"
+            }])
+        };
+        let row = json!({"entry_number": "1", "title": "Order", "document_asset_id": asset});
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let (_server, login, c) = docket_site(document(json!(null), json!(null)), json!([])).await;
+        let error = name_linked_document(&c, &row, root).await.unwrap_err();
+        assert!(
+            error.to_string().contains("no Document Identity"),
+            "{error:#}"
+        );
+        let other = json!({"entry_number": "1", "title": "Order", "document_asset_id": "absent"});
+        let error = name_linked_document(&c, &other, root).await.unwrap_err();
+        assert!(
+            error.to_string().contains("absent from Project"),
+            "{error:#}"
+        );
+        drop(login);
+
+        // Outside its checkout the document is renamed and refiled on the site alone.
+        let (server, login, c) =
+            docket_site(document(json!("order.pdf"), json!(null)), json!([])).await;
+        let route = format!("/app/api/projects/{}/documents/{asset}", c.project_id);
+        answer(&server, "PATCH", &route, 200, json!({"slug": target})).await;
+        name_linked_document(&c, &row, root).await.unwrap();
+        let sent = server.received_requests().await.unwrap();
+        let patched = sent
+            .iter()
+            .filter(|request| request.method.as_str() == "PATCH")
+            .count();
+        assert_eq!(patched, 2, "one rename and one folder change");
+        drop(login);
+
+        // In its checkout an occupied destination stops the move.
+        let (server, _login, c) =
+            docket_site(document(json!(target), json!("Docket Filings")), json!([])).await;
+        let manifest = format!("project:\n  host: {}\n  name: sample\n", server.uri());
+        std::fs::write(root.join("navigator.yaml"), manifest).unwrap();
+        name_linked_document(&c, &row, root).await.unwrap();
+        std::fs::create_dir(root.join("blobs")).unwrap();
+        let pointer = root.join(format!("blobs/{target}.yaml"));
+        std::fs::write(&pointer, pointer_yaml(asset)).unwrap();
+        let filed = root.join("documents/Docket Filings").join(target);
+        std::fs::create_dir_all(filed.parent().unwrap()).unwrap();
+        std::fs::write(&filed, b"older").unwrap();
+        let error = name_linked_document(&c, &row, root).await.unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error:#}");
+        assert_eq!(std::fs::read(&filed).unwrap(), b"older");
+        std::fs::remove_file(&filed).unwrap();
+        name_linked_document(&c, &row, root).await.unwrap();
+        let moved = crate::document_sync::read_pointer(&pointer)
+            .unwrap()
+            .unwrap();
+        assert!(moved.matter_folder().is(MatterFolder::DocketFilings));
+        name_linked_document(&c, &row, root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn entries_without_a_document_or_a_number_leave_a_reconcile_clean() {
+        let (_server, _login, c) = docket_site(json!([]), json!([])).await;
+        let dir = tempfile::tempdir().unwrap();
+        let asset = uuid::Uuid::now_v7();
+        let rows = [
+            json!({"entry_number": "1", "title": "Order"}),
+            json!({"entry_number": null, "title": "Motion", "document_asset_id": asset}),
+        ];
+        apply_names(&c, dir.path(), &[], &rows).await.unwrap();
+        let twice = [rows[1].clone(), rows[1].clone()];
+        let error = apply_names(&c, dir.path(), &[], &twice).await.unwrap_err();
+        assert!(error.to_string().contains("link one document"), "{error:#}");
+    }
 }

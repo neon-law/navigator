@@ -1994,4 +1994,138 @@ mod tests {
         let value = deadline_value("https://example.test", &project, &row, chrono_tz::UTC);
         assert_eq!(value["project_status"], "closed");
     }
+
+    fn trial_day(series: Uuid, due_at: &str) -> Deadline {
+        let mut row = deadline(due_at, "open");
+        row.category = Some("trial_day".into());
+        row.calendar_role = "appearance".into();
+        row.hearing = serde_json::from_value(json!({
+                "duration_minutes": 60, "location": null,
+                "appearance": {"kind": "trial_day", "day": {"series_id": series, "number": 1, "total": 2}},
+            }))
+            .unwrap();
+        row
+    }
+
+    #[test]
+    fn closed_and_unreadable_deadlines_carry_no_scheduling_times() {
+        let closed = deadline("2030-05-06T17:00:00Z", "complete");
+        assert_eq!(scheduling_times(&closed), (None, None));
+        let unreadable = deadline("not-an-instant", "open");
+        assert_eq!(scheduling_times(&unreadable), (None, None));
+        let filing = deadline("2030-05-06T17:00:00Z", "open");
+        assert!(scheduling_times(&filing).1.is_none());
+        let (submit_by, busy) = scheduling_times(&trial_day(Uuid::nil(), "2030-05-06T17:00:00Z"));
+        assert!(submit_by.is_none());
+        assert!(busy.is_some());
+        let mut hearing = trial_day(Uuid::nil(), "2030-05-06T17:00:00Z");
+        hearing.category = Some("hearing".into());
+        hearing.hearing_policy = Some(HearingPolicy::default());
+        assert!(scheduling_times(&hearing).1.is_some());
+    }
+
+    #[test]
+    fn trial_days_group_by_series_and_appear_in_date_order() {
+        let now = "2030-03-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let project = project("synthetic");
+        let value = |row: &Deadline| deadline_value("", &project, row, chrono_tz::UTC);
+        let groups = upcoming_appearances(
+            &[
+                value(&trial_day(first, "2030-07-09T10:00:00Z")),
+                value(&trial_day(second, "2030-06-09T10:00:00Z")),
+                value(&trial_day(second, "2030-06-10T10:00:00Z")),
+            ],
+            now,
+        );
+        let series = |index: usize| groups[index]["days"][0]["trial_day"]["series_id"].clone();
+        assert_eq!(series(0), json!(second));
+        assert_eq!(groups[0]["days"].as_array().unwrap().len(), 2);
+        assert_eq!(series(1), json!(first));
+    }
+
+    #[test]
+    fn a_hearing_with_an_unreadable_time_is_left_out_of_the_day_count() {
+        let row =
+            |due_at: &str| json!({"status": "open", "hearing_mode": "remote", "due_at": due_at});
+        let days = hearing_days(
+            &[row("not-an-instant"), row("2030-05-06T17:00:00Z")],
+            chrono_tz::UTC,
+        );
+        assert_eq!(days.as_array().unwrap().len(), 1);
+        assert_eq!(days[0]["count"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_with_no_reason_names_its_status() {
+        let server = wiremock::MockServer::start().await;
+        crate::projects::test_login::answer(&server, "GET", "/rows", 418, json!({})).await;
+        let client = reqwest::Client::new();
+        let error = list::<Value>(&client, format!("{}/rows", server.uri()), "t")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("HTTP 418"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_window_reads_a_civil_due_date_by_its_own_calendar_day() {
+        let project = Uuid::new_v4();
+        let row = |due_at: &str, date: Option<&str>| {
+            json!({"id": Uuid::new_v4(), "project_id": project, "due_at": due_at, "status": "open",
+                    "due_on": date.map(|date| json!({"date": date, "timezone": "America/Los_Angeles"}))})
+        };
+        let server = wiremock::MockServer::start().await;
+        let start = DateTime::parse_from_rfc3339("2030-05-06T00:00:00-07:00").unwrap();
+        let end = DateTime::parse_from_rfc3339("2030-05-07T00:00:00-07:00").unwrap();
+        let body = json!({"projects": [
+            {"id": project, "code": "synthetic-window", "name": "Window", "status": "open"},
+        ], "deadlines": [
+            row("2030-05-07T06:59:59Z", Some("2030-05-06")),
+            row("2030-05-09T06:59:59Z", Some("2030-05-08")),
+            row("2030-05-06T17:00:00Z", None),
+        ]});
+        crate::projects::test_login::answer(&server, "GET", INVENTORY_PATH, 200, body).await;
+        let rows = window_rows(&server.uri(), "test-token", None, start, end)
+            .await
+            .unwrap();
+        let due: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["due_at"].as_str().unwrap())
+            .collect();
+        assert_eq!(due, ["2030-05-06T17:00:00Z", "2030-05-07T06:59:59Z"]);
+    }
+
+    #[tokio::test]
+    async fn an_overdue_brief_prints_the_scheduling_lines_above_the_table() {
+        let project = Uuid::new_v4();
+        let mut row = json!(null);
+        let mut inventory = json!({"projects": [
+                {"id": project, "code": "synthetic-late", "name": "Late", "status": "open"},
+            ], "work_schedule": {"working_hours": [
+                {"start": "2030-05-06T16:00:00Z", "end": "2030-05-06T20:00:00Z"}
+            ], "schedule": {"allocations": [], "at_risk": []}}});
+        row["id"] = json!(Uuid::new_v4());
+        row["project_id"] = json!(project);
+        row["due_at"] = json!("2020-05-03T12:00:00Z");
+        row["status"] = json!("open");
+        inventory["deadlines"] = json!([row]);
+        let server = site(inventory).await;
+        let filters = Filters {
+            overdue: true,
+            status: "complete".into(),
+            ..Filters::default()
+        };
+        let now = "2030-05-06T08:00:00Z".parse().unwrap();
+        let zone = chrono_tz::UTC;
+        let (text, complete) = render_host(&server.uri(), "test-token", &filters, now, zone, false)
+            .await
+            .unwrap();
+        assert!(complete);
+        assert!(text.contains("hours available"), "{text}");
+        assert!(text.contains("synthetic-late"), "{text}");
+        let asked = &server.received_requests().await.unwrap()[0];
+        assert!(asked.url.query().unwrap().contains("status=open"));
+    }
 }

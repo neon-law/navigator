@@ -531,4 +531,24 @@ mod tests {
             ExitCode::from(2)
         );
     }
+
+    #[tokio::test]
+    async fn a_host_that_goes_away_names_the_request_that_was_lost() {
+        let base = "http://127.0.0.1:1";
+        let _login = crate::test_paths::stored_login(base);
+        let error = upload_to_host(base, "logo.svg", LOGO, "image/svg+xml", "digest").await;
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.starts_with("POST http://127.0.0.1:1/"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn preparing_an_absent_video_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let action = AssetAction::PrepareVideo {
+            input: dir.path().join("absent.mov"),
+            output: dir.path().join("out.mp4"),
+        };
+        assert_eq!(run(action).await, ExitCode::FAILURE);
+        assert!(!dir.path().join("out.mp4").exists());
+    }
 }

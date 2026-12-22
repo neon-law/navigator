@@ -2,9 +2,9 @@ use super::*;
 use crate::postgres::fixtures::{connect, fresh_schema};
 
 /// A PostgreSQL-only fixture for matter-record accessor tests.
-pub(crate) async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+pub(crate) async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 /// Create a Project and the minimum relational parents it needs.
@@ -81,9 +81,7 @@ fn a_tagged_link_round_trips() {
 
 #[tokio::test]
 async fn the_accessor_refuses_unregistered_tables_and_columns() {
-    let Some((options, database)) = fresh_schema().await else {
-        return;
-    };
+    let (options, database) = fresh_schema().await;
     let pg = connect(&options, &database).await;
     assert!(matches!(
         select::<Value>(&pg, "person", serde_json::json!({}), &[]).await,

@@ -41,9 +41,7 @@ async fn other_firm(pg: &PostgresDb, like_entity: Uuid) -> Uuid {
 
 #[tokio::test]
 async fn a_sparse_update_writes_only_the_named_columns() {
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let created = records::create_on(&pg, &input).await.unwrap();
     let assigned = "2026-11-02".parse().unwrap();
     let updated = records::update_on(
@@ -89,9 +87,7 @@ async fn a_sparse_update_writes_only_the_named_columns() {
 
 #[tokio::test]
 async fn a_brand_change_within_the_firm_refuses_a_brand_another_firm_wears() {
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let firm = input.firm_id.unwrap();
     let created = records::create_on(&pg, &input).await.unwrap();
     wear(&pg, firm, "second-brand").await;
@@ -132,9 +128,7 @@ async fn a_brand_change_within_the_firm_refuses_a_brand_another_firm_wears() {
 
 #[tokio::test]
 async fn opening_a_matter_writes_the_project_and_both_dri_rows_together() {
-    let Some(Fixture { pg, input }) = fixture().await else {
-        return;
-    };
+    let Fixture { pg, input } = fixture().await;
     let firm = input.firm_id.unwrap();
     let lawyer = insert_person(&pg, "lawyer").await;
     let client = insert_person(&pg, "client").await;

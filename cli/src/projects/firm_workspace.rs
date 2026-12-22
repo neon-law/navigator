@@ -327,4 +327,83 @@ mod tests {
             }
         }
     }
+
+    /// Each inconsistency in the synced binding stops composition with its reason;
+    /// a library held in the rules checkout itself is read from there.
+    #[test]
+    fn an_inconsistent_firm_binding_is_refused_with_its_reason() {
+        use super::super::lifecycle::git;
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let project = root.join("matter");
+        let firm = root.join(".firm/sample-firm");
+        for dir in [&project, &firm] {
+            fs::create_dir_all(dir).unwrap();
+            assert!(git(dir, &["init", "-q"]).unwrap().status.success());
+        }
+        fs::write(project.join("navigator.yaml"), "firm: sample-firm\n").unwrap();
+        let letter = "---\nkind: letter\n---\n{{> example}}\n";
+        let draft = project.join("draft.md");
+        fs::write(&draft, letter).unwrap();
+        assert!(compose_project_draft(&draft, letter).unwrap().is_none());
+
+        let binding = project.join("AGENTS.override.md");
+        let bind = |firm: &str| fs::write(&binding, format!("<!-- navigator: Firm {firm} -->\n"));
+        bind("sample-firm").unwrap();
+        // No library is synced yet: the rules checkout has no origin.
+        assert!(super::project_clauses(&project).unwrap().is_empty());
+        let url = "https://forge.example.test/sample-firm/library.git";
+        assert!(git(&firm, &["remote", "add", "origin", url])
+            .unwrap()
+            .status
+            .success());
+        assert!(super::project_clauses(&project).unwrap().is_empty());
+
+        let library = firm.join(CLAUSES);
+        fs::create_dir_all(&library).unwrap();
+        let error = super::project_clauses(&project).unwrap_err();
+        assert!(
+            error.to_string().contains("must be a regular file"),
+            "{error:#}"
+        );
+        fs::remove_dir(&library).unwrap();
+        fs::write(&library, b"\xff").unwrap();
+        let error = super::project_clauses(&project).unwrap_err();
+        assert!(
+            error.to_string().contains("read the synced Firm Library"),
+            "{error:#}"
+        );
+        let outside = workspace.path().join("elsewhere");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("library.yaml"), "{}\n").unwrap();
+        fs::remove_dir_all(firm.join("clauses")).unwrap();
+        std::os::unix::fs::symlink(&outside, firm.join("clauses")).unwrap();
+        let error = super::project_clauses(&project).unwrap_err();
+        assert!(
+            error.to_string().contains("must stay in the synced"),
+            "{error:#}"
+        );
+
+        let declared = "project:\n  host: site.example.test\n  name: matter\n  firm: other-firm\n";
+        fs::write(project.join("navigator.yaml"), declared).unwrap();
+        let error = super::project_clauses(&project).unwrap_err();
+        assert!(error.to_string().contains("disagrees with"), "{error:#}");
+        let rules = project.join(".claude/rules");
+        fs::create_dir_all(rules.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &rules).unwrap();
+        let error = super::project_clauses(&project).unwrap_err();
+        assert!(error.to_string().contains("must stay inside"), "{error:#}");
+        fs::remove_file(&rules).unwrap();
+        fs::create_dir(&rules).unwrap();
+        std::os::unix::fs::symlink(
+            "../../../.firm/other-firm/AGENTS.md",
+            rules.join("AGENTS.md"),
+        )
+        .unwrap();
+        let error = super::project_clauses(&project).unwrap_err();
+        assert!(
+            error.to_string().contains("inconsistent local Firm links"),
+            "{error:#}"
+        );
+    }
 }

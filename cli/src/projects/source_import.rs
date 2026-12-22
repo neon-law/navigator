@@ -430,4 +430,20 @@ mod tests {
             ExitCode::SUCCESS
         );
     }
+
+    #[test]
+    fn only_a_checkout_of_utf8_text_can_be_imported() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = tree_from_checkout(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("is not a Git checkout"), "{error}");
+        assert!(tree_from_checkout(&dir.path().join("gone")).is_err());
+        let init = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status();
+        assert!(init.unwrap().success());
+        std::fs::write(dir.path().join("image.bin"), [0xff, 0xfe]).unwrap();
+        let error = tree_from_checkout(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("image.bin is not UTF-8 text"), "{error}");
+    }
 }

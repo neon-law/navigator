@@ -898,3 +898,133 @@ mod upload_limit_tests {
             .all(|category| !category.label().is_empty()));
     }
 }
+
+#[cfg(test)]
+mod execution_record_tests {
+    use super::{
+        AttestedMethod, Evidence, EvidenceConfidence, EvidenceError, Notarization,
+        NotarizationError, NotarizationMethod, SigningMethod,
+    };
+
+    fn day(day: u32) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 11, day).unwrap()
+    }
+
+    #[test]
+    fn signing_methods_parse_their_stored_spelling_and_describe_execution() {
+        for (method, stored, how) in [
+            (SigningMethod::WetInk, "wet_ink", "Signed in wet ink"),
+            (
+                SigningMethod::Docusign,
+                "docusign",
+                "Signed through DocuSign",
+            ),
+            (
+                SigningMethod::DropboxSign,
+                "dropbox_sign",
+                "Signed through Dropbox Sign",
+            ),
+            (
+                SigningMethod::EmailedPdf,
+                "emailed_pdf",
+                "Signed on an emailed PDF",
+            ),
+            (
+                SigningMethod::DocusignCountersign,
+                "docusign_countersign",
+                "Signed by hand, countersigned through DocuSign",
+            ),
+        ] {
+            assert_eq!(SigningMethod::parse(stored), Some(method));
+            assert_eq!(method.signed_how(), how);
+        }
+        assert_eq!(SigningMethod::parse("WET_INK"), None);
+    }
+
+    #[test]
+    fn attested_methods_map_onto_the_signing_method_they_describe() {
+        for (method, stored, signing) in [
+            (AttestedMethod::WetInk, "wet_ink", SigningMethod::WetInk),
+            (
+                AttestedMethod::EmailedPdf,
+                "emailed_pdf",
+                SigningMethod::EmailedPdf,
+            ),
+            (
+                AttestedMethod::DocusignCountersign,
+                "docusign_countersign",
+                SigningMethod::DocusignCountersign,
+            ),
+        ] {
+            assert_eq!(AttestedMethod::parse(stored), Some(method));
+            assert_eq!(method.signing_method(), signing);
+        }
+        assert_eq!(AttestedMethod::parse("docusign"), None);
+    }
+
+    #[test]
+    fn notarizations_need_a_state_code_a_county_and_a_commission_in_force() {
+        assert_eq!(
+            NotarizationMethod::parse("in_person"),
+            Some(NotarizationMethod::InPerson)
+        );
+        assert_eq!(
+            NotarizationMethod::parse("remote_online"),
+            Some(NotarizationMethod::RemoteOnline)
+        );
+        assert_eq!(NotarizationMethod::parse("online"), None);
+        let valid = Notarization {
+            method: NotarizationMethod::InPerson,
+            acknowledged_on: day(10),
+            state: "NV".into(),
+            county: "Clark".into(),
+            commission_expires: day(10),
+        };
+        assert_eq!(valid.validate(), Ok(()));
+        for state in ["nv", "NEV", "N1"] {
+            let notarization = Notarization {
+                state: state.into(),
+                ..valid.clone()
+            };
+            assert_eq!(
+                notarization.validate(),
+                Err(NotarizationError::State(state.into()))
+            );
+        }
+        let blank_county = Notarization {
+            county: " ".into(),
+            ..valid.clone()
+        };
+        assert_eq!(blank_county.validate(), Err(NotarizationError::County));
+        let lapsed = Notarization {
+            commission_expires: day(9),
+            ..valid
+        };
+        assert_eq!(lapsed.validate(), Err(NotarizationError::CommissionExpired));
+    }
+
+    #[test]
+    fn evidence_refuses_a_blank_source_or_claim_reference() {
+        for (confidence, stored) in [
+            (EvidenceConfidence::Exact, "exact"),
+            (EvidenceConfidence::Inferred, "inferred"),
+            (EvidenceConfidence::Unknown, "unknown"),
+        ] {
+            assert_eq!(EvidenceConfidence::parse(stored), Some(confidence));
+        }
+        assert_eq!(EvidenceConfidence::parse("certain"), None);
+        assert_eq!(Evidence::default().validate(), Ok(()));
+        let recorded = Evidence {
+            dated_at: Some(day(3)),
+            source: Some("Email from the client".into()),
+            confidence: Some(EvidenceConfidence::Exact),
+            supports: vec!["Count II".into(), " ".into()],
+        };
+        assert_eq!(recorded.validate(), Err(EvidenceError::Claim(1)));
+        let blank_source = Evidence {
+            source: Some(" ".into()),
+            ..Evidence::default()
+        };
+        assert_eq!(blank_source.validate(), Err(EvidenceError::Source));
+    }
+}

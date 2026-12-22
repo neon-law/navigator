@@ -2,9 +2,9 @@ use super::postgres;
 use super::*;
 use crate::postgres::fixtures::{connect, fresh_schema};
 
-async fn database() -> Option<PostgresDb> {
-    let (options, database) = fresh_schema().await?;
-    Some(connect(&options, &database).await)
+async fn database() -> PostgresDb {
+    let (options, database) = fresh_schema().await;
+    connect(&options, &database).await
 }
 
 /// A synthetic Person row for a transcript's owner.
@@ -32,7 +32,7 @@ fn new_turn(person_id: Uuid, kind: TurnKind, content: &str) -> NewTurn {
 
 #[tokio::test]
 async fn history_is_the_owners_turns_in_append_order_and_purge_removes_them() {
-    let Some(pg) = database().await else { return };
+    let pg = database().await;
     let owner = person(&pg).await;
     let stranger = person(&pg).await;
     let mut appended = Vec::new();

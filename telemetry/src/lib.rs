@@ -1964,40 +1964,13 @@ mod tests {
 
     #[test]
     fn funnel_events_have_the_declared_fields_and_no_content_fields() {
-        use std::sync::{Arc, Mutex};
-        use tracing_subscriber::fmt::MakeWriter;
-
-        #[derive(Clone)]
-        struct Buffer(Arc<Mutex<Vec<u8>>>);
-
-        impl std::io::Write for Buffer {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0
-                    .lock()
-                    .expect("capture lock")
-                    .extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        impl<'a> MakeWriter<'a> for Buffer {
-            type Writer = Buffer;
-
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
-
-        let output = Arc::new(Mutex::new(Vec::new()));
+        let output = Buf::default();
+        let sink = output.clone();
         let subscriber = tracing_subscriber::fmt()
             .json()
             .without_time()
             .with_ansi(false)
-            .with_writer(Buffer(output.clone()))
+            .with_writer(move || sink.clone())
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
@@ -2029,8 +2002,8 @@ mod tests {
             });
         });
 
-        let rendered = String::from_utf8(output.lock().expect("capture lock").clone())
-            .expect("capture is UTF-8");
+        let rendered =
+            String::from_utf8(output.0.lock().expect("buf").clone()).expect("capture is UTF-8");
         let lines: Vec<serde_json::Value> = rendered
             .lines()
             .map(|line| serde_json::from_str(line).expect("funnel event is JSON"))
@@ -2077,10 +2050,11 @@ mod tests {
             .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
             .find(|metric| metric.name() == super::FUNNEL_STEP)
             .expect("funnel metric is registered");
-        let AggregatedMetrics::U64(sum) = metric.data() else {
-            panic!("funnel metric is not a sum");
-        };
-        let rendered = format!("{sum:?}");
+        assert!(
+            matches!(metric.data(), AggregatedMetrics::U64(_)),
+            "funnel metric is not a sum"
+        );
+        let rendered = format!("{:?}", metric.data());
         assert!(rendered.contains("value: 1"), "counter value: {rendered}");
         assert!(
             rendered.contains("step") && rendered.contains("funnel.review_entered"),
@@ -2115,10 +2089,11 @@ mod tests {
                 .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
                 .find(|metric| metric.name() == name)
                 .unwrap_or_else(|| panic!("{name} is registered"));
-            let AggregatedMetrics::U64(sum) = metric.data() else {
-                panic!("{name} is not a sum");
-            };
-            format!("{sum:?}")
+            assert!(
+                matches!(metric.data(), AggregatedMetrics::U64(_)),
+                "{name} is not a sum"
+            );
+            format!("{:?}", metric.data())
         };
         let run = rendered(super::ARCHIVES_RUN);
         assert!(run.contains("value: 1") && run.contains("failed"), "{run}");
@@ -2156,10 +2131,11 @@ mod tests {
                 .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
                 .find(|metric| metric.name() == name)
                 .unwrap_or_else(|| panic!("{name} is registered"));
-            let AggregatedMetrics::U64(sum) = metric.data() else {
-                panic!("{name} is not a sum");
-            };
-            format!("{sum:?}")
+            assert!(
+                matches!(metric.data(), AggregatedMetrics::U64(_)),
+                "{name} is not a sum"
+            );
+            format!("{:?}", metric.data())
         };
         let run = rendered(super::NIGHTLY_PROJECT_UPDATE_RUN);
         assert!(
@@ -2178,40 +2154,13 @@ mod tests {
 
     #[test]
     fn auth_events_have_the_declared_fields_and_no_identity_fields() {
-        use std::sync::{Arc, Mutex};
-        use tracing_subscriber::fmt::MakeWriter;
-
-        #[derive(Clone)]
-        struct Buffer(Arc<Mutex<Vec<u8>>>);
-
-        impl std::io::Write for Buffer {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0
-                    .lock()
-                    .expect("capture lock")
-                    .extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        impl<'a> MakeWriter<'a> for Buffer {
-            type Writer = Buffer;
-
-            fn make_writer(&'a self) -> Self::Writer {
-                self.clone()
-            }
-        }
-
-        let output = Arc::new(Mutex::new(Vec::new()));
+        let output = Buf::default();
+        let sink = output.clone();
         let subscriber = tracing_subscriber::fmt()
             .json()
             .without_time()
             .with_ansi(false)
-            .with_writer(Buffer(output.clone()))
+            .with_writer(move || sink.clone())
             .finish();
 
         tracing::subscriber::with_default(subscriber, || {
@@ -2245,8 +2194,8 @@ mod tests {
             });
         });
 
-        let rendered = String::from_utf8(output.lock().expect("capture lock").clone())
-            .expect("capture is UTF-8");
+        let rendered =
+            String::from_utf8(output.0.lock().expect("buf").clone()).expect("capture is UTF-8");
         let lines: Vec<serde_json::Value> = rendered
             .lines()
             .map(|line| serde_json::from_str(line).expect("auth event is JSON"))
@@ -2309,10 +2258,11 @@ mod tests {
             .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
             .find(|metric| metric.name() == AUTH_SIGN_IN)
             .expect("auth metric is registered");
-        let AggregatedMetrics::U64(sum) = metric.data() else {
-            panic!("auth metric is not a sum");
-        };
-        let rendered = format!("{sum:?}");
+        assert!(
+            matches!(metric.data(), AggregatedMetrics::U64(_)),
+            "auth metric is not a sum"
+        );
+        let rendered = format!("{:?}", metric.data());
         assert!(rendered.contains("value: 1"), "counter value: {rendered}");
         assert!(
             rendered.contains("provider")
@@ -2581,9 +2531,13 @@ mod tests {
         assert!(matches!(config, OtlpExportConfig::Collector { .. }));
 
         let providers = build_export_providers(&config, "telemetry-test", None);
-        let _ = providers.tracer.shutdown();
-        let _ = providers.meter.shutdown();
-        let _ = providers.logger.shutdown();
+        // The guard flushes and shuts down all three providers.
+        super::TelemetryGuard {
+            tracer: Some(providers.tracer),
+            meter: Some(providers.meter),
+            logger: Some(providers.logger),
+        }
+        .shutdown();
     }
 
     /// The cross-service propagation contract, fully offline: a known span

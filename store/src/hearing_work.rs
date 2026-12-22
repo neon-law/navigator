@@ -299,3 +299,249 @@ async fn save(
         .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support;
+
+    async fn lawyer(pg: &PostgresDb, project: Option<Uuid>) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO person (id,name,email,role) VALUES ($1,'Synthetic Lawyer',$2,'lawyer')",
+        )
+        .bind(id)
+        .bind(format!("{id}@example.com"))
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        if let Some(project) = project {
+            sqlx::query(
+                "INSERT INTO person_project_role (person_id,project_id,participation) VALUES ($1,$2,'lawyer')",
+            )
+            .bind(id)
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        }
+        id
+    }
+
+    async fn hearing(pg: &PostgresDb, project: Uuid, owner: Uuid) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO project_deadlines
+             (id, project_id, title, owner_person_id, due_at, authority_kind, authority, source,
+              status, calendar_role, category, hearing, inserted_at, updated_at)
+             VALUES ($1,$2,'Synthetic status conference',$3,'2030-01-01T20:00:00Z','court_order',
+              'Synthetic scheduling order','synthetic review','open','firm','hearing',
+              '{\"duration_minutes\": 45}','2026-12-01T12:00:00Z','2026-12-01T12:00:00Z')",
+        )
+        .bind(id)
+        .bind(project)
+        .bind(owner)
+        .execute(pg.pool())
+        .await
+        .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One Hearing is walked from objectives through its outcome report.
+    async fn a_hearing_is_prepared_by_its_responsible_lawyer_and_reported_by_whoever_appears() {
+        test_support::with_required_postgres(async {
+            let db = crate::application_store::ApplicationStore::uninitialized();
+            let project = test_support::seed_project_on_firm(&db, None, "Synthetic hearing")
+                .await
+                .id;
+            let pg = PostgresDb::application().await.unwrap();
+            let owner = lawyer(&pg, Some(project)).await;
+            let substitute = lawyer(&pg, Some(project)).await;
+            let second_chair = lawyer(&pg, Some(project)).await;
+            let outsider = lawyer(&pg, None).await;
+            let deadline = hearing(&pg, project, owner).await;
+            let before: DateTime<Utc> = "2029-12-31T20:00:00Z".parse().unwrap();
+            let started: DateTime<Utc> = "2030-01-01T20:00:00Z".parse().unwrap();
+            let lines = || vec![" Confirm the trial date ".to_owned()];
+
+            assert!(matches!(
+                objectives(&pg, project, deadline, substitute, lines(), before, false).await,
+                Err(Error::Forbidden)
+            ));
+            assert!(matches!(
+                objectives(&pg, project, Uuid::now_v7(), owner, lines(), before, false).await,
+                Err(Error::NotFound)
+            ));
+            assert!(matches!(
+                objectives(&pg, project, deadline, owner, Vec::new(), before, false).await,
+                Err(Error::Invalid("write one to three objectives"))
+            ));
+            assert!(matches!(
+                objectives(&pg, project, deadline, owner, lines(), started, false).await,
+                Err(Error::Invalid("objectives close when the hearing starts"))
+            ));
+            let preview = objectives(&pg, project, deadline, owner, lines(), before, true)
+                .await
+                .unwrap();
+            assert_eq!(preview.objectives, ["Confirm the trial date"]);
+            assert!(read(&pg, &[deadline]).await.unwrap().is_empty());
+            objectives(&pg, project, deadline, owner, lines(), before, false)
+                .await
+                .unwrap();
+            let saved = read(&pg, &[deadline]).await.unwrap();
+            assert_eq!(saved[&deadline].objectives, ["Confirm the trial date"]);
+            assert!(activity(&pg, project).await.unwrap().is_empty());
+
+            let offer_id = Uuid::now_v7();
+            let offer = |offer_id, substitute| CoverageAction::Offer {
+                offer_id,
+                substitute,
+            };
+            let act = |actor, action, now| coverage(&pg, project, deadline, actor, action, now);
+            assert!(matches!(
+                act(substitute, offer(offer_id, second_chair), before).await,
+                Err(Error::Forbidden)
+            ));
+            assert!(matches!(
+                act(owner, offer(offer_id, owner), before).await,
+                Err(Error::Forbidden)
+            ));
+            assert!(matches!(
+                act(owner, offer(offer_id, outsider), before).await,
+                Err(Error::NotFound)
+            ));
+            assert!(matches!(
+                act(owner, offer(Uuid::nil(), substitute), before).await,
+                Err(Error::Invalid("the coverage offer requires an ID"))
+            ));
+            assert!(matches!(
+                act(owner, offer(offer_id, substitute), started).await,
+                Err(Error::Invalid("coverage closes when the hearing starts"))
+            ));
+            for _ in 0..2 {
+                let offered = act(owner, offer(offer_id, substitute), before)
+                    .await
+                    .unwrap();
+                assert_eq!(offered.coverage.len(), 1);
+                assert_eq!(offered.coverage[0].accepted_at, None);
+            }
+            assert!(matches!(
+                act(owner, offer(offer_id, second_chair), before).await,
+                Err(Error::Invalid("the coverage offer ID is already in use"))
+            ));
+
+            let accept = |offer_id| CoverageAction::Accept { offer_id };
+            assert!(matches!(
+                act(substitute, accept(Uuid::now_v7()), before).await,
+                Err(Error::Invalid("the proposed coverage is no longer current"))
+            ));
+            assert!(matches!(
+                act(second_chair, accept(offer_id), before).await,
+                Err(Error::Forbidden)
+            ));
+            for _ in 0..2 {
+                let accepted = act(substitute, accept(offer_id), before).await.unwrap();
+                assert_eq!(accepted.coverage[0].accepted_at, Some(before));
+            }
+            let saved = read(&pg, &[deadline]).await.unwrap();
+            assert_eq!(saved[&deadline].coverage[0].substitute, substitute);
+
+            let revision = |calendar_sequence| HearingRevision {
+                starts_at: started.fixed_offset(),
+                calendar_sequence,
+            };
+            let prepared = |source_document_id| BriefInput {
+                source_document_id,
+                department: Some(" Department 7 ".into()),
+                ..BriefInput::default()
+            };
+            let source = Uuid::now_v7();
+            let briefed = |actor, revision, input, now| {
+                brief(&pg, project, deadline, actor, revision, input, now)
+            };
+            assert!(matches!(
+                briefed(owner, revision(None), prepared(Uuid::nil()), before).await,
+                Err(Error::Invalid(
+                    "select a Project source document for the hearing brief"
+                ))
+            ));
+            assert!(matches!(
+                briefed(substitute, revision(None), prepared(source), before).await,
+                Err(Error::Forbidden)
+            ));
+            assert!(matches!(
+                briefed(owner, revision(None), prepared(source), started).await,
+                Err(Error::Invalid(
+                    "the hearing brief closes when the hearing starts"
+                ))
+            ));
+            assert!(matches!(
+                briefed(owner, revision(Some(4)), prepared(source), before).await,
+                Err(Error::Invalid("reload the Hearing before saving the brief"))
+            ));
+            for _ in 0..2 {
+                let saved = briefed(owner, revision(None), prepared(source), before)
+                    .await
+                    .unwrap();
+                let details = saved.brief.unwrap().details;
+                assert_eq!(details.department.as_deref(), Some("Department 7"));
+            }
+
+            // Accepted coverage makes the substitute the lawyer who reports the appearance.
+            let after = started + chrono::Duration::hours(1);
+            let outcome = |order: &str| ReportInput {
+                mode: HearingMode::Remote,
+                appearances: "Counsel for both parties appeared remotely.".into(),
+                results: vec![hearing_work::ObjectiveResult::Met],
+                order: order.into(),
+                next_at: None,
+            };
+            let reported = |actor, input, now, dry_run| {
+                report(
+                    &pg,
+                    project,
+                    deadline,
+                    actor,
+                    input,
+                    chrono_tz::UTC,
+                    now,
+                    dry_run,
+                )
+            };
+            assert!(matches!(
+                reported(owner, outcome("Trial date confirmed."), after, false).await,
+                Err(Error::Forbidden)
+            ));
+            assert!(matches!(
+                reported(substitute, outcome("Trial date confirmed."), before, false).await,
+                Err(Error::Invalid("file the outcome after the hearing starts"))
+            ));
+            assert!(matches!(
+                reported(substitute, outcome(" "), after, false).await,
+                Err(Error::Invalid("record what the court ordered"))
+            ));
+            let preview = reported(substitute, outcome("Trial date confirmed."), after, true)
+                .await
+                .unwrap();
+            assert_eq!(preview.report.unwrap().filed_by, substitute);
+            assert!(activity(&pg, project).await.unwrap().is_empty());
+            for _ in 0..2 {
+                let filed = reported(substitute, outcome("Trial date confirmed."), after, false)
+                    .await
+                    .unwrap();
+                assert_eq!(filed.report.unwrap().filed_at, after);
+            }
+            assert!(matches!(
+                reported(substitute, outcome("Trial date vacated."), after, false).await,
+                Err(Error::Invalid("this hearing already has an outcome report"))
+            ));
+            assert_eq!(activity(&pg, project).await.unwrap(), [after]);
+            assert!(matches!(
+                act(owner, offer(Uuid::now_v7(), second_chair), before).await,
+                Err(Error::Invalid("coverage closes when the hearing starts"))
+            ));
+        })
+        .await;
+    }
+}

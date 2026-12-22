@@ -210,4 +210,25 @@ mod tests {
         let error = resolve(Some(&host), None).await.unwrap_err().to_string();
         assert!(error.contains("pass a Project code"), "{error}");
     }
+
+    #[tokio::test]
+    async fn a_checkout_supplies_the_project_and_host_for_a_finance_run() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_checkout_supplies_the_project_and_host_for_a_finance_run"
+        )) {
+            return;
+        }
+        let id = uuid::Uuid::from_u128(44);
+        let (server, _login) = site(json!([{"id": id, "code": "acme"}])).await;
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        let error = start(None, None).await.unwrap_err();
+        assert!(error.to_string().contains("pass a Project code"), "{error}");
+        let manifest = format!("host: {}\nproject: acme\n", server.uri());
+        std::fs::write("navigator.yaml", manifest).unwrap();
+        let runs = format!("/app/api/projects/{id}/finance/run");
+        answer(&server, "POST", &runs, 202, json!({"run_id": "run-1"})).await;
+        assert_eq!(start(None, None).await.unwrap(), "run-1");
+    }
 }

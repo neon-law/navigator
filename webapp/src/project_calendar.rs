@@ -325,6 +325,29 @@ pub fn ScheduledEventsList(events: ScheduledEvents, calendar_url: Option<String>
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_unread_calendar_and_an_empty_one_say_different_things() {
+        let list = |events| {
+            dioxus_ssr::render_element(rsx! {
+                ScheduledEventsList { events, calendar_url: None }
+            })
+        };
+        let unavailable = list(ScheduledEvents::Unavailable);
+        assert!(
+            unavailable.contains("Scheduled events are unavailable."),
+            "{unavailable}"
+        );
+        let empty = list(ScheduledEvents::Listed(Vec::new()));
+        assert!(
+            empty.contains("No scheduled events in the next 30 days."),
+            "{empty}"
+        );
+        assert!(
+            !empty.contains("unavailable") && !empty.contains("<ul>"),
+            "{empty}"
+        );
+    }
+
     #[cfg(feature = "server")]
     #[test]
     fn a_scheduled_event_reads_on_its_deadlines_clock_with_new_yorks_beside_it() {

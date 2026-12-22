@@ -695,9 +695,7 @@ mod tests {
     #[tokio::test]
     #[allow(clippy::too_many_lines)]
     async fn a_person_lists_only_the_firms_they_belong_to_with_each_librarys_clone_url() {
-        let Some((options, database)) = crate::postgres::fixtures::fresh_schema().await else {
-            return;
-        };
+        let (options, database) = crate::postgres::fixtures::fresh_schema().await;
         let pg = crate::postgres::fixtures::connect(&options, &database).await;
         let [member, participant, outsider, owner, firm_a, firm_b, firm_c, firm_d, entity] =
             std::array::from_fn(|_| Uuid::now_v7());

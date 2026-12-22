@@ -1707,12 +1707,7 @@ mod tests {
             command.arg("-C").arg(dir);
         }
         let output = command.args(args).output().expect("git on the host");
-        assert!(
-            output.status.success(),
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "git {args:?} failed: {output:?}");
     }
 
     #[test]
@@ -2484,5 +2479,35 @@ mod tests {
             super::git_text(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
             "main"
         );
+    }
+
+    /// The preflight names a Pointer an ignore rule hides, skips every other
+    /// ignored file, and refuses a proposed path Git cannot place.
+    #[test]
+    fn a_hidden_pointer_holds_the_preflight_and_other_paths_are_skipped() {
+        let dir = tempfile::tempdir().expect("temp");
+        git_sh(Some(dir.path()), &["init", "--quiet"]);
+        std::fs::write(dir.path().join(".gitignore"), "blobs/\n").expect("gitignore");
+        std::fs::create_dir_all(dir.path().join("blobs/x")).expect("blobs");
+        std::fs::write(dir.path().join("blobs/note.txt"), b"note").expect("note");
+        let pointer = format!(
+            "kind: letter\nvisibility: internal\ncurrent_version:\n  version: 1\n  asset_id: 00000000-0000-4000-8000-000000000001\n  created_at: 2026-01-01T00:00:00Z\n  sha256: '{}'\n  size_bytes: 1\n",
+            "0".repeat(64)
+        );
+        std::fs::write(dir.path().join("blobs/a.pdf.yaml"), pointer).expect("pointer");
+        let fix = |path: &str| super::super::document_check::CheckFix {
+            path: path.into(),
+            action: "write".into(),
+            pointer_sha256: None,
+        };
+        let fixes = [fix("notes/file.md"), fix("blobs/b.pdf.yaml")];
+        let hidden = ignored_pointer_paths(dir.path(), &fixes).expect("inspected");
+        assert_eq!(hidden, ["blobs/a.pdf.yaml", "blobs/b.pdf.yaml"]);
+        let outcome = super::super::document_check::Outcome {
+            errors: Vec::new(),
+            fixes: Vec::new(),
+            warnings: Vec::new(),
+        };
+        assert!(super::report_document_preflight(dir.path(), &outcome).is_err());
     }
 }

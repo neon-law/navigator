@@ -1910,6 +1910,17 @@ mod tests {
             "{error:#}"
         );
         assert!(!storage.exists(form.object_path).await.unwrap());
+
+        // A source that meets its pin is stamped on the form's card, which must name its origin.
+        std::fs::write(&path, pdf::blank_acroform(&["City"])).unwrap();
+        let unstamped = sync_all(&storage, root.path(), &selected, Some(sources))
+            .await
+            .unwrap_err();
+        assert!(
+            unstamped.to_string().ends_with("declares no `origin_url:`"),
+            "{unstamped:#}"
+        );
+        assert!(!storage.exists(form.object_path).await.unwrap());
     }
 
     #[tokio::test]

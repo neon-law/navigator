@@ -438,9 +438,7 @@ pub(crate) mod tests {
 
         #[tokio::test]
         async fn only_a_firm_side_participant_records_or_reads_a_term() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = matter(&pg).await;
             let notation = fee_agreement(&pg, &m).await;
@@ -472,9 +470,7 @@ pub(crate) mod tests {
 
         #[tokio::test]
         async fn the_latest_effective_term_governs_and_future_terms_wait() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = matter(&pg).await;
             let notation = fee_agreement(&pg, &m).await;
@@ -528,9 +524,7 @@ pub(crate) mod tests {
 
         #[tokio::test]
         async fn the_database_refuses_edits_deletes_and_foreign_references() {
-            let Some((options, database)) = fresh_schema().await else {
-                return;
-            };
+            let (options, database) = fresh_schema().await;
             let pg = connect(&options, &database).await;
             let m = matter(&pg).await;
             let notation = fee_agreement(&pg, &m).await;

@@ -1499,4 +1499,176 @@ new_case:
             ExitCode::SUCCESS
         );
     }
+
+    /// Evidence that cannot be written, listed, or parsed stops the step that
+    /// needed it.
+    #[test]
+    fn unreadable_evidence_stops_each_step() {
+        let (_directory, folder) = packet(&manifest());
+        let record = json!({"conformed_document_id": null});
+        let taken = folder.join("taken.yaml");
+        std::fs::create_dir(&taken).unwrap();
+        assert!(save_once(&taken, &record).is_err());
+        std::fs::write(folder.join(EVIDENCE), "a file\n").unwrap();
+        assert!(receipts(&folder).is_err());
+        std::fs::remove_file(folder.join(EVIDENCE)).unwrap();
+        std::fs::create_dir(folder.join(EVIDENCE)).unwrap();
+        let broken = folder.join(EVIDENCE).join("a.receipt.yaml");
+        std::fs::write(&broken, "paper: [\n").unwrap();
+        let error = receipts(&folder).unwrap_err();
+        assert_eq!(error.to_string(), format!("read {}", broken.display()));
+    }
+
+    /// An accepted receipt files the court's copy; a rejected one has no copy to
+    /// review, and an unlinked one shows as pending.
+    #[tokio::test]
+    async fn an_accepted_receipt_files_the_courts_copy_and_a_rejected_one_has_none() {
+        use crate::projects::test_login::{answer, site};
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::an_accepted_receipt_files_the_courts_copy_and_a_rejected_one_has_none"
+        )) {
+            return;
+        }
+        let (project, submitted, conformed) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let (server, _login) = site(json!([{"id": project, "code": "sample-matter"}])).await;
+        let host = server.uri();
+        let manifest = manifest();
+        let (_directory, folder) = packet(&manifest);
+        let checkout = format!("project:\n  host: {host}\n  name: sample-matter\n");
+        std::fs::write(folder.join("navigator.yaml"), checkout).unwrap();
+        std::env::set_current_dir(&folder).unwrap();
+        paper("Petition").write(&folder.join("petition.pdf"));
+        let returned = paper("Court returned");
+        receipt(
+            &folder,
+            &manifest,
+            "first",
+            "petition.pdf",
+            Some(("returned.pdf", &returned)),
+        );
+        std::fs::remove_dir_all(folder.join(EVIDENCE)).unwrap();
+        for (asset, name) in [(submitted, "petition.pdf"), (conformed, "returned.pdf")] {
+            let route = format!("/app/projects/sample-matter/documents/{asset}/download");
+            wiremock::Mock::given(wiremock::matchers::path(route))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_body_bytes(std::fs::read(folder.join(name)).unwrap()),
+                )
+                .mount(&server)
+                .await;
+        }
+        let bytes = std::fs::read(folder.join("returned.pdf")).unwrap();
+        let version = json!({"version": 1, "asset_id": conformed, "created_at": "2027-02-10T12:00:00Z",
+            "sha256": digest(&bytes), "size_bytes": bytes.len()});
+        let filed = json!({"kind": "filing", "visibility": "internal", "current_version": version});
+        answer(
+            &server,
+            "POST",
+            &format!("/app/api/projects/{project}/documents"),
+            200,
+            filed,
+        )
+        .await;
+        let door = format!("/app/api/projects/{project}/efilings");
+        answer(&server, "GET", &door, 200, json!([])).await;
+        let row = json!({"transaction_id": "t", "status": "accepted", "conformed_document_id": conformed,
+            "case_number": "00-0-00000-00", "submitted_document_id": submitted, "filed_on": "2027-02-10"});
+        answer(&server, "POST", &door, 200, row).await;
+        let accepted = |returned: Option<&str>| RecordArgs {
+            email: folder.join("first.eml"),
+            submitted: "petition.pdf".into(),
+            submitted_asset: submitted,
+            returned: returned.map(Into::into),
+            filed_on: Some("2027-02-10".parse().unwrap()),
+            rejected: false,
+        };
+        assert_eq!(
+            record(&folder, &accepted(None), Some(&host)).await,
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            record(&folder, &accepted(Some("returned.pdf")), Some(&host)).await,
+            ExitCode::SUCCESS
+        );
+        let (first, _) = receipts(&folder).unwrap().pop_first().unwrap();
+        assert_eq!(
+            transaction(&folder, &first).unwrap().conformed_document_id,
+            Some(conformed)
+        );
+
+        std::fs::remove_file(evidence_file(&folder, &first, "transaction").unwrap()).unwrap();
+        print_receipts(&folder, manifest.new_case().unwrap()).unwrap();
+        let (rejected, _) = receipt(&folder, &manifest, "second", "petition.pdf", None);
+        let args = ReviewArgs {
+            receipt: rejected,
+            page: 1,
+            counsel: None,
+            reviewed_sha256: None,
+            signed: false,
+            unsigned: false,
+            hearing: None,
+        };
+        let error = review(&folder, &args).unwrap_err();
+        assert!(
+            error.to_string().contains("no court-returned copy"),
+            "{error:#}"
+        );
+    }
+
+    /// A returned hearing notice serves only when its reviewed time is the
+    /// confirmed one, and a paper without a review never serves.
+    #[test]
+    fn a_reviewed_hearing_must_match_the_confirmed_setting() {
+        let mut manifest = manifest();
+        let at: DateTime<Utc> = "2027-02-10T17:00:00Z".parse().unwrap();
+        let case = manifest.new_case.as_mut().unwrap();
+        case.service_papers = ["petition".into()].into();
+        case.hearings = vec![Setting {
+            requested: at,
+            request: "request".into(),
+            confirmation: Some(Confirmation {
+                at,
+                evidence: "confirmation".into(),
+            }),
+            continuance: None,
+            deadlines: vec![DependentDeadline {
+                task: "Serve".into(),
+                owner: "Lawyer".into(),
+                trigger: "Setting".into(),
+                authority: "Rule".into(),
+                due_pacific: "2027-02-01".parse().unwrap(),
+            }],
+        }];
+        print_settings(case);
+        let (_directory, folder) = packet(&manifest);
+        paper("Petition").write(&folder.join("petition.pdf"));
+        let returned = paper("Court returned");
+        let copy = Some(("returned.pdf", &returned));
+        let (id, saved) = receipt(&folder, &manifest, "petition", "petition.pdf", copy);
+        let case = manifest.new_case().unwrap();
+        let error = service_papers(&folder, case).err().unwrap();
+        assert!(
+            error.to_string().contains("exactly one approved"),
+            "{error:#}"
+        );
+        let path = evidence_file(&folder, &id, "review").unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(service_papers(&folder, case).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        let saved = serde_json::to_value(saved).unwrap();
+        let sha256 = digest(&std::fs::read(folder.join("returned.pdf")).unwrap());
+        assert!(saved.to_string().contains(&sha256));
+        for (hearing, serves) in [(at + chrono::Duration::hours(1), false), (at, true)] {
+            let seen = Review {
+                counsel: "Synthetic Reviewer".into(),
+                page: 1,
+                sha256: sha256.clone(),
+                signed: true,
+                hearing: Some(hearing),
+            };
+            std::fs::write(&path, serde_yaml::to_string(&seen).unwrap()).unwrap();
+            assert_eq!(service_papers(&folder, case).is_ok(), serves);
+        }
+    }
 }

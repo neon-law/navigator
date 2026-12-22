@@ -280,4 +280,18 @@ mod tests {
         assert!(render(&json!({"entry_number": "1", "title": "t"})).is_err());
         assert!(render(&json!({"entry_number": "x1", "kind": "k", "title": "t"})).is_err());
     }
+
+    #[test]
+    fn a_pending_entry_is_named_by_its_id_and_an_unusable_row_is_refused() {
+        let id = "0190c2a0-0000-7000-8000-000000000009";
+        let mut row = json!({"id": id, "entry_number": null, "kind": "other", "title": "Summons",
+            "document_asset_id": "0190c2a0-0000-7000-8000-000000000001"});
+        let record = render(&row).unwrap();
+        assert_eq!(record.file_name, format!("pending-{id}.yaml"));
+        assert!(record
+            .yaml
+            .contains("document_asset_id: 0190c2a0-0000-7000-8000-000000000001"));
+        row["id"] = json!("not-an-id");
+        assert_eq!(render(&row).unwrap_err(), "pending entry has no valid id");
+    }
 }

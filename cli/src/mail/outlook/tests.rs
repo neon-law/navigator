@@ -1745,3 +1745,47 @@ async fn listing_commands_report_a_graph_refusal_and_a_draft_needs_a_readable_bo
     assert!(format!("{error:#}").contains("read draft body"));
     assert_eq!(server.received_requests().await.unwrap().len(), asked);
 }
+
+/// Inside the Project's own checkout, filing requires the manifest's host to
+/// be the selected one.
+#[tokio::test]
+async fn a_checkout_files_only_against_the_host_its_manifest_names() {
+    let name = "::a_checkout_files_only_against_the_host_its_manifest_names";
+    if crate::test_paths::run_in_subprocess(&format!("{}{name}", module_path!())) {
+        return;
+    }
+    let project_id = Uuid::from_u128(4);
+    let firm = Uuid::from_u128(1);
+    let (server, _login) = crate::projects::test_login::site(json!([
+        {"id":project_id, "code":"example", "firm_id":firm},
+    ]))
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_current_dir(dir.path()).unwrap();
+    let base = server.uri();
+    let declare = |host: &str| {
+        let manifest = format!("project:\n  host: {host}\n  name: example\n");
+        std::fs::write("navigator.yaml", manifest).unwrap();
+    };
+    declare(&base);
+    let filed = filing_project(Some("example"), Some(&base), firm)
+        .await
+        .unwrap();
+    assert_eq!(checkout(&filed), Some(Path::new(".")));
+    declare("http://127.0.0.1:1");
+    let error = filing_project(Some("example"), Some(&base), firm)
+        .await
+        .err()
+        .unwrap();
+    let message = error.to_string();
+    assert!(
+        message.contains("differs from the Project checkout"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_reference_that_is_neither_an_id_nor_a_link_is_refused() {
+    let error = message_id("not a link").unwrap_err();
+    assert!(error.to_string().starts_with("use an Outlook message link"));
+}

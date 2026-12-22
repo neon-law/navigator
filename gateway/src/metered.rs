@@ -292,6 +292,10 @@ mod tests {
         granted_cents: i64,
         state: Mutex<FakeState>,
         debit_always_refused: bool,
+        /// No row for the period: the subscriber holds no grant.
+        ungranted: bool,
+        /// Every debit fails to write.
+        debit_fails: bool,
     }
 
     struct FakeState {
@@ -321,6 +325,8 @@ mod tests {
                     debits: Vec::new(),
                 }),
                 debit_always_refused,
+                ungranted: false,
+                debit_fails: false,
             }
         }
 
@@ -353,6 +359,9 @@ mod tests {
             _person_id: Uuid,
             _period: &str,
         ) -> Result<Option<SandboxUsage>, SandboxUsageError> {
+            if self.ungranted {
+                return Ok(None);
+            }
             let state = self.state.lock().expect("fake ledger lock");
             Ok(Some(SandboxUsage {
                 person_id: Uuid::nil(),
@@ -371,6 +380,9 @@ mod tests {
             _period: &str,
             price_cents: i64,
         ) -> Result<MeterDecision, SandboxUsageError> {
+            if self.debit_fails {
+                return Err(SandboxUsageError::WriteReturnedNothing);
+            }
             let mut state = self.state.lock().expect("fake ledger lock");
             state.debits.push(price_cents);
             if self.debit_always_refused {
@@ -395,6 +407,29 @@ mod tests {
             } => (result, spent_cents, remaining_cents),
             other => panic!("expected a completed exchange, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_subscriber_with_no_grant_is_offered_nothing_and_a_failed_debit_surfaces() {
+        let ungranted = Arc::new(FakeLedger {
+            ungranted: true,
+            ..FakeLedger::with_refusal(false)
+        });
+        let outcome = session(priced_provider(125), ungranted, subscriber())
+            .complete(request())
+            .await
+            .unwrap();
+        assert_eq!(outcome, MeteredOutcome::Exhausted);
+
+        let failing = Arc::new(FakeLedger {
+            debit_fails: true,
+            ..FakeLedger::with_refusal(false)
+        });
+        let error = session(priced_provider(125), failing, subscriber())
+            .complete(request())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, MeteredError::Ledger(_)), "{error}");
     }
 
     #[tokio::test]

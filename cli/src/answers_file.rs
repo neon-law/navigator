@@ -502,4 +502,14 @@ mod tests {
             assert!(format!("{error:#}").contains(expected), "{error:#}");
         }
     }
+
+    #[test]
+    fn an_answers_file_that_cannot_be_written_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = super::save_answers_file(dir.path(), &[]).unwrap_err();
+        assert!(
+            error.to_string().starts_with("write answers file"),
+            "{error}"
+        );
+    }
 }

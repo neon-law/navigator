@@ -1580,6 +1580,9 @@ mod tests {
         let err = assets_font_cors_rule("https://www.neonlaw.com/services")
             .expect_err("a path must not become a CORS origin");
         assert!(err.to_string().contains("NAV_BASE_URL"), "{err}");
+        let relative = super::validate_public_base_url("www.example.com")
+            .expect_err("a value with no scheme is not an origin");
+        assert_eq!(relative.to_string(), err.to_string());
     }
 
     #[tokio::test]

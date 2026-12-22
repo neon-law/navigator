@@ -32,9 +32,9 @@ fn delivery() -> NewPushReceipt {
     }
 }
 
-async fn postgres() -> Option<PostgresDb> {
-    let (options, database) = crate::postgres::fixtures::fresh_schema().await?;
-    Some(crate::postgres::fixtures::connect(&options, &database).await)
+async fn postgres() -> PostgresDb {
+    let (options, database) = crate::postgres::fixtures::fresh_schema().await;
+    crate::postgres::fixtures::connect(&options, &database).await
 }
 
 fn forge(server: &MockServer) -> cloud::ForgejoForge {
@@ -78,7 +78,7 @@ async fn mount_forge_reads(server: &MockServer, times: u64) {
 /// with zero further forge reads.
 #[tokio::test]
 async fn a_receipt_is_analyzed_once_and_redeliveries_reuse_the_row() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     let server = MockServer::start().await;
     mount_forge_reads(&server, 1).await;
     let forge = forge(&server);
@@ -122,7 +122,7 @@ async fn a_receipt_is_analyzed_once_and_redeliveries_reuse_the_row() {
 /// observable, terminal, and never analyzed.
 #[tokio::test]
 async fn a_push_without_a_push_bookmark_is_skipped() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     // No forge reads mounted: any read fails the test.
     let server = MockServer::start().await;
     let forge = forge(&server);
@@ -149,7 +149,7 @@ async fn a_push_without_a_push_bookmark_is_skipped() {
 /// answers `None` from the journal without touching the forge.
 #[tokio::test]
 async fn a_terminal_receipt_re_runs_nothing() {
-    let Some(pg) = postgres().await else { return };
+    let pg = postgres().await;
     let server = MockServer::start().await;
     let forge = forge(&server);
     let receipt = journal::journal_verified_push(&pg, &delivery())

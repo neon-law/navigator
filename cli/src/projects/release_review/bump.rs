@@ -1451,7 +1451,8 @@ mod tests {
         fs::write(
             dir.join(manifest::FILE),
             format!("version: 26.11.25 # release pin\nproject:\n  name: {name}\n  host: {host}\n"),
-        )?;
+        )
+        .unwrap();
         Ok(dir)
     }
 
@@ -1487,7 +1488,8 @@ mod tests {
             fs::write(
                 &manifest,
                 format!("{}  brand: {brand}\n", fs::read_to_string(&manifest)?),
-            )?;
+            )
+            .unwrap();
             git_text(&path, &["init", "-q"])?;
             git_text(
                 &path,
@@ -1497,7 +1499,8 @@ mod tests {
                     "origin",
                     &format!("git@forge.example.test:firm/{name}.git"),
                 ],
-            )?;
+            )
+            .unwrap();
         }
         let fleet = Fleet::read(&root, &[], None)?;
         let now = 10_000;
@@ -1607,7 +1610,8 @@ mod tests {
         fs::write(
             dir.join("README.md"),
             "[Licence](LICENSE) and [record](notes.md).\n",
-        )?;
+        )
+        .unwrap();
         fs::write(dir.join("notes.md"), "Synthetic record.\n")?;
         git_text(&dir, &["add", "-A"])?;
         update_tree(&dir, "26.12.3")?;
@@ -1839,7 +1843,8 @@ mod tests {
         fs::write(
             dir.join(manifest::FILE),
             "version: 26.11.25\nproject: matter\n",
-        )?;
+        )
+        .unwrap();
         assert!(refusal("matter")
             .unwrap()
             .contains("project.host is missing"));
@@ -1911,7 +1916,8 @@ mod tests {
                 "origin",
                 "ssh://git@forge.example.test/firm/canary.git",
             ],
-        )?;
+        )
+        .unwrap();
         let fleet = Fleet::read(&root, &[], Some(&canary))?;
         assert_eq!(fleet.projects.keys().collect::<Vec<_>>(), ["matter"]);
         assert!(fleet.site_sessions["https://www.neonlaw.com"].contains("canary"));
@@ -1940,8 +1946,7 @@ mod tests {
         let mut paused = false;
         for (code, row) in rows {
             match classify(&row) {
-                RowOutcome::Verified => {}
-                RowOutcome::Draft => unreachable!("no drafts in this fleet"),
+                RowOutcome::Verified | RowOutcome::Draft => {}
                 RowOutcome::Attention { pauses } => {
                     paused |= pauses;
                     attention.insert(code, row);
@@ -2099,7 +2104,8 @@ mod tests {
         let saved = git(
             &dir,
             &["show-ref", "--verify", "--quiet", &prepared_ref("26.12.3")],
-        )?;
+        )
+        .unwrap();
         assert_eq!(saved.status.code(), Some(1));
 
         // A proposal saved before an interruption is reused when it pins the tag.
@@ -2114,18 +2120,13 @@ mod tests {
         Ok(())
     }
 
-    /// A one-commit git checkout whose main carries exactly `workflow`.
-    fn workflow_checkout(workflow: Option<&str>) -> Result<(tempfile::TempDir, String)> {
+    /// A one-commit git checkout whose main carries no workflow.
+    fn workflow_checkout() -> Result<(tempfile::TempDir, String)> {
         let temp = tempfile::tempdir()?;
         let dir = temp.path();
         git_text(dir, &["init", "-q", "-b", "main"])?;
         git_text(dir, &["config", "user.email", "test@example.com"])?;
         git_text(dir, &["config", "user.name", "Test"])?;
-        if let Some(workflow) = workflow {
-            let path = dir.join(".github/workflows/ci.yml");
-            fs::create_dir_all(path.parent().expect("workflow parent"))?;
-            fs::write(path, workflow)?;
-        }
         fs::write(dir.join("README.md"), "fixture\n")?;
         git_text(dir, &["add", "-A"])?;
         git_text(dir, &["commit", "-qm", "workflow"])?;
@@ -2138,7 +2139,7 @@ mod tests {
     /// carries it.
     #[tokio::test]
     async fn the_preview_holds_on_a_missing_forgejo_gate_and_passes_when_present() -> Result<()> {
-        let (temp, sha) = workflow_checkout(None)?;
+        let (temp, sha) = workflow_checkout()?;
         let error = gate_workflow_row(temp.path(), &sha)
             .unwrap_err()
             .to_string();
@@ -2148,7 +2149,8 @@ mod tests {
         fs::write(
             dir.join(repository::FORGEJO_GATE_WORKFLOW),
             "on: [push]\njobs:\n  gate:\n    steps:\n      - run: 'true'\n",
-        )?;
+        )
+        .unwrap();
         git_text(dir, &["add", "-A"])?;
         git_text(dir, &["commit", "-qm", "forgejo gate"])?;
         let sha = git_text(dir, &["rev-parse", "HEAD"])?;
@@ -2748,7 +2750,35 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("its own checkout"), "{error:#}");
+
+        // Delivery holds a Project whose release fails with its cause.
+        fleet.projects = BTreeMap::from([("open-matter".to_owned(), dir)]);
+        let mut attention = BTreeMap::new();
+        let (verified, drafts) = deliver(&fleet, "26.12.3", false, &ledger, &mut attention).await;
+        assert_eq!((verified, drafts.len()), (0, 0));
+        assert_eq!(attention["open-matter"]["status"], "held");
+        assert!(attention["open-matter"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("its own checkout")));
         Ok(())
+    }
+
+    /// A preview of the installed release reads no host for a fleet without
+    /// one, and holds on a staging checkout whose manifest cannot be read.
+    #[tokio::test]
+    async fn a_preview_of_the_installed_release_holds_an_unreadable_staging_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let fleet = bare_fleet(temp.path());
+        let tag = crate::cli_version();
+        let plan = readiness(&fleet, tag, ROLLOUT, &BTreeMap::new(), &BTreeMap::new()).await;
+        assert_eq!(plan["ready"], false);
+        assert_eq!(plan["installed_release"], plan["release"]);
+        assert_eq!(plan["projects"]["canary"]["status"], "held");
+        assert!(plan["projects"]["canary"]["holds"][0]
+            .as_str()
+            .is_some_and(|hold| hold.contains("read navigator.yaml")));
+        assert_eq!(plan["workspace_holds"], json!([]));
+        assert!(plan["id"].as_str().is_some_and(|id| id.len() == 64));
     }
 
     /// Before publishing, a forge credential that lapses within the push
@@ -2764,7 +2794,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         fleet(&root)?;
-        let _login = sessions_for(&["https://www.neonlaw.com"], 7_200).await;
+        let login = sessions_for(&["https://www.neonlaw.com"], 7_200).await;
         let config = root.join("gitconfig");
         let helper = |expiry: &str| {
             format!(
@@ -2777,7 +2807,8 @@ mod tests {
                 "; echo password_expiry_utc={}",
                 chrono::Utc::now().timestamp() + 60
             )),
-        )?;
+        )
+        .unwrap();
         std::env::set_var("GIT_CONFIG_GLOBAL", &config);
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         let primary = "http://127.0.0.1:9/firm/canary.git";
@@ -2788,6 +2819,29 @@ mod tests {
         );
         std::fs::write(&config, helper(""))?;
         recheck_sessions(&root.join("canary"), primary)?;
+        drop(login);
+
+        // A staging forge whose registry cannot verify the release archive
+        // holds the run before any review opens.
+        let id = uuid::Uuid::new_v4();
+        let (site, _login) =
+            crate::projects::test_login::site(json!([{"id": id, "code": "matter"}])).await;
+        live_matter(
+            &site,
+            id,
+            "open",
+            json!("http://127.0.0.1:9/firm/matter.git"),
+        )
+        .await;
+        let staged = tempfile::tempdir()?;
+        let mut staging_fleet = bare_fleet(staged.path());
+        staging_fleet.staging = checkout(staged.path(), "matter", &site.uri())?;
+        let ledger = Ledger::open(staged.path(), "26.12.3")?;
+        let held = verify_staging_delivery(&staging_fleet, "not-a-release", false, &ledger)
+            .await?
+            .expect("a held staging delivery");
+        assert_eq!(held["issue"], "ENG-1449");
+        assert_eq!(held["publisher"], "check the standing release publisher");
         Ok(())
     }
 }

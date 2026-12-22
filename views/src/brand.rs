@@ -2382,6 +2382,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spawned_work_keeps_the_requests_brand_office_and_sender() {
+        let manifest: BrandManifest = serde_yaml::from_str(
+            "version: 1\nbrand:\n  base_url: https://app.acme.example\n  firm_offices:\n    - state: Idaho\n      address: 1 Main St, Boise, ID 83702\n",
+        )
+        .unwrap();
+        let branding = Branding::from_manifest(&manifest);
+        let sender = Some("firm@acme.example".to_string());
+        let request = super::scope_sender(sender.clone(), async {
+            let office = super::firm_office_for("NV").expect("the only office answers");
+            assert!(office.fallback && office.office.state == "Idaho");
+            assert_eq!(
+                super::request_base_url(Some("other.example")).as_deref(),
+                Some("https://app.acme.example")
+            );
+            tokio::spawn(super::carry_request_scope(async {
+                (super::firm_offices().len(), super::request_sender_email())
+            }))
+            .await
+            .unwrap()
+        });
+        assert_eq!(scope(branding, request).await, (1, sender));
+    }
+
+    #[test]
+    fn deployment_voice_numbers_install_once() {
+        assert_eq!(super::install_deployment_voice_numbers(&[]), Ok(()));
+        assert_eq!(
+            super::install_deployment_voice_numbers(&[]),
+            Err("deployment voice numbers are already installed")
+        );
+    }
+
+    #[tokio::test]
     async fn firm_legal_entity_is_configurable_via_the_manifest() {
         // The footer's regulated legal-services attribution is a manifest edit,
         // not a code change: setting `firm_legal_entity` renames the entity.

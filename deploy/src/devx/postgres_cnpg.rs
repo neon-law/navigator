@@ -1418,6 +1418,168 @@ mod tests {
     }
 
     #[test]
+    fn switchover_and_abort_refuse_a_cluster_they_cannot_account_for() {
+        let key = |kind: &str, name: &str| (NAMESPACE.to_owned(), kind.to_owned(), name.to_owned());
+        let refused = |cluster: &mut FakeCluster| {
+            let error = switchover(cluster, Duration::from_secs(60), false).unwrap_err();
+            assert!(!cluster.calls.iter().any(|call| call.starts_with("patch")));
+            assert!(!cluster.calls.iter().any(|call| call.starts_with("scale")));
+            error.to_string()
+        };
+
+        let mut cluster = FakeCluster::ready_replica();
+        cluster.objects.get_mut(&key("cluster", CLUSTER)).unwrap()["status"]["currentPrimary"] =
+            json!("unrelated-pod-1");
+        assert_eq!(
+            refused(&mut cluster),
+            "navigator-pg reports no current instance"
+        );
+
+        let mut cluster = FakeCluster::ready_replica();
+        cluster.objects.get_mut(&key("cluster", CLUSTER)).unwrap()["metadata"]["uid"] = json!("");
+        assert_eq!(refused(&mut cluster), "missing replica UID");
+
+        for (kind, name) in [
+            ("service", SERVICE),
+            ("configmap", SOURCE_CONFIG),
+            ("statefulset", STATEFULSET),
+        ] {
+            let mut cluster = FakeCluster::ready_replica();
+            cluster.objects.remove(&key(kind, name));
+            assert_eq!(refused(&mut cluster), format!("{name} is missing"));
+        }
+
+        let mut cluster = FakeCluster::ready_replica();
+        cluster
+            .objects
+            .get_mut(&key("statefulset", STATEFULSET))
+            .unwrap()["spec"]["replicas"] = json!(2);
+        assert!(refused(&mut cluster).contains("single PostgreSQL source instance"));
+
+        // A promoted cluster with no recorded fence, before and after the Service moved.
+        let mut cluster = FakeCluster::ready_replica();
+        cluster.objects.get_mut(&key("cluster", CLUSTER)).unwrap()["spec"]["replica"]["enabled"] =
+            json!(false);
+        assert!(refused(&mut cluster).contains("already promoted without a recorded switchover"));
+        cluster.objects.insert(
+            key("service", SERVICE),
+            json!({"spec": {"selector": {"cnpg.io/cluster": CLUSTER}}}),
+        );
+        assert!(refused(&mut cluster).contains("already selects navigator-pg without a recorded"));
+
+        let mut cluster = FakeCluster::ready_replica();
+        cluster
+            .objects
+            .get_mut(&key("configmap", SOURCE_CONFIG))
+            .unwrap()["metadata"]["resourceVersion"] = json!(null);
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert_eq!(error.to_string(), "missing source configuration version");
+        assert!(!cluster.calls.iter().any(|call| call.starts_with("patch")));
+
+        // A probe that already fails cannot show that the fence took effect.
+        let mut cluster = FakeCluster {
+            reject_after_reload: true,
+            ..FakeCluster::ready_replica()
+        };
+        assert!(refused(&mut cluster).contains("already rejects the local probe"));
+
+        let mut cluster =
+            FakeCluster::ready_replica().answers("SELECT pg_postmaster_start_time", &[""]);
+        let error = switchover(&mut cluster, Duration::from_secs(60), false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "source PostgreSQL returned no start time"
+        );
+        assert!(!cluster.calls.iter().any(|call| call == "restart source"));
+    }
+
+    #[test]
+    fn abort_and_a_resumed_fence_refuse_admission_they_did_not_write() {
+        let key = (
+            NAMESPACE.to_owned(),
+            "configmap".to_owned(),
+            SOURCE_CONFIG.to_owned(),
+        );
+        let fenced = || {
+            let mut cluster = FakeCluster::ready_replica();
+            let config = source_config(&mut cluster).unwrap();
+            fence_source(&mut cluster, &config, CLUSTER_UID).unwrap();
+            cluster.calls.clear();
+            cluster
+        };
+
+        let mut cluster = fenced();
+        let config = source_config(&mut cluster).unwrap();
+        let error = fence_source(&mut cluster, &config, "replacement-replica").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "source is fenced for a different replica"
+        );
+
+        let mut cluster = fenced();
+        cluster.objects.get_mut(&key).unwrap()["data"]["pg_hba.conf"] =
+            json!("host all all all trust\n");
+        let error = abort(&mut cluster, false).unwrap_err();
+        assert!(
+            error.to_string().contains("changed outside the switchover"),
+            "{error}"
+        );
+        assert!(cluster.calls.is_empty());
+
+        let mut cluster = fenced();
+        cluster.objects.retain(|(_, kind, _), _| kind != "cluster");
+        let error = abort(&mut cluster, false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "navigator-pg is missing; cannot verify safe abort"
+        );
+        assert!(cluster.calls.is_empty());
+
+        let mut cluster = FakeCluster::ready_replica();
+        cluster.objects.remove(&key);
+        let error = abort(&mut cluster, false).unwrap_err();
+        assert_eq!(error.to_string(), "navigator-postgres-config is missing");
+    }
+
+    #[test]
+    fn replica_and_operators_refuse_manifests_and_targets_they_cannot_use() {
+        let mut cluster = replica_prerequisites();
+        let error = replica(&mut cluster, "kind: Cluster\n", false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the Cluster manifest has no backup bucket placeholder"
+        );
+        assert!(cluster.calls.is_empty());
+
+        let mut cluster = replica_prerequisites();
+        cluster
+            .objects
+            .retain(|(_, _, name), _| name != "navigator-postgres-backup-target");
+        let error = replica(&mut cluster, BUCKET_PLACEHOLDER, false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "configmap navigator-postgres-backup-target is missing"
+        );
+
+        // A replica that never reports Ready is not asked whether it streams.
+        let mut cluster = replica_prerequisites();
+        let error = replica(&mut cluster, BUCKET_PLACEHOLDER, false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "navigator-pg did not become Ready within 60 minutes"
+        );
+        assert!(!cluster.calls.iter().any(|call| call.starts_with("psql")));
+
+        let mut cluster = FakeCluster::default();
+        let error = operators(&mut cluster, "image: example.com/unrelated:1\n", false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the operator manifests carry no cert-manager controller"
+        );
+        assert!(cluster.calls.is_empty());
+    }
+
+    #[test]
     fn a_moved_service_ends_every_step_that_would_change_the_statefulset() {
         let moved = || {
             FakeCluster::ready_replica().with(
@@ -1639,6 +1801,14 @@ esac
         .unwrap_err();
         assert!(error.to_string().contains("UID precondition failed"));
         assert!(lock.exists());
+        // A failed step is reported over the release it also could not make.
+        std::fs::remove_dir(&lock).unwrap();
+        let error = with_postgres_operation(&cfg, false, "fixture", || -> Result<()> {
+            bail!("fixture step failed")
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "fixture step failed");
+        assert!(lock.exists());
 
         let mut cluster = KubectlCluster { cfg: &cfg };
         let admission = directory.join("admission");
@@ -1724,6 +1894,9 @@ esac
             "output is trimmed"
         );
         cluster.restart_source().unwrap();
+        let waited = std::time::Instant::now();
+        cluster.sleep(Duration::from_millis(2));
+        assert!(waited.elapsed() >= Duration::from_millis(2));
 
         let calls = std::fs::read_to_string(directory.join("calls")).unwrap();
         let calls: Vec<&str> = calls.lines().collect();

@@ -530,6 +530,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_matching_identity_verifies_and_a_refused_token_write_names_its_step() {
+        let server = MockServer::start().await;
+        identity(&server, "navigator-operator").await;
+        accounts(&server).await;
+        client(&server).verify_identity().await.unwrap();
+        Mock::given(method("GET"))
+            .and(path("/api/v1/admin/users/synthetic-lawyer/tokens"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!([{"id": 7, "name": MANAGED_TOKEN_TITLE}])),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/admin/users/synthetic-lawyer/tokens"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&server)
+            .await;
+        for verb in ["DELETE", "POST"] {
+            Mock::given(method(verb))
+                .respond_with(ResponseTemplate::new(500))
+                .mount(&server)
+                .await;
+        }
+        let operator = client(&server);
+        assert!(matches!(
+            operator.mint_git_credential("synthetic.lawyer@example.test").await,
+            Err(OperatorMintError::Api { action, status: 500 })
+                if action == "deleting the previous managed Git token"
+        ));
+        assert!(matches!(
+            operator.mint_git_credential("synthetic.lawyer@example.test").await,
+            Err(OperatorMintError::Api { action, status: 500 })
+                if action == "creating the managed Git token"
+        ));
+    }
+
+    #[tokio::test]
     async fn a_first_mint_deletes_nothing_and_refusals_are_classified_without_the_token() {
         let server = MockServer::start().await;
         identity(&server, "navigator-operator").await;
@@ -575,11 +614,11 @@ mod tests {
                 .mount(&refusing)
                 .await;
             let error = client(&refusing).verify_identity().await.unwrap_err();
-            match (expected, error) {
+            assert!(matches!(
+                (expected, error),
                 ("auth", OperatorMintError::Authentication)
-                | ("api", OperatorMintError::Api { status: 502, .. }) => {}
-                (_, other) => panic!("{status}: {other}"),
-            }
+                    | ("api", OperatorMintError::Api { status: 502, .. })
+            ));
         }
 
         for (login, token) in [("", "t"), ("has space", "t"), ("navigator-operator", "  ")] {

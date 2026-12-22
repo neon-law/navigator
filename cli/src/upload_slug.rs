@@ -301,6 +301,22 @@ mod tests {
         assert_eq!(target.slug.as_deref(), Some("memos/scratch.md"));
     }
 
+    #[test]
+    fn a_pointer_folder_that_is_a_file_or_missing_names_no_slug() {
+        let dir = checkout();
+        let file = dir.path().join("documents/drafts/memo.md");
+        std::fs::write(&file, "x").unwrap();
+        let blobs = dir.path().join("blobs");
+        assert_eq!(super::pointer_slug(dir.path(), &file).unwrap(), None);
+        if blobs.is_dir() {
+            std::fs::remove_dir_all(&blobs).unwrap();
+        }
+        std::fs::write(&blobs, "plain").unwrap();
+        let error = super::sibling_pointer(dir.path(), &file).unwrap_err();
+        assert!(error.to_string().starts_with("inspect "), "{error}");
+        assert_eq!(super::pointer_slug(dir.path(), &file).unwrap(), None);
+    }
+
     /// LAW-196: with a `matter:` block naming a `filed_on`, an upload whose
     /// fallback name is not conventional is proposed in the C004 convention
     /// and says so; an explicit `--slug` and an already-conventional name

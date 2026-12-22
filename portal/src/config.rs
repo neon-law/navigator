@@ -395,10 +395,10 @@ mod tests {
         ];
         let err = production_invariants(lookup(&base)).unwrap_err();
         assert_eq!(err.violations.len(), 1);
+        let violation = &err.violations[0];
         assert!(
-            err.violations[0].starts_with("GOOGLE_OAUTH_CLIENT_IDS"),
-            "expected the OAuth allowlist violation, got: {}",
-            err.violations[0]
+            violation.starts_with("GOOGLE_OAUTH_CLIENT_IDS"),
+            "expected the OAuth allowlist violation, got: {violation}"
         );
 
         let mut with_ids = base.to_vec();

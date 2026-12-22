@@ -350,6 +350,7 @@ mod tests {
         assert_eq!(CallStatus::parse("ringing"), None);
         assert_eq!(CallStatus::parse("in-progress"), None);
         assert_eq!(CallStatus::parse("completed"), Some(CallStatus::Completed));
+        assert_eq!(CallStatus::Completed.outcome(), "completed");
         assert_eq!(CallStatus::parse("no-answer"), Some(CallStatus::NoAnswer));
         assert_eq!(
             CallStatus::parse("COMPLETED"),

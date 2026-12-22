@@ -1718,4 +1718,74 @@ mod tests {
             b"%PDF-stub"
         );
     }
+
+    #[tokio::test]
+    async fn a_receipt_that_cannot_land_or_print_is_refused_by_name() {
+        let today = occurred_on();
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path();
+        std::fs::write(root.join("navigator.yaml"), "project: synthetic\n").unwrap();
+        let scan = root.join("stub.pdf");
+        std::fs::write(&scan, b"%PDF-stub").unwrap();
+        std::fs::write(root.join("documents"), b"a file").unwrap();
+        let file = |name: &'static str| {
+            let (root, scan) = (root.to_owned(), scan.clone());
+            async move { file_receipt(&root, &scan, Some(name), today, receipt_pdf).await }
+        };
+        let error = file("fee.pdf").await.unwrap_err();
+        assert!(error.to_string().starts_with("create "), "{error:#}");
+        std::fs::remove_file(root.join("documents")).unwrap();
+        let costs = root.join("documents/Costs");
+        std::fs::create_dir_all(&costs).unwrap();
+        std::os::unix::fs::symlink(root.join("gone/fee.pdf"), costs.join("fee.pdf")).unwrap();
+        let error = file("fee.pdf").await.unwrap_err();
+        assert!(error.to_string().contains("cannot be written"), "{error:#}");
+        assert_eq!(file("stub.pdf").await.unwrap(), "documents/Costs/stub.pdf");
+        let error = receipt_pdf(
+            ReceiptFile::Email,
+            b"From: billing@example.com\r\n\r\n".to_vec(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("no receipt body"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_audit_or_list_names_the_project_and_the_reason() {
+        let id = Uuid::now_v7();
+        let (server, _login) =
+            test_login::site(serde_json::json!([{"id": id, "code": PROJECT}])).await;
+        let host = server.uri();
+        let refused = serde_json::json!({"error": "forbidden", "message": "not a member"});
+        for leaf in ["costs", "costs/audit"] {
+            let route = format!("/app/api/projects/{id}/{leaf}");
+            test_login::answer(&server, "GET", &route, 403, refused.clone()).await;
+        }
+        let error = audit(Some(&host), Some(PROJECT), false).await.unwrap_err();
+        let error = format!("{error:#}");
+        assert!(
+            error.starts_with(&format!("audit {PROJECT}: 403")),
+            "{error}"
+        );
+        let error = list(Some(&host), Some(PROJECT)).await.unwrap_err();
+        assert!(error.to_string().contains("not a member"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_receipt_cannot_be_filed_from_a_directory_that_is_gone() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_receipt_cannot_be_filed_from_a_directory_that_is_gone"
+        )) {
+            return;
+        }
+        let gone = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(gone.path()).unwrap();
+        drop(gone);
+        let filed = CostCmd::FileReceipt {
+            from: "stub.pdf".into(),
+            name: None,
+        };
+        assert_eq!(run(filed).await, ExitCode::FAILURE);
+    }
 }

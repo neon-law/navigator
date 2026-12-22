@@ -1321,4 +1321,54 @@ mod tests {
         let binary = binary_findings("asset", "bin", b"\0");
         assert_eq!(binary[0].class.as_str(), "binary");
     }
+
+    #[test]
+    fn an_allowlist_that_cannot_be_used_is_named_and_missing_files_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let allowlist = dir.path().join(ALLOWLIST);
+        std::fs::create_dir_all(allowlist.parent().unwrap()).unwrap();
+        std::fs::write(&allowlist, b"\xff").unwrap();
+        assert!(audit_tree(dir.path()).err().unwrap().starts_with("read "));
+        let entry =
+            "[[allow]]\nclass = \"env\"\npaths = [\".env\"]\nmatch = \"(\"\nreason = \"x\"\n";
+        std::fs::write(&allowlist, entry).unwrap();
+        let error = audit_tree(dir.path()).err().unwrap();
+        assert!(error.contains("entry 1 (env)"), "{error}");
+
+        std::fs::write(&allowlist, "").unwrap();
+        for name in ["gone.md", "kept.md"] {
+            std::fs::write(dir.path().join(name), "plain\n").unwrap();
+        }
+        std::os::unix::fs::symlink("kept.md", dir.path().join("linked.md")).unwrap();
+        for args in [&["init", "--quiet"][..], &["add", "--all"]] {
+            let git = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status();
+            assert!(git.unwrap().success());
+        }
+        std::fs::remove_file(dir.path().join("gone.md")).unwrap();
+        let audit = audit_tree(dir.path()).unwrap().unwrap();
+        assert_eq!(
+            audit.files_scanned, 1,
+            "only the regular file present is read"
+        );
+    }
+
+    #[test]
+    fn only_a_phone_shaped_run_of_digits_is_a_phone() {
+        let phones = |text: &str| -> usize {
+            let found = scan_file("note.md", text.as_bytes());
+            found
+                .iter()
+                .filter(|finding| finding.class.as_str() == "phone")
+                .count()
+        };
+        // Split so the audit of this repository does not read a number here.
+        let (area, rest) = ("(702", "867-4309");
+        assert_eq!(phones(&format!("{area}) {rest}")), 1);
+        assert_eq!(phones(&format!("{area} {rest}")), 0);
+        assert_eq!(phones(&format!("{}.{rest}", &area[1..])), 0);
+        assert_eq!(Class::Gcp.as_str(), "gcp");
+    }
 }

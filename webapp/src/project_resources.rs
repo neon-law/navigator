@@ -481,6 +481,7 @@ mod tests {
     #[test]
     fn every_lawyer_tier_sees_configured_resources() {
         for role in [ViewerRole::Owner, ViewerRole::Admin, ViewerRole::Lawyer] {
+            let rank = role.authority_rank();
             assert_eq!(
                 names(role),
                 [
@@ -492,8 +493,7 @@ mod tests {
                     "shared-notion-page",
                     "booking-link",
                 ],
-                "{:?} should see every resource",
-                role.authority_rank()
+                "{rank:?} should see every resource",
             );
         }
     }
@@ -625,11 +625,11 @@ mod tests {
                 can_configure: role.is_lawyer_tier(),
                 project_code: "sample-litigation".to_string(),
             });
+            let rank = role.authority_rank();
             assert_eq!(
                 html.contains("Configure resources"),
                 offered,
-                "configure affordance wrong for rank {}",
-                role.authority_rank()
+                "configure affordance wrong for rank {rank}",
             );
         }
     }

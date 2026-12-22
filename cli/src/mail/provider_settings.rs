@@ -408,4 +408,20 @@ mod tests {
         assert_eq!(snapshot["provider"], "gmail");
         assert_eq!(snapshot["reply_from_domain"], "example.test");
     }
+
+    #[tokio::test]
+    async fn no_session_and_no_manifest_code_leave_the_mail_route_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = dir.path().join("credentials.json");
+        let _absent =
+            crate::test_paths::Override::new(&crate::test_paths::CREDENTIALS, credentials);
+        assert!(selected(None).await.unwrap().is_none());
+        std::fs::write(
+            dir.path().join("navigator.yaml"),
+            "project:\n  code: matter\n",
+        )
+        .unwrap();
+        sync_project_route_from_manifest(dir.path()).await.unwrap();
+        assert!(!dir.path().join("mail").exists());
+    }
 }

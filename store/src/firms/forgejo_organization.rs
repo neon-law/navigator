@@ -315,9 +315,7 @@ mod tests {
     // Needs a live PostgreSQL; self-skips without one.
     #[tokio::test]
     async fn a_rerun_updates_the_one_row_and_keeps_the_first_provisioning_time() {
-        let Some((options, database)) = fresh_schema().await else {
-            return;
-        };
+        let (options, database) = fresh_schema().await;
         let pg = connect(&options, &database).await;
         let firm_id = Uuid::new_v4();
         sqlx::query("INSERT INTO firm (id,name,slug,status) VALUES ($1,'Example Law PC','example-law-pc','active')")
