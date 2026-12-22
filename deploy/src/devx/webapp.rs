@@ -206,4 +206,39 @@ mod tests {
             );
         }
     }
+
+    /// `build` checks the CLI on `PATH`, then its pinned version, then runs it.
+    /// A fake `dx` whose build fails stops before any bundle is staged.
+    #[test]
+    fn a_missing_unpinned_or_failing_dioxus_cli_stops_the_build_before_staging() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let previous = std::env::var_os("PATH");
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", dir.path().display()));
+        let absent = build(false).unwrap_err();
+        assert!(format!("{absent:#}").contains("Dioxus CLI 0.7.10 is required"));
+
+        let dx = dir.path().join("dx");
+        let fake = |version: &str| {
+            fs::write(
+                &dx,
+                format!(
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; exit 0; fi\n\
+                     echo 'synthetic build failure' >&2\nexit 1\n"
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&dx, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        fake("dioxus 0.7.9");
+        let unpinned = build(true).unwrap_err().to_string();
+        assert!(unpinned.contains("cargo install dioxus-cli"), "{unpinned}");
+
+        fake("dioxus 0.7.10 (synthetic)");
+        assert!(build(false).is_err());
+        match previous {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+    }
 }

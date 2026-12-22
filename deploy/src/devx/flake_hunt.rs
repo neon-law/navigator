@@ -369,5 +369,28 @@ mod tests {
         let err = hunt("store", None, 0, &mut runner, &mut buf).unwrap_err();
         assert!(err.to_string().contains("--runs must be at least 1"));
         assert!(runner.calls.is_empty());
+        let entry = run("store", None, 0).unwrap_err();
+        assert!(entry.to_string().contains("--runs must be at least 1"));
+    }
+
+    #[test]
+    fn the_process_runner_captures_both_streams_and_names_a_missing_program() {
+        let output = ProcessCommandRunner
+            .run(
+                "sh",
+                &["-c".into(), "echo out; echo err >&2; exit 3".into()],
+            )
+            .unwrap();
+        assert_eq!(output.stdout, "out\n");
+        assert_eq!(output.stderr, "err\n");
+        let missing = ProcessCommandRunner
+            .run("navigator-flake-hunt-missing", &["x".into()])
+            .unwrap_err();
+        assert!(
+            missing
+                .to_string()
+                .contains("run `navigator-flake-hunt-missing x`"),
+            "{missing}"
+        );
     }
 }

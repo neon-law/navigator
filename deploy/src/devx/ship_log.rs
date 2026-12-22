@@ -729,4 +729,40 @@ mod tests {
         let id = run_logs("example-prod", "bad id", "", None, None).unwrap_err();
         assert!(id.to_string().contains("invalid run id"), "{id}");
     }
+
+    /// The child is this test binary, which refuses the ship flags: the quiet
+    /// run still saves its transcript and fails with a verdict naming no output.
+    #[test]
+    fn a_failed_quiet_child_saves_its_transcript_and_fails_with_the_verdict_only() {
+        let sink = tempfile::tempdir().unwrap();
+        let mut options = opts();
+        options.log_sink = Some(format!("file://{}", sink.path().display()));
+        let failed = run_quiet(&options).unwrap_err().to_string();
+        assert!(failed.contains("ship FAILED"), "{failed}");
+        assert!(
+            failed.contains("transcript saved to the private sink"),
+            "{failed}"
+        );
+        let saved = walk(sink.path());
+        assert!(
+            saved
+                .iter()
+                .any(|path| path.to_string_lossy().ends_with(".log.bin")),
+            "{saved:?}"
+        );
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flat_map(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path)
+                } else {
+                    vec![path]
+                }
+            })
+            .collect()
+    }
 }
