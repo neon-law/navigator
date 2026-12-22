@@ -13,14 +13,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use chrono::DateTime;
+use chrono_tz::Tz;
 use cloud::calendar::{CalendarError, CalendarEvent, CalendarService, StoredEvent, SyncState};
-use model::project_deadlines::{is_appearance, SchedulingPolicy};
+use model::project_deadlines::{
+    appearance_line, is_appearance, readable_instant, readable_time, submit_by_line, Clocks,
+    EventDetails, SchedulingPolicy,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::application_store::ApplicationStore;
 use crate::calendar_links::{self, LinkedItem};
+use crate::deadline_clocks::DeadlineClocks;
 use crate::project_calendar::{self, CalendarOutcome, ProjectCalendarError};
 use crate::project_deadlines::{self, Deadline};
 use crate::projects::{self, Project};
@@ -348,6 +353,9 @@ async fn reconcile_rows(
         chosen_reminders.insert(row.id, google);
     }
     let document_names = source_document_names(application_store, &rows).await?;
+    let clocks = DeadlineClocks::for_project(application_store, project, zone, &rows)
+        .await
+        .map_err(MirrorError::Db)?;
     let mut slots = BTreeSet::new();
     let mut live: BTreeSet<String> = BTreeSet::new();
     let invitations = project_calendar::invitation_policy(&db, project)
@@ -408,15 +416,17 @@ async fn reconcile_rows(
         };
         let invitation =
             !guests.is_empty() || existing.is_some_and(StoredEvent::has_project_guests);
+        let document = document_names
+            .get(&deadline.source_document_id.unwrap_or_default())
+            .map(String::as_str);
         let mut event = match event_with_policy(
             deadline,
             &project.code,
             base_url,
             policy,
             chosen_reminders.get(&deadline.id).map(Vec::as_slice),
-            document_names
-                .get(&deadline.source_document_id.unwrap_or_default())
-                .map(String::as_str),
+            document,
+            clocks.zone(deadline),
         ) {
             Ok(event) => event,
             Err(error) => {
@@ -425,12 +435,10 @@ async fn reconcile_rows(
                 continue;
             }
         };
-        keep_lawyer_description(
-            &mut event,
-            deadline,
-            existing,
-            edited_descriptions.get(&deadline.id).map(String::as_str),
-        );
+        let edited = edited_descriptions.get(&deadline.id).map(String::as_str);
+        let former = edited
+            .and_then(|_| former_description(deadline, &project.code, base_url, policy, document));
+        keep_lawyer_description(&mut event, deadline, existing, edited, former.as_deref());
         keep_lawyer_look(
             &mut event,
             existing,
@@ -709,20 +717,33 @@ fn same_lines(one: &str, other: &str) -> bool {
     sorted(one) == sorted(other)
 }
 
+/// A description without the label Navigator puts before notes: a lawyer types a note without it.
+fn unlabeled(description: &str) -> String {
+    calendar_links::plain_text(description)
+        .lines()
+        .map(|line| line.strip_prefix("Notes: ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Keep the description a lawyer wrote in Google Calendar on the event (Rule 1: an attorney can always edit anything).
 /// A fresh edit that reads differently from Navigator's rendering of the updated deadline, in any order (the lawyer
 /// changed or removed Navigator's own lines, not only the notes) is kept as written, and stays kept on later passes until the
 /// deadline's notes change in Navigator: then the later edit, Navigator's, wins. A line Navigator retired is dropped.
+/// `former` is the same deadline in Navigator's earlier wording, from [`former_description`].
 fn keep_lawyer_description(
     event: &mut CalendarEvent,
     deadline: &Deadline,
     existing: Option<&StoredEvent>,
     edited: Option<&str>,
+    former: Option<&str>,
 ) {
     let notes = notes_fingerprint(deadline);
     let rendered = event.description.as_deref().unwrap_or_default();
     let kept = match edited {
-        Some(google) => (!same_lines(google, rendered)).then_some(google),
+        Some(google) => (!same_lines(google, rendered)
+            && former.is_none_or(|former| !same_lines(&unlabeled(google), &unlabeled(former))))
+        .then_some(google),
         None => existing
             .filter(|stored| {
                 stored
@@ -790,7 +811,10 @@ async fn apply_google_edit(
     use project_deadlines::{DeadlineIdentity, DeadlinePatch};
 
     let edit = change.edit;
-    let rendered = event_with_policy(row, &project.code, None, policy, None, None)
+    let zone = projects::calendar_timezone(application_store, project)
+        .await
+        .map_err(|e| e.to_string())?;
+    let rendered = event_with_policy(row, &project.code, None, policy, None, None, zone)
         .map_err(|e| e.to_string())?;
     let due_at = DateTime::parse_from_rfc3339(row.due_at.trim()).map_err(|e| e.to_string())?;
     let category = row.category.as_deref().and_then(|value| value.parse().ok());
@@ -812,9 +836,6 @@ async fn apply_google_edit(
     if change.notes.as_deref() != saved {
         patch.description = Some(change.notes.clone());
     }
-    let zone = projects::calendar_timezone(application_store, project)
-        .await
-        .map_err(|e| e.to_string())?;
     let due = {
         match &edit.start {
             EventStart::Date(day) if rendered.timing != EventTiming::AllDay(*day) => {
@@ -1153,6 +1174,7 @@ async fn plan_rows(
             policy,
             chosen_reminders.get(&deadline.id).map(Vec::as_slice),
             None,
+            projects::FIRM_CLOCK,
         ) {
             Ok(event) if slots.insert(slot_key(&event, deadline, &project.code)) => {
                 report.upserted.push(deadline.id);
@@ -1395,7 +1417,8 @@ pub async fn source_document_names(
         .collect())
 }
 
-/// The event a Deadline renders to, on the ICS feed's field basis.
+/// The event a Deadline renders to, on the ICS feed's field basis. `zone` governs its times; see
+/// [`DeadlineClocks::zone`].
 ///
 /// # Errors
 /// A row whose due instant or sequence cannot be carried by an event.
@@ -1403,6 +1426,7 @@ pub fn deadline_event(
     deadline: &Deadline,
     project_code: &str,
     base_url: Option<&str>,
+    zone: Tz,
 ) -> Result<CalendarEvent, MirrorError> {
     event_with_policy(
         deadline,
@@ -1411,6 +1435,7 @@ pub fn deadline_event(
         SchedulingPolicy::default(),
         None,
         None,
+        zone,
     )
 }
 
@@ -1422,51 +1447,22 @@ fn event_with_policy(
     policy: SchedulingPolicy,
     chosen: Option<&[i64]>,
     document: Option<&str>,
+    zone: Tz,
 ) -> Result<CalendarEvent, MirrorError> {
     let start = DateTime::parse_from_rfc3339(deadline.due_at.trim()).map_err(|error| {
         MirrorError::InvalidDeadline(deadline.id, format!("unreadable due_at: {error}"))
     })?;
-    let category = deadline
-        .category
-        .as_deref()
-        .and_then(|value| value.parse().ok());
-    let appearance = is_appearance(&deadline.calendar_role, category);
-    let window = (appearance && deadline.status == project_deadlines::STATUS_OPEN)
-        .then(|| deadline.appearance_window(start, policy))
-        .flatten();
-    let submit_by = (!appearance && deadline.status == project_deadlines::STATUS_OPEN)
-        .then(|| policy.submit_by(start, deadline.due_on.as_ref()))
-        .flatten();
+    let times = event_times(deadline, start, policy);
+    let clocks = Clocks::with_firm(Some(zone));
     // Every guest is a firm member working the matter, so an invitation carries the full event (Waleed,
     // 2026-12-06): the hearing's name, notes and courtroom, not a redacted stand-in.
-    let (summary, mut description) = (
-        event_summary(deadline, project_code),
-        event_description(deadline, project_code, base_url, document),
-    );
-    if let Some((from, until)) = window {
-        push_line(
-            &mut description,
-            &model::project_deadlines::appearance_line(
-                start,
-                from,
-                until,
-                deadline.due_on.as_ref().map(|on| on.timezone),
-            ),
-        );
-    }
+    let summary = event_summary(deadline, project_code);
+    let description = timed_description(deadline, project_code, base_url, document, &times, clocks);
     let mut reminders = reminder_minutes(deadline, chosen)?;
-    if let Some(target) = submit_by {
-        push_line(
-            &mut description,
-            &model::project_deadlines::submit_by_line(
-                target,
-                deadline.due_on.as_ref().map(|on| on.timezone),
-            ),
-        );
-        if deadline.due_on.is_none() {
-            reminders.push(policy.buffer_minutes());
-        }
+    if times.submit_by.is_some() && deadline.due_on.is_none() {
+        reminders.push(policy.buffer_minutes());
     }
+    let window = times.window;
     Ok(CalendarEvent {
         summary,
         description: Some(description),
@@ -1499,7 +1495,15 @@ fn event_with_policy(
             (DEADLINE_ID_KEY.to_string(), deadline.id.to_string()),
             (
                 BODY_SHA_KEY.to_string(),
-                body_sha_with_policy(deadline, project_code, base_url, policy, chosen, document),
+                body_sha_with_policy(
+                    deadline,
+                    project_code,
+                    base_url,
+                    policy,
+                    chosen,
+                    document,
+                    zone,
+                ),
             ),
             (
                 crate::reminders::EVENT_KEY.to_string(),
@@ -1507,6 +1511,107 @@ fn event_with_policy(
             ),
         ]),
     })
+}
+
+/// The times an open Deadline's event names besides its due date.
+struct EventTimes {
+    start: DateTime<chrono::FixedOffset>,
+    /// An appearance's Busy window.
+    window: Option<(DateTime<chrono::FixedOffset>, DateTime<chrono::FixedOffset>)>,
+    /// Any other Deadline's internal submit-by target.
+    submit_by: Option<DateTime<chrono::FixedOffset>>,
+}
+
+fn event_times(
+    deadline: &Deadline,
+    start: DateTime<chrono::FixedOffset>,
+    policy: SchedulingPolicy,
+) -> EventTimes {
+    let category = deadline
+        .category
+        .as_deref()
+        .and_then(|value| value.parse().ok());
+    let appearance = is_appearance(&deadline.calendar_role, category);
+    let open = deadline.status == project_deadlines::STATUS_OPEN;
+    EventTimes {
+        start,
+        window: (appearance && open)
+            .then(|| deadline.appearance_window(start, policy))
+            .flatten(),
+        submit_by: (!appearance && open)
+            .then(|| policy.submit_by(start, deadline.due_on.as_ref()))
+            .flatten(),
+    }
+}
+
+/// [`event_description`] with the line naming the event's Busy time or submit-by target.
+fn timed_description(
+    deadline: &Deadline,
+    project_code: &str,
+    base_url: Option<&str>,
+    document: Option<&str>,
+    times: &EventTimes,
+    clocks: Clocks,
+) -> String {
+    let mut description = event_description(deadline, project_code, base_url, document, clocks);
+    if let Some((from, until)) = times.window {
+        push_line(
+            &mut description,
+            &appearance_line(times.start, from, until, clocks),
+        );
+    }
+    if let Some(target) = times.submit_by {
+        push_line(&mut description, &submit_by_line(target, clocks));
+    }
+    description
+}
+
+/// The description as events written before times carried New York's beside them hold it: a stored instant in UTC, a
+/// civil date on its own clock alone, and Busy hours without a zone. A lawyer who added only a note to such an event
+/// left Navigator's lines as they were, so those lines are Navigator's to rewrite, not wording to keep.
+fn former_description(
+    deadline: &Deadline,
+    project_code: &str,
+    base_url: Option<&str>,
+    policy: SchedulingPolicy,
+    document: Option<&str>,
+) -> Option<String> {
+    let start = DateTime::parse_from_rfc3339(deadline.due_at.trim()).ok()?;
+    let zone = deadline
+        .due_on
+        .as_ref()
+        .map_or(chrono_tz::UTC, |on| on.timezone);
+    let times = event_times(deadline, start, policy);
+    let clocks = Clocks::alone(zone);
+    let Some((from, until)) = times.window else {
+        return Some(timed_description(
+            deadline,
+            project_code,
+            base_url,
+            document,
+            &times,
+            clocks,
+        ));
+    };
+    let time = |at: DateTime<chrono::FixedOffset>| {
+        let local = at.with_timezone(&zone);
+        if local.date_naive() == start.with_timezone(&zone).date_naive() {
+            readable_time(local.time())
+        } else {
+            readable_instant(at, Some(zone))
+        }
+    };
+    let mut description = event_description(deadline, project_code, base_url, document, clocks);
+    push_line(
+        &mut description,
+        &format!(
+            "Starts {}. Busy from {} until {}.",
+            readable_instant(start, Some(zone)),
+            time(from),
+            time(until)
+        ),
+    );
+    Some(description)
 }
 
 /// The summary the ICS feed renders: the title, or the fallback by calendar
@@ -1534,14 +1639,22 @@ pub fn event_description(
     project_code: &str,
     base_url: Option<&str>,
     document: Option<&str>,
+    clocks: Clocks,
 ) -> String {
-    let mut description = event_details(deadline, project_code, base_url, document, |details| {
-        details.description()
-    });
-    if let Some(link) = hearing_page_url(deadline, base_url) {
-        push_line(&mut description, &format!("Hearing: {link}"));
-    }
-    description
+    event_details(
+        deadline,
+        project_code,
+        base_url,
+        document,
+        clocks,
+        |details| {
+            let mut description = details.description();
+            if let Some(link) = hearing_page_url(deadline, base_url) {
+                push_line(&mut description, &format!("Hearing: {link}"));
+            }
+            description
+        },
+    )
 }
 
 fn hearing_page_url(deadline: &Deadline, base_url: Option<&str>) -> Option<String> {
@@ -1562,18 +1675,20 @@ pub fn event_details<T>(
     project_code: &str,
     base_url: Option<&str>,
     document: Option<&str>,
-    render: impl FnOnce(&model::project_deadlines::EventDetails<'_>) -> T,
+    clocks: Clocks,
+    render: impl FnOnce(&EventDetails<'_>) -> T,
 ) -> T {
     let document = document.filter(|_| deadline.source_document_id.is_some());
     let origin = calendar_origin(base_url);
     let due_at = DateTime::parse_from_rfc3339(deadline.due_at.trim()).unwrap_or_default();
-    render(&model::project_deadlines::EventDetails {
+    render(&EventDetails {
         project_code,
         title: deadline.title.as_deref(),
         authority_kind: &deadline.authority_kind,
         authority: &deadline.authority,
         due_at,
         due_on: deadline.due_on.as_ref(),
+        clocks,
         notes: deadline.description.as_deref(),
         source_document: document,
         origin: origin.as_deref(),
@@ -1650,6 +1765,7 @@ pub fn body_sha(
     project_code: &str,
     base_url: Option<&str>,
     document: Option<&str>,
+    zone: Tz,
 ) -> String {
     body_sha_with_policy(
         deadline,
@@ -1658,6 +1774,7 @@ pub fn body_sha(
         SchedulingPolicy::default(),
         None,
         document,
+        zone,
     )
 }
 
@@ -1668,6 +1785,7 @@ fn body_sha_with_policy(
     policy: SchedulingPolicy,
     chosen: Option<&[i64]>,
     document: Option<&str>,
+    zone: Tz,
 ) -> String {
     let mut payload = serde_json::json!({
         "title": deadline.title,
@@ -1683,9 +1801,9 @@ fn body_sha_with_policy(
         "project_code": project_code,
         "base_url": calendar_origin(base_url),
         "source_document": document,
-        // The description dropped its generated catch-up prompt and names the source document by its matter-folder
-        // path (LAW-736): every event rewrites once.
-        "description_template": 2,
+        // Every time names its governing zone with New York's time beside it: every event rewrites once.
+        "description_template": 3,
+        "zone": zone,
     });
     if let Some(link) = hearing_page_url(deadline, base_url) {
         payload["hearing_page"] = serde_json::json!(link);
@@ -1729,8 +1847,10 @@ mod tests {
     };
     use crate::application_store::ApplicationStore;
     use crate::project_deadlines::{self, NewDeadline};
+    use crate::projects::FIRM_CLOCK;
     use chrono::{DateTime, TimeZone};
     use cloud::calendar::{CalendarService, FakeCalendar};
+    use model::project_deadlines::Clocks;
     use uuid::Uuid;
 
     fn sample(project_id: Uuid) -> NewDeadline {
@@ -1835,7 +1955,7 @@ mod tests {
             let first_id = super::find_project(&db, project_id).await.unwrap().calendar_id.unwrap();
             let base = Some("https://firm.example.test");
             let project = super::find_project(&db, project_id).await.unwrap();
-            let without_guests = deadline_event(&all_day, &project.code, base).unwrap();
+            let without_guests = deadline_event(&all_day, &project.code, base, FIRM_CLOCK).unwrap();
             let previous = calendar.insert_event(&first_id, &without_guests).await.unwrap();
 
             let sync = |id| reconcile(&db, &calendar, id, base, false);
@@ -1882,7 +2002,7 @@ mod tests {
 
             let lawyer: Uuid = sqlx::query_scalar("SELECT id FROM person WHERE email=$1")
                 .bind("lawyer@calendar.test").fetch_one(pg.pool()).await.unwrap();
-            let direct = deadline_event(&row, &project.code, base).unwrap();
+            let direct = deadline_event(&row, &project.code, base, FIRM_CLOCK).unwrap();
             let mut direct = direct;
             direct.private_properties.clear();
             let mut past = direct.clone();
@@ -2315,7 +2435,7 @@ mod tests {
             let created = project_deadlines::create(db, &sample(project_id))
                 .await
                 .unwrap();
-            let event = deadline_event(&created, "mirror-code", None).unwrap();
+            let event = deadline_event(&created, "mirror-code", None, FIRM_CLOCK).unwrap();
             // A court-ordered date: Tangerine.
             assert_eq!(event.color_id.as_deref(), Some("6"));
 
@@ -2331,7 +2451,7 @@ mod tests {
             )
             .await
             .unwrap();
-            let event = deadline_event(&cleared, "mirror-code", None).unwrap();
+            let event = deadline_event(&cleared, "mirror-code", None, FIRM_CLOCK).unwrap();
             assert_eq!(event.color_id.as_deref(), Some("6"));
         })
         .await;
@@ -2814,7 +2934,7 @@ mod tests {
             let calendar_id = project.calendar_id.unwrap();
             assert!(calendar.events(&calendar_id).is_empty());
             // Protect an already published provider copy during review even when its source changed.
-            let mut prior = deadline_event(&row, &project.code, None).unwrap();
+            let mut prior = deadline_event(&row, &project.code, None, FIRM_CLOCK).unwrap();
             prior.summary = "calendar-test: Previously published court date".into();
             prior
                 .private_properties
@@ -2871,7 +2991,7 @@ mod tests {
                 ..sample(project_id)
             };
             let row = previously_published(db, &input).await;
-            let expected = super::deadline_event(&row, &project.code, None).unwrap();
+            let expected = super::deadline_event(&row, &project.code, None, FIRM_CLOCK).unwrap();
             assert_eq!(expected.summary, format!("{}: Hearing", project.code));
             let mut manual = expected.clone();
             manual.summary = "Hearing".into();
@@ -2948,7 +3068,7 @@ mod tests {
             .into_iter()
             .find(|event| super::source_id(event) == Some(row.id))
             .unwrap();
-        let mut minute = deadline_event(row, code, None).unwrap();
+        let mut minute = deadline_event(row, code, None, FIRM_CLOCK).unwrap();
         minute.start = DateTime::parse_from_rfc3339(&row.due_at).unwrap();
         minute.timing = EventTiming::BusyUntil(minute.start + chrono::TimeDelta::minutes(1));
         // A historical Navigator write carries its own verified provider baseline.
@@ -3075,7 +3195,7 @@ mod tests {
                 .unwrap();
             let calendar_id = project.calendar_id.as_ref().unwrap();
             let stored = calendar.events(calendar_id).pop().unwrap();
-            let mut direct = deadline_event(&row, &project.code, None).unwrap();
+            let mut direct = deadline_event(&row, &project.code, None, FIRM_CLOCK).unwrap();
             direct.private_properties = stored.private_properties.clone();
             direct.description = Some("Recording and attorney notes".into());
             calendar.put_event(calendar_id, &stored.id, direct.clone());
@@ -3162,7 +3282,7 @@ mod tests {
             calendar.put_event(
                 calendar_id,
                 &id,
-                deadline_event(&row, &project.code, None).unwrap(),
+                deadline_event(&row, &project.code, None, FIRM_CLOCK).unwrap(),
             );
             let no_change = reconcile(db, &calendar, project_id, None, false)
                 .await
@@ -3260,6 +3380,237 @@ mod tests {
             assert!(shown.starts_with("What: Reply brief due"), "{shown}");
         })
         .await;
+    }
+
+    /// A hearing at 10 a.m. in Los Angeles, stored in UTC, on a matter whose calendar keeps New York's clock.
+    async fn pacific_hearing(
+        db: &ApplicationStore,
+        project_id: Uuid,
+    ) -> project_deadlines::Deadline {
+        crate::projects::update_project(
+            db,
+            project_id,
+            &crate::projects::UpdateProjectCommand {
+                calendar_timezone: Some("America/New_York".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        crate::cases::open_case(
+            db,
+            &crate::cases::NewCase {
+                project_id,
+                caption: "Sample",
+                forum: None,
+                jurisdiction: Some("CA"),
+                docket_number: None,
+                judge: None,
+                posture: "plaintiff",
+            },
+        )
+        .await
+        .unwrap();
+        previously_published(
+            db,
+            &NewDeadline {
+                title: Some("Hearing".into()),
+                calendar_role: "hearing".into(),
+                category: Some("hearing".into()),
+                due_at: "2026-12-22T10:00:00-08:00".into(),
+                ..sample(project_id)
+            },
+        )
+        .await
+    }
+
+    const PACIFIC_TIMES: [&str; 2] = [
+        "Due: Tuesday, December 22, 2026 at 10 a.m. Pacific Time (1 p.m. Eastern Time)",
+        "Starts Tuesday, December 22, 2026 at 10 a.m. Pacific Time (1 p.m. Eastern Time). Busy from 9:30 a.m. until \
+         11:30 a.m. Pacific Time (12:30 p.m. until 2:30 p.m. Eastern Time).",
+    ];
+
+    #[tokio::test]
+    async fn a_hearing_reads_on_its_courts_clock_until_a_lawyer_records_another() {
+        with_project(async |db, project_id| {
+            let row = pacific_hearing(db, project_id).await;
+            assert!(row.due_at.ends_with("+00:00"), "{}", row.due_at);
+            let calendar = FakeCalendar::default();
+            let (_, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            let shown = event.google_description().unwrap();
+            for line in PACIFIC_TIMES {
+                assert!(shown.lines().any(|own| own == line), "{shown}");
+            }
+            // Every line Navigator wrote is its own, never a lawyer's note.
+            assert_eq!(super::deadline_notes(shown), None);
+            let updated = project_deadlines::update_by_lawyer(
+                db,
+                project_id,
+                row.id,
+                &project_deadlines::DeadlinePatch {
+                    hearing: Some(project_deadlines::Hearing {
+                        timezone: Some(chrono_tz::America::Denver),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(updated.due_at, row.due_at);
+            assert!(updated.due_on.is_none());
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert_eq!(report.upserted, vec![row.id], "{:?}", report.failures);
+            let after = calendar.events(&calendar_id).remove(0);
+            assert!(after
+                .google_description()
+                .unwrap()
+                .contains("at 11 a.m. Mountain Time (1 p.m. Eastern Time)")); // pii-scan: allow (time zone names)
+            assert_eq!(
+                after.in_google().unwrap().start,
+                event.in_google().unwrap().start
+            );
+        })
+        .await;
+    }
+
+    /// The event as it stood before times carried New York's beside them.
+    async fn write_former_wording(
+        db: &ApplicationStore,
+        calendar: &FakeCalendar,
+        project_id: Uuid,
+        row: &project_deadlines::Deadline,
+    ) -> (String, String, String) {
+        let (code, calendar_id, stored) = first_pass(db, calendar, project_id).await;
+        let former = super::former_description(
+            row,
+            &code,
+            None,
+            project_deadlines::SchedulingPolicy::default(),
+            None,
+        )
+        .unwrap();
+        let mut event = deadline_event(row, &code, None, FIRM_CLOCK).unwrap();
+        event.description = Some(former.clone());
+        event
+            .private_properties
+            .insert(BODY_SHA_KEY.into(), "former-digest".into());
+        calendar
+            .patch_event(&calendar_id, &stored, &event)
+            .await
+            .unwrap();
+        (calendar_id, stored.id, former)
+    }
+
+    #[tokio::test]
+    async fn an_event_in_the_former_wording_takes_the_new_times_and_keeps_its_notes() {
+        for note in [None, Some("Call chambers first.")] {
+            with_project(async |db, project_id| {
+                let row = pacific_hearing(db, project_id).await;
+                let calendar = FakeCalendar::default();
+                let (calendar_id, event_id, former) =
+                    write_former_wording(db, &calendar, project_id, &row).await;
+                assert!(
+                    former.ends_with(
+                        "Due: Tuesday, December 22, 2026 at 6 p.m. UTC\nStarts Tuesday, December 22, 2026 at 6 p.m. \
+                         UTC. Busy from 5:30 p.m. until 7:30 p.m.."
+                    ),
+                    "{former}"
+                );
+                if let Some(note) = note {
+                    let edited = format!("{former}\n{note}");
+                    calendar.set_event_description(&calendar_id, &event_id, &edited);
+                }
+                let report = reconcile(db, &calendar, project_id, None, false)
+                    .await
+                    .unwrap();
+                assert_eq!(report.upserted, vec![row.id], "{:?}", report.failures);
+                let event = calendar.events(&calendar_id).remove(0);
+                let shown = event.google_description().unwrap();
+                assert!(!shown.contains("UTC"), "{shown}");
+                assert_eq!(shown.matches("Starts ").count(), 1, "{shown}");
+                assert_eq!(shown.matches("Due: ").count(), 1, "{shown}");
+                for line in PACIFIC_TIMES {
+                    assert!(shown.lines().any(|own| own == line), "{shown}");
+                }
+                let saved = project_deadlines::find(db, project_id, row.id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(saved.description.as_deref(), note);
+                assert_eq!(saved.due_at, row.due_at);
+                let again = reconcile(db, &calendar, project_id, None, false)
+                    .await
+                    .unwrap();
+                assert!(again.upserted.is_empty(), "{again:?}");
+            })
+            .await;
+        }
+    }
+
+    /// Rule 1: a lawyer who corrected Navigator's own lines by hand keeps that wording through the change.
+    #[tokio::test]
+    async fn times_a_lawyer_corrected_by_hand_stay_as_written() {
+        with_project(async |db, project_id| {
+            let row = pacific_hearing(db, project_id).await;
+            let calendar = FakeCalendar::default();
+            let (calendar_id, event_id, former) =
+                write_former_wording(db, &calendar, project_id, &row).await;
+            let mine = former.replace("at 6 p.m. UTC", "at 10 a.m. PT / 1 p.m. ET");
+            calendar.set_event_description(&calendar_id, &event_id, &mine);
+            for _ in 0..2 {
+                let report = reconcile(db, &calendar, project_id, None, false)
+                    .await
+                    .unwrap();
+                assert!(report.failures.is_empty(), "{:?}", report.failures);
+                let event = calendar.events(&calendar_id).remove(0);
+                assert_eq!(event.google_description(), Some(mine.as_str()));
+            }
+            let saved = project_deadlines::find(db, project_id, row.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(saved.due_at, row.due_at);
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_former_busy_time_past_utc_midnight_names_its_day() {
+        let mut row = stored(NewDeadline {
+            calendar_role: "hearing".into(),
+            category: Some("hearing".into()),
+            ..sample(Uuid::now_v7())
+        });
+        row.due_at = "2026-12-22T23:30:00+00:00".into();
+        let policy = project_deadlines::SchedulingPolicy::default();
+        let former = super::former_description(&row, "ACME", None, policy, None).unwrap();
+        assert!(
+            former.ends_with("Busy from 11 p.m. until Wednesday, December 23, 2026 at 1 a.m. UTC."),
+            "{former}"
+        );
+        row.due_at = "not a time".into();
+        assert!(super::former_description(&row, "ACME", None, policy, None).is_none());
+    }
+
+    #[test]
+    fn navigator_recognizes_its_own_time_lines() {
+        let new = "Due: Tuesday, December 22, 2026 at 5 p.m. Pacific Time (8 p.m. Eastern Time)\n\
+                   Submit by: Tuesday, December 22, 2026 at 4:45 p.m. Pacific Time (7:45 p.m. Eastern Time)";
+        for own in [new, PACIFIC_TIMES[0], PACIFIC_TIMES[1]] {
+            assert_eq!(super::deadline_notes(own), None);
+            assert_eq!(
+                super::deadline_notes(&format!("{own}\nBring the binder.")).as_deref(),
+                Some("Bring the binder.")
+            );
+        }
+        // A lawyer's own sentence that starts the same way stays a note.
+        assert_eq!(
+            super::deadline_notes("Starts late if the judge is in trial.").as_deref(),
+            Some("Starts late if the judge is in trial.")
+        );
     }
 
     /// A notes-only edit made in Google reads the same as Navigator's rendering of the updated deadline, so the
@@ -3736,7 +4087,13 @@ mod tests {
             let created = project_deadlines::create(db, &sample(project_id))
                 .await
                 .unwrap();
-            let event = deadline_event(&created, "mirror-code", Some("https://law.test/")).unwrap();
+            let event = deadline_event(
+                &created,
+                "mirror-code",
+                Some("https://law.test/"),
+                FIRM_CLOCK,
+            )
+            .unwrap();
             assert_eq!(event.summary, "mirror-code: Answering brief due");
             assert_eq!(
                 event.start,
@@ -3781,7 +4138,8 @@ mod tests {
                     &created,
                     "mirror-code",
                     Some("https://law.test/"),
-                    None
+                    None,
+                    FIRM_CLOCK
                 ))
             );
         })
@@ -3818,7 +4176,7 @@ mod tests {
         let mut deadline = stored(sample(Uuid::now_v7()));
         deadline.status = project_deadlines::STATUS_CANCELLED.into();
         deadline.internal_lead_days = Some(7);
-        let event = deadline_event(&deadline, "mirror-code", None).unwrap();
+        let event = deadline_event(&deadline, "mirror-code", None, FIRM_CLOCK).unwrap();
         assert!(event.cancelled);
         assert!(event.reminder_minutes.is_empty());
     }
@@ -3826,10 +4184,10 @@ mod tests {
     #[test]
     fn an_open_timed_deadline_holds_busy_time_and_a_completed_one_does_not() {
         let mut deadline = stored(sample(Uuid::now_v7()));
-        let open = deadline_event(&deadline, "mirror-code", None).unwrap();
+        let open = deadline_event(&deadline, "mirror-code", None, FIRM_CLOCK).unwrap();
         assert_eq!(open.timing, cloud::calendar::EventTiming::Due);
         deadline.status = project_deadlines::STATUS_COMPLETE.into();
-        let done = deadline_event(&deadline, "mirror-code", None).unwrap();
+        let done = deadline_event(&deadline, "mirror-code", None, FIRM_CLOCK).unwrap();
         assert_eq!(done.timing, cloud::calendar::EventTiming::Instant);
     }
 
@@ -3837,7 +4195,7 @@ mod tests {
     fn a_completed_row_stays_on_the_calendar_as_confirmed() {
         let mut deadline = stored(sample(Uuid::now_v7()));
         deadline.status = project_deadlines::STATUS_COMPLETE.into();
-        let event = deadline_event(&deadline, "mirror-code", None).unwrap();
+        let event = deadline_event(&deadline, "mirror-code", None, FIRM_CLOCK).unwrap();
         assert!(!event.cancelled);
         assert!(event.summary.ends_with(" (complete)"));
         assert!(event.reminder_minutes.is_empty());
@@ -3931,12 +4289,12 @@ mod tests {
         use super::{keep_lawyer_description, notes_fingerprint};
         use cloud::calendar::KEPT_DESCRIPTION;
         let row = stored(sample(Uuid::now_v7()));
-        let rendered = deadline_event(&row, "sample-matter", None).unwrap();
+        let rendered = deadline_event(&row, "sample-matter", None, FIRM_CLOCK).unwrap();
         let ours = rendered.description.clone().unwrap();
 
         let mut unchanged = rendered.clone();
         let reordered = ours.lines().rev().collect::<Vec<_>>().join("\n");
-        keep_lawyer_description(&mut unchanged, &row, None, Some(&reordered));
+        keep_lawyer_description(&mut unchanged, &row, None, Some(&reordered), None);
         assert_eq!(unchanged.description.as_deref(), Some(ours.as_str()));
         assert!(!unchanged.private_properties.contains_key(KEPT_DESCRIPTION));
 
@@ -3946,6 +4304,7 @@ mod tests {
             &row,
             None,
             Some("Lawyer wording\nCatch up (paste into Claude): retired prompt"),
+            None,
         );
         assert_eq!(edited.description.as_deref(), Some("Lawyer wording"));
         assert_eq!(
@@ -3954,14 +4313,20 @@ mod tests {
         );
 
         let mut kept_as_written = rendered.clone();
-        keep_lawyer_description(&mut kept_as_written, &row, None, Some("Only my words"));
+        keep_lawyer_description(
+            &mut kept_as_written,
+            &row,
+            None,
+            Some("Only my words"),
+            None,
+        );
         assert_eq!(
             kept_as_written.description.as_deref(),
             Some("Only my words")
         );
 
         let mut nothing_stored = rendered;
-        keep_lawyer_description(&mut nothing_stored, &row, None, None);
+        keep_lawyer_description(&mut nothing_stored, &row, None, None, None);
         assert_eq!(nothing_stored.description.as_deref(), Some(ours.as_str()));
     }
 
@@ -3993,19 +4358,27 @@ mod tests {
             "ACME",
             Some("https://www.example.com/"),
             Some("Docket Filings/2026.10.01_order-setting-briefing.pdf"),
+            Clocks::with_firm(Some(FIRM_CLOCK)),
         );
         assert_eq!(
             event_description(
                 &row,
                 "ACME",
                 Some("www.example.com"),
-                Some("Docket Filings/2026.10.01_order-setting-briefing.pdf")
+                Some("Docket Filings/2026.10.01_order-setting-briefing.pdf"),
+                Clocks::with_firm(Some(FIRM_CLOCK))
             ),
             description
         );
         assert_eq!(
-            body_sha(&row, "ACME", Some("www.example.com"), None),
-            body_sha(&row, "ACME", Some("https://www.example.com"), None)
+            body_sha(&row, "ACME", Some("www.example.com"), None, FIRM_CLOCK),
+            body_sha(
+                &row,
+                "ACME",
+                Some("https://www.example.com"),
+                None,
+                FIRM_CLOCK
+            )
         );
         let lines: Vec<&str> = description.lines().collect();
         assert_eq!(lines[0], "What: Answering brief");
@@ -4029,7 +4402,13 @@ mod tests {
         assert_eq!(lines.len(), 6, "{description}");
         assert!(!description.contains(&row.id.to_string()), "{description}");
         assert!(!description.contains("Catch up"), "{description}");
-        let without_base = event_description(&row, "ACME", None, None);
+        let without_base = event_description(
+            &row,
+            "ACME",
+            None,
+            None,
+            Clocks::with_firm(Some(FIRM_CLOCK)),
+        );
         assert!(!without_base.contains("Matter page:"));
         assert!(
             !without_base.contains("Source document:")
@@ -4037,7 +4416,13 @@ mod tests {
             "a source document with no name in the matter folder is left out, never shown as an id"
         );
         assert_eq!(
-            event_description(&row, "ACME", Some("   "), None),
+            event_description(
+                &row,
+                "ACME",
+                Some("   "),
+                None,
+                Clocks::with_firm(Some(FIRM_CLOCK))
+            ),
             without_base
         );
         let mut bare = stored(sample(Uuid::now_v7()));
@@ -4045,7 +4430,13 @@ mod tests {
         bare.description = None;
         bare.authority = String::new();
         bare.authority_kind = "internal".into();
-        let bare = event_description(&bare, "ACME", None, None);
+        let bare = event_description(
+            &bare,
+            "ACME",
+            None,
+            None,
+            Clocks::with_firm(Some(FIRM_CLOCK)),
+        );
         assert!(bare.starts_with("What: Matter deadline\nBinds: Soft — internal target\nDue: "));
         assert!(!bare.contains("Notes:") && !bare.contains("Context:"));
     }
@@ -4055,12 +4446,25 @@ mod tests {
         let mut row = stored(sample(Uuid::now_v7()));
         row.calendar_role = "hearing".into();
         row.category = Some("hearing".into());
-        let description = event_description(&row, "ACME", Some("https://example.test"), None);
+        let description = event_description(
+            &row,
+            "ACME",
+            Some("https://example.test"),
+            None,
+            Clocks::with_firm(Some(FIRM_CLOCK)),
+        );
         assert!(description.contains(&format!(
             "Hearing: https://example.test/app/hearings/{}",
             row.id
         )));
-        assert!(!event_description(&row, "ACME", None, None).contains("Hearing:"));
+        assert!(!event_description(
+            &row,
+            "ACME",
+            None,
+            None,
+            Clocks::with_firm(Some(FIRM_CLOCK))
+        )
+        .contains("Hearing:"));
     }
 
     /// A Project row with only its calendar id varied — the one field
@@ -4150,7 +4554,7 @@ mod tests {
     fn reminder_minutes_follow_the_rows_status_and_limits() {
         let mut row = stored(sample(Uuid::now_v7()));
         row.internal_lead_days = Some(3);
-        let event = super::deadline_event(&row, "ACME", None).unwrap();
+        let event = super::deadline_event(&row, "ACME", None, FIRM_CLOCK).unwrap();
         assert_eq!(event.reminder_minutes, vec![10080, 5760, 4320, 1440, 15]);
         let chosen = super::event_with_policy(
             &row,
@@ -4159,6 +4563,7 @@ mod tests {
             model::project_deadlines::SchedulingPolicy::default(),
             Some(&[1440]),
             None,
+            FIRM_CLOCK,
         )
         .unwrap();
         assert_eq!(chosen.reminder_minutes, vec![1440, 15]);
@@ -4182,7 +4587,7 @@ mod tests {
 
         row.status = project_deadlines::STATUS_COMPLETE.into();
         assert_eq!(
-            super::deadline_event(&row, "ACME", None)
+            super::deadline_event(&row, "ACME", None, FIRM_CLOCK)
                 .unwrap()
                 .reminder_minutes,
             Vec::<i64>::new()
@@ -4190,7 +4595,7 @@ mod tests {
 
         row.status = project_deadlines::STATUS_OPEN.into();
         row.internal_lead_days = Some(i64::MAX);
-        assert!(super::deadline_event(&row, "ACME", None)
+        assert!(super::deadline_event(&row, "ACME", None, FIRM_CLOCK)
             .unwrap_err()
             .to_string()
             .contains("too large"));
@@ -4231,30 +4636,64 @@ mod tests {
     #[test]
     fn body_sha_changes_with_any_rendered_field_and_ignores_a_blank_base_url() {
         let row = stored(sample(Uuid::now_v7()));
-        let base = body_sha(&row, "ACME", Some("https://www.example.com"), None);
+        let base = body_sha(
+            &row,
+            "ACME",
+            Some("https://www.example.com"),
+            None,
+            FIRM_CLOCK,
+        );
+        assert_ne!(
+            base,
+            body_sha(
+                &row,
+                "ACME",
+                Some("https://www.example.com"),
+                None,
+                chrono_tz::America::Los_Angeles
+            )
+        );
         assert_eq!(
             base,
-            body_sha(&row, "ACME", Some("https://www.example.com"), None)
+            body_sha(
+                &row,
+                "ACME",
+                Some("https://www.example.com"),
+                None,
+                FIRM_CLOCK
+            )
         );
         // A real base URL is part of the digest; a blank one normalizes to
         // the unset case.
         assert_eq!(
-            body_sha(&row, "ACME", Some("  "), None),
-            body_sha(&row, "ACME", None, None)
+            body_sha(&row, "ACME", Some("  "), None, FIRM_CLOCK),
+            body_sha(&row, "ACME", None, None, FIRM_CLOCK)
         );
-        assert_ne!(base, body_sha(&row, "ACME", None, None));
+        assert_ne!(base, body_sha(&row, "ACME", None, None, FIRM_CLOCK));
 
         let mut retitled = stored(sample(Uuid::now_v7()));
         retitled.id = row.id;
         retitled.title = Some("Reply brief due".into());
         assert_ne!(
-            body_sha(&retitled, "ACME", Some("https://www.example.com"), None),
+            body_sha(
+                &retitled,
+                "ACME",
+                Some("https://www.example.com"),
+                None,
+                FIRM_CLOCK
+            ),
             base
         );
 
         // A different matter code changes the digest.
         assert_ne!(
-            body_sha(&row, "OTHER", Some("https://www.example.com"), None),
+            body_sha(
+                &row,
+                "OTHER",
+                Some("https://www.example.com"),
+                None,
+                FIRM_CLOCK
+            ),
             base
         );
         // A timed court hearing links its hearing page, which only a real base URL can name.
@@ -4267,8 +4706,20 @@ mod tests {
         let mut deadline = hearing.clone();
         deadline.calendar_role = "deadline".into();
         assert_ne!(
-            body_sha(&hearing, "ACME", Some("https://www.example.com"), None),
-            body_sha(&deadline, "ACME", Some("https://www.example.com"), None)
+            body_sha(
+                &hearing,
+                "ACME",
+                Some("https://www.example.com"),
+                None,
+                FIRM_CLOCK
+            ),
+            body_sha(
+                &deadline,
+                "ACME",
+                Some("https://www.example.com"),
+                None,
+                FIRM_CLOCK
+            )
         );
         // The digest is a 64-character lowercase hex string.
         assert_eq!(base.len(), 64);

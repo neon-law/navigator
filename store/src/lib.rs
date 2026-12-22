@@ -54,6 +54,7 @@ pub mod credit_top_ups;
 /// The Deadline mirror onto a Project's shared Google Calendar.
 pub mod daily_chat_allowance;
 pub mod deadline_calendar;
+pub mod deadline_clocks;
 pub mod delegations;
 pub mod deployment;
 pub mod deployment_secret_changes;

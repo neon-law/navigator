@@ -1139,6 +1139,17 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
     } else {
         docket
     };
+    let zone = store::projects::calendar_timezone(&application_store, &project)
+        .await
+        .map_err(server_error)?;
+    let clocks = store::deadline_clocks::DeadlineClocks::for_project(
+        &application_store,
+        &project,
+        zone,
+        &stored_deadlines,
+    )
+    .await
+    .map_err(server_error)?;
     let mut calendar_events = crate::project_timeline::timeline_events(
         &docket,
         if matches!(active_tab, MatterTab::Timeline | MatterTab::Docket) {
@@ -1148,17 +1159,14 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
         },
         &project.name,
         entity_name.as_deref().unwrap_or_default(),
+        &clocks,
     );
 
     let deadline_groups = crate::project_deadlines::deadline_groups(
         &stored_deadlines,
         chrono::Utc::now(),
         false,
-        Some(
-            store::projects::calendar_timezone(&application_store, &project)
-                .await
-                .map_err(server_error)?,
-        ),
+        Some(zone),
     );
     let scheduled_events = if active_tab == MatterTab::Calendar {
         match dioxus_fullstack_core::FullstackContext::extract::<
@@ -1170,7 +1178,13 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             Ok(axum::Extension(reader)) => {
                 (reader.read)(person_id, store_role, project.code.clone())
                     .await
-                    .map(crate::project_calendar::scheduled_events)
+                    .map(|read| {
+                        crate::project_calendar::scheduled_events(read, |deadline| {
+                            deadline
+                                .and_then(|id| stored_deadlines.iter().find(|row| row.id == id))
+                                .map_or(zone, |row| clocks.zone(row))
+                        })
+                    })
             }
             Err(_) => None,
         }
@@ -1216,6 +1230,7 @@ pub async fn get_lawyer_project_detail() -> Result<LawyerDetailView, ServerFnErr
             &stored_deadlines,
             &onboarding_files,
             notes.iter().chain(&correspondence),
+            zone,
         )
         .await
         .map_err(server_error)?;

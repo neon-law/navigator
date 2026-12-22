@@ -55,11 +55,12 @@ confirmed. It makes at most two create attempts with the same key. An unconfirme
 ### Due date and cutoff
 
 Use an RFC 3339 `--due-at` with an explicit offset for a timed obligation. For a civil due date, use `--due-on
-YYYY-MM-DD` to inherit the matter's time zone, or override it with `--due-timezone Area/City`. Add `--cutoff HH:MM:SS`
-only when the source supplies a local cutoff. The API accepts the same facts in a `due_on` object with `date` and
-optional `timezone` and `cutoff`. A civil date appears as an all-day event in Google Calendar and ICS. The description
-includes any verified cutoff. Navigator uses the cutoff or the next local midnight for overdue checks. The civil date
-stays the same in every viewer's time zone. Existing timestamp-only records keep their recorded instant.
+YYYY-MM-DD` to inherit the matter's time zone, or override it with `--due-timezone Area/City`. On a timed appearance the
+same flag records the zone its start is read in and never moves the start. Add `--cutoff HH:MM:SS` only when the source
+supplies a local cutoff. The API accepts the same facts in a `due_on` object with `date` and optional `timezone` and
+`cutoff`. A civil date appears as an all-day event in Google Calendar and ICS. The description includes any verified
+cutoff. Navigator uses the cutoff or the next local midnight for overdue checks. The civil date stays the same in every
+viewer's time zone. Existing timestamp-only records keep their recorded instant.
 
 Only appearances — hearings, trial days, depositions, conferences, consults, and calls — hold a timed slot on the
 calendar. Navigator stores any other new or rescheduled Deadline given as a timed `--due-at` as its local date in the
@@ -83,13 +84,15 @@ cap; a lawyer's own write is recorded, since the court sets the date.
 Google Calendar, the ICS export, and focus blocks render one description in a fixed order: *What*, *Binds* (soft for an
 internal target, otherwise hard with its authority), *Due*, *Notes*, the source document by its path in the matter
 folder, the matter page, and the *Submit by* target or an appearance's Busy time. Every line is readable English: dates
-and times read month first with the zone in plain English ("Monday, November 2, 2026 at 8 p.m. Eastern Time"), and no
-line shows a bare id or generated filler. A description a lawyer edits in Google Calendar is the event's description
-from then on: its notes become the Deadline's *Notes*, and when the lawyer also changed or removed Navigator's lines,
-the sync keeps the lawyer's text on the event as written until the *Notes* change again in Navigator. A location or
-color the lawyer sets in Google Calendar stays the same way until Navigator's own value changes. Invitations use a
-generic event title and omit the authority citation, notes, source-document link, and location. The matter page carries
-those details.
+and times read month first with the zone in plain English and New York's time beside it ("Tuesday, December 22, 2026 at
+10 a.m. Pacific Time (1 p.m. Eastern Time)"), and no line shows a bare id or generated filler. A date with no cutoff
+shows no time. The governing zone is the one recorded on the Deadline; then the one confirmed in its Court date review;
+then, for a court hearing or trial day, the zone the matter's open cases share; then the matter calendar's. A
+description a lawyer edits in Google Calendar is the event's description from then on: its notes become the Deadline's
+*Notes*, and when the lawyer also changed or removed Navigator's lines, the sync keeps the lawyer's text on the event as
+written until the *Notes* change again in Navigator. A location or color the lawyer sets in Google Calendar stays the
+same way until Navigator's own value changes. Invitations use a generic event title and omit the authority citation,
+notes, source-document link, and location. The matter page carries those details.
 
 ### Reminders
 

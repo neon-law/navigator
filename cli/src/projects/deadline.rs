@@ -972,11 +972,13 @@ pub(crate) fn effort_minutes(input: &str) -> std::result::Result<i32, String> {
 pub(crate) fn hearing_details(
     duration_minutes: Option<std::num::NonZeroU32>,
     location: Option<String>,
+    timezone: Option<chrono_tz::Tz>,
 ) -> Option<model::project_deadlines::Hearing> {
-    (duration_minutes.is_some() || location.is_some()).then_some(
+    (duration_minutes.is_some() || location.is_some() || timezone.is_some()).then_some(
         model::project_deadlines::Hearing {
             duration_minutes,
             location,
+            timezone,
             ..Default::default()
         },
     )
@@ -2703,10 +2705,15 @@ mod tests {
     }
 
     #[test]
-    fn hearing_details_exist_only_when_a_duration_or_location_is_given() {
-        assert!(super::hearing_details(None, None).is_none());
+    fn hearing_details_exist_only_when_a_duration_location_or_zone_is_given() {
+        assert!(super::hearing_details(None, None, None).is_none());
+        let zone = Some(chrono_tz::America::Los_Angeles);
+        assert_eq!(
+            serde_json::json!(super::hearing_details(None, None, zone)),
+            serde_json::json!({"duration_minutes": null, "location": null, "timezone": "America/Los_Angeles"})
+        );
         let minutes = std::num::NonZeroU32::new(30);
-        let hearing = super::hearing_details(minutes, Some("Department 1".into())).unwrap();
+        let hearing = super::hearing_details(minutes, Some("Department 1".into()), None).unwrap();
         assert_eq!(hearing.duration_minutes, minutes);
         assert_eq!(hearing.location.as_deref(), Some("Department 1"));
     }

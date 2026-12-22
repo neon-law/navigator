@@ -52,6 +52,7 @@ value. Preserve external dates, appearances, and rows with mixed evidence for la
 - **Date or instant.** Use `--due-on YYYY-MM-DD` for an all-day Deadline in the matter’s time zone. Supply
   `--due-timezone Area/City` when an event has its own governing zone. Include `--cutoff HH:MM:SS` only when the source
   names a local cutoff. Use `--due-at` with an explicit RFC 3339 offset for the start of a hearing or consultation. Use
+  `--due-timezone Area/City` with it when the court sits in another zone than the matter calendar, and
   `--hearing-minutes` for the verified duration and `--hearing-location` for the venue. Without a duration, the calendar
   reserves an hour.
 - **Never compute court days.** Navigator stores the date; it never derives one. If the date depends on counting court

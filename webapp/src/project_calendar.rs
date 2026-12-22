@@ -245,10 +245,14 @@ pub struct ScheduledEventsReader {
     >,
 }
 
-/// Shape the events the reader returned for display, in the event's own zone.
+/// Shape the events the reader returned for display, each on the zone `zone` names for the Deadline it mirrors (or
+/// for no Deadline) with New York's time beside it.
 #[cfg(feature = "server")]
 #[must_use]
-pub fn scheduled_events(read: Result<Vec<cloud::ProjectCalendarEvent>, ()>) -> ScheduledEvents {
+pub fn scheduled_events(
+    read: Result<Vec<cloud::ProjectCalendarEvent>, ()>,
+    zone: impl Fn(Option<uuid::Uuid>) -> store::projects::CalendarZone,
+) -> ScheduledEvents {
     let Ok(events) = read else {
         return ScheduledEvents::Unavailable;
     };
@@ -256,14 +260,20 @@ pub fn scheduled_events(read: Result<Vec<cloud::ProjectCalendarEvent>, ()>) -> S
         events
             .into_iter()
             .filter_map(|event| {
+                let deadline = event
+                    .private_property(store::deadline_calendar::DEADLINE_ID_KEY)
+                    .and_then(|id| id.parse().ok());
                 let (datetime, when) = match (event.start.date_time, event.start.date) {
                     (Some(at), _) => {
                         let when = chrono::DateTime::parse_from_rfc3339(&at).map_or_else(
                             |_| at.clone(),
                             |parsed| {
-                                parsed
-                                    .format("%a, %b %-d, %Y, %-I:%M %p (UTC%:z)")
-                                    .to_string()
+                                let local = parsed.with_timezone(&zone(deadline));
+                                format!(
+                                    "{}, {}",
+                                    local.format("%a, %b %-d, %Y"),
+                                    crate::project_deadlines::moment_label(local)
+                                )
                             },
                         );
                         (at, when)
@@ -314,6 +324,54 @@ pub fn ScheduledEventsList(events: ScheduledEvents, calendar_url: Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_scheduled_event_reads_on_its_deadlines_clock_with_new_yorks_beside_it() {
+        let court = uuid::Uuid::now_v7();
+        let event = |start: serde_json::Value, private: serde_json::Value| {
+            serde_json::from_value::<cloud::ProjectCalendarEvent>(serde_json::json!({
+                "id": "one", "summary": "Hearing", "start": start, "end": {},
+                "extendedProperties": {"private": private},
+            }))
+            .unwrap()
+        };
+        let timed = serde_json::json!({"dateTime": "2026-12-22T13:00:00-05:00"});
+        let shown = scheduled_events(
+            Ok(vec![
+                event(timed.clone(), serde_json::json!({"deadline_id": court})),
+                event(timed, serde_json::json!({})),
+                event(
+                    serde_json::json!({"date": "2026-12-24"}),
+                    serde_json::json!({}),
+                ),
+            ]),
+            |deadline| {
+                if deadline == Some(court) {
+                    store::projects::CalendarZone::America__Los_Angeles
+                } else {
+                    store::projects::FIRM_CLOCK
+                }
+            },
+        );
+        let ScheduledEvents::Listed(list) = shown else {
+            panic!("events were read");
+        };
+        assert_eq!(
+            list.iter()
+                .map(|event| event.when.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "Tue, Dec 22, 2026, 10 AM PT (1 PM ET)",
+                "Tue, Dec 22, 2026, 1 PM ET",
+                "Thu, Dec 24, 2026",
+            ]
+        );
+        assert_eq!(
+            scheduled_events(Err(()), |_| store::projects::FIRM_CLOCK),
+            ScheduledEvents::Unavailable
+        );
+    }
 
     /// A synthetic empty-state message: the test exercises whatever text the
     /// caller passes through, not any particular page's real copy.

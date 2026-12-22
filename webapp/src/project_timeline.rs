@@ -7,6 +7,7 @@
 //! due; this join is the one view that reads both side by side. Nothing here
 //! derives a date: an entry's date is the one the court set (`scheduled_on`)
 //! or the one it was filed on, and a deadline's is the stored due instant.
+//! Each time reads on its governing clock with New York's beside it.
 
 #[cfg(feature = "server")]
 use crate::project_calendar::CalendarEvent;
@@ -42,6 +43,17 @@ fn filed_date(raw: &str) -> String {
         )
 }
 
+/// A moment as the calendar prints it: `22 Dec 26, 10 AM PT (1 PM ET)`.
+#[cfg(feature = "server")]
+fn timed_date(at: chrono::DateTime<chrono::Utc>, zone: store::projects::CalendarZone) -> String {
+    let local = at.with_timezone(&zone);
+    format!(
+        "{}, {}",
+        local.format("%-d %b %y"),
+        crate::project_deadlines::moment_label(local)
+    )
+}
+
 /// The docket entries and open deadlines of one matter as calendar rows,
 /// soonest first. An entry dated by the court (a hearing or trial) sorts by
 /// that date; a filing sorts by the date it was filed; an undated entry
@@ -53,6 +65,7 @@ pub fn timeline_events(
     deadlines: &[store::project_deadlines::Deadline],
     project: &str,
     entity: &str,
+    clocks: &store::deadline_clocks::DeadlineClocks,
 ) -> Vec<CalendarEvent> {
     let superseded: std::collections::HashSet<uuid::Uuid> = entries
         .iter()
@@ -80,7 +93,7 @@ pub fn timeline_events(
                         .map(filed_date)
                         .unwrap_or_default()
                 },
-                |when| when.format("%-d %b %y %H:%M UTC").to_string(),
+                |when| timed_date(when, clocks.court()),
             );
             let event = CalendarEvent {
                 date: date.clone(),
@@ -105,16 +118,11 @@ pub fn timeline_events(
         let due_sort_date = due.map(|due| due.with_timezone(&chrono::Utc));
         let date = due.map_or_else(
             || deadline.due_at.clone(),
-            |due| {
-                due.with_timezone(&chrono::Utc)
-                    .format("%-d %b %y %H:%M UTC")
-                    .to_string()
+            |due| match &deadline.due_on {
+                Some(day) if day.cutoff.is_none() => day.date.format("%-d %b %y").to_string(),
+                _ => timed_date(due.to_utc(), clocks.zone(deadline)),
             },
         );
-        let date = deadline
-            .due_on
-            .as_ref()
-            .map_or(date, store::project_deadlines::DueOn::display_date);
         let authority = if deadline.authority.trim().is_empty() {
             crate::project_deadlines::authority_kind_label(&deadline.authority_kind).to_string()
         } else {
@@ -148,6 +156,7 @@ pub(crate) async fn matter_activity<'a>(
     deadlines: &[store::project_deadlines::Deadline],
     documents: &[store::assets::Asset],
     communications: impl Iterator<Item = &'a crate::lawyer_project_communications::CommunicationRow>,
+    zone: store::projects::CalendarZone,
 ) -> Result<(), String> {
     for row in communications {
         let title = row
@@ -155,20 +164,26 @@ pub(crate) async fn matter_activity<'a>(
             .as_deref()
             .or(row.counterparty.as_deref())
             .unwrap_or(&row.channel);
-        events.push(activity(&row.occurred_at, title, &row.channel));
+        events.push(activity(&row.occurred_at, title, &row.channel, zone));
     }
     for doc in documents {
         events.push(activity(
             &doc.inserted_at.to_rfc3339(),
             doc.filename.as_deref().unwrap_or("Document"),
             "Document filed",
+            zone,
         ));
     }
     for deadline in deadlines {
         let title = deadline.title.as_deref().unwrap_or(&deadline.authority);
-        events.push(activity(&deadline.inserted_at, title, "Deadline set"));
+        events.push(activity(&deadline.inserted_at, title, "Deadline set", zone));
         if deadline.status == store::project_deadlines::STATUS_COMPLETE {
-            events.push(activity(&deadline.updated_at, title, "Deadline complete"));
+            events.push(activity(
+                &deadline.updated_at,
+                title,
+                "Deadline complete",
+                zone,
+            ));
         }
     }
     let pg = store::postgres::PostgresDb::application()
@@ -179,7 +194,12 @@ pub(crate) async fn matter_activity<'a>(
         .map_err(|e| e.to_string())?
     {
         if let Some(at) = event.start.as_ref().and_then(store::ics::IcsTime::instant) {
-            events.push(activity(&at.to_rfc3339(), &event.summary, CALENDAR_EVENT));
+            events.push(activity(
+                &at.to_rfc3339(),
+                &event.summary,
+                CALENDAR_EVENT,
+                zone,
+            ));
         }
     }
     let notations = store::notations::list_by_project(db, project_id)
@@ -201,7 +221,7 @@ pub(crate) async fn matter_activity<'a>(
                     .find(|n| n.id == sig.notation_id)
                     .and_then(|n| templates.iter().find(|t| t.id == n.template_id))
                     .map_or("Notation", |template| template.title.as_str());
-                events.push(activity(&at, title, "Notation signed"));
+                events.push(activity(&at, title, "Notation signed", zone));
             }
         }
     }
@@ -212,15 +232,17 @@ pub(crate) async fn matter_activity<'a>(
 pub(crate) const CALENDAR_EVENT: &str = "Calendar event";
 
 #[cfg(feature = "server")]
-fn activity(at: &str, title: &str, kind: &str) -> CalendarEvent {
+fn activity(
+    at: &str,
+    title: &str,
+    kind: &str,
+    zone: store::projects::CalendarZone,
+) -> CalendarEvent {
     let utc = chrono::DateTime::parse_from_rfc3339(at)
         .ok()
         .map(|t| t.to_utc());
     CalendarEvent {
-        date: utc.map_or_else(
-            || at.to_owned(),
-            |t| t.format("%-d %b %y %H:%M UTC").to_string(),
-        ),
+        date: utc.map_or_else(|| at.to_owned(), |t| timed_date(t, zone)),
         sort_date: utc.map(|t| t.to_rfc3339()),
         event: title.to_string(),
         status: kind.to_string(),
@@ -241,6 +263,7 @@ pub(crate) fn parse_filed_date(raw: &str) -> Option<chrono::NaiveDate> {
 pub(crate) mod tests {
     use super::timeline_events;
     use store::cases::DocketEntry;
+    use store::deadline_clocks::DeadlineClocks;
     use store::project_deadlines::Deadline;
     use uuid::Uuid;
 
@@ -321,6 +344,7 @@ pub(crate) mod tests {
             ],
             "Sample matter",
             "Sample LLC",
+            &eastern(),
         );
         let cells: Vec<(&str, &str)> = rows
             .iter()
@@ -330,13 +354,57 @@ pub(crate) mod tests {
             cells,
             [
                 ("5 Mar 26", "Source pending"),
-                ("3 Nov 26 01:00 UTC", "Deadline · Our deadline"),
-                ("15 Mar 27 09:00 UTC", "Superseded"),
-                ("1 Apr 27 09:00 UTC", "Hearing"),
+                ("2 Nov 26, 8 PM ET", "Deadline · Our deadline"),
+                ("15 Mar 27, 5 AM ET", "Superseded"),
+                ("1 Apr 27, 5 AM ET", "Hearing"),
             ]
         );
         assert_eq!(rows[0].event, "D.I. 12 · Entry 12");
         assert_eq!(rows[1].event, "Order setting briefing schedule");
+    }
+
+    fn eastern() -> DeadlineClocks {
+        DeadlineClocks::calendar_only(store::projects::FIRM_CLOCK)
+    }
+
+    #[test]
+    fn each_time_reads_on_the_matters_clock_with_new_yorks_beside_it() {
+        let pacific =
+            DeadlineClocks::calendar_only(store::projects::CalendarZone::America__Los_Angeles);
+        let on = |cutoff| {
+            Some(store::project_deadlines::DueOn {
+                date: "2026-12-24".parse().unwrap(),
+                timezone: store::projects::CalendarZone::America__Los_Angeles,
+                cutoff,
+            })
+        };
+        let mut cutoff = deadline("2026-12-25T01:00:00+00:00", "open");
+        cutoff.due_on = on(chrono::NaiveTime::from_hms_opt(17, 0, 0));
+        let mut all_day = deadline("2026-12-25T08:00:00+00:00", "open");
+        all_day.due_on = on(None);
+        let rows = timeline_events(
+            &[entry("14", "hearing", None, Some("2026-07-14T17:00:00Z"))],
+            &[
+                deadline("2026-12-22T18:00:00+00:00", "open"),
+                deadline("2026-12-23T06:00:00+00:00", "open"),
+                cutoff,
+                all_day,
+            ],
+            "m",
+            "e",
+            &pacific,
+        );
+        let dates: Vec<&str> = rows.iter().map(|row| row.date.as_str()).collect();
+        assert_eq!(
+            dates,
+            [
+                "14 Jul 26, 10 AM PT (1 PM ET)",
+                "22 Dec 26, 10 AM PT (1 PM ET)",
+                "22 Dec 26, 10 PM PT (1 AM ET, Wed, Dec 23)",
+                "24 Dec 26, 5 PM PT (8 PM ET)",
+                "24 Dec 26",
+            ]
+        );
     }
 
     #[test]
@@ -349,6 +417,7 @@ pub(crate) mod tests {
             &[],
             "Sample matter",
             "Sample LLC",
+            &eastern(),
         );
         assert_eq!(rows[0].event, "Entry E1");
         assert_eq!(rows[0].status, "Activity");
@@ -385,6 +454,7 @@ pub(crate) mod tests {
                 &[completed],
                 &[],
                 std::iter::once(&communication),
+                store::projects::FIRM_CLOCK,
             )
             .await
             .unwrap();
@@ -401,6 +471,7 @@ pub(crate) mod tests {
                 &[],
                 &[],
                 std::iter::empty(),
+                store::projects::FIRM_CLOCK,
             )
             .await
             .unwrap();
@@ -426,7 +497,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
             let mut events = Vec::new();
-            super::matter_activity(&db, project, &mut events, &[], &[], std::iter::empty())
+            super::matter_activity(&db, project, &mut events, &[], &[], std::iter::empty(), store::projects::FIRM_CLOCK)
                 .await
                 .unwrap();
             assert!(events.iter().any(|e| e.event == "Client meeting"
@@ -443,6 +514,7 @@ pub(crate) mod tests {
             &[deadline("2026-11-02T17:00:00-08:00", "open")],
             "m",
             "e",
+            &eastern(),
         );
         assert_eq!(rows[0].event, "D.I. 1 · Entry 1");
         assert_eq!(rows[0].date, "");

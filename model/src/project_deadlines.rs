@@ -79,6 +79,7 @@ pub struct EventDetails<'a> {
     pub authority: &'a str,
     pub due_at: DateTime<FixedOffset>,
     pub due_on: Option<&'a DueOn>,
+    pub clocks: Clocks,
     pub notes: Option<&'a str>,
     pub source_document: Option<&'a str>,
     /// The deployment origin, without a trailing slash.
@@ -115,9 +116,10 @@ impl EventDetails<'_> {
         } else {
             lines.push(format!("Binds: Hard — {kind}: {authority}"));
         }
-        let due = self
-            .due_on
-            .map_or_else(|| readable_instant(self.due_at, None), DueOn::display_date);
+        let due = match self.due_on {
+            Some(day) if day.cutoff.is_none() => day.display_date(),
+            _ => self.clocks.instant(self.due_at),
+        };
         lines.push(format!("Due: {due}"));
         if let Some(notes) = self.notes.map(str::trim).filter(|notes| !notes.is_empty()) {
             lines.push(format!("Notes: {notes}"));
@@ -219,10 +221,101 @@ pub fn readable_instant(at: DateTime<FixedOffset>, zone: Option<Tz>) -> String {
     }
 }
 
+/// The clock the Firm's lawyers keep in New York. A matter time in another zone is shown with this time beside it.
+pub const FIRM_CLOCK: Tz = chrono_tz::America::New_York;
+
+/// The clocks an event's times are written on: the zone that governs the date, and a second clock beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clocks {
+    governing: Option<Tz>,
+    beside: Option<Tz>,
+}
+
+impl Clocks {
+    /// The governing zone with the Firm's clock beside it. With no zone recorded, an instant reads in the United
+    /// States zone its offset matches.
+    #[must_use]
+    pub const fn with_firm(governing: Option<Tz>) -> Self {
+        Self {
+            governing,
+            beside: Some(FIRM_CLOCK),
+        }
+    }
+
+    /// One clock alone.
+    #[must_use]
+    pub const fn alone(governing: Tz) -> Self {
+        Self {
+            governing: Some(governing),
+            beside: None,
+        }
+    }
+
+    /// The second clock, unless `at` already reads in a zone of the same name.
+    fn beside(self, at: DateTime<FixedOffset>) -> Option<Tz> {
+        let governing = reading_zone(at, self.governing).map(zone_name);
+        self.beside
+            .filter(|beside| governing != Some(zone_name(*beside)))
+    }
+
+    /// `Tuesday, December 22, 2026 at 10 a.m. Pacific Time (1 p.m. Eastern Time)`. The second clock names its day
+    /// when that differs.
+    #[must_use]
+    pub fn instant(self, at: DateTime<FixedOffset>) -> String {
+        let governing = readable_instant(at, self.governing);
+        let Some(beside) = self.beside(at) else {
+            return governing;
+        };
+        let day = reading_zone(at, self.governing)
+            .map_or(at.date_naive(), |zone| at.with_timezone(&zone).date_naive());
+        let second = at.with_timezone(&beside);
+        let time = format!("{} {}", readable_time(second.time()), zone_name(beside));
+        if second.date_naive() == day {
+            format!("{governing} ({time})")
+        } else {
+            format!(
+                "{governing} ({time} on {})",
+                readable_date(second.date_naive())
+            )
+        }
+    }
+
+    /// The Busy time around `start`: hours alone while every day named is the start's own, else each end in full.
+    fn busy(
+        self,
+        start: DateTime<FixedOffset>,
+        from: DateTime<FixedOffset>,
+        until: DateTime<FixedOffset>,
+    ) -> String {
+        let Some(zone) = reading_zone(start, self.governing) else {
+            return format!("{} until {}", self.instant(from), self.instant(until));
+        };
+        let day = start.with_timezone(&zone).date_naive();
+        let hours = |clock: Tz| {
+            let (from, until) = (from.with_timezone(&clock), until.with_timezone(&clock));
+            (from.date_naive() == day && until.date_naive() == day).then(|| {
+                format!(
+                    "{} until {} {}",
+                    readable_time(from.time()),
+                    readable_time(until.time()),
+                    zone_name(clock)
+                )
+            })
+        };
+        let short = match self.beside(start) {
+            None => hours(zone),
+            Some(beside) => hours(zone)
+                .zip(hours(beside))
+                .map(|(governing, second)| format!("{governing} ({second})")),
+        };
+        short.unwrap_or_else(|| format!("{} until {}", self.instant(from), self.instant(until)))
+    }
+}
+
 /// The event line naming the internal submit-by target.
 #[must_use]
-pub fn submit_by_line(at: DateTime<FixedOffset>, zone: Option<Tz>) -> String {
-    format!("Submit by: {}", readable_instant(at, zone))
+pub fn submit_by_line(at: DateTime<FixedOffset>, clocks: Clocks) -> String {
+    format!("Submit by: {}", clocks.instant(at))
 }
 
 /// The event line naming an appearance's start and the Busy time held around it.
@@ -231,24 +324,12 @@ pub fn appearance_line(
     start: DateTime<FixedOffset>,
     from: DateTime<FixedOffset>,
     until: DateTime<FixedOffset>,
-    zone: Option<Tz>,
+    clocks: Clocks,
 ) -> String {
-    let local = |at: DateTime<FixedOffset>| match reading_zone(start, zone) {
-        Some(zone) => at.with_timezone(&zone).naive_local(),
-        None => at.naive_local(),
-    };
-    let time = |at: DateTime<FixedOffset>| {
-        if local(at).date() == local(start).date() {
-            readable_time(local(at).time())
-        } else {
-            readable_instant(at, zone)
-        }
-    };
     format!(
-        "Starts {}. Busy from {} until {}.",
-        readable_instant(start, zone),
-        time(from),
-        time(until)
+        "Starts {}. Busy from {}.",
+        clocks.instant(start),
+        clocks.busy(start, from, until)
     )
 }
 
@@ -287,6 +368,9 @@ where
 pub struct Hearing {
     pub duration_minutes: Option<std::num::NonZeroU32>,
     pub location: Option<String>,
+    /// The zone a lawyer recorded for this appearance. It names the clock the start is read on and moves nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<Tz>,
     /// Reviewed attendance evidence for a court hearing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attendance: Option<HearingAttendance>,
@@ -1182,8 +1266,8 @@ mod tests {
         // Summer -07:00 is both Pacific Daylight and Arizona's Mountain
         // Standard Time; with no recorded zone the first listed match wins.
         assert_eq!(
-            submit_by_line(at("2026-07-14T12:30:00-07:00"), None),
-            "Submit by: Tuesday, July 14, 2026 at 12:30 p.m. Mountain Time"
+            readable_instant(at("2026-07-14T12:30:00-07:00"), None),
+            "Tuesday, July 14, 2026 at 12:30 p.m. Mountain Time"
         );
         assert_eq!(
             zone_name(chrono_tz::America::Argentina::Buenos_Aires),
@@ -1191,33 +1275,87 @@ mod tests {
         );
     }
 
+    fn pacific() -> Clocks {
+        Clocks::with_firm(Some(chrono_tz::America::Los_Angeles))
+    }
+
     #[test]
-    fn an_appearance_line_shortens_same_day_busy_times() {
-        let zone = Some(chrono_tz::America::Chicago);
-        let same_day = appearance_line(
-            at("2026-07-14T09:00:00-05:00"),
-            at("2026-07-14T08:00:00-05:00"),
-            at("2026-07-14T10:30:00-05:00"),
-            zone,
+    fn an_instant_reads_on_its_governing_clock_with_new_yorks_beside_it() {
+        assert_eq!(
+            pacific().instant(at("2026-12-22T18:00:00Z")),
+            "Tuesday, December 22, 2026 at 10 a.m. Pacific Time (1 p.m. Eastern Time)"
+        );
+        // Daylight saving time: the same wall clock is an hour earlier in UTC.
+        assert_eq!(
+            pacific().instant(at("2026-07-14T17:00:00Z")),
+            "Tuesday, July 14, 2026 at 10 a.m. Pacific Time (1 p.m. Eastern Time)"
+        );
+        assert_eq!(
+            pacific().instant(at("2026-12-23T05:30:00Z")),
+            "Tuesday, December 22, 2026 at 9:30 p.m. Pacific Time \
+             (12:30 a.m. Eastern Time on Wednesday, December 23, 2026)"
+        );
+        // Arizona keeps standard time, so New York is two hours ahead in winter and three in summer.
+        let arizona = Clocks::with_firm(Some(chrono_tz::America::Phoenix));
+        assert!(arizona
+            .instant(at("2026-12-22T17:00:00Z"))
+            .ends_with("10 a.m. Mountain Time (12 p.m. Eastern Time)"));
+        assert!(arizona
+            .instant(at("2026-07-14T17:00:00Z"))
+            .ends_with("10 a.m. Mountain Time (1 p.m. Eastern Time)")); // pii-scan: allow (time zone names)
+        for eastern in [FIRM_CLOCK, chrono_tz::America::Detroit] {
+            assert_eq!(
+                Clocks::with_firm(Some(eastern)).instant(at("2026-12-22T18:00:00Z")),
+                "Tuesday, December 22, 2026 at 1 p.m. Eastern Time"
+            );
+        }
+        assert_eq!(
+            submit_by_line(at("2026-12-23T00:45:00Z"), pacific()),
+            "Submit by: Tuesday, December 22, 2026 at 4:45 p.m. Pacific Time (7:45 p.m. Eastern Time)"
+        );
+    }
+
+    #[test]
+    fn an_appearance_line_carries_both_clocks_and_one_period() {
+        let start = at("2026-12-22T18:00:00Z");
+        let (from, until) = (at("2026-12-22T17:30:00Z"), at("2026-12-22T19:30:00Z"));
+        assert_eq!(
+            appearance_line(start, from, until, pacific()),
+            "Starts Tuesday, December 22, 2026 at 10 a.m. Pacific Time (1 p.m. Eastern Time). \
+             Busy from 9:30 a.m. until 11:30 a.m. Pacific Time (12:30 p.m. until 2:30 p.m. Eastern Time)."
+        );
+        assert_eq!(
+            appearance_line(start, from, until, Clocks::with_firm(Some(FIRM_CLOCK))),
+            "Starts Tuesday, December 22, 2026 at 1 p.m. Eastern Time. \
+             Busy from 12:30 p.m. until 2:30 p.m. Eastern Time."
+        );
+        // New York reaches the next day before the Busy time ends, so each end names its own day.
+        assert_eq!(
+            appearance_line(
+                at("2026-12-23T04:00:00Z"),
+                at("2026-12-23T03:30:00Z"),
+                at("2026-12-23T05:30:00Z"),
+                pacific()
+            ),
+            "Starts Tuesday, December 22, 2026 at 8 p.m. Pacific Time (11 p.m. Eastern Time). \
+             Busy from Tuesday, December 22, 2026 at 7:30 p.m. Pacific Time (10:30 p.m. Eastern Time) until \
+             Tuesday, December 22, 2026 at 9:30 p.m. Pacific Time \
+             (12:30 a.m. Eastern Time on Wednesday, December 23, 2026)."
+        );
+        // An offset no United States zone keeps is spelled out, never dropped.
+        let unnamed = appearance_line(
+            at("2026-11-02T09:00:00+05:30"),
+            at("2026-11-02T08:30:00+05:30"),
+            at("2026-11-02T10:30:00+05:30"),
+            Clocks::with_firm(None),
         );
         assert!(
-            same_day.starts_with(
-                "Starts Tuesday, July 14, 2026 at 9 a.m. Central Time. Busy from 8 a.m. until 10:30 a.m."
-            ),
-            "{same_day}"
-        );
-        let spanning = appearance_line(
-            at("2026-07-14T09:00:00-05:00"),
-            at("2026-07-13T17:00:00-05:00"),
-            at("2026-07-15T09:00:00-05:00"),
-            zone,
+            unnamed.contains("9 a.m. (UTC+05:30) (10:30 p.m. Eastern Time on Sunday"),
+            "{unnamed}"
         );
         assert!(
-            spanning.contains(
-                "Busy from Monday, July 13, 2026 at 5 p.m. Central Time until Wednesday, July 15, \
-                 2026 at 9 a.m. Central Time"
-            ),
-            "{spanning}"
+            unnamed.contains("Busy from Monday, November 2, 2026 at 8:30 a.m."),
+            "{unnamed}"
         );
     }
 
@@ -1235,6 +1373,7 @@ mod tests {
             authority: "Rule 12(a)",
             due_at: at("2026-07-14T17:00:00-06:00"),
             due_on: Some(&due_on),
+            clocks: Clocks::with_firm(Some(due_on.timezone)),
             notes: Some(" Confirm service date. "),
             source_document: Some("documents/summons.pdf"),
             origin: Some("https://navigator.example.com"),
@@ -1243,7 +1382,7 @@ mod tests {
             hard.description(),
             "What: Answer due\n\
              Binds: Hard — court rule: Rule 12(a)\n\
-             Due: Tuesday, July 14, 2026 at 5 p.m. Mountain Time\n\
+             Due: Tuesday, July 14, 2026 at 5 p.m. Mountain Time (7 p.m. Eastern Time)\n\
              Notes: Confirm service date.\n\
              Source document: documents/summons.pdf\n\
              Matter page: https://navigator.example.com/app/projects/sample-litigation"
@@ -1263,8 +1402,17 @@ mod tests {
             "What: Matter deadline\n\
              Binds: Soft — internal target\n\
              Context: Draft review\n\
-             Due: Tuesday, July 14, 2026 at 5 p.m. Mountain Time"
+             Due: Tuesday, July 14, 2026 at 5 p.m. Mountain Time (7 p.m. Eastern Time)"
         );
+        let all_day = DueOn {
+            cutoff: None,
+            ..due_on.clone()
+        };
+        let dated = EventDetails {
+            due_on: Some(&all_day),
+            ..soft
+        };
+        assert!(dated.description().ends_with("Due: Tuesday, July 14, 2026"));
         let bare = EventDetails {
             authority_kind: "contract",
             authority: " ",

@@ -792,6 +792,7 @@ mod tests {
         let (project_id, _) = project(&pg).await;
         let start = "2026-11-02T17:00:00+00:00";
         let hearing = Hearing {
+            timezone: None,
             duration_minutes: Some(std::num::NonZeroU32::new(60).unwrap()),
             location: Some("Remote".into()),
             attendance: None,

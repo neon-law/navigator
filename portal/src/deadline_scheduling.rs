@@ -6,7 +6,9 @@ use chrono::{DateTime, NaiveTime, TimeDelta, TimeZone, Utc};
 use chrono_tz::Tz;
 use cloud::calendar::{CalendarEvent, CalendarService, EventTiming};
 use model::deadline_schedule::{allocate, working_hours, Window, Work, WorkSchedule};
+use model::project_deadlines::Clocks;
 use store::application_store::ApplicationStore;
+use store::deadline_clocks::DeadlineClocks;
 use uuid::Uuid;
 
 use crate::integrations::IntegrationProviders;
@@ -22,9 +24,9 @@ pub(crate) struct Plan {
     pub busy: Vec<Window>,
     pub working_hours: Vec<Window>,
     pub booked: bool,
-    /// Each planned Deadline with its Project code, for the focus block's text.
+    /// Each planned Deadline with its Project code and zone, for the focus block's text.
     #[serde(skip)]
-    deadlines: BTreeMap<Uuid, (String, store::project_deadlines::Deadline)>,
+    deadlines: BTreeMap<Uuid, FocusDeadline>,
 }
 
 type PlanResult<T> = Result<T, String>;
@@ -118,7 +120,30 @@ struct ProjectInputs {
     busy: Vec<Window>,
     work: Vec<Work>,
     close: NaiveTime,
-    deadlines: BTreeMap<Uuid, (String, store::project_deadlines::Deadline)>,
+    deadlines: BTreeMap<Uuid, FocusDeadline>,
+}
+
+/// A Deadline with its Project code and governing zone.
+type FocusDeadline = (String, Tz, store::project_deadlines::Deadline);
+
+/// The zone a focus block writes its Deadline's times in.
+async fn deadline_zone(
+    db: &ApplicationStore,
+    row: &store::project_deadlines::Deadline,
+) -> PlanResult<Tz> {
+    if let Some(day) = &row.due_on {
+        return Ok(day.timezone);
+    }
+    let project = store::projects::find_by_id(db, row.project_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "a Deadline's Project is missing".to_string())?;
+    let calendar = store::projects::calendar_timezone(db, &project)
+        .await
+        .map_err(|e| e.to_string())?;
+    let clocks =
+        DeadlineClocks::for_project(db, &project, calendar, std::slice::from_ref(row)).await?;
+    Ok(clocks.zone(row))
 }
 
 async fn project_schedule_inputs(
@@ -193,7 +218,8 @@ async fn project_schedule_inputs(
                         .iter()
                         .find(|project| project.project_id == row.project_id)
                     {
-                        deadlines.insert(row.id, (project.code.clone(), row.clone()));
+                        let zone = deadline_zone(db, &row).await?;
+                        deadlines.insert(row.id, (project.code.clone(), zone, row.clone()));
                     }
                 }
             }
@@ -266,13 +292,13 @@ async fn reconcile_work_blocks(
         .map(|row| row.id.as_str())
         .collect();
     for (id, blocks) in &plan.schedule.blocks {
-        let (code, row) = plan
+        let (code, zone, row) = plan
             .deadlines
             .get(id)
             .ok_or_else(|| "Deadline Project code is missing".to_owned())?;
         let summary = focus_summary(code, row);
-        let description = focus_description(code, row, base_url);
-        let body = store::deadline_calendar::body_sha(row, code, base_url, None);
+        let description = focus_description(code, *zone, row, base_url);
+        let body = store::deadline_calendar::body_sha(row, code, base_url, None, *zone);
         for block in blocks {
             let key = format!("{id}/{}/{}", block.start.timestamp(), block.end.timestamp());
             let event = CalendarEvent {
@@ -323,7 +349,8 @@ async fn reconcile_work_blocks(
 
 /// A focus block names the Project and what the time is for.
 fn focus_summary(code: &str, row: &store::project_deadlines::Deadline) -> String {
-    store::deadline_calendar::event_details(row, code, None, None, |details| {
+    let clocks = Clocks::with_firm(None);
+    store::deadline_calendar::event_details(row, code, None, None, clocks, |details| {
         model::projects::calendar_event_title(code, &format!("Focus — {}", details.what()))
     })
 }
@@ -331,12 +358,19 @@ fn focus_summary(code: &str, row: &store::project_deadlines::Deadline) -> String
 /// A focus block carries the Deadline's own description.
 fn focus_description(
     code: &str,
+    zone: Tz,
     row: &store::project_deadlines::Deadline,
     base_url: Option<&str>,
 ) -> String {
     format!(
         "Focus time reserved for this Deadline.\n{}",
-        store::deadline_calendar::event_description(row, code, base_url, None)
+        store::deadline_calendar::event_description(
+            row,
+            code,
+            base_url,
+            None,
+            Clocks::with_firm(Some(zone))
+        )
     )
 }
 
@@ -519,7 +553,14 @@ mod tests {
                 blocks: BTreeMap::from([(id, vec![Window { start, end }])]),
                 ..WorkSchedule::default()
             },
-            deadlines: BTreeMap::from([(id, ("sample-litigation".into(), deadline))]),
+            deadlines: BTreeMap::from([(
+                id,
+                (
+                    "sample-litigation".into(),
+                    chrono_tz::America::Los_Angeles,
+                    deadline,
+                ),
+            )]),
             working_hours: Vec::new(),
             busy: Vec::new(),
             booked: false,
@@ -530,7 +571,7 @@ mod tests {
         let initial = writer.events(&target.id);
         assert_eq!(initial.len(), 1);
 
-        plan.deadlines.get_mut(&id).unwrap().1.title = Some("Reviewed filing".into());
+        plan.deadlines.get_mut(&id).unwrap().2.title = Some("Reviewed filing".into());
         reconcile_work_blocks(&writer, &target.id, &plan, None)
             .await
             .unwrap();

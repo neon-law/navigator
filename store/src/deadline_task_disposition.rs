@@ -123,7 +123,7 @@ pub async fn preview(
         .filter(|row| row.status == STATUS_OPEN)
     {
         let one_minute_marker = matches!(
-            crate::deadline_calendar::deadline_event(&deadline, &project.code, None)
+            crate::deadline_calendar::deadline_event(&deadline, &project.code, None, zone)
                 .map(|event| event.timing),
             Ok(cloud::calendar::EventTiming::Due)
         );
