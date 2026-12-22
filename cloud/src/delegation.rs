@@ -258,7 +258,7 @@ impl google_cloud_token::TokenSource for DelegatedTokenSource {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -412,5 +412,43 @@ mod tests {
             .mount(&server)
             .await;
         assert!(source(&server).token().await.is_err());
+    }
+
+    /// Stand in for the runtime identity: an application-default credential whose token endpoint is a local stub.
+    pub(crate) async fn runtime_identity() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "runtime-identity",
+                "token_type": "Bearer",
+                "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+        let credential = serde_json::json!({
+            "type": "authorized_user",
+            "client_id": "synthetic-client",
+            "client_secret": "synthetic",
+            "refresh_token": "synthetic-refresh",
+            "token_uri": server.uri()
+        });
+        std::env::set_var(
+            "GOOGLE_APPLICATION_CREDENTIALS_JSON",
+            credential.to_string(),
+        );
+        server
+    }
+
+    #[tokio::test]
+    async fn a_delegation_signs_through_the_runtime_identity_it_resolves() {
+        let identity = runtime_identity().await;
+        let delegation = WorkspaceDelegation {
+            service_account: ACCOUNT.into(),
+            delegated_user: "lawyer@example.test".into(),
+        };
+        let source = delegation.token_source(&["scope-a"]).await;
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(source.is_ok());
+        assert_eq!(identity.received_requests().await.unwrap().len(), 1);
     }
 }
