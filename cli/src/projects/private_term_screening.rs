@@ -86,11 +86,11 @@ pub(super) async fn scan(
             .send()
             .await
             .map_err(|_| anyhow!("could not reach the private-term screening service"))?;
-        ensure!(
-            response.status().is_success(),
-            "private-term screening refused ({})",
-            response.status()
-        );
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            return Err(screening_refusal(status, &body));
+        }
         let response: Response = response
             .json()
             .await
@@ -103,9 +103,72 @@ pub(super) async fn scan(
     Ok((findings, unresolved))
 }
 
+/// Name the screening route and, when the host says so, the scope that refused
+/// the session. The draft stays out of the error.
+fn screening_refusal(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
+    const ROUTE: &str = "/app/api/private-term-screening";
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let error = parsed
+        .as_ref()
+        .and_then(|value| value.get("error"))
+        .and_then(serde_json::Value::as_str);
+    let detail = parsed
+        .as_ref()
+        .and_then(|value| value.get("message"))
+        .and_then(serde_json::Value::as_str);
+    match (error, detail) {
+        (Some(error), Some(message)) => anyhow!(
+            "private-term screening refused ({status}) on POST {ROUTE}: {message} ({error})"
+        ),
+        (Some(error), None) => {
+            anyhow!("private-term screening refused ({status}) on POST {ROUTE}: {error}")
+        }
+        _ => anyhow!("private-term screening refused ({status}) on POST {ROUTE}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_scope_refusal_names_the_scope_and_the_screening_route() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/app/api/private-term-screening"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({
+                "error": "scope_violation",
+                "message": "this CI session is not authorized for this route",
+            })))
+            .mount(&server)
+            .await;
+
+        let error = scan(
+            &server.uri(),
+            "a-token",
+            &[],
+            &[("draft".into(), "Ordinary text.\n".into())],
+            false,
+        )
+        .await
+        .expect_err("a scoped session must not complete screening");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("/app/api/private-term-screening"),
+            "{message}"
+        );
+        assert!(message.contains("scope_violation"), "{message}");
+        assert!(
+            message.contains("this CI session is not authorized for this route"),
+            "{message}"
+        );
+        assert!(!message.contains("Ordinary text"), "{message}");
+    }
 
     #[test]
     fn candidates_match_literal_scanner_boundaries_and_case() {
