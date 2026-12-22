@@ -119,13 +119,16 @@ pub fn parse_eml(raw: &[u8], mailbox: Option<&str>) -> Result<ParsedEml, EmlPars
     let (inline, attachments): (Vec<_>, Vec<_>) = message
         .attachments()
         .map(|part| {
-            let shown = part
-                .content_type()
-                .is_some_and(|mime| mime.ctype().eq_ignore_ascii_case("image"))
-                && part
-                    .content_id()
-                    .is_some_and(|id| html.contains(&format!("cid:{id}")));
-            (shown, crate::inbound_email::inbound_attachment(&part))
+            let filed = crate::inbound_email::inbound_attachment(&part);
+            let shown = store::mail_attachments::is_shown_in_body(
+                &filed.filename,
+                &filed.content_type,
+                filed.bytes.len(),
+                part.is_inline(),
+                part.content_id(),
+                &html,
+            );
+            (shown, filed)
         })
         .partition(|(shown, _)| *shown);
     if body.is_empty() && attachments.is_empty() {

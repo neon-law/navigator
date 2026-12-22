@@ -19,6 +19,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub mod attachments;
+pub(crate) mod backfill;
 mod drafts;
 mod email_attachment;
 mod login;
@@ -63,12 +64,18 @@ How a mailbox message or local .eml files:
   The message is parsed locally, then its bytes travel through the document
   lane into object storage — never inside the filing request. The full raw
   message files as an internal matter document with a dated .eml pointer in
-  the Project checkout. Each attachment uses its original name in the dated
-  filename convention, with its own pointer beside the .eml pointer. The
+  the Project checkout. Each attachment files as its own internal document
+  under its original name in the dated filename convention, with a pointer
+  beside the .eml pointer whose evidence block names the message and the
+  attachment. Bytes the Project already holds link to that document, and an
+  image the body displays files nothing. The site reads a scan or photo with
+  local OCR and files the text as an internal transcript. The
   Communication request carries only headers, text, and references
   to those documents. Re-filing the same message dedups: already-held
   documents are reused, and the Communication reports deduped instead of
   writing twice, so a retry after a partial failure is safe.
+  Use --no-attachments to file the message alone, and navigator mail backfill
+  to file the attachments of messages already saved under mail/.
   Use --body-as receipt to print the message body to PDF with local Chrome.
   Add --receipt <yaml> to include expense details on the Receipt Document.
 
@@ -377,6 +384,10 @@ pub enum MailAction {
         /// a Gmail message or local .eml, filed internal. Defaults to `letter`.
         #[arg(long, value_parser = crate::parse_asset_kind)]
         kind: Option<String>,
+        /// File the message only. Its attachments stay inside the .eml until
+        /// `navigator mail backfill` files them.
+        #[arg(long)]
+        no_attachments: bool,
         /// Visibility of the original local .eml document. Defaults to internal.
         #[arg(long, value_parser = crate::commands::parse_document_visibility)]
         visibility: Option<String>,
@@ -435,6 +446,25 @@ pub enum MailAction {
         /// Also write inline images, which are skipped by default.
         #[arg(long)]
         include_inline: bool,
+    },
+    /// File the attachments of messages already saved under mail/.
+    ///
+    /// Runs the same filing as `navigator mail parse` for each saved .eml
+    /// that carries an attachment the Project does not hold. A message whose
+    /// attachments are all on file is left alone.
+    Backfill {
+        /// List each unfiled attachment without filing anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Matter code. Defaults to project.name in navigator.yaml.
+        #[arg(long)]
+        project: Option<String>,
+        /// Navigator host. Defaults to host in navigator.yaml.
+        #[arg(long)]
+        host: Option<String>,
+        /// Asset-lane kind the attachments file under. Defaults to `letter`.
+        #[arg(long, value_parser = crate::parse_asset_kind)]
+        kind: Option<String>,
     },
     /// Import Gmail Messages into the lawyer's Inbox for review.
     ImportInbox {
@@ -2292,6 +2322,7 @@ async fn run_selected(mut action: MailAction) -> Result<()> {
         }
         MailAction::Setup { .. }
         | MailAction::Login { .. }
+        | MailAction::Backfill { .. }
         | MailAction::Ingest { .. }
         | MailAction::DispositionReport { .. }
         | MailAction::Draft { eml: Some(_), .. }
@@ -2779,6 +2810,20 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             only,
             include_inline,
         } => attachments::run(&reference, &dir, only.as_deref(), include_inline, connect).await,
+        MailAction::Backfill {
+            dry_run,
+            project,
+            host,
+            kind,
+        } => {
+            backfill::run(
+                Path::new(MAIL_DIRECTORY),
+                (project.as_deref(), host.as_deref()),
+                kind.as_deref(),
+                dry_run,
+            )
+            .await
+        }
         MailAction::Sync {
             project,
             host,
@@ -2809,6 +2854,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
             project,
             host,
             kind,
+            no_attachments,
             land,
         } => {
             parse_command(
@@ -2816,6 +2862,7 @@ async fn run_inner(action: MailAction, connect: Connect<'_>) -> Result<()> {
                 (project.as_deref(), host.as_deref()),
                 ParseOptions {
                     land,
+                    no_attachments,
                     kind: kind.as_deref(),
                     visibility: visibility.as_deref(),
                     thread_id: gmail_thread_id.as_deref(),
@@ -3900,6 +3947,7 @@ struct FileTarget<'a> {
 #[derive(Default)]
 struct ParseOptions<'a> {
     land: bool,
+    no_attachments: bool,
     kind: Option<&'a str>,
     visibility: Option<&'a str>,
     thread_id: Option<&'a str>,
@@ -3940,10 +3988,8 @@ async fn parse_command(
         &message_id,
         gmail_lookup_order(reference),
         flags,
-        options.kind,
-        options.body_receipt,
+        options,
         connect,
-        options.land,
     )
     .await
 }
@@ -4046,12 +4092,11 @@ async fn parse_gmail_message(
     message_id: &str,
     order: GmailLookupOrder,
     flags: ProjectFlags<'_>,
-    kind: Option<&str>,
-    body_receipt: receipt_body::Request<'_>,
+    options: ParseOptions<'_>,
     connect: Connect<'_>,
-    land: bool,
 ) -> Result<()> {
-    let kind = kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
+    let land = options.land;
+    let kind = options.kind.unwrap_or(DEFAULT_PARSE_UPLOAD_KIND);
     let project = FilingProject::resolve(flags).await?;
     if land {
         project.require_landing_checkout()?;
@@ -4086,8 +4131,11 @@ async fn parse_gmail_message(
     }
     let raw = gmail.raw_message(message_id).await?;
     let bytes = decode_gmail_raw(raw.raw.as_deref().context("Gmail returned no raw copy")?)?;
-    let parsed =
+    let mut parsed =
         parse_eml_for_filing(&bytes).context("Gmail returned an unfileable email message")?;
+    if options.no_attachments {
+        parsed.leave_attachments()?;
+    }
     let name = conventional_mail_name(
         &parsed.dated_at.format("%Y.%m.%d").to_string(),
         parsed.subject.as_deref().unwrap_or(""),
@@ -4116,7 +4164,7 @@ async fn parse_gmail_message(
             mailbox: Some(&profile.email_address),
             gmail_message_id: Some(message_id),
             sent: Some(sent),
-            body_receipt,
+            body_receipt: options.body_receipt,
             land,
         },
     )
@@ -4239,8 +4287,11 @@ async fn parse_eml_file(
     // no body) reaches the network, and no request below ever carries the
     // .eml bytes — they travel through the document lane into object
     // storage, and the filing request carries only references (LAW-470).
-    let parsed = parse_eml_for_filing(&bytes)
+    let mut parsed = parse_eml_for_filing(&bytes)
         .ok_or_else(|| anyhow!("{} is not a fileable email message", path.display()))?;
+    if options.no_attachments {
+        parsed.leave_attachments()?;
+    }
     let gmail = source::saved_gmail_evidence(path, &bytes)?;
     let identity = gmail.identity.as_ref();
     if let (Some(identity), Some(mailbox)) = (identity, options.mailbox) {
@@ -4371,30 +4422,31 @@ async fn stage_eml_filing(
     )
     .await?;
     if let receipt_body::Request::File(metadata) = body_receipt {
-        attachments.push(
-            receipt_body::file(
-                client,
-                parsed,
-                bytes,
-                &source_slug,
-                metadata,
-                &evidence,
-                provenance,
-            )
-            .await?,
+        let (slug, pointer) = receipt_body::file(
+            client,
+            parsed,
+            bytes,
+            &source_slug,
+            metadata,
+            &evidence,
+            provenance,
+        )
+        .await?;
+        attachments.push(slug, pointer);
+    }
+    if attachments.linked > 0 {
+        println!(
+            "Linked {} attachment(s) to documents this Project already holds",
+            attachments.linked
         );
     }
-    let attachment_ids: Vec<_> = attachments
-        .iter()
-        .map(|(_, pointer)| pointer.current_version.asset_id)
-        .collect();
     // File the Communication: headers, text, source_ref, and document
     // references only — no MIME bytes — so the request stays far under any
     // body limit at any message size. Re-filing the same message dedups on
     // (channel, source_ref) and reports `deduped`.
     let mut request = json!({
         "source_document": source_pointer.current_version.asset_id,
-        "attachment_documents": attachment_ids,
+        "attachment_documents": attachments.documents,
         "source_ref": parsed.source_ref,
         "from": parsed.from,
         "to": parsed.to,
@@ -4415,7 +4467,8 @@ async fn stage_eml_filing(
     let filed = post_eml(client.base(), client.token(), client.project_id(), &request).await?;
     let mut pointers = Vec::new();
     if let Some(root) = source.checkout {
-        for (slug, mut pointer) in std::iter::once((source_slug, source_pointer)).chain(attachments)
+        for (slug, mut pointer) in
+            std::iter::once((source_slug, source_pointer)).chain(attachments.pointers)
         {
             // The upload can return existing bytes. A filed pointer still
             // records the message date and any known Gmail thread.
@@ -4471,6 +4524,19 @@ struct ParsedEmlFile {
     /// Plain-text body, quoted history and signature stripped.
     body: String,
     attachments: Vec<ParsedEmlAttachment>,
+}
+
+impl ParsedEmlFile {
+    /// File the message alone. A message with no text has nothing left to
+    /// file, so it is refused before any request.
+    fn leave_attachments(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            !self.body.is_empty(),
+            "this message has no text, only attachments; file it without --no-attachments"
+        );
+        self.attachments.clear();
+        Ok(())
+    }
 }
 
 struct ParsedEmlAttachment {
@@ -4534,19 +4600,21 @@ fn parse_eml_for_filing(raw: &[u8]) -> Option<ParsedEmlFile> {
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| model::mail_attachments::unnamed_part_filename(&content_type))
             .to_string();
-        let shown = part
-            .content_type()
-            .is_some_and(|mime| mime.ctype().eq_ignore_ascii_case("image"))
-            && part
-                .content_id()
-                .is_some_and(|id| html.contains(&format!("cid:{id}")));
-        if shown {
+        let bytes = part.decoded().into_owned();
+        if model::mail_attachments::is_shown_in_body(
+            &filename,
+            &content_type,
+            bytes.len(),
+            part.is_inline(),
+            part.content_id(),
+            &html,
+        ) {
             continue;
         }
         attachments.push(ParsedEmlAttachment {
             filename,
             content_type,
-            bytes: part.decoded().into_owned(),
+            bytes,
         });
     }
     if body.is_empty() && attachments.is_empty() {
@@ -4825,21 +4893,9 @@ async fn save_message_command(
         SavedMail::AlreadySaved => println!("Already saved: {}", path.display()),
     }
     if let Some((project, host)) = project {
-        parse_eml_file(
-            &path,
-            &project,
-            Some(&host),
-            ParseOptions {
-                land: false,
-                kind: None,
-                visibility: None,
-                thread_id: None,
-                mailbox: None,
-                body_receipt: receipt_body::Request::Skip,
-            },
-        )
-        .await
-        .context("saved the original locally, but could not file it on the Project")?;
+        parse_eml_file(&path, &project, Some(&host), ParseOptions::default())
+            .await
+            .context("saved the original locally, but could not file it on the Project")?;
     }
     Ok(())
 }
@@ -7965,6 +8021,121 @@ BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n--b--\r\n";
         assert_eq!(written[0].name, "invite.ics");
     }
 
+    /// A text PDF, a photo, and a signature logo the sender marked inline.
+    fn mail_with_parts(parts: &[(&str, &str, &str, &[u8])]) -> Vec<u8> {
+        let mut raw = String::from(
+            "From: Client <client@example.test>\r\nTo: lawyer@example.test\r\n\
+             Message-ID: <signing-1@example.test>\r\nDate: Thu, 09 Oct 2025 00:03:00 +0100\r\n\
+             Subject: Signing question\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\nPlease review.\r\n",
+        );
+        for (name, mime, disposition, bytes) in parts {
+            use std::fmt::Write as _;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            write!(
+                raw,
+                "--b\r\nContent-Type: {mime}; name=\"{name}\"\r\n\
+                 Content-Disposition: {disposition}; filename=\"{name}\"\r\n\
+                 Content-Transfer-Encoding: base64\r\n\r\n{encoded}\r\n"
+            )
+            .unwrap();
+        }
+        raw.push_str("--b--\r\n");
+        raw.into_bytes()
+    }
+
+    #[test]
+    fn an_inline_logo_is_not_an_attachment_and_can_be_left_with_the_rest() {
+        let raw = mail_with_parts(&[
+            ("lease.pdf", "application/pdf", "attachment", b"%PDF-lease"),
+            ("mark.png", "image/png", "inline", b"logo"),
+        ]);
+        let mut parsed = parse_eml_for_filing(&raw).unwrap();
+        let names: Vec<_> = parsed.attachments.iter().map(|a| &a.filename).collect();
+        assert_eq!(names, ["lease.pdf"]);
+        parsed.leave_attachments().unwrap();
+        assert!(parsed.attachments.is_empty());
+        parsed.body.clear();
+        assert!(parsed.leave_attachments().is_err());
+    }
+
+    #[tokio::test]
+    async fn bytes_the_project_already_holds_link_instead_of_starting_a_second_chain() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let raw = mail_with_parts(&[
+            ("lease.pdf", "application/pdf", "attachment", b"%PDF-lease"),
+            (
+                "lease copy.pdf",
+                "application/pdf",
+                "attachment",
+                b"%PDF-lease",
+            ),
+        ]);
+        let parsed = parse_eml_for_filing(&raw).unwrap();
+        let server = MockServer::start().await;
+        let held = Uuid::now_v7();
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": held, "byte_size": 10, "visibility": "internal",
+                "sha256_hex": model::documents::sha256_hex(b"%PDF-lease"),
+                "slug": "Discovery/2025.01.02_lease.pdf", "inserted_at": "2026-12-01T00:00:00Z",
+            }])))
+            .mount(&server)
+            .await;
+        let client = crate::remote::DocumentClient::for_check_tests(server.uri(), Uuid::now_v7());
+        let filed = email_attachment::upload_all(
+            &client,
+            &parsed,
+            "Emails/signing-1-example.test/2025.10.09_signing-question.eml",
+            None,
+            "letter",
+            json!({}),
+            &model::documents::Evidence::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(filed.documents, [held]);
+        assert_eq!(filed.linked, 2);
+        assert!(filed.pointers.is_empty());
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+    }
+
+    #[test]
+    fn saved_messages_report_only_attachments_the_project_does_not_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let mail = dir.path().join("mail");
+        let none = std::collections::HashSet::new();
+        assert!(backfill::unfiled(&mail, &none).unwrap().is_empty());
+        std::fs::create_dir(&mail).unwrap();
+        let raw = mail_with_parts(&[
+            ("lease.pdf", "application/pdf", "attachment", b"%PDF-lease"),
+            ("mark.png", "image/png", "inline", b"logo"),
+        ]);
+        std::fs::write(mail.join("a.eml"), &raw).unwrap();
+        std::fs::write(
+            mail.join("draft.eml"),
+            [b"X-Unsent: 1\r\n", &raw[..]].concat(),
+        )
+        .unwrap();
+        std::fs::write(mail.join("note.txt"), "not mail").unwrap();
+        let found = backfill::unfiled(&mail, &none).unwrap();
+        assert_eq!(
+            found,
+            [backfill::Unfiled {
+                path: mail.join("a.eml"),
+                attachments: vec!["lease.pdf".into()],
+            }]
+        );
+        let held = [model::documents::sha256_hex(b"%PDF-lease")].into();
+        assert!(backfill::unfiled(&mail, &held).unwrap().is_empty());
+    }
+
     fn assert_filed_eml_documents(
         bodies: &[serde_json::Value],
         parsed: &ParsedEmlFile,
@@ -7998,7 +8169,9 @@ BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n--b--\r\n";
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         );
         assert_eq!(attachment["mail_provenance"]["attachment"], true);
-        assert_eq!(attachment["evidence"], source["evidence"]);
+        let mut evidence = source["evidence"].clone();
+        evidence["attachment"] = json!("sample notebook.docx");
+        assert_eq!(attachment["evidence"], evidence);
         // Attachments carry the message's provenance — the marker that
         // scopes the door's retry dedup to the mail lane.
         assert_eq!(
@@ -8742,10 +8915,8 @@ Can I sign electronically?\r\n\
             "18fa3bc2d4e5f6a7",
             GmailLookupOrder::MessageFirst,
             none,
-            None,
-            receipt_body::Request::Skip,
+            ParseOptions::default(),
             &no_gmail,
-            false,
         )
         .await
         .unwrap_err();
@@ -11977,6 +12148,7 @@ mod provider_selection_tests {
                 mailbox: None,
                 body_as: None,
                 receipt: None,
+                no_attachments: false,
                 land: false,
             },
             MailAction::ImportInbox {

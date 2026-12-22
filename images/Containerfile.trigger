@@ -75,6 +75,7 @@ COPY mcp               mcp
 COPY features          features
 COPY lsp               lsp
 COPY pdf               pdf
+COPY document-text     document-text
 COPY templates templates
 COPY archives          archives
 COPY import            import
