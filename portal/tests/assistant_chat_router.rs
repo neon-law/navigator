@@ -225,7 +225,7 @@ async fn a_client_opens_only_their_own_inbox_thread() {
             .execute(pg.pool())
             .await
             .unwrap();
-        // The client portal shows the matters that wear the serving host's Brand.
+        // A client sees only the matters that wear the serving host's Brand.
         sqlx::query("UPDATE project SET brand = 'neon' WHERE id = $1")
             .bind(project.id)
             .execute(pg.pool())
