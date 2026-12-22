@@ -19,13 +19,14 @@ def _common(compile_data):
         version = VERSION,
     )
 
-def navigator_lib(crate_name, deps = [], crate_features = [], compile_data = [], rustc_env = {}):
+def navigator_lib(crate_name, deps = [], crate_features = [], compile_data = [], rustc_env = {}, rustc_env_files = []):
     rust_library(
         name = native.package_name(),
         crate_name = crate_name,
         crate_root = "src/lib.rs",
         crate_features = crate_features,
         rustc_env = rustc_env,
+        rustc_env_files = rustc_env_files,
         deps = all_crate_deps(normal = True) + deps,
         visibility = ["//visibility:public"],
         **_common(compile_data)
