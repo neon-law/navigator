@@ -75,7 +75,7 @@ repository makes global reference data project-scoped, which is backwards — se
 
 Look the word up before using it: `navigator glossary show "Authority"`.
 
-> One case, statute, regulation, administrative proceeding, or secondary source, as
+> One case, statute, court rule, regulation, administrative proceeding, or secondary source, as
 > **global reference data** … It is deliberately **not case-shaped**: a statute is a
 > first-class Authority, not a case record with its fields bent to fit.
 

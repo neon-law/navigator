@@ -10,10 +10,10 @@
 /// What class of thing an [Authority] is.
 ///
 /// Authority is deliberately **not case-shaped**. The research corpus
-/// grades statutes, regulations, and administrative proceedings alongside
-/// cases, each carrying its own source-strength grade, so a statute must
-/// be a first-class authority rather than a case record with its fields
-/// bent to fit (#896).
+/// grades statutes, court rules, regulations, and administrative
+/// proceedings alongside cases, each carrying its own source-strength
+/// grade, so a statute must be a first-class authority rather than a
+/// case record with its fields bent to fit (#896).
 ///
 /// [Authority]: https://www.neonlaw.com/glossary
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub enum AuthorityClass {
     CaseLaw,
     /// An enacted statute, in a code or session law.
     Statute,
+    /// A court rule of procedure or local practice.
+    CourtRule,
     /// A promulgated regulation or rule.
     Regulation,
     /// An agency adjudication, order, or guidance document — the class
@@ -38,6 +40,7 @@ impl AuthorityClass {
     pub const ALL: &'static [AuthorityClass] = &[
         AuthorityClass::CaseLaw,
         AuthorityClass::Statute,
+        AuthorityClass::CourtRule,
         AuthorityClass::Regulation,
         AuthorityClass::Administrative,
         AuthorityClass::Secondary,
@@ -49,6 +52,7 @@ impl AuthorityClass {
         match self {
             AuthorityClass::CaseLaw => "case_law",
             AuthorityClass::Statute => "statute",
+            AuthorityClass::CourtRule => "court_rule",
             AuthorityClass::Regulation => "regulation",
             AuthorityClass::Administrative => "administrative",
             AuthorityClass::Secondary => "secondary",
@@ -71,6 +75,7 @@ impl AuthorityClass {
         match self {
             AuthorityClass::CaseLaw
             | AuthorityClass::Statute
+            | AuthorityClass::CourtRule
             | AuthorityClass::Regulation
             | AuthorityClass::Administrative => true,
             AuthorityClass::Secondary => false,
@@ -326,6 +331,7 @@ mod tests {
         // case record with its fields bent to fit.
         for class in [
             AuthorityClass::Statute,
+            AuthorityClass::CourtRule,
             AuthorityClass::Regulation,
             AuthorityClass::Administrative,
         ] {
@@ -333,6 +339,19 @@ mod tests {
             assert_ne!(class, AuthorityClass::CaseLaw);
         }
         assert!(!AuthorityClass::Secondary.is_primary());
+    }
+
+    #[test]
+    fn court_rule_is_a_primary_authority_class() {
+        let class = AuthorityClass::parse("court_rule").expect("court_rule is an Authority class");
+        assert_eq!(class.as_str(), "court_rule");
+        assert!(class.is_primary(), "a court rule binds in its jurisdiction");
+        assert!(
+            AuthorityClass::ALL
+                .iter()
+                .any(|candidate| candidate.as_str() == "court_rule"),
+            "ALL must list court_rule"
+        );
     }
 
     #[test]
