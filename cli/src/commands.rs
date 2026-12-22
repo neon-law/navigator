@@ -207,7 +207,7 @@ enum Command {
         /// Approve an exact, locally signed, pointer-only advance of a saved release review.
         #[arg(long, requires = "bump", conflicts_with_all = ["dry_run", "draft"])]
         approve_review_head: Option<String>,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Navigator`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Report readiness without opening sign-in. With --bump, publish missing Forgejo release packages.
@@ -1589,6 +1589,9 @@ pub enum ProjectsCmd {
         /// Keep repositories current without downloading document revisions.
         #[arg(long)]
         checkouts_only: bool,
+        /// Write one JSON event per line for another program to read.
+        #[arg(long)]
+        json: bool,
         #[command(flatten)]
         host: HostOpt,
     },
@@ -2041,7 +2044,7 @@ pub enum ProjectsCmd {
         query: String,
         #[command(flatten)]
         host: HostOpt,
-        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: `~/Navigator`).
+        /// Select the directory holding Project checkouts. Overrides `NAVIGATOR_WORKSPACE_ROOT` (default: the Firm Shared Folder on a Mac, then `~/Navigator`).
         #[arg(long)]
         dir: Option<PathBuf>,
         /// Emit matches as JSON.
@@ -5167,7 +5170,16 @@ pub async fn run_projects(action: ProjectsCmd) -> ExitCode {
             dir,
             host,
             checkouts_only,
-        } => projects::watch::run(dir.as_deref(), host.host.as_deref(), checkouts_only).await,
+            json,
+        } => {
+            projects::watch::run(
+                dir.as_deref(),
+                host.host.as_deref(),
+                checkouts_only,
+                json,
+            )
+            .await
+        }
         ProjectsCmd::Sync {
             dry_run,
             yes,

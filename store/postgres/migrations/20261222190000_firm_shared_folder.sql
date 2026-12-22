@@ -1,0 +1,1 @@
+ALTER TABLE firm_drive_settings ADD COLUMN shared_folder TEXT CHECK (shared_folder IS NULL OR (length(shared_folder) BETWEEN 1 AND 128 AND shared_folder = btrim(shared_folder) AND shared_folder NOT IN ('.', '..') AND shared_folder !~ '[/[:cntrl:]]'));

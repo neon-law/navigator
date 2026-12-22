@@ -1389,7 +1389,8 @@ lawyer lens, read from the same skeletons the gate checks.
 ## Local checkouts
 
 `navigator sync --host <host>` keeps the signed-in person's participating open and pitch Projects under the selected
-workspace root. Run Navigator from that directory for workspace operations. The default is `~/Navigator` . Set
+workspace root. Run Navigator from that directory for workspace operations. On a Mac, sync and watch use the [Firm
+Shared Folder](glossary/firm-shared-folder.md) when the Firm names one. Otherwise the default is `~/Navigator` . Set
 `NAVIGATOR_WORKSPACE_ROOT` to an absolute path or a path relative to your home directory to select another root. An
 explicit `--dir` takes precedence and resolves relative to the current directory. `navigator project create` and
 `navigator project scaffold --resume` sync new checkouts through this resolver; scaffold's `--dir` still selects its
@@ -1414,8 +1415,12 @@ working-copy advancement. Unsafe paths skip the checkout. Closed checkouts stay 
 Run `navigator project watch --checkouts-only --host <host>` as a login or scheduled process to keep repositories
 current without downloading document revisions. It polls every 30 seconds and advances an empty working copy when its
 parent is the previous source main and the new main descends from it. Checkouts with local work still fetch verified
-remotes. `navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see
+remotes. Add `--json` to write one event per line for another program: `started`, `project`, `pass`, `sign_in_required`,
+and `failed`. `navigator project status <code>` reports lag against fetched main. Use `navigator sync --verbose` to see
 individual workspace skill and link changes.
+
+The Mac app runs this command from a window. `scripts/bundle-mac-app.sh` builds `Navigator.app` with the CLI inside it.
+The app needs `jj` and `git` on the Mac.
 
 Run `navigator sync --source` to clone or refresh the Navigator source repository at `<root>/Navigator`. Use `--dry-run`
 to preview the destination without fetching. The source checkout uses its verified upstream and preserves local work.

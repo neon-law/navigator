@@ -8928,3 +8928,6 @@ CREATE TRIGGER claim_member_birth_date_event_immutable
 -- Migration: 20261222140000_answer_expires_at.sql
 -- Optional freshness bound on an Answer. A Project Answer past this instant is asked again.
 ALTER TABLE answer ADD COLUMN expires_at TIMESTAMPTZ;
+
+-- Migration: 20261222190000_firm_shared_folder.sql
+ALTER TABLE firm_drive_settings ADD COLUMN shared_folder TEXT CHECK (shared_folder IS NULL OR (length(shared_folder) BETWEEN 1 AND 128 AND shared_folder = btrim(shared_folder) AND shared_folder NOT IN ('.', '..') AND shared_folder !~ '[/[:cntrl:]]'));

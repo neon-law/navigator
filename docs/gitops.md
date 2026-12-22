@@ -639,10 +639,11 @@ purely to defeat that recursion guard. One workflow, two triggers, no App identi
 The release run proves the workspace in KIND and publishes all service and trigger images, plus two `navigator` CLI
 archives attached to the GitHub Release hanging off the tag the run created: `navigator-<tag>-macos.tar.gz` and
 `navigator-<tag>-linux.tar.gz`. Navigator is built for Macs and containers in the cloud; no Windows archive ships. Each
-carries the executable beside `LICENSE`, `LICENSE-MIT`, and `LICENSE-APACHE-2`. Container images are **linux/amd64
-only**; GKE Autopilot consumes amd64. The macOS archive is arm64 — `macos-latest` is Apple silicon — so an Intel Mac
-still builds the immutable release tag locally with Cargo, and the `#navigator` report carries that exact command beside
-the two downloads. Failure at any stage pages `#navigator`.
+carries the executable beside `LICENSE`, `LICENSE-MIT`, and `LICENSE-APACHE-2`. The macOS archive also carries
+`Navigator.app`, the Mac app with the same executable at `Contents/Resources/bin/navigator`. Container images are
+**linux/amd64 only**; GKE Autopilot consumes amd64. The macOS archive is arm64 — `macos-latest` is Apple silicon — so an
+Intel Mac still builds the immutable release tag locally with Cargo, and the `#navigator` report carries that exact
+command beside the two downloads. Failure at any stage pages `#navigator`.
 
 The same two build jobs also compile and attach `navigator-lsp-<tag>-<platform>` archives to the same Release, one per
 platform, from the same `cargo build` invocation as the CLI. It is a distinct filename prefix (`navigator-lsp-<tag>-`
@@ -698,11 +699,12 @@ job's `apple-signing` step checks six repository secrets — `APPLE_DEVELOPER_ID
 `APPLE_NOTARIZATION_ISSUER_ID` (an App Store Connect API key scoped to notarization). Absent, as they are today, the job
 logs a notice and still attaches the unsigned `navigator-<tag>-macos.tar.gz` — a missing enrollment cannot break a
 release. Once an operator adds all six secrets, the same job imports the certificate into a temporary keychain,
-`codesign`s the binary before it goes in the tarball, `pkgbuild`s it into `navigator-<tag>-macos.pkg`, notarizes and
-staples that package, and `release-cli-publish` attaches it alongside the tarball whenever it exists. Flip `/lawyers`'s
-"not yet signed or notarized" copy (`neon/src/firm_copy.rs`, `server/tests/firm_routes.rs`) and the Homebrew tap's Slack
-pitch (`cli/tests/homebrew_tap_dispatch.rs`) only in the release that first publishes a real `.pkg`, not before and not
-as part of landing this workflow.
+`codesign`s the binary and `Navigator.app` before they go in the tarball, `pkgbuild`s the app into
+`navigator-<tag>-macos.pkg` with its CLI linked at `/usr/local/bin/navigator`, notarizes and staples that package, and
+`release-cli-publish` attaches it alongside the tarball whenever it exists. Flip `/lawyers`'s "not yet signed or
+notarized" copy (`neon/src/firm_copy.rs`, `server/tests/firm_routes.rs`) and the Homebrew tap's Slack pitch
+(`cli/tests/homebrew_tap_dispatch.rs`) only in the release that first publishes a real `.pkg`, not before and not as
+part of landing this workflow.
 
 **Every public download resolves to this repository's own Release.** `neon-law/navigator` is public, and
 `release-cli-publish` attaches the two CLI archives, the two `navigator-lsp` archives, both Linux/macOS checksums,
