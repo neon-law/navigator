@@ -35,7 +35,6 @@ fn candidates(line: &str) -> impl Iterator<Item = &str> {
 pub(super) async fn scan(
     base: &str,
     token: &str,
-    credential: &str,
     projects: &[String],
     sections: &[(String, String)],
     public_brand_assets: bool,
@@ -43,9 +42,6 @@ pub(super) async fn scan(
     let client = crate::remote::authenticated_client_builder(base)?
         .timeout(Duration::from_secs(60))
         .build()?;
-    let mut credential = reqwest::header::HeaderValue::from_str(credential)
-        .map_err(|_| anyhow!("invalid GitHub screening credential"))?;
-    credential.set_sensitive(true);
     let mut positions = BTreeMap::<[u8; 32], BTreeSet<_>>::new();
     let mut candidate_bytes = 0usize;
     let slug = views::brand::BrandKey::GuiebShook.as_str();
@@ -86,7 +82,6 @@ pub(super) async fn scan(
         let response = client
             .post(format!("{base}/app/api/private-term-screening"))
             .bearer_auth(token)
-            .header("x-navigator-screening-github-token", credential.clone())
             .json(&request)
             .send()
             .await

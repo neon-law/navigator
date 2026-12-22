@@ -526,7 +526,13 @@ pub(crate) mod tests {
         filed.document_asset_id = Some(Uuid::now_v7());
         let mut undated = deadline("not a date", "open");
         undated.authority = "  ".to_string();
-        let rows = timeline_events(&[filed], &[undated], "Sample matter", "Sample LLC");
+        let rows = timeline_events(
+            &[filed],
+            &[undated],
+            "Sample matter",
+            "Sample LLC",
+            &eastern(),
+        );
         let filed = rows.iter().find(|row| row.status == "Filed").unwrap();
         assert_eq!(filed.date, "2 Jan 26");
         let undated = rows.iter().find(|row| row.date == "not a date").unwrap();
