@@ -515,11 +515,8 @@ mod tests {
             pdf.starts_with(b"%PDF-"),
             "rendered bytes are not a PDF: first 8 = {head:?}"
         );
-        assert!(
-            pdf.len() > 100,
-            "PDF unexpectedly tiny: {} bytes",
-            pdf.len()
-        );
+        let bytes = pdf.len();
+        assert!(pdf.len() > 100, "PDF unexpectedly tiny: {bytes} bytes");
     }
 
     #[test]

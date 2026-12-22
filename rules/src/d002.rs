@@ -79,15 +79,11 @@ mod tests {
         let v = D002OutOfCatalogSection.lint(&file);
         assert_eq!(v.len(), 1, "got {v:?}");
         assert_eq!(v[0].code, "D002");
+        let message_now = &v[0].message;
+        assert!(message_now.contains("`discovery_pairs`"), "{message_now}");
         assert!(
-            v[0].message.contains("`discovery_pairs`"),
-            "{}",
-            v[0].message
-        );
-        assert!(
-            v[0].message.contains("package_manifest"),
-            "the message must name the catalog: {}",
-            v[0].message,
+            message_now.contains("package_manifest"),
+            "the message must name the catalog: {message_now}"
         );
     }
 

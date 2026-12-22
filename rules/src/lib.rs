@@ -749,11 +749,10 @@ mod tests {
                 .filter(|r| r.code() == "S102"),
         ) {
             let description = description_for_code(rule.code());
+            let code_now = rule.code();
             assert_ne!(
-                description,
-                "Neon Law Navigator rule violation",
-                "{} has no custom description in description_for_code",
-                rule.code(),
+                description, "Neon Law Navigator rule violation",
+                "{code_now} has no custom description in description_for_code"
             );
         }
     }
@@ -1123,5 +1122,13 @@ mod tests {
         let violations = F102RespondentType.lint(&file("no frontmatter here"));
         assert_eq!(violations.len(), 1);
         assert!(violations[0].message.contains("Missing"));
+    }
+
+    #[test]
+    fn s101_skips_lines_inside_a_fenced_block() {
+        let rule = S101LineLength { max: 10 };
+        let fenced = file("```\nthis line is longer than ten\n```\nshort\n");
+        assert!(rule.lint(&fenced).is_empty());
+        assert_eq!(rule.lint(&file("this line is longer than ten\n")).len(), 1);
     }
 }

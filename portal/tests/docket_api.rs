@@ -171,6 +171,7 @@ async fn replaying_a_numbered_docket_entry_links_its_first_filed_copy() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn an_accepted_copy_links_only_the_matching_case_and_keeps_one_docket_entry() {
     with_postgres(async {
         let source = store::test_support::uninitialized_store();
@@ -244,6 +245,81 @@ async fn an_accepted_copy_links_only_the_matching_case_and_keeps_one_docket_entr
         assert_eq!(entries[0].entry_number.as_deref(), Some("17"));
         assert_eq!(entries[0].document_asset_id, Some(conformed.asset_id));
         assert_eq!(entries[0].stamp_case_number.as_deref(), Some(case_number));
+
+        // A second stamped copy of entry 17 cannot displace the first.
+        let rival = court_copy(
+            &state,
+            project.id,
+            "filing",
+            "2026.12.04_rival-filing.pdf",
+            "Case SAMPLE-42 Document 17 Filed 12/04/26 Page 1 of 2",
+        )
+        .await;
+        // A copy already linked under another number is not renumbered by its stamp.
+        let renumbered = court_copy(
+            &state,
+            project.id,
+            "filing",
+            "2026.12.04_renumbered-filing.pdf",
+            "Case SAMPLE-42 Document 19 Filed 12/04/26 Page 1 of 1",
+        )
+        .await;
+        store::cases::ensure_entry(
+            &source,
+            &store::cases::NewDocketEntry {
+                case_id: case.id,
+                entry_number: Some("18"),
+                kind: store::cases::EntryKind::Other,
+                title: "Synthetic order",
+                party: None,
+                filed_or_served_on: Some("2026-12-04"),
+                scheduled_on: None,
+                supersedes: None,
+                document_asset_id: Some(renumbered),
+                notation_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        // A stored object that no longer matches its recorded revision proves nothing.
+        let altered = court_copy(
+            &state,
+            project.id,
+            "filing",
+            "2026.12.04_altered-filing.pdf",
+            "Case SAMPLE-42 Document 20 Filed 12/04/26 Page 1 of 1",
+        )
+        .await;
+        let stored = store::assets::find_by_id(&source, altered)
+            .await
+            .unwrap()
+            .unwrap();
+        state
+            .storage
+            .put(&stored.storage_key, b"%PDF-altered", "application/pdf")
+            .await
+            .unwrap();
+        for (transaction, copy, reason) in [
+            ("rival", json!(rival), "another copy already occupies"),
+            ("renumbered", json!(renumbered), "court stamp differs"),
+            (
+                "altered",
+                json!(altered),
+                "does not match its stored revision",
+            ),
+        ] {
+            let mut report = body(transaction, case_number);
+            report["conformed_document_id"] = copy;
+            let (status, result) = project_request(&app, &session, &url, "POST", report).await;
+            assert_eq!(status, StatusCode::OK, "{transaction}: {result}");
+            assert_eq!(result["docket"]["outcome"], "needs_review", "{result}");
+            let named = result["docket"]["reason"].as_str().unwrap();
+            assert!(named.contains(reason), "{result}");
+        }
+        assert_eq!(
+            store::cases::docket(&source, case.id).await.unwrap().len(),
+            2
+        );
     })
     .await;
 }

@@ -534,4 +534,22 @@ mod tests {
             "header plus one appearance: {html}"
         );
     }
+
+    #[test]
+    fn appearances_sort_by_any_column_and_an_unknown_column_keeps_their_order() {
+        let event = |project: &str, entity: &str| CalendarEvent {
+            project: project.to_string(),
+            entity: entity.to_string(),
+            ..CalendarEvent::default()
+        };
+        let mut events = vec![event("Beta", "Able"), event("Alpha", "Zed")];
+        sort_events(&mut events, "project", "asc");
+        assert_eq!(events[0].project, "Alpha");
+        sort_events(&mut events, "entity", "asc");
+        assert_eq!(events[0].entity, "Able");
+        sort_events(&mut events, "entity", "desc");
+        assert_eq!(events[0].entity, "Zed");
+        sort_events(&mut events, "unknown", "asc");
+        assert_eq!(events[0].entity, "Zed");
+    }
 }

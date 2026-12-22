@@ -455,6 +455,96 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_stamped_filing_shows_only_under_its_own_docket_number() {
+        let project_id = uuid::Uuid::from_u128(1);
+        let asset: store::assets::Asset = serde_json::from_value(serde_json::json!({
+            "id": uuid::Uuid::now_v7(), "project_id": project_id,
+            "storage_key": "synthetic", "content_type": "application/pdf",
+            "byte_size": 12, "sha256_hex": "0".repeat(64), "kind": "order", "visibility": "client",
+            "inserted_at": "2026-12-03T20:00:00Z", "updated_at": "2026-12-03T20:00:00Z",
+        }))
+        .unwrap();
+        let case = store::cases::Case {
+            id: uuid::Uuid::from_u128(3),
+            project_id,
+            caption: "Example v. Sample".into(),
+            forum: None,
+            jurisdiction: None,
+            docket_number: Some("A-26-000001-C".into()),
+            judge: None,
+            posture: "plaintiff".into(),
+            status: "open".into(),
+            inserted_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let stamped = |number, stamp: &str| {
+            let mut entry = crate::project_timeline::tests::entry(
+                number,
+                "motion",
+                None,
+                Some("2026-12-20T17:00:00Z"),
+            );
+            entry.case_id = case.id;
+            entry.document_asset_id = Some(asset.id);
+            entry.stamp_case_number = Some(stamp.into());
+            entry
+        };
+        let entries = [
+            stamped("12", "a-26-000001-c"),
+            stamped("13", "A-26-999999-C"),
+        ];
+        let rows = rows(&ClientTimelineInputs {
+            project_id,
+            code: "sample",
+            entries: &entries,
+            cases: std::slice::from_ref(&case),
+            assets: std::slice::from_ref(&asset),
+            communications: &[],
+            counterparties: &[],
+            events: &[],
+            invitee: None,
+        });
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Entry 12");
+        assert_eq!(rows[0].date, "2026-12-20");
+    }
+
+    #[tokio::test]
+    async fn a_matter_with_nothing_shared_reads_an_empty_timeline_for_its_client() {
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let (firm, _) = seed_firm_with_new_brand(&db, "client-timeline").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Timeline matter").await;
+            let client = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Sample Contact",
+                    "sample.contact@example.com",
+                    store::persons::Role::Client,
+                ),
+            )
+            .await
+            .unwrap();
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                client.id,
+                store::projects::DriSide::Client,
+            )
+            .await
+            .unwrap();
+            let rows = super::load(&db, matter.id, &matter.code, Some(client.id))
+                .await
+                .unwrap();
+            assert!(rows.is_empty());
+        })
+        .await;
+    }
 }
 
 #[cfg(test)]

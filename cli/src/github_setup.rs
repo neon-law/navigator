@@ -3799,10 +3799,14 @@ mod tests {
     /// config was refused by its own authorization boundary — while the one
     /// repository the boundary existed to protect was a repository on that same
     /// public forge, named by a constant in this file.
+    /// Every configuration these tests describe resolves through one door.
+    fn governed(lookup: &dyn Fn(&str) -> Option<String>) -> Result<GovernedForge> {
+        GovernedForge::from_lookup(lookup)
+    }
+
     #[test]
     fn a_fresh_clone_configures_nothing_and_targets_the_public_forge() {
-        let forge = GovernedForge::from_lookup(|_| None)
-            .expect("a checkout that configures nothing must resolve");
+        let forge = governed(&|_| None).expect("a checkout that configures nothing must resolve");
         assert_eq!(forge.host, cloud::workspace::DEFAULT_GIT_HOST);
         assert_eq!(forge.organizations, source_organizations());
 
@@ -3811,6 +3815,7 @@ mod tests {
                 .expect("Navigator's own repository is governed from a fresh clone");
         assert_eq!(target.slug, NAVIGATOR_SLUG);
         assert_eq!(target.policy, NAVIGATOR_POLICY);
+        assert_eq!(target.policy(), NAVIGATOR_POLICY);
         assert_eq!(
             target.api_base,
             format!("https://api.{}", cloud::workspace::DEFAULT_GIT_HOST)
@@ -3830,7 +3835,7 @@ mod tests {
     /// while governing less than asked, so the error names the key instead.
     #[test]
     fn a_misconfigured_deployment_fails_closed_naming_the_key() {
-        let error = GovernedForge::from_lookup(|key| {
+        let error = governed(&|key| {
             (key == cloud::workspace::NAVIGATOR_GCP_PROJECT_ID).then(|| "neon-law".to_string())
         })
         .expect_err("a named deployment with no organization must not resolve")
@@ -4060,6 +4065,72 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    /// A repository that is private today is reported against its
+    /// organization's public default on a dry run. Nothing is written, and
+    /// the organization's code-security configuration is never consulted for
+    /// a repository whose secret scanning this command leaves alone.
+    #[tokio::test]
+    async fn a_dry_run_reports_a_live_private_repository_and_writes_nothing() {
+        let server = MockServer::start().await;
+        let client = test_client(&server);
+        let mut repository = live_repository_json("disabled");
+        repository["private"] = serde_json::json!(true);
+        mount_reads_with_repository(
+            &server,
+            &desired_branch_ruleset(TEST_ACTIONS_APP_ID, REQUIRED_CHECK, &[], &[codeql_check()]),
+            vec![],
+            REQUIRED_CHECK_WORKFLOW,
+            repository,
+        )
+        .await;
+        reconcile(
+            NAVIGATOR_POLICY,
+            &client,
+            true,
+            project_repository::DEFAULT_WORKFLOW_HOME,
+        )
+        .await
+        .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests
+            .iter()
+            .all(|request| request.method == wiremock::http::Method::GET));
+        assert!(!requests
+            .iter()
+            .any(|request| request.url.path().ends_with("/code-security-configuration")));
+    }
+
+    /// A refused write names its status, an attached configuration with an
+    /// empty body enforces nothing, and CODEOWNERS comments name no team.
+    #[tokio::test]
+    async fn a_refused_write_names_its_status_and_an_empty_configuration_enforces_nothing() {
+        let server = MockServer::start().await;
+        let client = test_client(&server);
+        Mock::given(method("GET"))
+            .and(path("/repos/acme/navigator/code-security-configuration"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            enforced_security_configuration(&client).await.unwrap(),
+            None
+        );
+        let error = client
+            .put_json("/repos/acme/navigator/absent", &serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("returned 404"), "{error}");
+        assert_eq!(
+            codeowners_team_lines("# owners\n\n* @solo\n/docs/ @acme/counsel\n"),
+            [(
+                "/docs/".to_string(),
+                "acme".to_string(),
+                "counsel".to_string()
+            )]
+        );
     }
 
     /// Mounts the push-protection drift above, with an organization
@@ -5074,12 +5145,12 @@ mod tests {
                 })
             }
         };
-        let forge = GovernedForge::from_lookup(lookup("example-org")).unwrap();
+        let forge = governed(&lookup("example-org")).unwrap();
         assert_eq!(forge.host, "forge.example");
         let mut expected = source_organizations();
         expected.push("example-org".to_string());
         assert_eq!(forge.organizations, expected);
-        let forge = GovernedForge::from_lookup(lookup("Neon-Law")).unwrap();
+        let forge = governed(&lookup("Neon-Law")).unwrap();
         assert_eq!(forge.organizations, source_organizations());
     }
 

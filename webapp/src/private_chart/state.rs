@@ -148,4 +148,20 @@ mod tests {
             "a fresh page on the same Project rejects the old response"
         );
     }
+
+    #[test]
+    fn a_refusal_is_recorded_and_an_edit_discards_the_result() {
+        let mut state = ChartState::<String, String>::new(Uuid::now_v7());
+        let ticket = state.begin();
+        assert!(state.complete(&ticket, Err("synthetic refusal")));
+        assert!(state.status == Status::Refused("synthetic refusal"));
+        assert!(state.chart.is_none());
+        let ticket = state.begin();
+        assert!(state.complete(&ticket, Ok("synthetic result".into())));
+        assert!(state.status == Status::Complete);
+        state.edit(|draft| draft.push_str("edited"));
+        assert_eq!(state.draft, "edited");
+        assert!(state.chart.is_none() && state.status == Status::Idle);
+        assert!(!state.complete(&ticket, Ok("late".into())));
+    }
 }

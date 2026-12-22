@@ -313,4 +313,83 @@ mod tests {
             assert!(error.to_string().contains("navigator-release"), "{error}");
         }
     }
+
+    /// One whole `logs` invocation: the run's tasks come from the loopback
+    /// Forgejo, and each log is read through `kubectl exec` on `PATH`, which
+    /// here holds task 300 uncompressed only.
+    #[test]
+    fn every_started_job_of_the_run_is_read_through_the_forgejo_pod() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/example/sample/actions/tasks"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"workflow_runs": [
+                        {"id": 301, "name": "seeds", "run_number": 4},
+                        {"id": 300, "name": "gate", "run_number": 4},
+                    ]})),
+                )
+                .mount(&server)
+                .await;
+            server
+        });
+        let bin = tempfile::tempdir().unwrap();
+        let d = bin.path().display().to_string();
+        let kubectl = r#"#!/bin/sh
+for last; do :; done
+echo "$* " >> 'DIR/log'
+if [ -f 'DIR/gone' ]; then exit 1; fi
+case "$last" in
+*/300.log.zst) exit 1 ;;
+esac
+echo "log of $last"
+"#;
+        for (name, body) in [
+            ("kubectl", kubectl.replace("DIR", &d)),
+            (
+                "git",
+                "#!/bin/sh\ncat\necho password=example-value\n".to_owned(),
+            ),
+        ] {
+            let file = bin.path().join(name);
+            std::fs::write(&file, body).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let previous = std::env::var_os("PATH");
+        std::env::set_var("PATH", format!("{d}:/bin:/usr/bin"));
+        let url = format!("{}/", server.uri());
+
+        let printed = run("example/sample", 4, &url, "gke", "forgejo");
+        let unstarted = run("example/sample", 9, &url, "gke", "forgejo");
+        std::fs::write(bin.path().join("gone"), "").unwrap();
+        let unwritten = run("example/sample", 4, &url, "gke", "forgejo");
+        match previous {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+
+        printed.expect("both logs are on the volume");
+        let unstarted = unstarted.unwrap_err().to_string();
+        assert!(unstarted.contains("has no started job"), "{unstarted}");
+        let unwritten = unwritten.unwrap_err().to_string();
+        assert!(
+            unwritten.contains("task 300's log is not on the Forgejo volume yet"),
+            "{unwritten}"
+        );
+        let log = std::fs::read_to_string(bin.path().join("log")).unwrap();
+        let root = "--context gke --namespace forgejo exec navigator-forgejo-0 -c forgejo -- cat /var/lib/gitea/data/actions_log/example/sample";
+        assert!(
+            log.starts_with(&format!(
+                "{root}/2c/300.log.zst \n{root}/2c/300.log \n{root}/2d/301.log.zst \n"
+            )),
+            "{log}"
+        );
+        drop(server);
+        drop(server_runtime);
+    }
 }

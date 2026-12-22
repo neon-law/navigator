@@ -101,4 +101,10 @@ mod tests {
             .lint(&f("Body.[^record]\n\n[^record]: A record citation.\n"))
             .is_empty());
     }
+
+    #[test]
+    fn a_label_matches_across_case_and_repeated_spaces() {
+        let used = f("See [home][Two  Words].\n\n[two words]: https://x\n");
+        assert!(M053LinkImageReferenceDefinitions.lint(&used).is_empty());
+    }
 }

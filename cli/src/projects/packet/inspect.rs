@@ -386,6 +386,30 @@ mod tests {
     }
 
     #[test]
+    fn a_placed_image_reads_inherited_resources_its_scale_and_its_colour_space() {
+        let mut document = lopdf::Document::with_version("1.5");
+        let image = document.add_object(Stream::new(
+            dictionary! { "Subtype" => "Image", "Width" => 144, "ColorSpace" => "DeviceRGB" },
+            Vec::new(),
+        ));
+        let form =
+            document.add_object(Stream::new(dictionary! { "Subtype" => "Form" }, Vec::new()));
+        let resources = document.add_object(dictionary! {
+            "XObject" => dictionary! { "Im0" => image, "Fm0" => form },
+        });
+        let pages =
+            document.add_object(dictionary! { "Type" => "Pages", "Resources" => resources });
+        let page = document.add_object(dictionary! { "Type" => "Page", "Parent" => pages });
+        let xobjects = page_xobjects(&document, page).unwrap();
+        let inch = [72.0, 0.0, 0.0, 72.0, 0.0, 0.0];
+        let placed = placed_image(&document, Some(&xobjects), b"Im0", &inch, 1).unwrap();
+        assert_eq!((placed.page, placed.dpi, placed.colour), (1, 144, true));
+        assert!(placed_image(&document, Some(&xobjects), b"Fm0", &inch, 1).is_none());
+        assert!(placed_image(&document, Some(&xobjects), b"Im0", &[0.0; 6], 1).is_none());
+        assert!(placed_image(&document, None, b"Im0", &inch, 1).is_none());
+    }
+
+    #[test]
     fn an_unreadable_pdf_is_refused() {
         assert!(text_pages(b"not a pdf").is_err());
     }

@@ -1033,4 +1033,19 @@ mod tests {
         assert!(MAPLIBRE_STYLESHEET_HREF.starts_with("/public/vendor/maplibre/"));
         assert!(ISLAND_SCRIPT_HREF.starts_with("/public/js/"));
     }
+
+    #[test]
+    fn a_drifted_fixture_is_refused_with_the_reason() {
+        let stale =
+            r#"{"generator":"g","instant":"1900-01-01T00:00:00Z","swisseph_gate":"s","rows":[]}"#;
+        let error = parse_specimen(stale)
+            .err()
+            .expect("a stale instant is refused");
+        assert!(error.contains("1900-01-01T00:00:00Z"), "{error}");
+        assert!(error.contains(SPECIMEN_INSTANT), "{error}");
+        let mut chart = parse_specimen(SPECIMEN_JSON).expect("the shipped fixture parses");
+        chart.rows[0].angle = "zenith".into();
+        let unknown_angle = chart.lines().expect_err("an unknown angle is refused");
+        assert_eq!(unknown_angle, "unknown angle \"zenith\"");
+    }
 }

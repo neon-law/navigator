@@ -522,4 +522,9 @@ mod tests {
         })
         .await;
     }
+
+    #[test]
+    fn a_search_without_a_needle_reads_as_unknown() {
+        assert_eq!(super::describe_needle(None, None), "<unknown>");
+    }
 }

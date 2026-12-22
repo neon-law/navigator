@@ -1420,4 +1420,63 @@ mod tests {
         cluster.sleep(Duration::from_millis(1));
         assert!(cluster.elapsed() >= Duration::from_millis(1));
     }
+
+    /// A named row fetches its own cluster credentials, then reads the
+    /// cluster: a dry run reports each state without requesting anything.
+    #[test]
+    fn a_named_deployment_fetches_its_credentials_and_a_dry_run_requests_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let kubectl = FakeKubectl::install();
+        let gcloud = kubectl.dir.path().join("gcloud");
+        std::fs::write(
+            &gcloud,
+            format!(
+                "#!/bin/sh\necho \"gcloud $*\" >> '{}/log'\n",
+                kubectl.dir.path().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gcloud, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let previous = std::env::var_os("KUBECONFIG");
+        let tree =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deployment-tree");
+        let loaded =
+            super::super::deployments::Deployment::load(&tree, "example-deployment").unwrap();
+        let cfg = ShipConfig::from_deployment(&loaded).unwrap();
+        let desired = firm_certificate_hosts(&cfg.public_host, cfg.staging);
+        let target = firm_certificate_name(&desired);
+        let pre_roll = || pre_roll_for_deployment("example-deployment", Some(&tree), None, 1, true);
+
+        pre_roll().expect("no Ingress yet");
+        let log = kubectl.read("log");
+        assert!(
+            log.starts_with(&format!(
+                "gcloud container clusters get-credentials {}",
+                cfg.cluster
+            )),
+            "{log}"
+        );
+        assert!(
+            log.contains(&format!("get managedcertificate {target}")),
+            "{log}"
+        );
+
+        live_ingress(&kubectl, "navigator-web");
+        pre_roll().expect("a dry run of a pending roll");
+
+        let hosts: Vec<&str> = desired.iter().map(String::as_str).collect();
+        kubectl.object("managedcertificate", &target, &certificate(&target, &hosts));
+        pre_roll().expect("already serving");
+
+        match previous {
+            Some(value) => std::env::set_var("KUBECONFIG", value),
+            None => std::env::remove_var("KUBECONFIG"),
+        }
+        let log = kubectl.read("log");
+        assert_eq!(log.matches("get-credentials").count(), 3, "{log}");
+        assert!(!log.contains(" apply "), "{log}");
+        assert!(!log.contains(" annotate "), "{log}");
+        assert!(!log.contains(" delete "), "{log}");
+        assert_eq!(kubectl.read("applied"), "");
+    }
 }

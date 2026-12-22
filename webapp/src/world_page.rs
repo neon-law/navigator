@@ -1069,4 +1069,12 @@ mod tests {
         assert!(html.contains("53.3498"), "{html}");
         assert!(html.contains("reduced-accuracy"), "{html}");
     }
+
+    #[test]
+    fn additional_people_are_numbered_and_field_labels_are_capitalized() {
+        assert_eq!(person_label(0), "Primary person");
+        assert_eq!(person_label(2), "Person 3");
+        assert_eq!(field_label("birth city"), "Birth city");
+        assert_eq!(field_label(""), "");
+    }
 }

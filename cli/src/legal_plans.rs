@@ -1535,6 +1535,85 @@ mod collections_tests {
     }
 
     #[tokio::test]
+    async fn a_claim_receipt_posts_the_confirmation_and_refused_claim_doors_name_their_action() {
+        let server = MockServer::start().await;
+        let project = Uuid::new_v4();
+        let claim = Uuid::new_v4().to_string();
+        let project_path = format!("/app/api/projects/{project}");
+        let route = format!("{}{project_path}", server.uri());
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "{project_path}/legal-plan-claims/{claim}/receipt"
+            )))
+            .and(header("authorization", "Bearer token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"submitted": true})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let confirmation = dir.path().join("confirmation.pdf");
+        std::fs::write(&confirmation, b"%PDF-1.4 synthetic confirmation").unwrap();
+        let receipt = [
+            "receipt",
+            "--claim",
+            &claim,
+            "--on",
+            "2026-11-03",
+            "--provider-reference",
+            "synthetic-reference",
+            "--file",
+            confirmation.to_str().unwrap(),
+        ];
+        assert_eq!(
+            claim_command(&route, "token", project, parse(&receipt))
+                .await
+                .unwrap(),
+            json!({"submitted": true})
+        );
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "{project_path}/legal-plan-claims/{claim}/packet"
+            )))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"pdf_base64": "JVBERg=="})),
+            )
+            .mount(&server)
+            .await;
+        // Every other door answers 404, so each refusal names its own action.
+        let form = Uuid::new_v4().to_string();
+        let request = Uuid::new_v4().to_string();
+        let out = dir.path().join("missing").join("packet.pdf");
+        for (args, expected) in [
+            (
+                vec!["member-birth-date"],
+                "claim member date status refused",
+            ),
+            (
+                vec![
+                    "consultation-draft",
+                    "--claim",
+                    &claim,
+                    "--form",
+                    &form,
+                    "--request",
+                    &request,
+                ],
+                "consultation draft refused",
+            ),
+            (
+                vec!["packet", "--claim", &claim, "--out", out.to_str().unwrap()],
+                "write ",
+            ),
+        ] {
+            let error = claim_command(&route, "token", project, parse(&args))
+                .await
+                .unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+        assert!(!out.exists());
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)] // One CLI walk exercises the documented actions.
     async fn claim_cli_sends_typed_work_through_payment_and_loads_the_worklist() {
         let server = MockServer::start().await;

@@ -1088,11 +1088,8 @@ mod tests {
         for kind in Kind::ALL {
             let description = kind.describe();
             assert!(!description.trim().is_empty(), "{}", kind.as_str());
-            assert!(
-                seen.insert(description),
-                "{} repeats a description",
-                kind.as_str()
-            );
+            let kind_str = kind.as_str();
+            assert!(seen.insert(description), "{kind_str} repeats a description");
         }
     }
 
@@ -1140,10 +1137,10 @@ mod tests {
         ] {
             assert!(!kind.valid_for(Lane::Template), "{}", kind.as_str());
             assert!(kind.valid_for(Lane::Asset), "{}", kind.as_str());
+            let kind_str = kind.as_str();
             assert!(
                 !super::VALID.contains(&kind.as_str()),
-                "{} leaked into VALID",
-                kind.as_str()
+                "{kind_str} leaked into VALID"
             );
         }
     }
@@ -1179,12 +1176,12 @@ mod tests {
         // A kind valid in neither lane could never be written anywhere —
         // dead vocabulary that `S103` would still advertise.
         for kind in Kind::ALL {
+            let kind_str = kind.as_str();
             assert!(
                 kind.valid_for(Lane::Template)
                     || kind.valid_for(Lane::Asset)
                     || kind.valid_for(Lane::Page),
-                "{} belongs to no lane",
-                kind.as_str()
+                "{kind_str} belongs to no lane"
             );
         }
     }
@@ -1237,11 +1234,11 @@ mod tests {
     #[test]
     fn only_trial_prep_is_hidden_from_client_notation_visibility() {
         for kind in Kind::ALL.iter().filter(|kind| kind.is_notation()) {
+            let kind_str = kind.as_str();
             assert_eq!(
                 kind.is_client_visible(),
                 *kind != Kind::TrialPrep,
-                "{} client visibility",
-                kind.as_str()
+                "{kind_str} client visibility"
             );
         }
     }
@@ -1262,11 +1259,8 @@ mod tests {
             Kind::Resume,
             Kind::TrialPrep,
         ] {
-            assert!(
-                kind.is_notation(),
-                "{} should be notation-family",
-                kind.as_str()
-            );
+            let kind_str = kind.as_str();
+            assert!(kind.is_notation(), "{kind_str} should be notation-family");
         }
         for kind in [Kind::Event, Kind::Post, Kind::Workshop] {
             assert!(!kind.is_notation(), "{} is a content page", kind.as_str());
@@ -1275,10 +1269,10 @@ mod tests {
         // questionnaire and becomes no instrument, so it must stay out of
         // the notation family and never pick up the legal N-family rules.
         for kind in Kind::ALL.iter().filter(|k| k.is_dashboard()) {
+            let kind_str = kind.as_str();
             assert!(
                 !kind.is_notation(),
-                "{} is a matter dashboard, not a notation template",
-                kind.as_str(),
+                "{kind_str} is a matter dashboard, not a notation template"
             );
             assert!(!kind.carries_questionnaire(), "{}", kind.as_str());
             assert!(!kind.opens_a_matter(), "{}", kind.as_str());
@@ -1297,10 +1291,10 @@ mod tests {
             Kind::InboundContract,
             Kind::CertificateOfNaturalization,
         ] {
+            let kind_str = kind.as_str();
             assert!(
                 !kind.is_notation(),
-                "{} is an asset-lane classification, not a notation template",
-                kind.as_str()
+                "{kind_str} is an asset-lane classification, not a notation template"
             );
         }
     }
@@ -1309,11 +1303,11 @@ mod tests {
     fn questionnaire_carrying_kinds_are_the_notations_plus_github() {
         for kind in Kind::ALL {
             let expected = kind.is_notation() || *kind == Kind::Github;
+            let kind_str = kind.as_str();
             assert_eq!(
                 kind.carries_questionnaire(),
                 expected,
-                "{} questionnaire-carrying classification",
-                kind.as_str()
+                "{kind_str} questionnaire-carrying classification"
             );
         }
         // The load-bearing pair: github may declare one, a workshop may not.
@@ -1358,11 +1352,8 @@ mod tests {
             Kind::InboundContract,
             Kind::CertificateOfNaturalization,
         ] {
-            assert!(
-                !kind.opens_a_matter(),
-                "{} does not open a matter",
-                kind.as_str()
-            );
+            let kind_str = kind.as_str();
+            assert!(!kind.opens_a_matter(), "{kind_str} does not open a matter");
         }
     }
 
@@ -1400,10 +1391,10 @@ mod tests {
             Kind::InboundContract,
             Kind::CertificateOfNaturalization,
         ] {
+            let kind_str = kind.as_str();
             assert!(
                 !kind.closes_a_matter(),
-                "{} does not close a matter",
-                kind.as_str()
+                "{kind_str} does not close a matter"
             );
         }
     }
@@ -1468,10 +1459,10 @@ mod tests {
         // same parser it feeds an explicit `output:` value through.
         for kind in Kind::ALL {
             let default = kind.default_output();
+            let kind_str = kind.as_str();
             assert!(
                 default == "plain" || crate::F109OutputFormat::VALID.contains(&default),
-                "{} defaults to unrecognized profile `{default}`",
-                kind.as_str()
+                "{kind_str} defaults to unrecognized profile `{default}`"
             );
         }
     }
@@ -1487,11 +1478,11 @@ mod tests {
             Kind::Offboarding,
             Kind::Memo,
         ] {
+            let kind_str = kind.as_str();
             assert_eq!(
                 kind.default_output(),
                 "letter",
-                "{} should default to letterhead",
-                kind.as_str()
+                "{kind_str} should default to letterhead"
             );
         }
     }
@@ -1524,11 +1515,11 @@ mod tests {
     fn instruments_a_client_executes_alone_default_to_plain() {
         // A will, a trust, and a directive carry no chrome at all.
         for kind in [Kind::Will, Kind::Trust, Kind::Directive] {
+            let kind_str = kind.as_str();
             assert_eq!(
                 kind.default_output(),
                 "plain",
-                "{} should default to plain",
-                kind.as_str()
+                "{kind_str} should default to plain"
             );
         }
     }
@@ -1554,11 +1545,11 @@ mod tests {
         // `github`, or an asset-lane classification — none of them ever
         // reaches a render profile, so none endorses a render surface.
         for kind in Kind::ALL.iter().filter(|k| !k.is_notation()) {
+            let kind_str = kind.as_str();
             assert_eq!(
                 kind.default_output(),
                 "plain",
-                "{} is not notation-family and should default to plain",
-                kind.as_str()
+                "{kind_str} is not notation-family and should default to plain"
             );
         }
     }
@@ -1587,12 +1578,8 @@ mod tests {
             Kind::Offboarding,
             Kind::Memo,
         ] {
-            assert_eq!(
-                kind.category(),
-                Category::Correspondence,
-                "{}",
-                kind.as_str()
-            );
+            let kind_str = kind.as_str();
+            assert_eq!(kind.category(), Category::Correspondence, "{kind_str}");
         }
         for kind in Kind::ALL
             .iter()
@@ -1605,12 +1592,8 @@ mod tests {
     #[test]
     fn every_dashboard_kind_shares_one_category() {
         for kind in Kind::ALL.iter().filter(|k| k.is_dashboard()) {
-            assert_eq!(
-                kind.category(),
-                Category::MatterDashboard,
-                "{}",
-                kind.as_str()
-            );
+            let kind_str = kind.as_str();
+            assert_eq!(kind.category(), Category::MatterDashboard, "{kind_str}");
         }
     }
 
@@ -1659,10 +1642,10 @@ mod tests {
             Kind::Will,
         ] {
             let rules = kind.structural_rules();
+            let kind_str = kind.as_str();
             assert!(
                 rules.iter().any(|(code, _)| *code == "N123"),
-                "{} should carry N123: {rules:?}",
-                kind.as_str()
+                "{kind_str} should carry N123: {rules:?}"
             );
         }
     }
@@ -1696,11 +1679,11 @@ mod tests {
             Kind::ReviewQueueWorkbench,
             Kind::DeliverablePackage,
         ] {
+            let kind_str = kind.as_str();
+            let found = kind.structural_rules();
             assert!(
-                kind.structural_rules().is_empty(),
-                "{} unexpectedly carries {:?}",
-                kind.as_str(),
-                kind.structural_rules()
+                found.is_empty(),
+                "{kind_str} unexpectedly carries {found:?}"
             );
         }
     }

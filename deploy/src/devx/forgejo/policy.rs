@@ -92,4 +92,81 @@ mod tests {
             cloud::forgejo_governance::REQUIRED_CHECK_CONTEXT
         );
     }
+
+    /// The operator's credential comes from `git credential fill`; a `git` on
+    /// `PATH` answers for the loopback origin, which serves one repository
+    /// whose only open pull request is a draft.
+    #[test]
+    fn the_operator_door_reads_drift_skips_a_draft_and_reports_a_refused_schedule() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            let mut repository = cloud::forgejo_governance::Policy::repository();
+            repository["private"] = true.into();
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/example/sample"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(repository))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/example/sample/branch_protections"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/example/sample/pulls"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("x-total-count", "1")
+                        .set_body_json(serde_json::json!([{
+                            "number": 7, "state": "open", "merged": false, "draft": true,
+                            "base": {"ref": "main"}, "head": {"sha": "example-head"},
+                        }])),
+                )
+                .mount(&server)
+                .await;
+            server
+        });
+        let bin = tempfile::tempdir().unwrap();
+        let git = bin.path().join("git");
+        std::fs::write(&git, "#!/bin/sh\ncat\necho password=example-value\n").unwrap();
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let previous = std::env::var_os("PATH");
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        let root = format!("{}/", server.uri());
+
+        let drift = super::run(&root, "example/sample", "ci", true, None);
+        let schedule = super::run(&root, "example/sample", "ci", true, Some(7));
+        let open = super::scheduler::run(&root, "example/sample", "ci");
+        let unknown = super::scheduler::run(&root, "example/absent", "ci");
+        match previous {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+
+        drift.expect("a dry run only reads");
+        assert!(schedule.is_err(), "the merge request was never accepted");
+        open.expect("a draft is skipped, not actionable");
+        assert!(unknown.is_err(), "an unreadable repository is refused");
+        let requests = server_runtime
+            .block_on(server.received_requests())
+            .unwrap_or_default();
+        assert!(!requests.is_empty());
+        assert!(
+            requests.iter().all(|request| {
+                request.method != "PATCH"
+                    && request
+                        .headers
+                        .get("authorization")
+                        .is_some_and(|value| value.as_bytes().starts_with(b"Bearer "))
+            }),
+            "every call carries the operator bearer and none rewrites a control"
+        );
+        drop(server);
+        drop(server_runtime);
+    }
 }

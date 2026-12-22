@@ -860,6 +860,10 @@ mod tests {
             "raw markup leaked: {html}"
         );
         assert!(html.contains("&lt;script&gt;"), "escaped instead: {html}");
+        assert_eq!(
+            escape_html("Q&A \"quoted\" isn't markup"),
+            "Q&amp;A &quot;quoted&quot; isn&#39;t markup"
+        );
     }
 
     #[test]

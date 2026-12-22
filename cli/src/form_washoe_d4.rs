@@ -336,6 +336,147 @@ mod tests {
         assert!(continuation.contains("address: Synthetic address 4"));
     }
 
+    fn residence(address: &str) -> Residence {
+        Residence {
+            moved_on: "2021-10-12".parse().unwrap(),
+            address: address.into(),
+            occupant: "Synthetic Parent".into(),
+            relationship: "Parent".into(),
+        }
+    }
+
+    fn child(name: &str, sex: Option<Sex>, residences: Vec<Residence>) -> Child {
+        Child {
+            name: name.into(),
+            born_on: "2021-07-11".parse().unwrap(),
+            sex,
+            residences,
+        }
+    }
+
+    #[test]
+    fn sex_and_later_residences_fill_the_official_rows_before_any_continuation() {
+        let children = [
+            child("Synthetic Son", Some(Sex::Male), vec![residence("First")]),
+            child(
+                "Synthetic Daughter",
+                Some(Sex::Female),
+                vec![residence("Second")],
+            ),
+            child(
+                "Synthetic Third",
+                Some(Sex::Female),
+                vec![residence("Third A"), residence("Third B")],
+            ),
+        ];
+        let mut fields = BTreeMap::new();
+        assert_eq!(
+            add_children(&mut fields, &children, "SAMPLE-42").unwrap(),
+            None
+        );
+        assert_eq!(fields["Check Box44"], "Yes");
+        assert_eq!(fields["Check Box53"], "Yes");
+        assert_eq!(fields["Check Box61"], "Yes");
+        assert_eq!(fields["Child 3's addresss_"], "Third B");
+        assert_eq!(fields["Date Child 3 moved here_"], "10/12/2021");
+
+        let long = [child(
+            "Synthetic Daughter",
+            Some(Sex::Female),
+            (1..=4).map(|n| residence(&format!("Home {n}"))).collect(),
+        )];
+        let continuation = add_children(&mut fields, &long, "SAMPLE-42")
+            .unwrap()
+            .unwrap();
+        assert!(continuation.contains("Date of birth: 07/11/2021, Female"));
+        assert!(continuation.contains("address: Home 4"));
+        assert!(!continuation.contains("Home 3"));
+        let son = [child("Synthetic Son", Some(Sex::Male), Vec::new())];
+        assert!(add_children(&mut fields, &son, "SAMPLE-42")
+            .unwrap_err()
+            .to_string()
+            .contains("child 1 needs a name"));
+        assert_eq!(Sex::Male.label(), "Male");
+    }
+
+    #[test]
+    fn a_review_without_a_continuation_refuses_unknown_fields_and_missing_children() {
+        use pdf::acroform::FieldSpec;
+
+        let mut fields = [
+            "Case number",
+            "Child 1's name",
+            "Child 1's date of birth",
+            "Child 1's address",
+            "Date Child 1 moved here",
+            "People with whom Child 1 lived",
+            "Relationship to Child 1",
+        ]
+        .map(|name| FieldSpec::Text { name: name.into() })
+        .to_vec();
+        fields.push(FieldSpec::Checkbox {
+            name: "Check Box40".into(),
+            on_state: "Yes".into(),
+        });
+        let blank = pdf::acroform::blank_acroform_with(&fields);
+        let mut answers = Answers {
+            children: Vec::new(),
+            nevada_residency: false,
+            text_fields: BTreeMap::new(),
+            checked_boxes: Vec::new(),
+        };
+        let refusal = |answers: &Answers| {
+            prepare_review(&blank, answers, "SAMPLE-42")
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(refusal(&answers).contains("minor children's residence"));
+        answers.text_fields.insert("Unknown".into(), "x".into());
+        assert!(refusal(&answers).contains("no text field named Unknown"));
+        answers.text_fields.clear();
+        answers.checked_boxes.push("Case number".into());
+        assert!(refusal(&answers).contains("no Yes checkbox named Case number"));
+        answers.checked_boxes.clear();
+        answers
+            .children
+            .push(child("Synthetic Child", None, vec![residence("First")]));
+        let review = prepare_review(&blank, &answers, "SAMPLE-42").unwrap();
+        assert_eq!(
+            pdf::acroform::read_field_value(&review, "Child 1's name").as_deref(),
+            Some("Synthetic Child")
+        );
+        assert_eq!(Document::load_mem(&review).unwrap().get_pages().len(), 1);
+    }
+
+    #[test]
+    fn the_command_refuses_a_blank_that_is_not_the_pinned_revision() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::the_command_refuses_a_blank_that_is_not_the_pinned_revision"
+        )) {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("navigator.yaml"),
+            "project:\n  name: sample\n  host: navigator.example.test\nmatter:\n  case_number: SAMPLE-42\n",
+        )
+        .unwrap();
+        let source = temp.path().join("blank.pdf");
+        let answers = temp.path().join("answers.yaml");
+        std::env::set_current_dir(temp.path()).unwrap();
+        assert!(run("sample", &source, &answers, None)
+            .unwrap_err()
+            .to_string()
+            .contains("official Washoe D-4 blank"));
+        std::fs::write(&source, b"changed synthetic blank").unwrap();
+        assert!(run("sample", &source, &answers, None)
+            .unwrap_err()
+            .to_string()
+            .contains("source revision changed"));
+        assert!(is_d4("washoe-d4") && is_d4(CODE) && !is_d4("other"));
+    }
+
     fn reviewed_blank(fields: &[pdf::acroform::FieldSpec]) -> (Vec<u8>, lopdf::ObjectId) {
         use lopdf::dictionary;
 

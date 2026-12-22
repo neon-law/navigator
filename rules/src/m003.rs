@@ -100,4 +100,13 @@ mod tests {
         let v = M003HeadingStyle.lint(&f("# H1\n\nbody\n\nH2\n==\n"));
         assert_eq!(v.len(), 1);
     }
+
+    #[test]
+    fn closed_atx_headings_agree_and_seven_hashes_are_not_a_heading() {
+        assert!(M003HeadingStyle.lint(&f("# H1 #\n\n## H2 ##\n")).is_empty());
+        assert!(M003HeadingStyle
+            .lint(&f("####### not a heading\n\n# H1\n"))
+            .is_empty());
+        assert_eq!(M003HeadingStyle.lint(&f("# H1\n\n## H2 ##\n")).len(), 1);
+    }
 }

@@ -110,6 +110,7 @@ mod tests {
         for action in [
             JjCommand::Setup { dir: dir() },
             JjCommand::Log { dir: dir() },
+            JjCommand::Reviews { dir: dir() },
             JjCommand::Push {
                 revision: revision(),
                 dir: dir(),
@@ -163,5 +164,17 @@ mod tests {
         assert!(error
             .to_string()
             .contains("checkout origin must match the Project's recorded source URL"));
+        let error = policy(dir.path(), true, Some("Not A Slug"))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("review team's slug"),
+            "{error:#}"
+        );
+        assert!(policy(dir.path(), true, Some("counsel")).await.is_err());
+        let reviews = JjCommand::Reviews {
+            dir: dir.path().to_path_buf(),
+        };
+        assert_eq!(run(reviews).await, ExitCode::FAILURE);
     }
 }

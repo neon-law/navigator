@@ -1916,6 +1916,155 @@ Envelope No: 778899\r\nYour envelope has been rejected.\r\nReason: Missing cover
         assert_eq!(paired, ExitCode::FAILURE);
     }
 
+    /// Only an acceptance carries a fee receipt or a conformed copy: a
+    /// rejection's attachment stays unfiled, and an acceptance whose email
+    /// names no court-filed date is refused before anything is uploaded.
+    #[tokio::test]
+    async fn only_a_dated_acceptance_files_its_attachment_or_fee_receipt() {
+        let (server, _login, files, door) = matter().await;
+        let host = server.uri();
+        let with_receipt = Overrides {
+            fee_receipt: Some(Uuid::new_v4()),
+            ..Overrides::default()
+        };
+        let rejected = files.path().join("rejected.eml");
+        let error = record_email(Some(&host), Some(CODE), &rejected, with_receipt)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "a fee receipt requires an accepted envelope"
+        );
+
+        let accepted = String::from_utf8(ACCEPTED.to_vec()).unwrap();
+        let undated = files.path().join("undated.eml");
+        let without_filed_date = accepted.replace("Date Filed: 10/05/2026 4:59 PM\n", "");
+        assert_ne!(without_filed_date, accepted);
+        std::fs::write(&undated, without_filed_date).unwrap();
+        let error = record_email(Some(&host), Some(CODE), &undated, Overrides::default())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("names no court-filed date"));
+
+        let returned = files.path().join("returned.eml");
+        let rejection = accepted
+            .replace("Filing Accepted", "Filing Rejected")
+            .replace("has been accepted by", "has been rejected by")
+            .replace("Status: Accepted", "Status: Rejected");
+        std::fs::write(&returned, rejection).unwrap();
+        Mock::given(method("POST"))
+            .and(path(door.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "rejected"})))
+            .mount(&server)
+            .await;
+        let stored = record_email(Some(&host), Some(CODE), &returned, Overrides::default())
+            .await
+            .unwrap();
+        assert_eq!(stored["status"], "rejected");
+        let requests = server.received_requests().await.unwrap();
+        let posted: Vec<_> = requests
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .collect();
+        assert_eq!(posted.len(), 1);
+        let body: Value = posted[0].body_json().unwrap();
+        assert_eq!(body["conformed_document_id"], Value::Null);
+        assert_eq!(body["filed_on"], Value::Null);
+    }
+
+    /// A clerk's returned copy is filed once as the conformed copy; reading
+    /// the same receipt again compares the recorded copy instead of refiling.
+    #[tokio::test]
+    async fn a_clerk_return_is_filed_once_and_read_back_against_the_recorded_copy() {
+        if crate::test_paths::run_in_subprocess(concat!(
+            module_path!(),
+            "::a_clerk_return_is_filed_once_and_read_back_against_the_recorded_copy"
+        )) {
+            return;
+        }
+        let (server, _login, files, door) = matter().await;
+        let host = server.uri();
+        let manifest = format!("project:\n  host: {host}\n  name: {CODE}\n");
+        std::fs::write(files.path().join("navigator.yaml"), manifest).unwrap();
+        let (submitted, conformed) = (Uuid::new_v4(), Uuid::new_v4());
+        let (petition, stamped) = (b"%PDF-1.4 petition".to_vec(), b"%PDF-1.4 stamped".to_vec());
+        for (asset, bytes) in [(submitted, &petition), (conformed, &stamped)] {
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/app/projects/{CODE}/documents/{asset}/download"
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.clone()))
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("POST"))
+            .and(path(door.replace("/efilings", "/documents")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "kind": "filing",
+                "visibility": "internal",
+                "current_version": {
+                    "version": 1,
+                    "asset_id": conformed,
+                    "created_at": "2026-10-05T12:00:00Z",
+                    "sha256": model::documents::sha256_hex(&stamped),
+                    "size_bytes": stamped.len()
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let row = json!({
+            "transaction_id": "clark-receipt-1", "status": "accepted",
+            "case_number": "00-0-00000-00", "submitted_document_id": submitted,
+            "filed_on": "2026-10-05", "conformed_document_id": conformed,
+        });
+        Mock::given(method("POST"))
+            .and(path(door.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(row.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let unrecorded = Mock::given(method("GET"))
+            .and(path(door.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount_as_scoped(&server)
+            .await;
+        std::env::set_current_dir(files.path()).unwrap();
+        let sha256 = model::documents::sha256_hex(&petition);
+        let court_date = NaiveDate::from_ymd_opt(2026, 10, 5).unwrap();
+        let read = |returned: Vec<u8>| {
+            record_clark_receipt(
+                Some(&host),
+                "receipt-1",
+                "00-0-00000-00",
+                submitted,
+                &sha256,
+                Some((returned, court_date)),
+            )
+        };
+        assert_eq!(read(stamped.clone()).await.unwrap(), row);
+        let posted = server.received_requests().await.unwrap();
+        let recorded: Value = posted
+            .iter()
+            .find(|request| request.method.as_str() == "POST" && request.url.path() == door)
+            .unwrap()
+            .body_json()
+            .unwrap();
+        assert_eq!(recorded["status"], "accepted");
+        assert_eq!(recorded["filed_on"], "2026-10-05");
+        assert_eq!(recorded["conformed_document_id"], json!(conformed));
+
+        drop(unrecorded);
+        Mock::given(method("GET"))
+            .and(path(door.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([row])))
+            .mount(&server)
+            .await;
+        assert_eq!(read(stamped).await.unwrap(), row);
+        let error = read(b"%PDF-1.4 another return".to_vec()).await.unwrap_err();
+        assert!(error.to_string().contains("differs from this receipt"));
+    }
+
     #[test]
     fn a_judge_signed_row_keeps_an_existing_note() {
         let mut body = json!({"note": "from the clerk"});

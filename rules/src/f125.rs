@@ -157,12 +157,10 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].code, "N125");
         assert_eq!(found[0].line, 10);
+        let message = &found[0].message;
         assert!(
-            found[0]
-                .message
-                .contains("expected `> **A. No Present Conflict.** …`"),
-            "{}",
-            found[0].message
+            message.contains("expected `> **A. No Present Conflict.** …`"),
+            "{message}"
         );
     }
 
@@ -186,10 +184,10 @@ mod tests {
              the check.\n",
         );
         assert_eq!(found.len(), 1, "{found:?}");
+        let message = &found[0].message;
         assert!(
-            found[0].message.contains("`**(a) No Present Conflict.**`"),
-            "{}",
-            found[0].message
+            message.contains("`**(a) No Present Conflict.**`"),
+            "{message}"
         );
     }
 

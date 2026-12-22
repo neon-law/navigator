@@ -476,6 +476,26 @@ pub(crate) mod tests {
             .await
             .unwrap();
             assert!(other.is_empty());
+            let filed = crate::sections::engagement::tests::server::asset(
+                "order.pdf",
+                "filing",
+                "internal",
+                1,
+            );
+            super::matter_activity(
+                &db,
+                Uuid::new_v4(),
+                &mut other,
+                &[],
+                &[filed],
+                std::iter::empty(),
+                store::projects::FIRM_CLOCK,
+            )
+            .await
+            .unwrap();
+            assert_eq!(other.len(), 1);
+            assert_eq!(other[0].event, "order.pdf");
+            assert_eq!(other[0].status, "Document filed");
         })
         .await;
     }
@@ -526,13 +546,15 @@ pub(crate) mod tests {
         filed.document_asset_id = Some(Uuid::now_v7());
         let mut undated = deadline("not a date", "open");
         undated.authority = "  ".to_string();
+        let loose = entry("21", "motion", Some(" early spring "), None);
         let rows = timeline_events(
-            &[filed],
+            &[filed, loose],
             &[undated],
             "Sample matter",
             "Sample LLC",
             &eastern(),
         );
+        assert!(rows.iter().any(|row| row.date == "early spring"));
         let filed = rows.iter().find(|row| row.status == "Filed").unwrap();
         assert_eq!(filed.date, "2 Jan 26");
         let undated = rows.iter().find(|row| row.date == "not a date").unwrap();

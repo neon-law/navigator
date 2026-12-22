@@ -766,6 +766,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_outlook_callback_names_microsoft_when_authorization_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let waiter =
+            tokio::spawn(
+                async move { wait_for_provider_code(&listener, "nonce", "Outlook").await },
+            );
+        let page = send_to(addr, "/?state=nonce&error=access_denied").await;
+        assert!(page.starts_with("HTTP/1.1 400"));
+        let error = waiter.await.unwrap().unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "Microsoft refused the Outlook authorization: access_denied"
+        );
+    }
+
+    #[tokio::test]
     async fn callback_refuses_a_matching_state_without_a_code() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

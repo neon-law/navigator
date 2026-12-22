@@ -94,4 +94,14 @@ mod tests {
         let v = E002EventTemplateExclusive.lint(&f);
         assert_eq!(v.len(), 1);
     }
+
+    #[test]
+    fn passes_without_frontmatter_or_with_a_frontmatter_list() {
+        assert!(E002EventTemplateExclusive
+            .lint(&file("# Body only\n"))
+            .is_empty());
+        assert!(E002EventTemplateExclusive
+            .lint(&file("---\n- starts_at\n---\n"))
+            .is_empty());
+    }
 }

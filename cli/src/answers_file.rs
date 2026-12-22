@@ -297,6 +297,23 @@ mod tests {
         sources.insert(field.to_string(), "--answer");
         assert_eq!(super::pdf_answer_source(field, &sources, true), "--answer");
         assert!(super::pdf_answer_source("other", &sources, true).starts_with("unanswered"));
+        // An unanswered field names where its answer normally comes from.
+        for (field, origin) in [
+            ("project__matter.name", "check the Project store"),
+            ("entity__client.name", "check the Project store"),
+            (
+                "person__client_dri.email",
+                "check the manifest and Project participation",
+            ),
+            (
+                "person__firm_attorney.name",
+                "check the manifest and Project participation",
+            ),
+            ("custom_text__note", "use saved Answers"),
+        ] {
+            let source = super::pdf_answer_source(field, &sources, true);
+            assert!(source.contains(origin), "{field}: {source}");
+        }
     }
 
     use super::{answers_to_yaml, load_answers_file, save_answers_file, saved_scalar};
@@ -430,6 +447,18 @@ mod tests {
         let rows = map.get(serde_yaml::Value::from("rows")).unwrap();
         let error = saved_scalar(rows).unwrap_err().to_string();
         assert!(error.contains("list"));
+        let kind_named = |yaml: &str| {
+            let value: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+            saved_scalar(&value).unwrap_err().to_string()
+        };
+        assert!(kind_named("~").contains("saved answer is a null"));
+        assert!(kind_named("{a: b}").contains("saved answer is a map"));
+        assert!(kind_named("!tagged value").contains("saved answer is a map"));
+        assert_eq!(
+            saved_scalar(&serde_yaml::Value::from(true)).unwrap(),
+            "true"
+        );
+        assert_eq!(saved_scalar(&serde_yaml::Value::from(7)).unwrap(), "7");
     }
 
     fn saved(yaml: &str) -> super::SavedAnswers {

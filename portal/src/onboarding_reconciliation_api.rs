@@ -263,6 +263,129 @@ fn retainer_name(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    use store::persons::{NewPerson, Role};
+
+    async fn person(db: &store::application_store::ApplicationStore, role: Role) -> Uuid {
+        let email = format!("reconcile-{}@example.test", Uuid::now_v7().simple());
+        store::persons::create(db, &NewPerson::with_role("Synthetic Person", email, role))
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// What `reconcile` answers `input` with, as the refusal a lawyer reads.
+    async fn answer(
+        state: &ApiState,
+        (lawyer, project_id, asset_id): (Uuid, Uuid, Uuid),
+        input: Reconciliation,
+    ) -> String {
+        let session = crate::SessionData {
+            person_id: Some(lawyer),
+            ..crate::SessionData::fresh("synthetic-reconciliation", Role::Lawyer)
+        };
+        let result = reconcile(
+            State(state.clone()),
+            LawyerSession(session),
+            Path((project_id, asset_id)),
+            Json(input),
+        )
+        .await;
+        match result {
+            Err(ApiError::EnvelopeAdoption(message)) => message.to_string(),
+            other => format!("{:?}", other.map(|_| ())),
+        }
+    }
+
+    #[tokio::test]
+    async fn each_unmet_precondition_refuses_before_the_provider_is_asked() {
+        store::test_support::with_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let (firm, _) = store::test_support::seed_firm_with_new_brand(&db, "reconcile").await;
+            let project =
+                store::test_support::seed_project_on_firm(&db, Some(firm), "Retainer check").await;
+            let unowned =
+                store::test_support::seed_project_on_firm(&db, None, "Unowned retainer").await;
+            let state = crate::expense_forms::tests::api_state(db.clone()).await;
+            let lawyer = person(&db, Role::Lawyer).await;
+            for id in [project.id, unowned.id] {
+                store::projects::add_participation(&db, id, lawyer, "lawyer")
+                    .await
+                    .unwrap();
+            }
+            let slug = "2026.11.02_engagement-letter_signed.pdf";
+            let signed = pdf::render("Synthetic executed engagement").unwrap();
+            let filed = store::documents::ingest_bytes_as(
+                &db,
+                &state.storage,
+                &store::documents::IngestArgs {
+                    project_id: project.id,
+                    source: "upload",
+                    filename: slug,
+                    kind: "onboarding",
+                    content_type: "application/pdf",
+                    description: None,
+                    visibility: store::documents::visibility::INTERNAL,
+                    secondary_storage_key: None,
+                },
+                &store::documents::DocumentIdentity {
+                    slug: Some(slug),
+                    ..Default::default()
+                },
+                &signed,
+            )
+            .await
+            .unwrap();
+            let envelope_id = Uuid::now_v7();
+            let input = |sha256: &str, envelope_id: Uuid| Reconciliation {
+                slug: slug.into(),
+                sha256: sha256.into(),
+                envelope_id,
+                apply: false,
+            };
+            let digest = filed.sha256_hex.as_str();
+            let outsider = person(&db, Role::Lawyer).await;
+            let at = (lawyer, project.id, filed.asset_id);
+
+            let refused = answer(&state, (outsider, at.1, at.2), input(digest, envelope_id)).await;
+            assert_eq!(refused, "Err(NotFound)");
+            let refused = answer(
+                &state,
+                (lawyer, unowned.id, at.2),
+                input(digest, envelope_id),
+            );
+            assert!(refused.await.contains("no owning Firm"));
+            let refused = answer(
+                &state,
+                (lawyer, at.1, Uuid::now_v7()),
+                input(digest, envelope_id),
+            );
+            assert!(refused
+                .await
+                .contains("no longer the current Project revision"));
+            let refused = answer(&state, at, input(digest, Uuid::nil())).await;
+            assert!(refused.contains("Select the signed Onboarding retainer"));
+            let refused = answer(&state, at, input("0000", envelope_id)).await;
+            assert!(refused.contains("different SHA-256 digests"));
+            let refused = answer(&state, at, input(digest, envelope_id)).await;
+            assert!(refused.contains("Designate the Project's client"));
+
+            let client = person(&db, Role::Client).await;
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            sqlx::query(
+                "INSERT INTO person_project_role(person_id,project_id,participation,is_client_dri) \
+                 VALUES($1,$2,'client',true)",
+            )
+            .bind(client)
+            .bind(project.id)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+            let refused = answer(&state, at, input(digest, envelope_id)).await;
+            assert!(refused.contains("no DocuSign connection"), "{refused}");
+        })
+        .await;
+    }
+
     #[test]
     fn only_completed_identifiable_retainers_with_the_client_can_be_reconciled() {
         let value = json!({

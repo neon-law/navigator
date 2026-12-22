@@ -718,6 +718,111 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_or_unwritable_binding_file_fails_and_an_empty_password_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Memory::default();
+        let opened = RefCell::new(Vec::new());
+        let open = |url: &str| opened.borrow_mut().push(url.to_owned());
+        let no_portal = Plan {
+            portal: None,
+            ..plan()
+        };
+        let given = |account: &str| Action::Enroll {
+            account: account.into(),
+            origin: vec!["https://portal.example.test/sign-in".into()],
+            replace: false,
+        };
+
+        let garbled = Bindings {
+            path: dir.path().join("garbled.json"),
+        };
+        std::fs::write(&garbled.path, "not json").unwrap();
+        let mut prompt = Script(Vec::new(), false);
+        let status = run(
+            Uuid::nil(),
+            &plan(),
+            Action::Status,
+            &garbled,
+            &vault,
+            &mut prompt,
+            &open,
+        );
+        assert!(format!("{:#}", status.unwrap_err()).contains("garbled.json"));
+        let folder = Bindings {
+            path: dir.path().to_path_buf(),
+        };
+        assert!(folder.find(Uuid::nil(), Uuid::max()).is_err());
+
+        let bindings = Bindings {
+            path: dir.path().join("portals.json"),
+        };
+        let mut blank = Script(vec![String::new()], false);
+        let empty = run(
+            Uuid::nil(),
+            &no_portal,
+            given("synthetic-user"),
+            &bindings,
+            &vault,
+            &mut blank,
+            &open,
+        );
+        assert!(empty.unwrap_err().to_string().contains("nothing was saved"));
+        assert!(vault.0.borrow().is_empty());
+        assert!(!bindings.path.exists());
+
+        let unwritable = Bindings {
+            path: dir.path().join("missing").join("portals.json"),
+        };
+        let mut typed = Script(vec!["synthetic-1".into(), "synthetic-1".into()], false);
+        let unsaved = run(
+            Uuid::nil(),
+            &no_portal,
+            given("synthetic-user"),
+            &unwritable,
+            &vault,
+            &mut typed,
+            &open,
+        );
+        assert!(format!("{:#}", unsaved.unwrap_err()).starts_with("write "));
+
+        let mut typed = Script(vec!["synthetic-1".into(), "synthetic-1".into()], true);
+        run(
+            Uuid::nil(),
+            &no_portal,
+            Action::Enroll {
+                account: "synthetic-user".into(),
+                origin: vec!["https://portal.example.test/sign-in".into()],
+                replace: true,
+            },
+            &bindings,
+            &vault,
+            &mut typed,
+            &open,
+        )
+        .unwrap();
+        let reopened = run(
+            Uuid::nil(),
+            &no_portal,
+            Action::Open { account: None },
+            &bindings,
+            &vault,
+            &mut typed,
+            &open,
+        )
+        .unwrap();
+        assert_eq!(reopened["opened"], "https://portal.example.test");
+        assert_eq!(opened.borrow().len(), 4);
+    }
+
+    #[test]
+    fn the_binding_file_follows_the_environment_override() {
+        std::env::set_var("NAVIGATOR_PLAN_PORTALS_FILE", "/synthetic/portals.json");
+        let path = Bindings::default_location().path;
+        std::env::remove_var("NAVIGATOR_PLAN_PORTALS_FILE");
+        assert_eq!(path, PathBuf::from("/synthetic/portals.json"));
+    }
+
+    #[test]
     fn default_location_is_the_home_plan_portals_file() {
         let path = Bindings::default_location().path;
         assert!(

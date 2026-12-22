@@ -2549,6 +2549,52 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn an_appointment_moved_in_google_keeps_its_clock_time() {
+        with_project(async |db, project_id| {
+            let call = NewDeadline {
+                due_at: "2099-11-02T17:00:00-08:00".into(),
+                category: Some("call".into()),
+                ..internal_task(project_id)
+            };
+            let deadline = previously_published(db, &call).await;
+            let calendar = FakeCalendar::default();
+            let (_, calendar_id, event) = first_pass(db, &calendar, project_id).await;
+            let due_at = async || {
+                let row = project_deadlines::find(db, project_id, deadline.id).await;
+                DateTime::parse_from_rfc3339(&row.unwrap().unwrap().due_at).unwrap()
+            };
+
+            // The event may begin ahead of the appointment; a move keeps that lead.
+            let shown = match event.in_google().map(|edit| edit.start) {
+                Some(cloud::calendar::EventStart::Time(at)) => at,
+                other => panic!("an appointment is a timed event: {other:?}"),
+            };
+            let lead = due_at().await - shown;
+
+            // Dragged to another hour: the appointment follows the event.
+            let later = DateTime::parse_from_rfc3339("2099-11-03T09:30:00-08:00").unwrap();
+            let start = cloud::calendar::EventStart::Time(later);
+            calendar.edit_event(&calendar_id, &event.id, start, None);
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(due_at().await, later + lead);
+
+            // Dropped on another day's all-day row: the day moves and the hour stays.
+            let day = chrono::NaiveDate::from_ymd_opt(2099, 11, 5).unwrap();
+            let start = cloud::calendar::EventStart::Date(day);
+            calendar.edit_event(&calendar_id, &event.id, start, None);
+            let report = reconcile(db, &calendar, project_id, None, false)
+                .await
+                .unwrap();
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            assert_eq!(due_at().await, later + lead + chrono::Duration::days(2));
+        })
+        .await;
+    }
+
     /// The matter's calendar id and its one event, after a first pass.
     async fn first_pass(
         db: &ApplicationStore,

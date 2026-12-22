@@ -1010,4 +1010,92 @@ mod tests {
         assert!(html.contains("Over 90 days"));
         assert!(html.contains("$400"));
     }
+
+    /// An Owner's report carries each of their Firms' profit summary with the questions waiting on them; an Admin's
+    /// carries the summary alone, and a Lawyer's carries none. The conflicts check finds a contact by part of a name.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_report_reads_profit_summaries_by_role_and_finds_a_contact_by_name() {
+        use crate::people::ViewerRole;
+        use crate::workspace_agenda::server_harness::serve;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "reports-read").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Reports matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let client = store::persons::create(
+                &db,
+                &store::persons::NewPerson::with_role(
+                    "Sample Contact",
+                    "sample.contact@example.com",
+                    store::persons::Role::Client,
+                ),
+            )
+            .await
+            .unwrap();
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                client.id,
+                store::projects::DriSide::Client,
+            )
+            .await
+            .unwrap();
+            let needle = "SAMPLE";
+            let query = format!("range=year&conflict={needle}");
+            let owner = Box::pin(serve(
+                ViewerRole::Owner,
+                Some(lawyer),
+                &query,
+                db.clone(),
+                load_scoped_report(),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(owner.range, "year");
+            assert_eq!(owner.conflict_query, needle);
+            assert_eq!(owner.conflict_hits.len(), 1);
+            assert_eq!(owner.conflict_hits[0].name, "Sample Contact");
+            assert_eq!(owner.conflict_hits[0].code, matter.code);
+            let summary = &owner.measures.finances[&firm.to_string()];
+            assert!(!summary.name.is_empty());
+            assert_eq!(summary.unanswered, Some(0));
+
+            let admin = Box::pin(serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "range=month",
+                db.clone(),
+                load_scoped_report(),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(admin.range, "month");
+            assert!(admin.conflict_hits.is_empty());
+            assert_eq!(admin.measures.finances[&firm.to_string()].unanswered, None);
+
+            let plain = Box::pin(serve(
+                ViewerRole::Lawyer,
+                Some(lawyer),
+                "",
+                db.clone(),
+                load_scoped_report(),
+            ))
+            .await
+            .unwrap();
+            assert_eq!(plain.range, "quarter");
+            assert!(plain.measures.finances.is_empty());
+        })
+        .await;
+    }
 }

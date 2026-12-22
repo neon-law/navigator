@@ -212,4 +212,26 @@ mod tests {
         assert!(matches!(error, ToolError::InvalidArguments(_)));
     }).await;
     }
+
+    #[tokio::test]
+    async fn a_withheld_attestation_and_an_unknown_project_are_each_named() {
+        store::test_support::with_postgres(async {
+            let application_store = crate::test_fixtures::handle();
+            let missing = Uuid::now_v7();
+            let close = |attestation: bool| {
+                json!({"project_id": missing, "attestation": attestation, "reason": "pitch_declined"})
+            };
+            let withheld = call(&application_store, &close(false)).await.unwrap_err();
+            assert!(
+                matches!(&withheld, ToolError::InvalidArguments(m) if m.contains("attestation=true")),
+                "{withheld:?}"
+            );
+            let unknown = call(&application_store, &close(true)).await.unwrap_err();
+            assert!(
+                matches!(&unknown, ToolError::NotFound(m) if m.contains(&missing.to_string())),
+                "{unknown:?}"
+            );
+        })
+        .await;
+    }
 }

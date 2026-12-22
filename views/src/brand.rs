@@ -2347,19 +2347,17 @@ mod tests {
     #[test]
     fn every_published_bar_number_appears_in_the_record_it_links() {
         for attorney in DEFAULT_BRANDING.firm_attorneys {
+            let name = attorney.name;
             assert!(
                 !attorney.licenses.is_empty(),
-                "{} is listed with no licence",
-                attorney.name
+                "{name} is listed with no licence"
             );
             for license in attorney.licenses {
+                let (bar, number, url) =
+                    (license.jurisdiction, license.number, license.license_url);
                 assert!(
-                    license.license_url.contains(license.number),
-                    "{} {} No. {} does not appear in {}",
-                    attorney.name,
-                    license.jurisdiction,
-                    license.number,
-                    license.license_url,
+                    url.contains(number),
+                    "{name} {bar} No. {number} does not appear in {url}"
                 );
             }
         }
@@ -2727,10 +2725,10 @@ mod tests {
         assert_eq!(FIRM_BRAND.site_name, "Neon Law");
         assert!(FIRM_BRAND.is_law_firm);
         assert_eq!(FIRM_BRAND.legal_entity, "Guieb & Shook P.C.");
+        let site_name = FIRM_BRAND.site_name;
         assert!(
-            !FIRM_BRAND.site_name.contains("Foundation"),
-            "the retired nonprofit wordmark is not the firm's: {}",
-            FIRM_BRAND.site_name
+            !site_name.contains("Foundation"),
+            "the retired nonprofit wordmark is not the firm's: {site_name}"
         );
     }
 
@@ -3229,16 +3227,14 @@ mod tests {
                     assert_eq!(
                         super::admitted_brand_key(host),
                         Some(*key),
-                        "{host} belongs to the live brand {}",
-                        key.as_str()
+                        "{host} belongs to the live brand {key:?}"
                     );
                     assert!(!super::held_out_host(host), "{host} is live, not held out");
                 } else {
                     assert_eq!(
                         super::admitted_brand_key(host),
                         None,
-                        "{host} belongs to {}, which has not launched",
-                        key.as_str()
+                        "{host} belongs to {key:?}, which has not launched"
                     );
                     assert!(
                         super::held_out_host(host),
@@ -3318,8 +3314,7 @@ mod tests {
                 super::admitted_brand_key(host),
                 None,
                 "{host} is in the release inventory (gets a certificate) but must stay refused \
-                 at the router until {} launches",
-                key.as_str(),
+                 at the router until {key:?} launches"
             );
         }
     }

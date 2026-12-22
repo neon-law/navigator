@@ -258,3 +258,45 @@ mod web {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::state::Status;
+    use super::*;
+
+    fn page() -> Element {
+        let mut state = use_signal(|| PageState::new(uuid::Uuid::nil()));
+        let ready = use_signal(|| false);
+        let runtime = use_hook(Runtime::default);
+        let pending = use_hook(|| {
+            let mounted = Event::new(Rc::new(MountedData::new(())), false);
+            runtime.mounted(&mounted, state, ready);
+            let ticket = state.write().begin();
+            *runtime.request.borrow_mut() = Some(PendingRequest::default());
+            runtime.submit(
+                state,
+                ticket,
+                serde_json::Value::Null,
+                String::new(),
+                String::new(),
+            );
+            runtime.request.borrow().is_some()
+        });
+        let status = state.read().status;
+        rsx! {
+            if let Status::Refused(message) = status {
+                p { role: "alert", "{message}" }
+            }
+            p { "ready: {ready} pending: {pending}" }
+        }
+    }
+
+    #[test]
+    fn outside_the_browser_a_submission_is_refused_and_nothing_stays_pending() {
+        let mut dom = VirtualDom::new(page);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Private calculation requires the browser."));
+        assert!(html.contains("ready: false pending: false"), "{html}");
+    }
+}

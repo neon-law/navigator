@@ -1080,11 +1080,9 @@ mod tests {
             ),
         ];
         for (text, value) in samples {
-            assert!(
-                classes("deploy/run.sh", text).contains(&(Class::Gcp, value.to_string())),
-                "{text}: {:?}",
-                classes("deploy/run.sh", text)
-            );
+            let found = classes("deploy/run.sh", text);
+            let expected = (Class::Gcp, value.to_string());
+            assert!(found.contains(&expected), "{text}: {found:?}");
         }
     }
 
@@ -1103,11 +1101,8 @@ mod tests {
                     svc@example-deployment.iam.gserviceaccount.com --project=$PROJECT \
                     gcr.io/distroless/cc NAVIGATOR_DOCUMENTS_BUCKET=sample-documents \
                     projects/debian-cloud/global/images/family/debian-12";
-        assert!(
-            !has("docs/deploy.md", text, Class::Gcp),
-            "{:?}",
-            classes("docs/deploy.md", text)
-        );
+        let found = classes("docs/deploy.md", text);
+        assert!(!has("docs/deploy.md", text, Class::Gcp), "{found:?}");
     }
 
     #[test]
@@ -1274,7 +1269,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".github/public-snapshot")).unwrap();
         std::fs::write(
             dir.path().join(ALLOWLIST),
-            "[[allow]]\nclass = \"env\"\npaths = [\"gone/.env\"]\nreason = \"left over\"\n",
+            "[[allow]]\nclass = \"env\"\npaths = [\"gone/.env\"]\nmatch = \"^gone$\"\nreason = \"left over\"\n",
         )
         .unwrap();
         std::fs::write(dir.path().join(".env"), "TOKEN=x\n").unwrap();
@@ -1282,7 +1277,10 @@ mod tests {
         assert_eq!(audit.files_scanned, 1);
         assert_eq!(audit.findings.len(), 1, "{:?}", audit.findings);
         assert_eq!(audit.findings[0].path, ".env");
-        assert_eq!(audit.unused_entries.len(), 1);
+        assert_eq!(
+            audit.unused_entries,
+            ["env (value pattern configured; paths gone/.env): left over"]
+        );
     }
 
     #[test]

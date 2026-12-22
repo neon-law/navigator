@@ -419,4 +419,135 @@ mod tests {
         let message = run_opening(true).unwrap_err().to_string();
         assert!(message.contains("hudson dev worktree-env up"), "{message}");
     }
+
+    async fn eventually(what: &str, done: &dyn Fn() -> bool) {
+        for _ in 0..600 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out waiting until {what}");
+    }
+
+    fn lines(path: &Path) -> usize {
+        std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+    }
+
+    /// The whole watch loop against stand-ins on `PATH`: `cargo` records each
+    /// build and fails while `broken` exists, the built `neon` records its pid
+    /// and idles, and a loopback server answers the readiness probe.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn the_watcher_reloads_assets_restarts_on_source_and_keeps_serving_a_broken_build() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use wiremock::{matchers, Mock, MockServer, ResponseTemplate};
+        let ready = MockServer::start().await;
+        Mock::given(matchers::path("/app/readyz"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&ready)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("checkout");
+        let bin = dir.path().join("bin");
+        let target = dir.path().join("built");
+        for path in [
+            root.join(".devx"),
+            root.join("neon/src"),
+            root.join("server/public"),
+            bin.clone(),
+            target.join("debug"),
+        ] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let d = dir.path().display().to_string();
+        for (path, body) in [
+            (
+                bin.join("cargo"),
+                format!("echo build >> '{d}/builds'\n[ ! -f '{d}/broken' ]\n"),
+            ),
+            (bin.join("open"), format!("echo \"$1\" >> '{d}/opened'\n")),
+            (
+                bin.join("xdg-open"),
+                format!("echo \"$1\" >> '{d}/opened'\n"),
+            ),
+            (
+                target.join("debug").join("neon"),
+                format!("echo $$ >> '{d}/pids'\nexec sleep 60\n"),
+            ),
+        ] {
+            std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let source = root.join("neon/src/main.rs");
+        let asset = root.join("server/public/site.css");
+        std::fs::write(&source, "a").unwrap();
+        std::fs::write(&asset, "a").unwrap();
+        let previous = (
+            std::env::var_os("PATH"),
+            std::env::var_os("CARGO_TARGET_DIR"),
+        );
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.display()));
+        std::env::set_var("CARGO_TARGET_DIR", &target);
+
+        let builds = dir.path().join("builds");
+        let pids = dir.path().join("pids");
+        let opened = dir.path().join("opened");
+        let stamp = root.join(".devx/revision");
+        let revision_now = || std::fs::read_to_string(&stamp).unwrap_or_default();
+        let url = ready.uri();
+        let watching = tokio::spawn({
+            let (root, url) = (root.clone(), url.clone());
+            async move { watch(&root, &url, true).await }
+        });
+        eventually("the browser opens on the ready preview", &|| {
+            lines(&opened) == 1 && !revision_now().is_empty()
+        })
+        .await;
+        assert_eq!(std::fs::read_to_string(&opened).unwrap().trim(), url);
+
+        let first = revision_now();
+        std::fs::write(&asset, "a longer stylesheet").unwrap();
+        eventually("an asset change stamps a new revision", &|| {
+            let now = revision_now();
+            !now.is_empty() && now != first
+        })
+        .await;
+        assert_eq!(
+            (lines(&builds), lines(&pids)),
+            (1, 1),
+            "no rebuild for an asset"
+        );
+
+        let second = revision_now();
+        std::fs::write(&source, "a longer source file").unwrap();
+        eventually("a source change rebuilds and restarts", &|| {
+            let now = revision_now();
+            lines(&builds) == 2 && lines(&pids) == 2 && !now.is_empty() && now != second
+        })
+        .await;
+
+        std::fs::write(dir.path().join("broken"), "").unwrap();
+        std::fs::write(&source, "a source file that no longer builds").unwrap();
+        eventually("the broken build is attempted", &|| lines(&builds) == 3).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(lines(&pids), 2, "the previous preview keeps serving");
+        assert!(!watching.is_finished());
+
+        let serving = std::fs::read_to_string(&pids).unwrap();
+        let serving = serving.lines().last().unwrap().to_owned();
+        assert!(std::process::Command::new("sh")
+            .args(["-c", &format!("kill {serving}")])
+            .status()
+            .unwrap()
+            .success());
+        let error = watching.await.unwrap().unwrap_err();
+        for (key, value) in [("PATH", previous.0), ("CARGO_TARGET_DIR", previous.1)] {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        assert!(error.to_string().starts_with("neon exited:"), "{error}");
+    }
 }

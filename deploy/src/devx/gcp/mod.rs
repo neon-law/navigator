@@ -1306,8 +1306,7 @@ mod tests {
         }
         assert!(
             registry_calls[1].url.ends_with(":setIamPolicy"),
-            "{:?}",
-            registry_calls[1]
+            "{registry_calls:?}"
         );
         assert_body_contains(
             registry_calls[1],
@@ -1402,28 +1401,23 @@ mod tests {
 
         assert!(
             urls[0].contains("services:batchEnable"),
-            "step 1 services: {}",
-            urls[0]
+            "step 1 services: {urls:?}"
         );
         assert!(
             urls[1].contains("services:batchEnable"),
-            "step 1b services: {}",
-            urls[1]
+            "step 1b services: {urls:?}"
         );
         assert!(
             urls[2].contains("/global/networks"),
-            "step 2 network: {}",
-            urls[2]
+            "step 2 network: {urls:?}"
         );
         assert!(
             urls[3].contains("/regions/example-region/subnetworks"),
-            "step 2b subnet: {}",
-            urls[3]
+            "step 2b subnet: {urls:?}"
         );
         assert!(
             urls[4].contains("/regions/example-region/routers"),
-            "step 3 router and NAT: {}",
-            urls[4]
+            "step 3 router and NAT: {urls:?}"
         );
         assert_body_contains(&calls[4], "AUTO_ONLY", "step 3 NAT auto-allocated IPs");
         assert_body_contains(
@@ -1462,8 +1456,7 @@ mod tests {
         );
         assert_eq!(
             methods[14], "PATCH",
-            "step 4e PostgreSQL backups lifecycle: {}",
-            urls[14]
+            "step 4e PostgreSQL backups lifecycle: {urls:?}"
         );
         assert_body_contains(
             &calls[14],
@@ -1496,8 +1489,7 @@ mod tests {
                     && urls[index]
                         .contains(&format!("my-project.svc.id.goog[navigator/{account}]"))
                     && urls[index].contains(role),
-                "step 4e PostgreSQL backup Kubernetes account grant: {}",
-                urls[index]
+                "step 4e PostgreSQL backup Kubernetes account grant: {urls:?}"
             );
         }
         // The web runtime identity gets no access to database backups.
@@ -1515,8 +1507,7 @@ mod tests {
         );
         assert_eq!(
             methods[20], "PATCH",
-            "step 4f applications lifecycle: {}",
-            urls[20]
+            "step 4f applications lifecycle: {urls:?}"
         );
         assert_body_contains(
             &calls[20],
@@ -1535,15 +1526,13 @@ mod tests {
         assert!(
             urls[31].contains("service-accounts add-iam-policy-binding navigator-drive@")
                 && urls[31].contains("roles/iam.serviceAccountTokenCreator"),
-            "the web account signs as the Workspace account: {}",
-            urls[31]
+            "the web account signs as the Workspace account: {urls:?}"
         );
 
         // Steps 32..=42 are the Artifact Registry REST calls.
         assert!(
             urls[32].contains("/repositories?repositoryId=navigator"),
-            "step 5a repo create: {}",
-            urls[32]
+            "step 5a repo create: {urls:?}"
         );
         assert_eq!(methods[33], "PATCH", "step 5b cleanup policy: {}", urls[33]);
         // Retention is a version COUNT, not an age. Both halves are asserted
@@ -1553,13 +1542,11 @@ mod tests {
         assert_body_contains(&calls[33], "\"action\":\"KEEP\"", "step 5b keep policy");
         assert!(
             urls[34].ends_with("/serviceAccounts"),
-            "step 5c CI service account: {}",
-            urls[34]
+            "step 5c CI service account: {urls:?}"
         );
         assert!(
             urls[40].contains("workloadIdentityPools/github/providers"),
-            "step 5j WIF provider: {}",
-            urls[40]
+            "step 5j WIF provider: {urls:?}"
         );
         assert_body_contains(
             &calls[40],
@@ -1584,54 +1571,43 @@ mod tests {
         }
         assert!(
             urls[43].contains("compute addresses create"),
-            "step 6a static IP: {}",
-            urls[43]
+            "step 6a static IP: {urls:?}"
         );
         assert!(
             urls[44].contains("container clusters create-auto"),
-            "step 6b cluster: {}",
-            urls[44]
+            "step 6b cluster: {urls:?}"
         );
         assert!(urls[45].contains("navigator/navigator-web"));
         assert!(urls[46].contains("navigator/workflows-service"));
         assert!(
             urls[47].contains("fleet config-management enable"),
-            "step 6c fleet enable: {}",
-            urls[47]
+            "step 6c fleet enable: {urls:?}"
         );
         assert!(
             urls[48].contains(&format!(
                 "container clusters update {}",
                 config.cluster_name
             )) && urls[48].contains("--enable-fleet"),
-            "step 6d fleet reconciliation through the GKE cluster API: {}",
-            urls[48]
+            "step 6d fleet reconciliation through the GKE cluster API: {urls:?}"
         );
         assert!(
             urls[49].starts_with("kubectl apply"),
-            "step 6e kubectl apply: {}",
-            urls[49]
+            "step 6e kubectl apply: {urls:?}"
         );
         // Step 8: the key this deployment's `secrets.enc.yaml` is encrypted
         // against. Ring before key — the key create 404s otherwise.
         assert!(
             urls[50].contains("keyRings?keyRingId=navigator-secrets"),
-            "step 8a key ring: {}",
-            urls[50]
+            "step 8a key ring: {urls:?}"
         );
         assert!(
             urls[51]
                 .contains("keyRings/navigator-secrets/cryptoKeys?cryptoKeyId=deployment-config"),
-            "step 8b crypto key: {}",
-            urls[51]
+            "step 8b crypto key: {urls:?}"
         );
         assert_body_contains(&calls[51], "ENCRYPT_DECRYPT", "step 8b key purpose");
         // Step 10: logs keep for the log window, independent of backups.
-        assert_eq!(
-            methods[52], "PATCH",
-            "step 10a logs lifecycle: {}",
-            urls[52]
-        );
+        assert_eq!(methods[52], "PATCH", "step 10a logs lifecycle: {urls:?}");
         assert!(urls[52].contains("my-project-logs"), "{}", urls[52]);
         assert_body_contains(
             &calls[52],
@@ -1642,20 +1618,17 @@ mod tests {
             urls[53].contains("logging buckets update _Default")
                 && urls[53].contains("--retention-days 180")
                 && urls[53].contains("--project my-project"),
-            "step 10b Cloud Logging retention: {}",
-            urls[53]
+            "step 10b Cloud Logging retention: {urls:?}"
         );
         assert!(
             urls[54].contains("container clusters get-credentials navigator-prod")
                 && urls[54].contains("--project my-project"),
-            "step 12a cluster credentials: {}",
-            urls[54]
+            "step 12a cluster credentials: {urls:?}"
         );
         assert!(
             urls[55].contains("kubectl --context gke_my-project_example-region_navigator-prod")
                 && urls[55].contains("--server-side"),
-            "step 12b backup target apply: {}",
-            urls[55]
+            "step 12b backup target apply: {urls:?}"
         );
         assert_body_contains(
             &calls[55],

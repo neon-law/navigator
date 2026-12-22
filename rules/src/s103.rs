@@ -165,10 +165,10 @@ lawyer: [queue_rail]\n---\n";
         assert_eq!(v.len(), 1, "got {v:?}");
         assert_eq!(v[0].line, 2);
         assert!(v[0].message.contains("`pages:`"), "{}", v[0].message);
+        let message_now = &v[0].message;
         assert!(
-            v[0].message.contains("review_queue_workbench"),
-            "{}",
-            v[0].message
+            message_now.contains("review_queue_workbench"),
+            "{message_now}"
         );
     }
 
@@ -185,11 +185,8 @@ lawyer: [queue_rail]\n---\n";
         // returns None for it, but the key IS present, so S103 must fire.
         let v = S103KindEnum.lint(&file("---\ntitle: T\nkind:\n  - retainer\n---\n"));
         assert_eq!(v.len(), 1, "got {v:?}");
-        assert!(
-            v[0].message.contains("not a scalar"),
-            "got {}",
-            v[0].message
-        );
+        let message = &v[0].message;
+        assert!(message.contains("not a scalar"), "got {message}");
     }
 
     #[test]

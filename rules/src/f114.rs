@@ -260,4 +260,16 @@ questionnaire:
 ";
         assert!(F114ForParentOrdering.lint(&file(body)).is_empty());
     }
+
+    #[test]
+    fn passes_without_frontmatter_a_questionnaire_map_or_a_parent_role() {
+        assert!(F114ForParentOrdering
+            .lint(&file("# Body only\n"))
+            .is_empty());
+        assert!(F114ForParentOrdering
+            .lint(&file("---\nquestionnaire: 3\n---\n"))
+            .is_empty());
+        let bare = "---\nquestionnaire:\n  BEGIN:\n    _: person__for_\n  person__for_:\n    _: END\n---\n";
+        assert!(F114ForParentOrdering.lint(&file(bare)).is_empty());
+    }
 }

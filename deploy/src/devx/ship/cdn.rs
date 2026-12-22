@@ -173,4 +173,57 @@ mod tests {
             ]
         );
     }
+
+    /// `kubectl` answers from a `url-map` file and fails without one;
+    /// `gcloud` records its arguments.
+    fn fake_cloud_tools(dir: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = dir.display();
+        for (name, body) in [
+            (
+                "kubectl",
+                format!(
+                    "if [ ! -f '{d}/url-map' ]; then echo 'ingress not found' >&2; exit 1; fi\ncat '{d}/url-map'\n"
+                ),
+            ),
+            ("gcloud", format!("echo \"$*\" >> '{d}/gcloud-log'\n")),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_production_roll_clears_the_url_map_the_ingress_names_and_stops_without_one() {
+        let bin = tempfile::tempdir().unwrap();
+        fake_cloud_tools(bin.path());
+        let previous = std::env::var_os("PATH");
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        let cfg = config("www.example.test", false);
+
+        let unreadable = invalidate(&cfg, false).unwrap_err().to_string();
+        std::fs::write(bin.path().join("url-map"), "\n").unwrap();
+        let unprovisioned = invalidate(&cfg, false).unwrap_err().to_string();
+        std::fs::write(bin.path().join("url-map"), "k8s2-um-web\n").unwrap();
+        let cleared = invalidate(&cfg, false);
+        match previous {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+
+        assert_eq!(
+            unreadable,
+            format!("kubectl get ingress {INGRESS} failed: ingress not found")
+        );
+        assert!(
+            unprovisioned.contains("names no URL map yet"),
+            "{unprovisioned}"
+        );
+        cleared.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(bin.path().join("gcloud-log")).unwrap(),
+            "compute url-maps invalidate-cdn-cache k8s2-um-web --path=/* --global --async --project example-project\n"
+        );
+    }
 }

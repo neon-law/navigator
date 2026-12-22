@@ -267,10 +267,10 @@ mod tests {
             assert!(v[0].message.contains("letterhead"), "{v:?}");
             // The message names the outputs this kind may declare instead.
             for valid in F109OutputFormat::PARTY_VOICE_OUTPUTS {
+                let message_now = &v[0].message;
                 assert!(
-                    v[0].message.contains(valid),
-                    "{:?} misses {valid}",
-                    v[0].message
+                    message_now.contains(valid),
+                    "{message_now:?} misses {valid}"
                 );
             }
         }
@@ -543,10 +543,10 @@ mod tests {
         ] {
             let violations = F109OutputFormat.lint(&file(body));
             assert_eq!(violations.len(), 1, "got {violations:?}");
+            let message_now = &violations[0].message;
             assert!(
-                violations[0].message.contains("omitting `output:`"),
-                "the diagnostic must say how to select plain, got: {}",
-                violations[0].message
+                message_now.contains("omitting `output:`"),
+                "the diagnostic must say how to select plain, got: {message_now}"
             );
             assert!(
                 !F109OutputFormat::VALID.contains(&"plain"),

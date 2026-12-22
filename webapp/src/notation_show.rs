@@ -228,4 +228,66 @@ mod tests {
         assert!(missing.contains("Notation not found"));
         assert_eq!(href("basic_will"), "/app/forms/view/basic_will");
     }
+
+    /// A matter's own notation shows its outline; one whose body cannot be read still shows, without a stage; an
+    /// unknown code and a client viewer find nothing.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_matters_own_notation_shows_with_its_outline_when_its_body_reads() {
+        use crate::workspace_agenda::server_harness::serve;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, seed_unpinned_project_template,
+            uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let storage: std::sync::Arc<dyn cloud::StorageService> =
+                std::sync::Arc::new(store::test_support::MemoryStorage::default());
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "notation-show").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Notation matter").await;
+            store::projects::designate_dri(&db, matter.id, lawyer, store::projects::DriSide::Lawyer)
+                .await
+                .unwrap();
+            let text = "---\ntitle: Synthetic letter\n---\n\n# I. Scope\n\nThe firm will draft one letter.\n";
+            let asset_id = store::assets::ingest_content(&db, &storage, text.as_bytes(), "text/markdown")
+                .await
+                .unwrap();
+            store::templates::save_version(
+                &db,
+                Some(matter.id),
+                "synthetic-letter",
+                store::templates::Version {
+                    title: "Synthetic letter".into(),
+                    respondent_type: "person".into(),
+                    asset_id: Some(asset_id),
+                    form_code: None,
+                    kind: None,
+                    source_commit_sha: Some(store::test_support::SYNTHETIC_COMMIT_SHA.into()),
+                },
+            )
+            .await
+            .unwrap();
+            let unread = "synthetic-unread";
+            seed_unpinned_project_template(&db, matter.id, unread, "Unread", "person", None).await;
+            let show = |code: &'static str| {
+                let storage = storage.clone();
+                serve(ViewerRole::Admin, Some(lawyer), "", db.clone(), async move {
+                    provide_context(storage);
+                    load(code.to_string()).await
+                })
+            };
+            let shown = show("synthetic-letter").await.unwrap();
+            assert!(shown.found);
+            assert_eq!(shown.source, matter.code);
+            assert!(shown.stage_html.contains("Scope"), "{}", shown.stage_html);
+            let unread = show(unread).await.unwrap();
+            assert!(unread.found && unread.stage_html.is_empty());
+            assert!(!show("synthetic-absent").await.unwrap().found);
+            let client = Box::pin(serve(ViewerRole::Client, Some(lawyer), "", db.clone(), notation_show_view()))
+                .await
+                .unwrap();
+            assert!(!client.found && client.role == ViewerRole::Client);
+        })
+        .await;
+    }
 }

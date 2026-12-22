@@ -963,6 +963,19 @@ mod tests {
                 Some("https://github.com/an-organization/sample-push")
             );
             assert!(slack.created_channels().is_empty());
+
+            let gone = Uuid::now_v7();
+            let unknown = super::main_push_destination(&application_store, &bot, gone, false).await;
+            assert!(
+                matches!(unknown, Err(LaneError::ProjectGone(_))),
+                "{unknown:?}"
+            );
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let unknown = super::main_push_destination_on(&pg, &bot, gone, false).await;
+            assert!(
+                matches!(unknown, Err(LaneError::ProjectGone(_))),
+                "{unknown:?}"
+            );
         })
         .await;
     }
@@ -1271,6 +1284,11 @@ mod tests {
     fn a_main_push_event_refuses_what_the_portal_door_refuses() {
         let valid = push("abc1234", 1);
         valid.validate().expect("the portal's own shape");
+        let mut review = valid.clone();
+        review.pull_request_number = Some(0);
+        let refused = LaneError::InvalidEvent("pull_request_number must be positive".into());
+        assert_eq!(review.validate(), Err(refused));
+        assert!(render_main_push(&valid, None).contains("gate pass, publish skipped."));
 
         let mut short_sha = push("ab", 1);
         assert!(short_sha.validate().is_err(), "a sha shorter than 7");

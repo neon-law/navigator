@@ -2271,6 +2271,71 @@ mod tests {
         assert_eq!(super::sync_remedy("mirrored", None, "sample"), None);
     }
 
+    /// Only a credential or configuration refusal means the calendar was
+    /// never set up; any other provider reason points at a resumable sync.
+    #[test]
+    fn an_unprovisioned_calendar_names_setup_only_for_a_credential_reason() {
+        let remedy = |reason| super::sync_remedy("calendar_unprovisioned", reason, "sample");
+        let setup = remedy(Some("credential_rejected")).unwrap();
+        assert!(setup.contains("has no calendar yet"), "{setup}");
+        let resume = remedy(Some("rate_limited")).unwrap();
+        assert!(resume.contains("check the current state"), "{resume}");
+    }
+
+    #[tokio::test]
+    async fn a_sync_that_cannot_be_answered_or_verified_fails() {
+        let (server, _login, _door) = matter().await;
+        let host = server.uri();
+        let door = "/app/api/integrations/calendar/deadline-mirror";
+        let refusal = Mock::given(method("POST"))
+            .and(path(door))
+            .respond_with(
+                ResponseTemplate::new(422)
+                    .set_body_json(json!({"error": "calendar_owner_missing"})),
+            )
+            .mount_as_scoped(&server)
+            .await;
+        assert_eq!(
+            super::sync(Some(&host), Some(CODE), false).await,
+            ExitCode::FAILURE
+        );
+        drop(refusal);
+
+        // The write is lost and the fresh preview that would verify it fails.
+        let preview = json!({"project_code": CODE, "all": false, "dry_run": true});
+        Mock::given(method("POST"))
+            .and(path(door))
+            .and(body_json(preview.clone()))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(door))
+            .respond_with(ResponseTemplate::new(502))
+            .with_priority(9)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            super::sync(Some(&host), Some(CODE), false).await,
+            ExitCode::FAILURE
+        );
+        let requests = server.received_requests().await.unwrap();
+        let previews = requests
+            .iter()
+            .filter(|request| {
+                request.body_json::<serde_json::Value>().ok() == Some(preview.clone())
+            })
+            .count();
+        assert_eq!(previews, 1, "the lost write is checked by one preview");
+
+        // A site that cannot be reached is a failed sync, never a lost write.
+        drop(server);
+        assert_eq!(
+            super::sync(Some(&host), Some(CODE), false).await,
+            ExitCode::FAILURE
+        );
+    }
+
     #[test]
     fn a_category_is_trimmed_validated_and_cleared_when_blank() {
         let known = model::project_deadlines::CATEGORIES[0];

@@ -898,4 +898,44 @@ mod tests {
             second.iter().map(|r| r.verdict).collect::<Vec<_>>(),
         );
     }
+
+    /// The named row's checks run through the real `curl` on `PATH`; here a
+    /// stand-in that never connects reports every host unreachable.
+    #[test]
+    fn a_named_deployment_runs_curl_for_every_host_and_fails_when_none_answer() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = tempfile::tempdir().expect("temp dir");
+        let curl = bin.path().join("curl");
+        std::fs::write(
+            &curl,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}/log'\necho 'could not resolve host' >&2\nexit 6\n",
+                bin.path().display()
+            ),
+        )
+        .expect("write curl");
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let previous = std::env::var_os("PATH");
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        let tree =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deployment-tree");
+        let outcome = run_for_deployment("example-deployment", Some(&tree), None, 3);
+        match previous {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+        let message = outcome.unwrap_err().to_string();
+        assert!(
+            message.contains("release-readiness checks failed for example-deployment"),
+            "{message}"
+        );
+        assert!(message.contains("Unreachable"), "{message}");
+        let log = std::fs::read_to_string(bin.path().join("log")).expect("curl ran");
+        assert!(
+            log.lines()
+                .all(|line| line.starts_with("-sS --max-time 3 -D - ")),
+            "{log}"
+        );
+        assert!(!log.contains("-k") && !log.contains("--insecure"), "{log}");
+    }
 }

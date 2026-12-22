@@ -133,10 +133,10 @@ mod tests {
         let v = M056TableColumnCount.lint(&f(s));
         assert_eq!(v.len(), 1, "expected one delimiter finding, got {v:?}");
         assert_eq!(v[0].line, 2);
+        let message = &v[0].message;
         assert!(
-            v[0].message.contains('3') && v[0].message.contains('4'),
-            "message names neither count: {}",
-            v[0].message
+            message.contains('3') && message.contains('4'),
+            "message names neither count: {message}"
         );
     }
 

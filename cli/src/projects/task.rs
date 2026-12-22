@@ -867,6 +867,52 @@ mod tests {
         assert_eq!(report["tasks"], json!([]));
     }
 
+    /// `--all-hosts` gathers each stored session's open Projects into one
+    /// list, each row naming its Project and host.
+    #[tokio::test]
+    async fn all_hosts_gathers_the_tasks_of_every_open_project() {
+        use crate::projects::test_login::{answer, site};
+        let (server, _login) = site(json!([])).await;
+        let (open, closed) = (uuid::Uuid::max(), uuid::Uuid::nil());
+        let inventory = json!({"scope": "participating", "projects": [
+            {"id": open, "code": "sample-matter", "name": "Sample", "status": "open"},
+            {"id": closed, "code": "old-matter", "name": "Old", "status": "closed"},
+        ]});
+        let route = crate::projects::deadline_brief::INVENTORY_PATH;
+        answer(&server, "GET", route, 200, inventory).await;
+        let tasks = json!({"tasks": [{"id": "t-1", "title": "Serve", "state": "todo"}]});
+        let route = format!("/app/api/projects/{open}/tasks");
+        answer(&server, "GET", &route, 200, tasks).await;
+        let options = super::TaskList {
+            all_hosts: true,
+            timezone: Some("UTC".into()),
+            ..super::TaskList::default()
+        };
+        let (report, complete) = super::list(None, None, options).await.unwrap();
+        assert!(complete, "{report}");
+        assert_eq!(report["coverage"]["expected"], 1);
+        assert_eq!(report["tasks"][0]["project_code"], "sample-matter");
+        assert_eq!(report["tasks"][0]["host"], server.uri());
+    }
+
+    #[test]
+    fn an_assignee_that_is_not_a_person_id_is_refused_until_it_is_resolved() {
+        let id = uuid::Uuid::nil().to_string();
+        let error = parse(&["assign", &id, "--assignee", "me"])
+            .unwrap()
+            .request()
+            .unwrap_err();
+        assert_eq!(error.to_string(), "`me` is not resolved to a Person");
+        let error = parse(&["assign", &id, "--assignee", "pat@example.test"])
+            .unwrap()
+            .request()
+            .unwrap_err();
+        assert!(error.to_string().starts_with("`pat@example.test` is not"));
+        let person = super::Assignee::Person(uuid::Uuid::max());
+        assert_eq!(person.to_string(), uuid::Uuid::max().to_string());
+        assert!(parse(&["assign", &id, "--assignee", "nobody"]).is_err());
+    }
+
     #[tokio::test]
     async fn create_warns_of_an_open_task_with_the_same_title_and_still_posts() {
         use wiremock::matchers::{method, path};

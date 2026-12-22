@@ -564,6 +564,21 @@ mod tests {
     }
 
     #[test]
+    fn a_review_copy_needs_the_official_blank_form() {
+        let answers = required_answers(
+            &form_matter(
+                "Petitioner",
+                FormerRepresentation::SelfRepresented,
+                None,
+                false,
+            ),
+            &counsel(CredentialStatus::Active, Some(office()), "Pat Sample"),
+        )
+        .unwrap();
+        assert!(review_copy(b"%PDF-1.7 synthetic", &answers).is_err());
+    }
+
+    #[test]
     fn write_review_copy_persists_bytes_to_the_named_path() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("mc-050.pdf");
@@ -578,15 +593,9 @@ mod tests {
 
     #[test]
     fn project_context_needs_a_lowercase_project_code() {
-        let empty = match project_context(Path::new("."), "") {
-            Err(error) => error.to_string(),
-            Ok(_) => panic!("empty Project code"),
-        };
+        let empty = context_error(Path::new("."), "");
         assert!(empty.contains("Project code"), "{empty}");
-        let mixed = match project_context(Path::new("."), "Sample Matter") {
-            Err(error) => error.to_string(),
-            Ok(_) => panic!("uppercase Project code"),
-        };
+        let mixed = context_error(Path::new("."), "Sample Matter");
         assert!(mixed.contains("Project code"), "{mixed}");
     }
 
@@ -644,10 +653,8 @@ representation:
     }
 
     fn context_error(current: &Path, project: &str) -> String {
-        match project_context(current, project) {
-            Ok(_) => panic!("{project} resolved"),
-            Err(error) => error.to_string(),
-        }
+        let refusal = project_context(current, project).err();
+        refusal.expect("the Project context is refused").to_string()
     }
 
     #[test]

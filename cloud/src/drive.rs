@@ -3335,4 +3335,20 @@ mod tests {
             .unwrap();
         assert!(drive.item_permissions(&file.id).await.unwrap().is_empty());
     }
+
+    /// A Projects root that is the shared drive itself needs no boundary read before the client is ready.
+    #[tokio::test]
+    async fn a_drive_rooted_at_its_shared_drive_builds_on_the_runtime_identity() {
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let drive = GoogleDrive::new(DriveWorkspaceConfig {
+            workspace: DriveWorkspace::NeonLaw,
+            projects_drive_id: "drive-1".into(),
+            projects_root_folder_id: "drive-1".into(),
+            delegated_user: "lawyer@example.test".into(),
+            service_account: "example-drive@example-project.iam.gserviceaccount.com".into(),
+        })
+        .await;
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(drive.is_ok_and(|drive| drive.projects_root_folder_id == "drive-1"));
+    }
 }

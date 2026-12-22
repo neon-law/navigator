@@ -1575,7 +1575,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "~$letter.docx", b"lock");
         write_file(dir.path(), "acme-memo.pdf", b"%PDF-1.4");
+        write_file(dir.path(), "unrelated-notes.pdf", b"%PDF-1.4");
         let proposals = super::propose(dir.path(), None, Some(&base)).await.unwrap();
+        let unrelated = proposals
+            .iter()
+            .find(|proposal| proposal.filename == "unrelated-notes.pdf")
+            .unwrap();
+        assert_eq!(unrelated.project, None);
+        assert!(unrelated
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("no visible matter's code")));
         let lock = proposals
             .iter()
             .find(|proposal| proposal.filename == "~$letter.docx")
@@ -1591,6 +1601,28 @@ mod tests {
             .evidence
             .iter()
             .any(|line| line == "the filename names matter code `acme`"));
+    }
+
+    #[tokio::test]
+    async fn proposals_without_a_login_still_classify_and_say_what_is_missing() {
+        let _login = crate::test_paths::stored_login("http://127.0.0.1:1");
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "site-photo.png", b"image");
+        write_file(dir.path(), "memo.md", b"# Memo");
+        write_file(dir.path(), "!!!.pdf", b"%PDF-1.4");
+        let host = Some("http://127.0.0.1:9");
+        let proposals = super::propose(dir.path(), None, host).await.unwrap();
+        let evidence = |name: &str| {
+            let proposal = proposals.iter().find(|proposal| proposal.filename == name);
+            proposal.unwrap().evidence.join("\n")
+        };
+        let photo = evidence("site-photo.png");
+        assert!(photo.contains("no matter proposals without a login"));
+        assert!(photo.contains("an image files as an exhibit"), "{photo}");
+        assert!(photo.contains("_site-photo.png`"), "{photo}");
+        assert!(evidence("memo.md").contains("markdown work product"));
+        assert!(evidence("!!!.pdf").contains("pass --slug when filing"));
+        assert!(proposals.iter().all(|proposal| proposal.project.is_none()));
     }
 
     fn scanned(dir: &Path, name: &str) -> Candidate {

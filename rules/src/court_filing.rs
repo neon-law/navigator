@@ -247,4 +247,19 @@ mod tests {
         let yaml = "metadata:\n  kind: filing-guide\n";
         assert!(problems("washington-court-filing", Some(&pairs(yaml))).is_empty());
     }
+
+    #[test]
+    fn an_unknown_kind_and_a_non_string_value_are_named() {
+        assert!(is_efiling_system("cm-ecf"));
+        assert!(!is_efiling_system("fax-machine"));
+        let card = pairs("metadata:\n  kind: brochure\n  county: 7\n");
+        assert!(card.contains(&("county".to_string(), String::new())));
+        let found = problems("sample-county-efiling", Some(&card));
+        assert!(
+            found
+                .iter()
+                .any(|m| m.contains("`metadata.kind: brochure`")),
+            "{found:?}"
+        );
+    }
 }

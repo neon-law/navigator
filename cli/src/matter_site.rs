@@ -1345,6 +1345,14 @@ mod tests {
         );
         assert!(output.contains("Who is the client?"), "{output}");
         assert!(!output.contains("not_a_state"), "{output}");
+        let mut lists = String::new();
+        describe_bundled_questions(
+            &mut lists,
+            "questionnaire:\n  entities__parties: {}\n  people__witnesses: {}\n",
+        )
+        .unwrap();
+        assert!(lists.contains(" (list)\n"), "{lists}");
+        assert!(lists.contains(" (list of rows with "), "{lists}");
         let mut none = String::new();
         describe_bundled_questions(&mut none, "title: x\n").unwrap();
         assert!(none.is_empty());
@@ -1501,6 +1509,18 @@ mod tests {
                 host: host(),
                 project: project(),
                 recipient: id,
+            },
+            DocumentAction::Sanitize {
+                project: project(),
+                file: missing.clone(),
+                out: missing.clone(),
+                letterhead: missing.clone(),
+                record: false,
+            },
+            DocumentAction::TranscribeMedia {
+                file: missing.clone(),
+                model: missing.clone(),
+                out: missing.clone(),
             },
             DocumentAction::Transcribe {
                 pointer: missing.clone(),

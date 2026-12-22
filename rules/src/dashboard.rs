@@ -871,11 +871,11 @@ mod tests {
     #[test]
     fn every_dashboard_kind_has_a_skeleton_and_no_other_kind_does() {
         for kind in Kind::ALL {
+            let kind_str = kind.as_str();
             assert_eq!(
                 skeleton(*kind).is_some(),
                 kind.is_dashboard(),
-                "{} skeleton/is_dashboard disagree",
-                kind.as_str(),
+                "{kind_str} skeleton/is_dashboard disagree"
             );
         }
     }
@@ -886,10 +886,10 @@ mod tests {
         // blank file with a name.
         for kind in dashboard_kinds() {
             let s = skeleton(kind).unwrap();
+            let kind_str = kind.as_str();
             assert!(
                 !s.required.is_empty(),
-                "{} declares no required section",
-                kind.as_str(),
+                "{kind_str} declares no required section"
             );
         }
     }
@@ -899,11 +899,11 @@ mod tests {
         for kind in dashboard_kinds() {
             let catalog = catalog(kind);
             for section in UNIVERSAL {
+                let kind_str = kind.as_str();
+                let section_str = section.as_str();
                 assert!(
                     catalog.contains(section),
-                    "{} catalog is missing {}",
-                    kind.as_str(),
-                    section.as_str(),
+                    "{kind_str} catalog is missing {section_str}"
                 );
             }
         }
@@ -916,17 +916,15 @@ mod tests {
         for kind in dashboard_kinds() {
             let s = skeleton(kind).unwrap();
             for section in s.required {
+                let kind_str = kind.as_str();
+                let section_str = section.as_str();
                 assert!(
                     !s.optional.contains(section),
-                    "{} lists {} as both required and optional",
-                    kind.as_str(),
-                    section.as_str(),
+                    "{kind_str} lists {section_str} as both required and optional"
                 );
                 assert!(
                     !UNIVERSAL.contains(section),
-                    "{} re-declares the universal section {}",
-                    kind.as_str(),
-                    section.as_str(),
+                    "{kind_str} re-declares the universal section {section_str}"
                 );
             }
         }
@@ -1020,18 +1018,12 @@ mod tests {
             Section::NotationList,
             Section::NotationChecklist,
         ] {
-            assert!(
-                workbench.catalog().contains(&section),
-                "{}",
-                section.as_str()
-            );
+            let section_str = section.as_str();
+            assert!(workbench.catalog().contains(&section), "{section_str}");
             // The loader scopes each Notation to the reader, so a client face
             // may carry all three.
-            assert!(
-                workbench.permits(Lens::Client, section),
-                "{}",
-                section.as_str()
-            );
+            let section_str = section.as_str();
+            assert!(workbench.permits(Lens::Client, section), "{section_str}");
         }
         // The client lens of a status console is Notations first: the list,
         // the checklist, and the one decision waiting on the client.
@@ -1042,11 +1034,8 @@ mod tests {
             Section::DecisionQueue,
         ] {
             assert!(console.catalog().contains(&section), "{}", section.as_str());
-            assert!(
-                console.permits(Lens::Client, section),
-                "{}",
-                section.as_str()
-            );
+            let section_str = section.as_str();
+            assert!(console.permits(Lens::Client, section), "{section_str}");
         }
         assert!(skeleton(Kind::DeliverablePackage)
             .unwrap()
@@ -1085,11 +1074,8 @@ mod tests {
             Section::AssetSchedule,
         ] {
             assert!(console.catalog().contains(&section), "{}", section.as_str());
-            assert!(
-                console.permits(Lens::Client, section),
-                "{}",
-                section.as_str()
-            );
+            let section_str = section.as_str();
+            assert!(console.permits(Lens::Client, section), "{section_str}");
         }
         assert!(skeleton(Kind::MatterStatusConsole)
             .unwrap()
@@ -1242,11 +1228,11 @@ mod tests {
         for kind in dashboard_kinds() {
             let s = skeleton(kind).unwrap();
             for section in s.lawyer_only {
+                let kind_str = kind.as_str();
+                let section_str = section.as_str();
                 assert!(
                     s.catalog().contains(section),
-                    "{} marks {} lawyer-only outside its catalog",
-                    kind.as_str(),
-                    section.as_str(),
+                    "{kind_str} marks {section_str} lawyer-only outside its catalog"
                 );
                 assert!(!UNIVERSAL.contains(section), "{}", kind.as_str());
                 assert!(!s.permits(Lens::Client, *section));

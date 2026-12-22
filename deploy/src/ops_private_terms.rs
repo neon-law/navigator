@@ -293,4 +293,66 @@ mod tests {
 
         assert!(fetch(&server.uri(), "a-token").await.is_err());
     }
+
+    /// The verb reads the door of the host the operator is signed in to: a
+    /// broken matter fails the run, a clean report passes, and a refusal or
+    /// a missing session exits 2.
+    #[tokio::test]
+    async fn the_verb_exits_by_what_the_signed_in_host_reports() {
+        let server = MockServer::start().await;
+        let door = || {
+            Mock::given(method("GET"))
+                .and(path("/app/api/project-private-terms-reconciliation"))
+                .and(header("authorization", "Bearer example-session"))
+        };
+        door()
+            .respond_with(ResponseTemplate::new(200).set_body_string(fixture_report()))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        door()
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"findings":[]}"#))
+            .up_to_n_times(1)
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        door()
+            .respond_with(ResponseTemplate::new(403).set_body_string("admin only"))
+            .with_priority(3)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("navigator.json");
+        let mut sessions = cli::credentials::Credentials::default();
+        sessions.set(
+            server.uri(),
+            cli::credentials::HostCredential {
+                token: "example-session".into(),
+                person_email: None,
+                role: None,
+                expires_at: chrono::Utc::now().timestamp() + 3_600,
+            },
+        );
+        cli::credentials::save(&file, &sessions).unwrap();
+        let previous = std::env::var_os("NAVIGATOR_CREDENTIALS_FILE");
+        std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", &file);
+        let host = server.uri();
+        let broken = run(Some(&host)).await;
+        let clean = run(Some(&host)).await;
+        let refused = run(Some(&host)).await;
+        let signed_out = run(Some("http://127.0.0.1:9")).await;
+        match previous {
+            Some(value) => std::env::set_var("NAVIGATOR_CREDENTIALS_FILE", value),
+            None => std::env::remove_var("NAVIGATOR_CREDENTIALS_FILE"),
+        }
+        assert_eq!(broken, ExitCode::FAILURE);
+        assert_eq!(clean, ExitCode::SUCCESS);
+        assert_eq!(refused, ExitCode::from(2));
+        assert_eq!(signed_out, ExitCode::from(2));
+        assert_eq!(
+            server.received_requests().await.unwrap_or_default().len(),
+            3
+        );
+    }
 }

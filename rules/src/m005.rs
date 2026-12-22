@@ -84,4 +84,10 @@ mod tests {
         let v = M005ListIndent.lint(&f("- a\n  - b\n    - c\n   - d\n"));
         assert!(!v.is_empty());
     }
+
+    #[test]
+    fn ordered_items_are_measured_like_bullets() {
+        assert!(M005ListIndent.lint(&f("1. a\n2) b\n")).is_empty());
+        assert_eq!(M005ListIndent.lint(&f("1. a\n 2. b\n")).len(), 1);
+    }
 }

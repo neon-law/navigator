@@ -1170,11 +1170,10 @@ mod tests {
             &lh,
         )
         .expect("plain renders");
+        let (letter_len, plain_len) = (pdf.len(), plain.len());
         assert!(
             pdf.len() > plain.len(),
-            "letter ({}) should be larger than plain ({}) — logo missing?",
-            pdf.len(),
-            plain.len()
+            "letter ({letter_len}) should be larger than plain ({plain_len}) — logo missing?"
         );
     }
 
@@ -1360,12 +1359,11 @@ mod tests {
         let letter =
             super::render_document(body, OutputFormat::Letter(LetterBlocks::default()), &lh)
                 .expect("letter renders");
+        let (contract_len, letter_len) = (pdf.len(), letter.len());
         assert!(
-            pdf.len() < letter.len(),
-            "contract ({}) should be smaller than the letterhead-bearing letter ({}) \
-             — the logo is still riding along",
-            pdf.len(),
-            letter.len()
+            contract_len < letter_len,
+            "contract ({contract_len}) should be smaller than the letterhead-bearing letter \
+             ({letter_len}) — the logo is still riding along"
         );
     }
 
@@ -1653,12 +1651,11 @@ mod tests {
         let bare_body = crate::passage::locate(&pdf, "Body of the letter.", 1).expect("body");
         let dressed_body =
             crate::passage::locate(&with_blocks, "Body of the letter.", 1).expect("body");
+        let (bare_y, dressed_y) = (bare_body.rects[0].rect.y, dressed_body.rects[0].rect.y);
         assert!(
-            bare_body.rects[0].rect.y < dressed_body.rects[0].rect.y,
+            bare_y < dressed_y,
             "a letter with every block present must push the body lower than a bare one \
-             (bare y={}, dressed y={})",
-            bare_body.rects[0].rect.y,
-            dressed_body.rects[0].rect.y
+             (bare y={bare_y}, dressed y={dressed_y})"
         );
     }
 

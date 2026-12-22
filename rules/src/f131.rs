@@ -127,11 +127,8 @@ mod tests {
             "- ({{custom_text__initials_l}}) (L) retirement benefit transactions;\n\n\
              Shares: {{custom_text__shares}}\n\n## Signatures\n\nBy: ________  Date: ________\n",
         );
-        assert!(
-            F131TemplateHasNoDraftingMarkers.lint(&declared).is_empty(),
-            "{:?}",
-            F131TemplateHasNoDraftingMarkers.lint(&declared)
-        );
+        let found_now = F131TemplateHasNoDraftingMarkers.lint(&declared);
+        assert!(found_now.is_empty(), "{found_now:?}");
 
         let bare = boxed("- (____) (L) retirement benefit transactions;\n");
         let found = F131TemplateHasNoDraftingMarkers.lint(&bare);
@@ -169,5 +166,25 @@ mod tests {
             contents: "TODO [later] ____ here\n".to_string(),
         };
         assert!(F131TemplateHasNoDraftingMarkers.lint(&file).is_empty());
+    }
+
+    #[test]
+    fn a_note_an_instruction_and_an_unserved_certificate_are_each_named() {
+        let found = lint(
+            "TODO confirm the venue.\n\n**Note to drafter:** confirm the date.\n\n\
+             ## Certificate of Service\n\n\
+             On {{custom_text__service_date}}, I served this motion by ________.\n",
+        );
+        let all = found
+            .iter()
+            .map(|v| v.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains("the drafting note `TODO`"), "{all}");
+        assert!(all.contains("the instruction `Note to drafter:`"), "{all}");
+        assert!(
+            all.contains("a certificate of service with a blank"),
+            "{all}"
+        );
     }
 }

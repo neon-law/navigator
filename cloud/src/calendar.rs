@@ -6625,4 +6625,122 @@ mod tests {
             })
         ));
     }
+
+    /// An event typed by hand on the deadline's day is adopted by its slot: on the matter's calendar whatever its
+    /// title, on the personal calendar only under the deadline's own title. A removed event still reads, cancelled.
+    #[tokio::test]
+    async fn the_fake_adopts_an_unstamped_all_day_event_by_slot_and_reads_a_removed_one() {
+        let calendar = FakeCalendar::default();
+        let created = calendar
+            .create_calendar("matter-42", "America/Chicago")
+            .await
+            .unwrap();
+        let mut plain = event();
+        plain.timing = super::EventTiming::AllDay("2028-12-31".parse().unwrap());
+        plain.description = None;
+        plain.private_properties.clear();
+        calendar.put_event(&created.id, "typed-by-hand", plain.clone());
+        let adopted = calendar
+            .deadline_slot_match(&created.id, &plain)
+            .await
+            .unwrap()
+            .expect("the same day matches");
+        assert_eq!(adopted.id, "typed-by-hand");
+        assert_eq!(adopted.sync_state(), super::SyncState::Untouched);
+        assert_eq!(adopted.google_color(), Some("11"));
+        assert_eq!(adopted.google_description(), None);
+        assert_eq!(adopted.google_location(), None);
+        assert!(!adopted.is_cancelled());
+        let mut later = plain.clone();
+        later.timing = super::EventTiming::AllDay("2029-01-02".parse().unwrap());
+        let other_day = calendar.deadline_slot_match(&created.id, &later).await;
+        assert!(other_day.unwrap().is_none());
+
+        let mut titled = plain.clone();
+        titled.summary = "Court order deadline".into();
+        calendar.put_event("primary", "personal", titled);
+        let personal = calendar.deadline_slot_match("primary", &plain).await;
+        assert_eq!(
+            personal.unwrap().map(|event| event.id),
+            Some("personal".into())
+        );
+        let mut renamed = plain.clone();
+        renamed.summary = "acme: Another title".into();
+        let unrelated = calendar.deadline_slot_match("primary", &renamed).await;
+        assert!(unrelated.unwrap().is_none());
+
+        calendar.remove_event(&created.id, "typed-by-hand");
+        let removed = calendar.event(&created.id, "typed-by-hand").await.unwrap();
+        assert!(removed.expect("a removed event still reads").is_cancelled());
+        assert!(calendar
+            .event(&created.id, "absent")
+            .await
+            .unwrap()
+            .is_none());
+
+        let problem = calendar.recorded_calendar_problem("matter-42", &created.id);
+        assert_eq!(problem.await.unwrap(), None);
+        let problem = calendar.recorded_calendar_problem("matter-42", "c_other");
+        assert!(problem
+            .await
+            .unwrap()
+            .is_some_and(|why| why.contains("could not verify")));
+
+        let address = "https://hooks.example.test/calendar";
+        calendar
+            .watch_events(&created.id, "channel-1", address, "opaque")
+            .await
+            .unwrap();
+        let channels = calendar.channels();
+        assert_eq!(channels["channel-1"].calendar_id, created.id);
+        assert_eq!(channels["channel-1"].address, address);
+    }
+
+    /// An event open to Project guests is Navigator's to write only while its attendees are exactly the guests
+    /// Navigator invited; the organizer counts only when invited too.
+    #[test]
+    fn an_open_guest_event_is_writable_only_while_its_attendees_are_the_invited_guests() {
+        let resource = |attendees: serde_json::Value| {
+            let marker = format!("{}client", super::INVITED_GUEST_PREFIX);
+            let mut private = serde_json::Map::new();
+            private.insert(super::PROJECT_GUESTS.into(), "open".into());
+            private.insert(marker, "client@example.test".into());
+            serde_json::json!({"extendedProperties": {"private": private}, "attendees": attendees})
+        };
+        let invited = serde_json::json!([
+            {"email": "client@example.test"},
+            {"email": "owner@example.test", "organizer": true},
+        ]);
+        assert!(!super::contains_meeting_material(&resource(invited)));
+        let organizer_invited =
+            serde_json::json!([{"email": "client@example.test", "organizer": true}]);
+        assert!(!super::contains_meeting_material(&resource(
+            organizer_invited
+        )));
+        let stranger = serde_json::json!([{"email": "stranger@example.test"}]);
+        assert!(super::contains_meeting_material(&resource(stranger)));
+    }
+
+    /// The Firm's calendar acts as the configured owner, or as the owner a caller names, under the deployment's
+    /// naming rules.
+    #[tokio::test]
+    async fn a_configured_calendar_acts_as_its_owner_under_the_deployments_naming_rules() {
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let [owner_key, account_key] = super::CALENDAR_CONFIGURATION_KEYS;
+        let saved = restore_env(&[owner_key, account_key, "NAVIGATOR_SIMULATED_MATTERS"]);
+        let account = "example-calendar@example-project.iam.gserviceaccount.com";
+        std::env::set_var(owner_key, "owner@example.test");
+        std::env::set_var(account_key, account);
+        let configured = GoogleCalendar::from_env().await;
+        std::env::set_var("NAVIGATOR_SIMULATED_MATTERS", "true");
+        let named = GoogleCalendar::for_owner("lawyer@example.test").await;
+        put_env_back(saved);
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        let configured = configured.unwrap();
+        assert_eq!(configured.delegated_user, "owner@example.test");
+        assert_eq!(configured.namespace, Some("production"));
+        let named = named.unwrap();
+        assert_eq!(named.delegated_user, "lawyer@example.test");
+        assert_eq!(named.namespace, Some("staging"));
+    }
 }

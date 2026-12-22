@@ -1829,6 +1829,25 @@ mod tests {
         assert!(error.contains("select one private repository"), "{error}");
     }
 
+    #[test]
+    fn the_controller_stops_without_its_projected_workload_identity() {
+        let options = Options {
+            url: "https://forge.example.test/".into(),
+            repository: Some("o/a".into()),
+            owner: None,
+            runner_namespace: "runners".into(),
+            context: Some("example-context".into()),
+            egress_host: vec!["forge.example.test".into()],
+            egress_ip: Vec::new(),
+            dns_ip: "169.254.20.10".into(),
+            interval: Duration::from_secs(1),
+            max_runners: 4,
+            once: true,
+        };
+        let error = run(&options).unwrap_err().to_string();
+        assert_eq!(error, "read projected Forgejo identity");
+    }
+
     fn idle_controller(origin: &str) -> Controller {
         Controller {
             cluster: Arc::new(LaunchCluster::default()),

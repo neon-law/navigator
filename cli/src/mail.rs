@@ -10749,6 +10749,15 @@ mod setup_and_quoting_tests {
     use super::*;
 
     #[test]
+    fn malformed_addresses_are_dropped_and_a_long_subject_is_cut_to_a_filename() {
+        let listed = "first last@example.test, Kept <Kept@Example.test>; two@@example.test";
+        assert_eq!(addresses(listed).collect::<Vec<_>>(), ["kept@example.test"]);
+        let name = conventional_mail_name("2026.12.01", &"a".repeat(80));
+        assert_eq!(name, format!("2026.12.01_{}.eml", "a".repeat(64)));
+        assert!(!reference_names_conversation(""));
+    }
+
+    #[test]
     fn setup_saves_the_gmail_settings_and_reports_the_missing_refresh_token() {
         let fixture = tempfile::tempdir().unwrap();
         let _credentials = crate::test_paths::Override::new(

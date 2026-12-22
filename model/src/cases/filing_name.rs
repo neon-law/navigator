@@ -144,4 +144,13 @@ mod tests {
         assert!(filing_name("x", "Order", "pdf").is_err());
         assert!(filing_name("1", &"🗂".repeat(300), "pdf").unwrap().len() <= 255);
     }
+
+    #[test]
+    fn a_title_of_only_punctuation_is_untitled_and_an_oversized_number_is_refused() {
+        assert_eq!(
+            filing_name("4", " ... ", "pdf").unwrap(),
+            "DKT 0004 - Untitled.pdf"
+        );
+        assert!(filing_name("4", "Order", &"x".repeat(300)).is_err());
+    }
 }

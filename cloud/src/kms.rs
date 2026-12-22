@@ -695,4 +695,23 @@ mod tests {
             None => std::env::remove_var(RUNTIME_KMS_KEY_ENV),
         }
     }
+
+    #[tokio::test]
+    async fn a_configured_runtime_key_reads_its_bearer_from_the_runtime_identity() {
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let tokens = AdcTokenSource::new().await.unwrap();
+        assert_eq!(format!("{tokens:?}"), "AdcTokenSource");
+        let bearer = tokens.token().await;
+        assert!(bearer.is_ok_and(|value| value == "runtime-identity"));
+
+        let old = std::env::var(RUNTIME_KMS_KEY_ENV).ok();
+        std::env::set_var(RUNTIME_KMS_KEY_ENV, KEY);
+        let configured = runtime_kms_from_env().await.is_configured();
+        match old {
+            Some(value) => std::env::set_var(RUNTIME_KMS_KEY_ENV, value),
+            None => std::env::remove_var(RUNTIME_KMS_KEY_ENV),
+        }
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(configured);
+    }
 }

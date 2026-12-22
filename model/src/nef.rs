@@ -932,10 +932,10 @@ mod tests {
             notice.service_list.last().unwrap().primary_email(),
             Some(format!("person{}@example.com", count - 1).as_str())
         );
+        let shown = message.len();
         assert!(
             elapsed < std::time::Duration::from_secs(2),
-            "parsing {} characters took {elapsed:?}",
-            message.len()
+            "parsing {shown} characters took {elapsed:?}"
         );
     }
 }

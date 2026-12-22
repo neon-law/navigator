@@ -339,11 +339,10 @@ mod tests {
         let body = "---\nquestionnaire:\n  BEGIN:\n    _: person__client\n  person__client:\n    _: END\n  entity__company:\n    _: END\n  END: {}\n---\n";
         let v = F118QuestionnaireRoutes.lint(&file(body));
         assert_eq!(v.len(), 1, "{v:?}");
+        let message = &v[0].message;
         assert!(
-            v[0].message.contains("entity__company")
-                && v[0].message.contains("unreachable from BEGIN"),
-            "{}",
-            v[0].message
+            message.contains("entity__company") && message.contains("unreachable from BEGIN"),
+            "{message}"
         );
         assert_eq!(v[0].line, 7, "{v:?}");
     }
@@ -363,10 +362,10 @@ mod tests {
         let body = "---\nchoices:\n  path:\n    litigation: Litigation\n    transactional: Transactional\n    mediation: Mediation\nquestionnaire:\n  BEGIN:\n    _: custom_single_choice__path\n  custom_single_choice__path:\n    litigation: jurisdiction__venue\n    transactional: custom_datetime__closing_date\n  jurisdiction__venue:\n    _: END\n  custom_datetime__closing_date:\n    _: END\n  END: {}\n---\n";
         let v = F118QuestionnaireRoutes.lint(&file(body));
         assert_eq!(v.len(), 1, "{v:?}");
+        let message = &v[0].message;
         assert!(
-            v[0].message.contains("mediation") && v[0].message.contains("routes it nowhere"),
-            "{}",
-            v[0].message
+            message.contains("mediation") && message.contains("routes it nowhere"),
+            "{message}"
         );
     }
 
@@ -375,11 +374,10 @@ mod tests {
         let body = "---\nchoices:\n  path:\n    litigation: Litigation\n    transactional: Transactional\nquestionnaire:\n  BEGIN:\n    _: custom_single_choice__path\n  custom_single_choice__path:\n    litigation: jurisdiction__venue\n    transactional: custom_datetime__closing_date\n    mediation: jurisdiction__venue\n  jurisdiction__venue:\n    _: END\n  custom_datetime__closing_date:\n    _: END\n  END: {}\n---\n";
         let v = F118QuestionnaireRoutes.lint(&file(body));
         assert_eq!(v.len(), 1, "{v:?}");
+        let message = &v[0].message;
         assert!(
-            v[0].message.contains("mediation")
-                && v[0].message.contains("could never take that route"),
-            "{}",
-            v[0].message
+            message.contains("mediation") && message.contains("could never take that route"),
+            "{message}"
         );
     }
 
@@ -440,11 +438,8 @@ mod tests {
         let v = F118QuestionnaireRoutes.lint(&file(body));
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].line, 1);
-        assert!(
-            v[0].message.contains("`prompts:` must be a map"),
-            "{}",
-            v[0].message
-        );
+        let message = &v[0].message;
+        assert!(message.contains("`prompts:` must be a map"), "{message}");
         assert_eq!(F118QuestionnaireRoutes.code(), "N118");
     }
 

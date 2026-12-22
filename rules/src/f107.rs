@@ -850,10 +850,10 @@ mod tests {
     #[test]
     fn shipped_offboarding_letter_validates_without_a_signers_key() {
         let body = include_str!("../../templates/notations/neon_law/offboarding__letter.md");
+        let found = F107SignaturePlaceholders.lint(&file(body));
         assert!(
-            F107SignaturePlaceholders.lint(&file(body)).is_empty(),
-            "the bundled closing letter must stay valid with the default signer set: {:?}",
-            F107SignaturePlaceholders.lint(&file(body)),
+            found.is_empty(),
+            "the bundled closing letter must stay valid with the default signer set: {found:?}"
         );
     }
 
@@ -1114,10 +1114,10 @@ mod tests {
         let v = F107SignaturePlaceholders.lint(&file(body));
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].code, "N107");
+        let message = &v[0].message;
         assert!(
-            v[0].message.contains("no signature anchor"),
-            "message was: {}",
-            v[0].message
+            message.contains("no signature anchor"),
+            "message was: {message}"
         );
         assert_eq!(v[0].line, 1);
     }
@@ -1155,10 +1155,10 @@ mod tests {
         let v = F107SignaturePlaceholders.lint(&file(body));
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].code, "N107");
+        let message = &v[0].message;
         assert!(
-            v[0].message.contains("no signature anchor"),
-            "message was: {}",
-            v[0].message
+            message.contains("no signature anchor"),
+            "message was: {message}"
         );
         assert_eq!(v[0].line, 1);
     }
@@ -1216,10 +1216,10 @@ mod tests {
              confirming_assignor\n    delivery: emailed\n",
             "",
         );
+        let found = F107SignaturePlaceholders.lint(&file(&body));
         assert!(
-            F107SignaturePlaceholders.lint(&file(&body)).is_empty(),
-            "a template that declares its three signer roles must lint clean: {:?}",
-            F107SignaturePlaceholders.lint(&file(&body)),
+            found.is_empty(),
+            "a template that declares its three signer roles must lint clean: {found:?}"
         );
     }
 
@@ -1261,10 +1261,10 @@ mod tests {
     #[test]
     fn shipped_onboarding_letter_validates_without_a_signers_key() {
         let body = include_str!("../../templates/notations/neon_law/onboarding__letter.md");
+        let found = F107SignaturePlaceholders.lint(&file(body));
         assert!(
-            F107SignaturePlaceholders.lint(&file(body)).is_empty(),
-            "the bundled onboarding letter must stay valid with the default signer set: {:?}",
-            F107SignaturePlaceholders.lint(&file(body)),
+            found.is_empty(),
+            "the bundled onboarding letter must stay valid with the default signer set: {found:?}"
         );
     }
     #[test]

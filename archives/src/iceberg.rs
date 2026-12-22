@@ -1852,4 +1852,35 @@ mod tests {
             "aged-out snapshot must be expired from the log"
         );
     }
+
+    #[test]
+    fn floats_and_decimals_map_to_their_iceberg_primitives() {
+        assert_eq!(
+            arrow_primitive(&DataType::Float32).unwrap(),
+            PrimitiveType::Float
+        );
+        assert_eq!(
+            arrow_primitive(&DataType::Decimal128(10, 2)).unwrap(),
+            PrimitiveType::Decimal {
+                precision: 10,
+                scale: 2
+            }
+        );
+    }
+
+    #[test]
+    fn a_zero_oid_or_a_field_outside_its_relation_is_malformed() {
+        let refused =
+            validate_postgres_relation_identity(r#"["navigator","0","6","7"]"#).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "malformed PostgreSQL relation identity"
+        );
+        let relation = r#"["navigator","5","6","7"]"#;
+        let refused = parse_postgres_field_mapping(relation, r#"{"elsewhere/1":1}"#).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "malformed PostgreSQL source field mapping"
+        );
+    }
 }

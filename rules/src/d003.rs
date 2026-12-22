@@ -143,11 +143,8 @@ mod tests {
         );
         let v = D003RequiredSection.lint(&file);
         assert_eq!(v.len(), 1, "got {v:?}");
-        assert!(
-            v[0].message.contains("item_status_setter"),
-            "{}",
-            v[0].message,
-        );
+        let message = &v[0].message;
+        assert!(message.contains("item_status_setter"), "{message}");
     }
 
     #[test]

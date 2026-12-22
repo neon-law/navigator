@@ -215,11 +215,8 @@ mod tests {
         let path = write(&dir, "docs/guide.md", bad);
         let v = M057RelativeLinkResolves.lint(&source(path, bad));
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(
-            v[0].message.contains("#how-opa-decides"),
-            "{}",
-            v[0].message
-        );
+        let message = &v[0].message;
+        assert!(message.contains("#how-opa-decides"), "{message}");
     }
 
     #[test]

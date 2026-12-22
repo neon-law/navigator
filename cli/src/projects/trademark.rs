@@ -710,6 +710,101 @@ mod tests {
         assert_eq!(run(refresh()).await, ExitCode::SUCCESS);
 
         assert_eq!(run(search(true, "software")).await, ExitCode::SUCCESS);
+        assert_eq!(run(search(false, "software")).await, ExitCode::SUCCESS);
         assert_eq!(run(search(false, "zzzz")).await, ExitCode::SUCCESS);
+    }
+
+    const LICENSED: &str = "
+mark:
+  text: EXAMPLEMARK
+  type: standard_characters
+owner:
+  name: Example Holdings LLC
+  entity_type: limited liability company
+  jurisdiction: Nevada
+classes:
+  - number: 9
+    basis: use_in_commerce
+    identification: Downloadable mobile applications for booking wardrobe styling appointments
+    first_use: 2025-01-15
+    first_use_in_commerce: 2025-02-01
+    specimens:
+      - path: blobs/specimens/2026.11.30_app-listing.png.yaml
+        kind: app_store
+        url: https://apps.example.com/examplemark
+        accessed_on: 2026-11-30
+        platform_seller: Pat Example
+license:
+  kind: written_license
+  pointer: blobs/2025.01.10_trademark-license.pdf.yaml
+";
+
+    #[tokio::test]
+    async fn the_sheet_needs_a_dated_manual_and_an_application_without_errors() {
+        let cache = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CACHE_HOME", cache.path());
+        let write = |name: &str, contents: &str| {
+            let path = cache.path().join(name);
+            std::fs::write(&path, contents).unwrap();
+            path
+        };
+        let as_of = chrono::NaiveDate::from_ymd_opt(2026, 12, 1);
+        let licensed = write("examplemark.yaml", LICENSED);
+        let sheet = |path: &std::path::Path, json: bool| TrademarkCmd::Sheet {
+            path: path.to_path_buf(),
+            as_of,
+            json,
+        };
+        let other = write("other.yaml", "records: []\n");
+        assert_eq!(run(sheet(&other, false)).await, ExitCode::from(2));
+        assert_eq!(run(sheet(&licensed, false)).await, ExitCode::from(2));
+
+        let export = write(
+            "export.csv",
+            "Term ID,Class,Description,Status\n\
+             009-9002,9,Downloadable mobile applications for {specify the function},A\n",
+        );
+        let refresh = TrademarkCmd::IdRefresh {
+            from: export,
+            version_date: chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
+        };
+        assert_eq!(run(refresh).await, ExitCode::SUCCESS);
+        assert_eq!(run(sheet(&licensed, false)).await, ExitCode::SUCCESS);
+        assert_eq!(run(sheet(&licensed, true)).await, ExitCode::SUCCESS);
+        let unlicensed = write(
+            "unlicensed.yaml",
+            LICENSED.split("license:").next().unwrap(),
+        );
+        assert_eq!(run(sheet(&unlicensed, false)).await, ExitCode::FAILURE);
+    }
+
+    #[tokio::test]
+    async fn a_tsdr_record_prints_as_yaml_and_registered_wording_is_listed() {
+        let record = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../model/tests/fixtures/trademark/st96-info.xml"
+        );
+        let parse = TrademarkCmd::ParseTsdr {
+            path: record.into(),
+        };
+        assert_eq!(run(parse).await, ExitCode::SUCCESS);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("trademarks")).unwrap();
+        std::fs::write(
+            dir.path().join("trademarks/registered.yaml"),
+            format!(
+                "{LICENSED}filed:\n  serial_number: '99000001'\n  registration_number: '7000001'\n"
+            ),
+        )
+        .unwrap();
+        let wording = |words: &str| TrademarkCmd::Wording {
+            dir: dir.path().to_path_buf(),
+            words: vec![words.into()],
+            class: Some(9),
+            json: false,
+        };
+        assert_eq!(run(wording("Wardrobe")).await, ExitCode::SUCCESS);
+        assert_eq!(run(wording("zzzz")).await, ExitCode::SUCCESS);
     }
 }

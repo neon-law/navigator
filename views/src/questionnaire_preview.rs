@@ -508,4 +508,10 @@ questionnaire:
         let failure = parse(frontmatter).expect_err("a cycle is a parse failure");
         assert!(failure.message.contains("cycle"), "{failure:?}");
     }
+
+    #[test]
+    fn frontmatter_of_the_wrong_shape_is_a_parse_failure() {
+        assert!(parse("choices: 3\nquestionnaire:\n  BEGIN:\n    _: END\n").is_err());
+        assert_eq!(role_label(""), "");
+    }
 }

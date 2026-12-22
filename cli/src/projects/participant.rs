@@ -196,6 +196,44 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[tokio::test]
+    async fn the_dri_and_list_verbs_report_the_sites_answer() {
+        use crate::projects::test_login::{answer, site};
+        let (id, row) = (Uuid::now_v7(), Uuid::now_v7());
+        let (server, _login) =
+            site(serde_json::json!([{"id": id, "code": "sample-project"}])).await;
+        let host = server.uri();
+        let project = Some("sample-project");
+        assert_eq!(
+            dri(Some(&host), project, row, false).await,
+            ExitCode::FAILURE
+        );
+        assert_eq!(list(Some(&host), project, None).await, ExitCode::FAILURE);
+
+        let route = format!("/app/api/projects/{id}/participants");
+        for verb in ["PUT", "DELETE"] {
+            Mock::given(method(verb))
+                .and(path(format!("{route}/{row}/dri")))
+                .respond_with(ResponseTemplate::new(204))
+                .mount(&server)
+                .await;
+        }
+        assert_eq!(
+            dri(Some(&host), project, row, false).await,
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            dri(Some(&host), project, row, true).await,
+            ExitCode::SUCCESS
+        );
+        let rows = serde_json::json!([{"person_id": row, "role": "lawyer"}, {"person_id": id}]);
+        answer(&server, "GET", &route, 200, rows).await;
+        assert_eq!(
+            list(Some(&host), project, Some(row)).await,
+            ExitCode::SUCCESS
+        );
+    }
+
+    #[tokio::test]
     async fn dri_designation_and_clearing_declare_a_zero_length_body() {
         let server = MockServer::start().await;
         let (id, row) = (Uuid::now_v7(), Uuid::now_v7());

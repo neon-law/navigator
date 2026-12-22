@@ -791,4 +791,59 @@ mod tests {
         // A catalog without a companion page renders no link at all.
         assert!(!html().contains("catalog-about"), "{}", html());
     }
+
+    /// The view trims the search term and, where the catalog ends with testimonials, reads the brand's published ones.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_index_view_trims_its_search_and_reads_the_brands_published_testimonials() {
+        use crate::people::ViewerRole;
+        use crate::workspace_agenda::server_harness::serve_with;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "catalog-index").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Catalog matter").await;
+            let now = chrono::Utc::now().to_rfc3339();
+            store::testimonials::find_or_create(
+                &db,
+                &store::testimonials::NewTestimonial {
+                    project_id: matter.id,
+                    person_id: lawyer,
+                    quote: "Synthetic praise.",
+                    attribution_label: Some("A client".into()),
+                    consented_at: Some(now.clone()),
+                    published_at: Some(now),
+                    display_order: 0,
+                },
+            )
+            .await
+            .unwrap();
+            let load = |content: CatalogIndexContent, query: &'static str| {
+                let injected = InjectedCatalogIndex(content);
+                serve_with(
+                    injected,
+                    ViewerRole::Client,
+                    None,
+                    query,
+                    db.clone(),
+                    catalog_index_view(),
+                )
+            };
+            let content = CatalogIndexContent {
+                include_testimonials: true,
+                brand_key: matter.brand.clone(),
+                ..CatalogIndexContent::default()
+            };
+            let view = load(content, "q=%20%20wills%20").await.unwrap();
+            assert_eq!(view.search.q, "wills");
+            assert_eq!(view.testimonials.len(), 1);
+            assert_eq!(view.testimonials[0].quote, "Synthetic praise.");
+            assert_eq!(view.testimonials[0].attribution, "A client");
+            let bare = load(CatalogIndexContent::default(), "").await.unwrap();
+            assert!(bare.testimonials.is_empty() && bare.search.q.is_empty());
+        })
+        .await;
+    }
 }

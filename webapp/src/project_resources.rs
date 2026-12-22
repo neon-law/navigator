@@ -797,4 +797,51 @@ mod verified_resource_tests {
         assert_eq!(shown.len(), 2);
         assert_eq!(shown[1].kind, ResourceKind::ClientSubmissionsFolder);
     }
+
+    /// A lawyer on the matter reads the verified root folder; a client on it reads none. A Firm with nothing
+    /// connected, like no Firm at all, has every integration off.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_participating_lawyer_reads_only_verified_drive_folders() {
+        use store::project_folders::{bind, mark_verified, ProjectFolderSlot};
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "resource-links").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Resources matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let read = |role: ViewerRole| verified_drive_links(&db, Some(lawyer), role, matter.id);
+            assert_eq!(read(ViewerRole::Lawyer).await, (None, None));
+            let root = "synthetic-root-folder-0001";
+            bind(&pg, matter.id, ProjectFolderSlot::Root, root, None, None)
+                .await
+                .unwrap();
+            assert_eq!(read(ViewerRole::Admin).await, (None, None));
+            mark_verified(&pg, matter.id, ProjectFolderSlot::Root, root)
+                .await
+                .unwrap();
+            for role in [ViewerRole::Owner, ViewerRole::Admin, ViewerRole::Lawyer] {
+                assert_eq!(read(role).await, (Some(root.to_string()), None));
+            }
+            for role in [ViewerRole::Clerk, ViewerRole::Client] {
+                assert_eq!(read(role).await, (None, None));
+            }
+            assert_eq!(firm_integrations(None).await, FirmIntegrations::default());
+            assert_eq!(
+                firm_integrations(Some(firm)).await,
+                FirmIntegrations::default()
+            );
+        })
+        .await;
+    }
 }

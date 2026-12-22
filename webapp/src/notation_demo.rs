@@ -1215,4 +1215,16 @@ mod tests {
         assert!(schedule.contains("Add row"), "{schedule}");
         assert!(schedule.contains("Day"), "{schedule}");
     }
+
+    #[test]
+    fn a_yes_no_answer_reads_as_a_word_and_anything_else_as_written() {
+        let question = DemoQuestion {
+            code: "custom_yes_no__signed".into(),
+            answer_type: "custom_yes_no".into(),
+            ..DemoQuestion::default()
+        };
+        assert_eq!(answer_label(&question, "true"), "Yes");
+        assert_eq!(answer_label(&question, "false"), "No");
+        assert_eq!(answer_label(&question, "maybe"), "maybe");
+    }
 }

@@ -879,6 +879,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_missing_repository_url_adds_no_origin_and_git_failures_name_the_command() {
+        let root = tempfile::tempdir().unwrap();
+        let error = git_ok(root.path(), &["rev-parse", "--verify", "HEAD"]).unwrap_err();
+        assert!(error
+            .to_string()
+            .starts_with("git rev-parse --verify HEAD failed"));
+        let error = git_stdout(root.path(), &["remote"]).unwrap_err();
+        assert!(error.to_string().starts_with("git remote failed"));
+        assert!(ensure_origin(root.path(), Some("ssh://forge.example.test/a/b"), true).is_err());
+        ensure_origin(root.path(), None, true).unwrap();
+        ensure_origin(root.path(), None, false).unwrap();
+        assert!(!root.path().join(".git").exists());
+        let error = client_dri_for_resume(&[], Some("not an address")).unwrap_err();
+        assert!(error.to_string().contains("must be an email address"));
+    }
+
     #[tokio::test]
     async fn run_maps_a_refusal_to_exit_two() {
         let root = tempfile::tempdir().unwrap();

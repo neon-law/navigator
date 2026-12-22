@@ -375,3 +375,120 @@ fn a_missing_move_ledger_is_empty_and_an_unreadable_one_is_refused() {
     fs::write(&ledger, "not json").unwrap();
     assert!(Ledger::load(root.path()).is_err());
 }
+
+#[test]
+fn inventory_flags_a_firm_skill_the_release_layer_overrides() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    write(
+        root.path(),
+        ".agents/skills/.navigator-owned",
+        "skill:demo\n",
+    );
+    write(root.path(), ".agents/skills/demo/SKILL.md", "# Released\n");
+    write(root.path(), ".firm/sample/skills/demo/SKILL.md", SKILL);
+    // A folder inside `courts/` is not a court file and is not listed.
+    fs::create_dir_all(root.path().join(".firm/sample/skills/demo/courts/archive")).unwrap();
+    let rows = inventory(root.path(), home.path()).unwrap();
+    let json = serde_json::to_value(rows).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 2);
+    assert_eq!(json[0]["layer"], "release");
+    assert_eq!(json[1]["layer"], "firm");
+    assert_eq!(json[1]["flags"], serde_json::json!(["release-wins"]));
+
+    // A skill whose SKILL.md cannot be read as a file stops the inventory.
+    fs::create_dir_all(root.path().join(".agents/skills/broken/SKILL.md")).unwrap();
+    let error = inventory(root.path(), home.path()).err().unwrap();
+    assert!(error.to_string().starts_with("read "), "{error:#}");
+}
+
+#[test]
+fn a_ledger_that_is_a_directory_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join(SKILLS).join(LEDGER)).unwrap();
+    let error = Ledger::load(root.path()).err().unwrap();
+    assert_eq!(error.to_string(), "read the pending skill moves");
+}
+
+#[test]
+fn a_release_skill_installs_into_a_former_firm_namespace_folder() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join(SKILLS).join("demo")).unwrap();
+    let mut report = Report::default();
+    let ledger = Ledger::default();
+    let install = |former, report: &mut Report| {
+        ledger
+            .install_release(
+                root.path(),
+                "demo",
+                "# Release demo\n",
+                former,
+                false,
+                report,
+            )
+            .unwrap()
+    };
+    assert!(install(true, &mut report));
+    assert!(report.notes.is_empty());
+    // The same folder with no Firm history is a workspace-local skill.
+    write(root.path(), ".agents/skills/demo/SKILL.md", SKILL);
+    assert!(!install(true, &mut report));
+    assert!(report.notes[0].contains("shadows the release skill"));
+}
+
+/// A reviewed Firm move stays pending while a release skill of the same name
+/// or a later local edit stands in its way, and finishes once neither does.
+#[test]
+fn a_firm_move_waits_out_a_release_name_and_a_local_edit() {
+    if crate::test_paths::run_in_subprocess(concat!(
+        module_path!(),
+        "::a_firm_move_waits_out_a_release_name_and_a_local_edit"
+    )) {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    write(home.path(), ".claude/skills/demo/SKILL.md", "# User demo\n");
+    std::env::set_var("HOME", home.path());
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    write(root, ".agents/skills/demo/SKILL.md", SKILL);
+    link_local(root, "demo");
+    let reviewed = "# Reviewed demo\n";
+    let marker = pending(
+        root,
+        Destination::Firm("sample".into()),
+        &Snapshot::single(reviewed),
+    );
+    write(
+        root,
+        ".firm/sample/skills/demo/SKILL.md",
+        &format!("{reviewed}\n{marker}\n"),
+    );
+    let firms = BTreeMap::from([("test-checkout".into(), "sample".into())]);
+    let preserve = BTreeSet::new();
+    let sync = |catalog: &[(&str, &str)]| {
+        materialize(root, catalog, &firms, &preserve, false)
+            .unwrap()
+            .moves
+            .join("\n")
+    };
+
+    let moves = sync(&[("demo", "# Release demo\n")]);
+    assert!(moves.contains("keep user-level copy of demo"), "{moves}");
+    assert!(
+        moves.contains("release skill demo takes precedence"),
+        "{moves}"
+    );
+    assert!(root.join(".agents/skills/demo/SKILL.md").is_file());
+
+    let edited = format!("{SKILL}\nA later edit.\n");
+    write(root, ".agents/skills/demo/SKILL.md", &edited);
+    let moves = sync(&[]);
+    assert!(moves.contains("changed after review was opened"), "{moves}");
+    assert_eq!(Ledger::load(root).unwrap().0.len(), 1);
+
+    fs::remove_dir_all(root.join(".agents/skills/demo")).unwrap();
+    let moves = sync(&[]);
+    assert!(moves.contains("unlink workspace-local"), "{moves}");
+    assert!(Ledger::load(root).unwrap().0.is_empty());
+}

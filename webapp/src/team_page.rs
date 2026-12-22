@@ -166,3 +166,49 @@ fn team_header(chrome: &PublicChrome) -> Element {
         PublicHeader { chrome: chrome.clone() }
     }
 }
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    /// Render a route entry inside a public request, once its server future resolves.
+    fn settle(mut dom: VirtualDom) -> String {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(crate::public_chrome::in_public_request(|_| {}, async {
+            dom.rebuild_in_place();
+            dom.wait_for_suspense().await;
+            dioxus_ssr::render(&dom)
+        }))
+    }
+
+    #[test]
+    fn the_team_routes_render_the_injected_directory_and_profile() {
+        let index = VirtualDom::new(TeamIndexEntry);
+        index.provide_root_context(InjectedTeamIndex(TeamIndexContent {
+            page_title: "Team".into(),
+            members: vec![TeamMemberSummary {
+                name: "Sample Lawyer".into(),
+                href: "/team/sample-lawyer".into(),
+            }],
+            ..TeamIndexContent::default()
+        }));
+        let html = settle(index);
+        assert!(html.contains("<h1>Team</h1>"), "{html}");
+        assert!(html.contains(r#"href="/team/sample-lawyer""#), "{html}");
+
+        let profile = VirtualDom::new(TeamProfileEntry);
+        profile.provide_root_context(InjectedTeamProfile(TeamProfileContent {
+            name: "Sample Lawyer".into(),
+            biography: "Practices law for sample clients.".into(),
+            linkedin_url: "https://www.linkedin.com/in/sample-lawyer".into(),
+            ..TeamProfileContent::default()
+        }));
+        let html = settle(profile);
+        assert!(html.contains("<h1>Sample Lawyer</h1>"), "{html}");
+        assert!(html.contains("Practices law for sample clients."), "{html}");
+        assert!(html.contains("https://www.linkedin.com/in/sample-lawyer"));
+    }
+}

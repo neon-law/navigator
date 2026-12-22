@@ -327,3 +327,53 @@ fn credit_profile(outcome: Option<&str>) -> Redirect {
         None => Redirect::to("/portal/profile#workspace-credit"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_refusal_reaches_the_client_only_when_they_can_act_on_it() {
+        let minimum = TopUpRefusal::from(TopUpError::BelowMinimum);
+        assert!(matches!(minimum, TopUpRefusal::BelowMinimum));
+        let open = TopUpRefusal::from(TopUpError::OpenTopUp);
+        assert!(matches!(open, TopUpRefusal::OpenTopUp));
+        let other = TopUpRefusal::from(TopUpError::NotFound);
+        assert!(matches!(other, TopUpRefusal::Store));
+        assert_eq!(other.to_string(), "the top-up could not be recorded");
+    }
+
+    #[tokio::test]
+    async fn a_refresh_reads_stripe_only_for_an_unpaid_checkout_on_a_known_project() {
+        store::test_support::with_postgres(async {
+            let pg = PostgresDb::application().await.unwrap();
+            let db = ApplicationStore::from(pg.clone());
+            let top_up = |state: &str, session: Option<&str>| CreditTopUp {
+                id: Uuid::now_v7(),
+                person_id: Uuid::now_v7(),
+                project_id: Uuid::now_v7(),
+                firm_id: Uuid::now_v7(),
+                account_id: "acct_synthetic".into(),
+                top_up_cents: 2_500,
+                fee_cents: 100,
+                stripe_fee_cents: None,
+                state: state.into(),
+                checkout_session_id: session.map(str::to_owned),
+                checkout_url: None,
+                inserted_at: Utc::now(),
+            };
+            let kms = cloud::NoRuntimeKms;
+            let credited = refresh(&db, &pg, &kms, &top_up("active", None)).await;
+            assert!(matches!(credited, Ok(true)));
+            let unopened = refresh(&db, &pg, &kms, &top_up("pending", None)).await;
+            assert!(matches!(unopened, Ok(false)));
+            let orphaned = refresh(&db, &pg, &kms, &top_up("pending", Some("cs_synthetic"))).await;
+            assert!(matches!(orphaned, Err(TopUpRefusal::Store)));
+            assert_eq!(
+                credit_profile(Some("pending")).into_response().status(),
+                StatusCode::SEE_OTHER
+            );
+        })
+        .await;
+    }
+}

@@ -1750,11 +1750,8 @@ mod tests {
             "{findings:?}"
         );
         let host_only = format!("{NESTED}allowed_links:\n  www.example.com: citation\n");
-        assert!(
-            !codes(&host_only).contains(&UNKNOWN_KEY_CODE),
-            "{:?}",
-            codes(&host_only)
-        );
+        let found = codes(&host_only);
+        assert!(!found.contains(&UNKNOWN_KEY_CODE), "{found:?}");
     }
 
     #[test]
@@ -1941,11 +1938,8 @@ mod tests {
             "  private_slack_channel: Not Provisioned\n",
             "  private_notion_page: not provisioned\n",
         );
-        assert!(
-            lint_contents(Path::new(FILE), yaml).is_empty(),
-            "{:?}",
-            lint_contents(Path::new(FILE), yaml)
-        );
+        let findings = lint_contents(Path::new(FILE), yaml);
+        assert!(findings.is_empty(), "{findings:?}");
         let parsed = parse(yaml).expect("parses");
         assert_eq!(
             parsed.private_slack_channel.as_deref(),
@@ -1960,11 +1954,9 @@ mod tests {
             "  private_slack_channel: not provisioned\n",
             "  private_notion_page: not provisioned\n",
         );
-        assert!(
-            codes(dri_sentinel).contains(&HANDLE_CODE),
-            "`lawyer_dri` must still require a real email: {:?}",
-            lint_contents(Path::new(FILE), dri_sentinel)
-        );
+        let found = codes(dri_sentinel);
+        let rule = "`lawyer_dri` must still require a real email";
+        assert!(found.contains(&HANDLE_CODE), "{rule}: {found:?}");
     }
 
     /// `Y016`: `calendar_id` is optional, but when present it must be a
@@ -2122,11 +2114,8 @@ mod tests {
             "allowed_prefixes:\n",
             "  \"https://react.dev/errors/#\": React minified errors\n",
         );
-        assert!(
-            !codes(quoted).contains(&COMMENT_CODE),
-            "{:?}",
-            lint_contents(Path::new("navigator.yaml"), quoted)
-        );
+        let found = codes(quoted);
+        assert!(!found.contains(&COMMENT_CODE), "{found:?}");
         let quoted_value = "host: www.neonlaw.com\nproject: \"acme # synthetic\"\n";
         assert!(!codes(quoted_value).contains(&COMMENT_CODE));
         let single_quoted = "host: www.neonlaw.com\nproject: 'acme # synthetic'\n";
@@ -2136,21 +2125,15 @@ mod tests {
             "project: acme\n",
             "allowed_prefixes: [\"https://react.dev/errors/#\", 'https://doc.rust-lang.org/error_codes/#']\n",
         );
-        assert!(
-            !codes(flow).contains(&COMMENT_CODE),
-            "{:?}",
-            lint_contents(Path::new("navigator.yaml"), flow)
-        );
+        let found = codes(flow);
+        assert!(!found.contains(&COMMENT_CODE), "{found:?}");
         let apostrophe_then_comment = concat!(
             "host: www.neonlaw.com\n",
             "project: acme\n",
             "no_live_row: the author's closed file # record the reason\n",
         );
-        assert!(
-            codes(apostrophe_then_comment).contains(&COMMENT_CODE),
-            "{:?}",
-            lint_contents(Path::new("navigator.yaml"), apostrophe_then_comment)
-        );
+        let found = codes(apostrophe_then_comment);
+        assert!(found.contains(&COMMENT_CODE), "{found:?}");
         let bom = concat!(
             "\u{feff}",
             "# record the exemption in the pull request\n",
@@ -2237,13 +2220,8 @@ mod tests {
             "    practice_area: probate\n",
             "    version: \"1\"\n",
         );
-        assert!(
-            lint_contents(Path::new(FILE), yaml)
-                .iter()
-                .all(|f| f.warning),
-            "{:?}",
-            lint_contents(Path::new(FILE), yaml)
-        );
+        let findings = lint_contents(Path::new(FILE), yaml);
+        assert!(findings.iter().all(|f| f.warning), "{findings:?}");
         let parsed = parse(yaml).expect("skills parse");
         assert_eq!(parsed.skills.len(), 2);
         assert_eq!(parsed.skills[0].jurisdiction, "NV");

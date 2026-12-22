@@ -339,4 +339,20 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_caller_without_an_account_is_forbidden() {
+        store::test_support::with_postgres(async {
+            let application_store = db_with_refs().await;
+            let principal = Principal::new("stranger@example.com");
+            let err = call(&application_store, Some(&principal), &payload())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, ToolError::Forbidden(m) if m.contains("has no Neon Law Navigator account")),
+                "{err:?}"
+            );
+        })
+        .await;
+    }
 }

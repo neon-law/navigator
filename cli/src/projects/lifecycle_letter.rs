@@ -290,6 +290,20 @@ fn apply(
 mod tests {
     use super::apply;
 
+    /// Every test reaches the migration through this one removal seam.
+    fn migrate_with(
+        root: &std::path::Path,
+        source: &std::path::Path,
+        target: &std::path::Path,
+        original: &str,
+        contents: &str,
+        remove_source: &dyn Fn(&std::path::Path) -> std::io::Result<()>,
+    ) -> anyhow::Result<()> {
+        apply(root, source, target, original, contents, |path| {
+            remove_source(path)
+        })
+    }
+
     #[test]
     fn the_declared_letter_refuses_unsafe_manifests_and_paths() {
         let root = tempfile::tempdir().unwrap();
@@ -337,13 +351,13 @@ mod tests {
         std::fs::create_dir(root.path().join("drafts")).unwrap();
         let source = root.path().join("drafts/old.md");
         std::fs::write(&source, "Letter.").unwrap();
-        let error = apply(
+        let error = migrate_with(
             root.path(),
             &source,
             &outside.path().join("onboarding__letter.md"),
             "Letter.",
             "Migrated.",
-            refuse_removal,
+            &refuse_removal,
         )
         .unwrap_err();
         assert!(
@@ -352,13 +366,13 @@ mod tests {
         );
         let target = root.path().join("drafts/onboarding__letter.md");
         std::fs::create_dir(&target).unwrap();
-        let error = apply(
+        let error = migrate_with(
             root.path(),
             &source,
             &target,
             "Letter.",
             "Migrated.",
-            refuse_removal,
+            &refuse_removal,
         )
         .unwrap_err();
         assert!(error.to_string().contains("regular file"), "{error:#}");
@@ -377,13 +391,13 @@ mod tests {
         let source = root.path().join("drafts/old.md");
         std::fs::write(&source, "Letter.").unwrap();
         let target = root.path().join("drafts/onboarding__letter.md");
-        let error = apply(
+        let error = migrate_with(
             root.path(),
             &source,
             &target,
             "Letter.",
             "Migrated.",
-            refuse_removal,
+            &refuse_removal,
         )
         .unwrap_err();
         assert!(
@@ -397,6 +411,45 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_reference_the_rewrite_cannot_reach_refuses_before_replacing_files() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("drafts")).unwrap();
+        let source = root.path().join("drafts/old.md");
+        let target = root.path().join("drafts/onboarding__letter.md");
+        std::fs::write(&source, "Letter.").unwrap();
+        let page = |slug: &str| {
+            format!(
+                "  - slug: {slug}\n    kind: engagement_billing_records\n    title: Page {slug}\n"
+            )
+        };
+        let manifest = format!(
+            "pages:\n{}{}    draft: drafts/other.md\n{}    draft: >-\n      drafts/old.md\n",
+            page("retainer"),
+            page("other"),
+            page("engagement"),
+        );
+        std::fs::write(root.path().join("navigator.yaml"), &manifest).unwrap();
+        let error = migrate_with(
+            root.path(),
+            &source,
+            &target,
+            "Letter.",
+            "Migrated.",
+            &refuse_removal,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("cannot safely rewrite"),
+            "{error:#}"
+        );
+        assert!(!target.exists());
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("navigator.yaml")).unwrap(),
+            manifest
+        );
+    }
+
+    #[test]
     fn a_stale_source_snapshot_refuses_before_replacing_files() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("drafts")).unwrap();
@@ -404,13 +457,13 @@ mod tests {
         let target = root.path().join("drafts/onboarding__letter.md");
         std::fs::write(&source, "New attorney edit.").unwrap();
         std::fs::write(&target, "Original stub.").unwrap();
-        let result = apply(
+        let result = migrate_with(
             root.path(),
             &source,
             &target,
             "Stale snapshot.",
             "Migrated letter.",
-            |_| panic!("a changed source must never be removed"),
+            &|_| panic!("a changed source must never be removed"),
         );
         assert!(result.unwrap_err().to_string().contains("input changed"));
         assert_eq!(
@@ -431,13 +484,13 @@ mod tests {
         let manifest = "pages:\n  - slug: engagement\n    kind: engagement_billing_records\n    title: Engagement\n    draft: drafts/old.md\n";
         std::fs::write(root.path().join("navigator.yaml"), manifest).unwrap();
         let reached_removal = std::cell::Cell::new(false);
-        let result = apply(
+        let result = migrate_with(
             root.path(),
             &source,
             &target,
             "Original letter.",
             "Migrated letter.",
-            |_| {
+            &|_| {
                 reached_removal.set(true);
                 assert_eq!(
                     std::fs::read_to_string(&target).unwrap(),

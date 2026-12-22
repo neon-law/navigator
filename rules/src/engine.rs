@@ -1810,11 +1810,8 @@ Settlor: {{person__client.name}}
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].code, "N111");
         // The second file in sorted order is the one flagged.
-        assert!(
-            v[0].path.ends_with("templates/b/sample__trust.md"),
-            "{:?}",
-            v[0].path
-        );
+        let shown = &v[0].path;
+        assert!(shown.ends_with("templates/b/sample__trust.md"), "{shown:?}");
         assert!(v[0].message.contains("sample__trust"));
     }
 
@@ -1844,5 +1841,73 @@ Settlor: {{person__client.name}}
             .iter()
             .all(|v| v.path.ends_with("README.md") || v.path.ends_with("CLAUDE.md")));
         assert!(!report.is_clean());
+    }
+
+    #[test]
+    fn a_custom_filter_narrows_both_engines() {
+        let dir = TempDir::new().unwrap();
+        write(dir.path(), "keep.md", "# Keep\n");
+        write(dir.path(), "skip.md", "# Skip\n");
+        write(dir.path(), "vendor/inner.md", "# Inner\n");
+        let filter = || DefaultFileFilter {
+            excluded_names: vec!["skip.md".to_string()],
+            excluded_directories: vec!["vendor".to_string()],
+        };
+        let report = RuleEngine::new(minimal_engine_rules())
+            .with_filter(Box::new(filter()))
+            .lint_directory(dir.path())
+            .unwrap();
+        assert_eq!(report.files_scanned, 1);
+        let report = ClassifiedRuleEngine::new()
+            .with_question_codes(Vec::new())
+            .with_filter(Box::new(filter()))
+            .lint_directory(dir.path())
+            .unwrap();
+        assert_eq!(report.files_scanned, 1);
+        assert!(!filter().include_file(Path::new("vendor/inner.md")));
+        assert!(!filter().include_file(Path::new("..")));
+        assert!(filter().include_dir(Path::new("..")));
+    }
+
+    #[test]
+    fn a_superseded_form_pin_is_reported_and_a_current_one_is_not() {
+        let dir = TempDir::new().unwrap();
+        write(
+            dir.path(),
+            "a.md",
+            "---\ntitle: T\nform: sample_form\nform_sha256: old\n---\n\n# T\n",
+        );
+        let pinned = |pin: &str| {
+            ClassifiedRuleEngine::new()
+                .with_form_pins([("sample_form".to_string(), pin.to_string())])
+                .lint_directory(dir.path())
+                .unwrap()
+                .violations
+                .iter()
+                .filter(|v| v.code == "N135")
+                .count()
+        };
+        assert_eq!(pinned("new"), 1);
+        assert_eq!(pinned("old"), 0);
+    }
+
+    #[test]
+    fn a_workshop_page_is_held_to_the_content_page_rules() {
+        let page = source(
+            "web/content/workshops/x.md",
+            "---\nkind: workshop\n---\n\n# X\n",
+        );
+        let codes: Vec<&str> = lint_source_classified(&page)
+            .iter()
+            .map(|v| v.code)
+            .collect();
+        assert!(
+            codes.contains(&"C001") || codes.contains(&"C002"),
+            "{codes:?}"
+        );
+        assert_eq!(
+            super::blocking_violations(&source("notes.md", "# Notes\n\nPlain prose.\n")),
+            Vec::new()
+        );
     }
 }

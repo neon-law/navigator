@@ -835,11 +835,8 @@ mod tests {
         assert_eq!(diagnosis.checks[0].name, "deployment");
         // One run names every missing deployment setting.
         for key in [GCP, NAVIGATOR_GITHUB_ORG] {
-            assert!(
-                diagnosis.checks[0].detail.contains(key),
-                "{}",
-                diagnosis.checks[0].detail
-            );
+            let detail = &diagnosis.checks[0].detail;
+            assert!(detail.contains(key), "{detail}");
         }
         // No Drive or repository coordinate may be reported for an
         // unresolved deployment.
@@ -1277,11 +1274,8 @@ mod session_tests {
                 ("personal calendar events", Status::Fail),
             ]
         );
-        assert!(
-            checks[1].detail.contains("no grant"),
-            "{}",
-            checks[1].detail
-        );
+        let detail = &checks[1].detail;
+        assert!(detail.contains("no grant"), "{detail}");
         assert!(checks[2].detail.contains("lawyer@example.test"));
     }
 

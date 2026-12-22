@@ -209,4 +209,10 @@ mod tests {
             Snapshot::default()
         );
     }
+
+    #[test]
+    fn the_observer_stops_without_its_projected_workload_identity() {
+        let error = run("https://forge.example.test/", REPO).unwrap_err();
+        assert_eq!(error.to_string(), "read projected Forgejo identity");
+    }
 }

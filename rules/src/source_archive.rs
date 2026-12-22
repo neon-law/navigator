@@ -851,4 +851,9 @@ mod tests {
             assert!(!message.contains('\n'), "{message}");
         }
     }
+
+    #[test]
+    fn an_archive_holding_no_file_is_refused() {
+        assert_eq!(canonicalize(&zip(&[])), Err(SourceArchiveError::Empty));
+    }
 }

@@ -423,6 +423,17 @@ R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7
     }
 
     #[test]
+    fn the_receipt_keeps_plain_attributes_and_drops_link_targets() {
+        let raw = b"From: vendor@example.test\r\nSubject: Synthetic receipt\r\n\
+Content-Type: text/html\r\n\r\n\
+<p title=\"Paid\">Total <a href=\"https://example.test/pay\">USD 10.00</a></p>\r\n";
+        let html = print_html(raw).unwrap();
+        assert!(html.contains("title=\"Paid\""), "{html}");
+        assert!(html.contains("USD 10.00"));
+        assert!(!html.contains("example.test/pay"), "{html}");
+    }
+
+    #[test]
     fn a_plain_text_receipt_prints_as_escaped_text_and_an_empty_one_is_refused() {
         let plain = b"From: vendor@example.test\r\nSubject: Synthetic receipt\r\nContent-Type: text/plain\r\n\r\nTotal USD 10.00 <b>paid</b>\r\n";
         let html = print_html(plain).unwrap();

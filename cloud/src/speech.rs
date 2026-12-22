@@ -458,4 +458,13 @@ mod tests {
         assert!(body["config"]["explicitDecodingConfig"].is_object());
         assert!(body["content"].is_string());
     }
+
+    #[tokio::test]
+    async fn the_provider_builds_on_the_runtime_identity() {
+        let _identity = crate::delegation::tests::runtime_identity().await;
+        let config = GoogleSpeechConfig::new("example-project".to_string());
+        let provider = GoogleSpeechTranscriptProvider::new_adc(config).await;
+        std::env::remove_var("GOOGLE_APPLICATION_CREDENTIALS_JSON");
+        assert!(provider.is_ok());
+    }
 }

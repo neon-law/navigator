@@ -522,4 +522,91 @@ mod tests {
             "{html}"
         );
     }
+
+    /// A matter's own template is listed under the matter's code, and a run of it names the matter and sorts first.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_lawyers_templates_include_each_matters_own_with_its_runs() {
+        use crate::workspace_agenda::server_harness::serve;
+        use store::test_support::{
+            seed_firm_with_new_brand, seed_project_on_firm, seed_unpinned_project_template,
+            uninitialized_store, with_postgres,
+        };
+        with_postgres(async {
+            let db = uninitialized_store();
+            let (firm, lawyer) = seed_firm_with_new_brand(&db, "gov-forms").await;
+            let matter = seed_project_on_firm(&db, Some(firm), "Forms matter").await;
+            store::projects::designate_dri(
+                &db,
+                matter.id,
+                lawyer,
+                store::projects::DriSide::Lawyer,
+            )
+            .await
+            .unwrap();
+            let unused = "synthetic-a-unused";
+            seed_unpinned_project_template(&db, matter.id, unused, "A unused", "person", None)
+                .await;
+            let letter = "synthetic-letter";
+            let template =
+                seed_unpinned_project_template(&db, matter.id, letter, "Letter", "person", None)
+                    .await;
+            for _ in 0..2 {
+                store::notations::create(
+                    &db,
+                    &store::notations::NewNotation::new(template.id, lawyer, matter.id, "BEGIN"),
+                )
+                .await
+                .unwrap();
+            }
+            let rows = serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "",
+                db.clone(),
+                template_rows(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(rows[0].code, letter);
+            assert_eq!(rows[0].source, matter.code);
+            assert_eq!(rows[0].matters, std::slice::from_ref(&matter.code));
+            let latest = rows[0].latest.as_ref().unwrap();
+            assert_eq!(
+                (latest.0.as_str(), latest.1.as_str()),
+                (matter.code.as_str(), "BEGIN")
+            );
+            let unused = rows.iter().find(|row| row.code == unused).unwrap();
+            assert!(unused.matters.is_empty() && unused.latest.is_none());
+            let page = serve(
+                ViewerRole::Admin,
+                Some(lawyer),
+                "v=blank&q=%20w-9%20&j=us",
+                db.clone(),
+                list_gov_forms(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (
+                    page.view.as_str(),
+                    page.term.as_str(),
+                    page.jurisdiction.as_str()
+                ),
+                ("blank", "w-9", "us")
+            );
+            assert_eq!(page.templates.len(), rows.len());
+            let client = serve(
+                ViewerRole::Client,
+                Some(lawyer),
+                "",
+                db.clone(),
+                list_gov_forms(),
+            )
+            .await
+            .unwrap();
+            assert!(client.view == "blank" && client.templates.is_empty());
+        })
+        .await;
+    }
 }

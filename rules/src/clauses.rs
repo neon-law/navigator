@@ -1366,13 +1366,11 @@ mod tests {
         ));
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert_eq!(violations[0].code, "N132");
+        let message = &violations[0].message;
         assert!(
-            violations[0]
-                .message
-                .contains("Governing law and dispute resolution")
-                && violations[0].message.contains("dispute_resolution"),
-            "the error names the heading and the required Clause: {}",
-            violations[0].message
+            message.contains("Governing law and dispute resolution")
+                && message.contains("dispute_resolution"),
+            "the error names the heading and the required Clause: {message}"
         );
     }
 

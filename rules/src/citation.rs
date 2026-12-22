@@ -372,10 +372,10 @@ mod tests {
             Disposition::MonitoringNotReliedOn,
         ] {
             assert!(d.is_firm_reasoning(), "{} is firm reasoning", d.as_str());
+            let d_str = d.as_str();
             assert!(
                 !allowed.contains(&d),
-                "{} must never reach a client allowlist",
-                d.as_str()
+                "{d_str} must never reach a client allowlist"
             );
         }
     }

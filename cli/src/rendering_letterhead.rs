@@ -276,11 +276,8 @@ mod tests {
             } else {
                 assert!(letterhead.email.starts_with("contact@"));
             }
-            assert!(
-                !letterhead.entity.is_empty(),
-                "{} names its Firm",
-                key.as_str()
-            );
+            let name = key.as_str();
+            assert!(!letterhead.entity.is_empty(), "{name} names its Firm");
         }
     }
 

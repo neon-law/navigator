@@ -1081,18 +1081,18 @@ mod tests {
             (Variant::Appellate, 1.5, false, Leading::Relative),
         ];
         for (variant, top, rail, leading) in table {
+            let variant_str = variant.as_str();
             assert!(
                 (variant.top_margin_inches() - top).abs() < f64::EPSILON,
-                "{} top margin",
-                variant.as_str()
+                "{variant_str} top margin"
             );
             assert_eq!(variant.has_rail(), rail, "{} rail", variant.as_str());
             assert_eq!(variant.leading(), leading, "{} leading", variant.as_str());
+            let variant_str = variant.as_str();
             assert_eq!(
                 variant.calibration(),
                 Calibration::DEFAULT,
-                "{} calibration",
-                variant.as_str()
+                "{variant_str} calibration"
             );
         }
     }
@@ -1198,10 +1198,10 @@ mod tests {
 
         for variant in [Variant::NoRailTrial, Variant::Appellate] {
             let plain = preamble(variant);
+            let variant_str = variant.as_str();
             assert!(
                 !plain.contains("#let rail("),
-                "{} must not draw a rail",
-                variant.as_str()
+                "{variant_str} must not draw a rail"
             );
             assert!(plain.contains("top: 1.5in"), "{}", variant.as_str());
         }
@@ -1216,15 +1216,14 @@ mod tests {
             let src = preamble(*variant);
             let sizes: Vec<&str> = src.match_indices("size: ").map(|(_, s)| s).collect();
             assert!(!sizes.is_empty(), "{}", variant.as_str());
+            let variant_str = variant.as_str();
             assert!(
                 !src.contains("size: 14pt") && !src.contains("size: 10pt"),
-                "{} introduced a second type size",
-                variant.as_str()
+                "{variant_str} introduced a second type size"
             );
             assert!(
                 src.contains(&format!("size: {}pt", variant.calibration().type_size)),
-                "{} must set the one type size",
-                variant.as_str()
+                "{variant_str} must set the one type size"
             );
         }
     }
@@ -1236,16 +1235,15 @@ mod tests {
     fn the_preamble_sets_the_calibrations_own_face_not_the_firm_stack() {
         for variant in Variant::ALL {
             let src = preamble(*variant);
+            let variant_str = variant.as_str();
             assert!(
                 src.contains(&format!("font: (\"{}\")", variant.calibration().face)),
-                "{} must set its calibration's own face",
-                variant.as_str()
+                "{variant_str} must set its calibration's own face"
             );
             assert!(
                 !src.contains("GORP Serif") && !src.contains("Noto Serif"),
-                "{} must not fall back to the firm brand stack — a pleading's \
-                 face is a court-rule decision, not a branding one",
-                variant.as_str()
+                "{variant_str} must not fall back to the firm brand stack — a pleading's \
+                 face is a court-rule decision, not a branding one"
             );
         }
     }
@@ -1340,5 +1338,42 @@ mod tests {
         );
         assert!(src.contains("#set block(spacing: 9.5pt)"), "{src}");
         assert!(src.contains("#show heading.where(level: 1): set align(center)"));
+    }
+
+    #[test]
+    fn the_caption_style_follows_the_variant_then_the_jurisdiction() {
+        use word::matter::CaptionStyle;
+        assert_eq!(
+            Variant::WashingtonSuperior.caption_style("CA"),
+            CaptionStyle::Washington
+        );
+        assert_eq!(
+            Variant::NumberedRailTrial.caption_style(" CA "),
+            CaptionStyle::California
+        );
+        assert_eq!(
+            Variant::NumberedRailTrial.caption_style("NV"),
+            CaptionStyle::Nevada
+        );
+        assert_eq!(
+            Variant::NoRailTrial.caption_style("AZ"),
+            CaptionStyle::Trial
+        );
+    }
+
+    #[test]
+    fn a_bottom_center_page_number_is_centered_under_the_office_footer() {
+        use word::paper::PageNumberPosition;
+        let office = ["Sample Firm".to_string()];
+        let centered = super::office_footer(
+            Some("Motion"),
+            &office,
+            PageNumberPosition::BottomCenter,
+            false,
+        );
+        assert!(centered.contains("align(center, text(size:"), "{centered}");
+        assert!(!centered.contains("Page "), "{centered}");
+        let left = super::office_footer(Some("Motion"), &office, PageNumberPosition::Left, false);
+        assert!(left.contains("Page "), "{left}");
     }
 }

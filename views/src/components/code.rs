@@ -431,14 +431,13 @@ pub fn open(name: &str) -> Result<Matter, Error> {
             })
             .collect();
 
+        let (count, listed) = (failures.len(), failures.join("\n  "));
         assert!(
             failures.is_empty(),
-            "{} colour(s) a code block actually paints fall below the {AA_CONTRAST_FLOOR}:1 \
-             WCAG AA floor for body text:\n  {}\n\
+            "{count} colour(s) a code block actually paints fall below the {AA_CONTRAST_FLOOR}:1 \
+             WCAG AA floor for body text:\n  {listed}\n\
              Code is body text, so a token below the floor is a token some \
-             readers cannot make out.",
-            failures.len(),
-            failures.join("\n  "),
+             readers cannot make out."
         );
     }
 

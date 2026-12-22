@@ -684,6 +684,25 @@ mod tests {
     }
 
     #[test]
+    fn a_text_without_words_says_so_and_is_addressed_to_the_number_mailbox() {
+        let sms = InboundSms {
+            message_sid: "SM2".into(),
+            from: "+15555550100".into(),
+            to: "+15108002090".into(),
+            body: "  ".into(),
+            media_count: 0,
+        };
+        let raw = String::from_utf8(sms.to_rfc5322()).unwrap();
+        assert!(raw.ends_with("\r\n\r\n(no text)\r\n"), "{raw}");
+        let email = sms.into_email(mailbox_for("+15108002090"));
+        assert_eq!(email.subject, "Text message from +15555550100");
+        assert!(email.message_id.is_some_and(|id| id.starts_with("SM2@")));
+        let envelope = email.envelope.unwrap();
+        assert_eq!(envelope.to, ["sms:+15108002090"]);
+        assert_eq!(envelope.from.as_deref(), Some("+15555550100"));
+    }
+
+    #[test]
     fn missing_sid_or_sender_is_rejected() {
         assert!(InboundSms::from_params(&params(&[("From", "+1"), ("To", "+2")])).is_none());
         assert!(InboundSms::from_params(&params(&[("MessageSid", "SM1"), ("To", "+2")])).is_none());
@@ -747,6 +766,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn signed_delivery_callback_updates_the_original_outbound_message() {
         store::test_support::with_required_postgres(async {
             let token = store::test_support::twilio::auth_token();
@@ -798,11 +818,60 @@ mod tests {
                 .extend_pairs(&fields)
                 .finish();
             assert_eq!(
-                status(State(state), headers, Bytes::from(body))
+                status(State(state.clone()), headers, Bytes::from(body))
                     .await
                     .status(),
                 StatusCode::NO_CONTENT
             );
+            assert_eq!(
+                store::inbox::message_by_id(&db, outbound)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .delivery_state,
+                "delivered"
+            );
+
+            // A callback for a text this Firm did not send changes nothing.
+            for (fields, expected) in [
+                (
+                    params(&[("MessageStatus", "delivered"), ("From", number)]),
+                    StatusCode::BAD_REQUEST,
+                ),
+                (
+                    params(&[("MessageSid", "synthetic-other"), ("From", number)]),
+                    StatusCode::NO_CONTENT,
+                ),
+                (
+                    params(&[
+                        ("MessageSid", "synthetic-other"),
+                        ("MessageStatus", "undelivered"),
+                        ("From", number),
+                    ]),
+                    StatusCode::NO_CONTENT,
+                ),
+                (
+                    params(&[
+                        ("MessageSid", "synthetic-other"),
+                        ("MessageStatus", "sent"),
+                        ("From", number),
+                    ]),
+                    StatusCode::NO_CONTENT,
+                ),
+                (
+                    params(&[("MessageSid", "synthetic-other")]),
+                    StatusCode::BAD_REQUEST,
+                ),
+            ] {
+                let mut headers = HeaderMap::new();
+                let signature = twilio_signature(&token, &callback, &fields);
+                headers.insert(SIGNATURE_HEADER, signature.parse().unwrap());
+                let body = url::form_urlencoded::Serializer::new(String::new())
+                    .extend_pairs(&fields)
+                    .finish();
+                let answered = status(State(state.clone()), headers, Bytes::from(body)).await;
+                assert_eq!(answered.status(), expected, "{fields:?}");
+            }
             assert_eq!(
                 store::inbox::message_by_id(&db, outbound)
                     .await
