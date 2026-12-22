@@ -135,6 +135,9 @@ pub(super) async fn read(host: Option<&str>, project: Option<&str>) -> Result<se
             value["firm_name"] = serde_json::json!(name);
         }
     }
+    if let Ok(route) = crate::mail::provider_settings::project_route(&base, &token, id).await {
+        value["mail"] = route;
+    }
     if matches!(
         value["project_status"].as_str(),
         Some("closed" | "archived")
@@ -176,6 +179,20 @@ fn ownership_line(value: &serde_json::Value) -> String {
         _ => "none".to_owned(),
     };
     format!("Firm: {firm}; brand: {brand}")
+}
+
+/// The Project's live mail route, when the authorized read returned one.
+fn mail_line(value: &serde_json::Value) -> Option<String> {
+    let mail = value.get("mail")?;
+    if mail.is_null() {
+        return None;
+    }
+    Some(format!(
+        "mail: {} reply-from {} draft {}",
+        mail["provider"].as_str().unwrap_or("unknown"),
+        mail["reply_from_domain"].as_str().unwrap_or("none"),
+        mail["draft_surface"].as_str().unwrap_or("unknown"),
+    ))
 }
 
 /// The owning Firm's Google Calendar and Google Drive switches as one status line.
@@ -348,6 +365,9 @@ fn status_lines(value: &serde_json::Value) -> Vec<String> {
     }
     lines.extend(closeout_lines(value));
     lines.push(ownership_line(value));
+    if let Some(line) = mail_line(value) {
+        lines.push(line);
+    }
     lines.push(integrations_line(value));
     lines.extend(drive_folder_lines(value));
     if let Some(history) = value["history"].as_array() {
@@ -554,6 +574,47 @@ mod ownership_tests {
             ownership_line(&value),
             format!("Firm: Sample Firm ({FIRM}); brand: vesta")
         );
+    }
+
+    /// LAW-589: Project status reports the owning Firm's mail route.
+    #[tokio::test]
+    async fn the_read_adds_the_projects_mail_route() {
+        let id = uuid::Uuid::new_v4();
+        let (server, _login) = site(json!([{"id": id, "code": "acme"}])).await;
+        let host = server.uri();
+        answer(
+            &server,
+            "GET",
+            &format!("/app/api/projects/{id}/status"),
+            200,
+            json!({"code": "acme"}),
+        )
+        .await;
+        answer(
+            &server,
+            "GET",
+            "/app/api/mail-provider",
+            200,
+            json!({
+                "firm_id": FIRM,
+                "project": id,
+                "mail": {
+                    "provider": "outlook",
+                    "tenant_id": "33333333-3333-4333-8333-333333333333",
+                    "client_id": "44444444-4444-4444-8444-444444444444"
+                },
+                "mailbox": "lawyer@example.test"
+            }),
+        )
+        .await;
+        let value = read(Some(&host), Some("acme")).await.unwrap();
+        assert_eq!(value["mail"]["provider"], "outlook");
+        assert_eq!(value["mail"]["reply_from_domain"], "example.test");
+        assert_eq!(value["mail"]["draft_surface"], "navigator_mail");
+        assert_eq!(value["mail"]["draft_only"], true);
+        assert!(status_lines(&value)
+            .iter()
+            .any(|line| line.contains("outlook") && line.contains("example.test")));
     }
 
     /// The command prints an open Project's status with its workspace
