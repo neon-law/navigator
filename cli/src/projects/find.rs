@@ -135,8 +135,11 @@ pub async fn run(query: &str, host: Option<&str>, dir: Option<&Path>, json: bool
             Vec::new()
         }
     };
-    let checkouts = match super::workspace_root::selected(dir) {
-        Ok(root) => local_checkouts(&root),
+    let checkouts = match super::workspace_root::searched(dir) {
+        Ok(roots) => roots
+            .iter()
+            .flat_map(|root| local_checkouts(root))
+            .collect(),
         Err(error) => {
             eprintln!("navigator: project find: {error:#}");
             Vec::new()
@@ -205,9 +208,10 @@ pub async fn list(
 ) -> ExitCode {
     let result: anyhow::Result<()> = async {
         let projects = crate::remote::visible_project_rows(host).await?;
-        let root = super::workspace_root::selected(None)?;
-        let checkouts: std::collections::HashSet<_> = local_checkouts(&root)
-            .into_iter()
+        let roots = super::workspace_root::searched(None)?;
+        let checkouts: std::collections::HashSet<_> = roots
+            .iter()
+            .flat_map(|root| local_checkouts(root))
             .map(|row| row.code)
             .collect();
         let query = query.unwrap_or_default().trim().to_lowercase();

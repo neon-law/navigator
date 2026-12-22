@@ -9,7 +9,7 @@ use serde::Deserialize;
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Event {
     Started {
-        directory: String,
+        directories: Vec<String>,
     },
     Project {
         code: String,
@@ -69,7 +69,7 @@ pub enum Watch {
 /// Everything the window shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
-    pub folder: Option<String>,
+    pub folders: Vec<String>,
     pub watch: Watch,
     pub projects: BTreeMap<String, Project>,
     seen: BTreeMap<String, Project>,
@@ -82,8 +82,8 @@ impl Status {
             return;
         };
         match event {
-            Event::Started { directory } => {
-                self.folder = Some(directory);
+            Event::Started { directories } => {
+                self.folders = directories;
                 self.watch = Watch::Syncing;
             }
             Event::Project {
@@ -169,7 +169,7 @@ mod tests {
         status
     }
 
-    const STARTED: &str = r#"{"event":"started","directory":"/synthetic"}"#;
+    const STARTED: &str = r#"{"event":"started","directories":["/synthetic","/other"]}"#;
     const SYNCED: &str = r#"{"event":"project","code":"one","state":"synced"}"#;
     const BLOCKED: &str =
         r#"{"event":"project","code":"two","state":"needs_attention","message":"offline"}"#;
@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(Status::default().headline(), "Starting…");
         assert_eq!(after(&[STARTED]).headline(), "Syncing…");
         let status = after(&[STARTED, SYNCED, BLOCKED, r#"{"event":"pass","projects":2}"#]);
-        assert_eq!(status.folder.as_deref(), Some("/synthetic"));
+        assert_eq!(status.folders, ["/synthetic", "/other"]);
         assert_eq!(status.headline(), "1 Project needs attention");
         assert_eq!(status.projects["one"].state.label(), "Synced");
         assert_eq!(status.projects["two"].message.as_deref(), Some("offline"));

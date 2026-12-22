@@ -124,7 +124,7 @@ fn ChooseSite(host: Signal<Option<String>>) -> Element {
     let mut error = use_signal(|| None::<String>);
     rsx! {
         h1 { "Navigator" }
-        p { "Enter your Navigator site. The app keeps your Projects in the shared folder your Firm chose." }
+        p { "Enter your Navigator site. The app keeps your Projects in the shared folder each Firm chose." }
         form {
             onsubmit: move |event| {
                 event.prevent_default();
@@ -236,8 +236,8 @@ fn StatusView(
                 if signing_in { "Finish in your browser…" } else { "Sign in" }
             }
         }
-        if let Some(folder) = status.folder.clone() {
-            section { class: "folder",
+        for folder in status.folders.clone() {
+            section { key: "{folder}", class: "folder",
                 span { "{folder}" }
                 button { onclick: move |_| on_open.call(folder.clone()), "Open folder" }
             }
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn the_window_shows_the_folder_and_each_project() {
         let html = page(&[
-            r#"{"event":"started","directory":"/synthetic/Example Team"}"#,
+            r#"{"event":"started","directories":["/synthetic/Example Team","/synthetic/Other Team"]}"#,
             r#"{"event":"project","code":"sample-divorce","state":"needs_attention","message":"no repository URL is visible"}"#,
             r#"{"event":"project","code":"sample-estate","state":"synced"}"#,
             r#"{"event":"project","code":"sample-litigation","state":"local_work","message":"kept local work, behind by 2"}"#,
@@ -297,6 +297,7 @@ mod tests {
         for text in [
             "1 Project needs attention",
             "/synthetic/Example Team",
+            "/synthetic/Other Team",
             "Open folder",
             "Your edits kept",
             "no repository URL is visible",

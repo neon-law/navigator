@@ -1,8 +1,10 @@
 //! Resolve the lawyer's local root for Project checkouts.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure, Context, Result};
+use uuid::Uuid;
 
 pub const WORKSPACE_ROOT_ENV: &str = "NAVIGATOR_WORKSPACE_ROOT";
 
@@ -36,59 +38,135 @@ pub fn resolve(home: &Path, explicit: Option<&Path>, configured: Option<&Path>) 
     Ok(root)
 }
 
+/// The one root for a command that names no Project: an explicit or configured
+/// root, the only remembered Firm folder, or `~/Navigator`.
 pub fn selected(explicit: Option<&Path>) -> Result<PathBuf> {
-    let home =
-        std::env::home_dir().context("cannot locate the home directory for Project checkouts")?;
-    let configured = configured().or_else(|| remembered(&record_path()));
-    resolve(&home, explicit, configured.as_deref())
+    let configured = configured().or_else(|| match remembered(&record_path()).as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    });
+    resolve(&home()?, explicit, configured.as_deref())
 }
 
-/// Select the root for `host`: an explicit or configured root, then on a Mac the
-/// [Firm Shared Folder](../../../docs/glossary/firm-shared-folder.md) `host`
-/// names, then [`selected`]. `remember` keeps the folder for commands that name
-/// no host.
+/// Every root that may hold a checkout, for commands that look one up.
+pub fn searched(explicit: Option<&Path>) -> Result<Vec<PathBuf>> {
+    let root = selected(explicit)?;
+    if explicit.is_some() || configured().is_some() {
+        return Ok(vec![root]);
+    }
+    let mut roots = remembered(&record_path());
+    roots.push(home()?.join("Navigator"));
+    roots.sort();
+    roots.dedup();
+    Ok(roots)
+}
+
+/// Where the checkout for `code` is, or where the selected root would hold it.
+pub fn checkout(code: &str) -> Result<PathBuf> {
+    let found = searched(None)?
+        .into_iter()
+        .map(|root| root.join(code))
+        .find(|path| path.is_dir());
+    match found {
+        Some(path) => Ok(path),
+        None => Ok(selected(None)?.join(code)),
+    }
+}
+
+/// The root for each Firm's Projects.
+#[derive(Clone, Debug, Default)]
+pub struct Roots {
+    default: PathBuf,
+    /// A Firm that names a folder this Mac cannot find holds the reason.
+    firms: BTreeMap<Uuid, std::result::Result<PathBuf, String>>,
+}
+
+impl From<&Path> for Roots {
+    fn from(root: &Path) -> Self {
+        Self {
+            default: root.to_path_buf(),
+            firms: BTreeMap::new(),
+        }
+    }
+}
+
+impl Roots {
+    pub fn for_firm(&self, firm: Option<Uuid>) -> Result<&Path> {
+        match firm.and_then(|firm| self.firms.get(&firm)) {
+            Some(Ok(folder)) => Ok(folder),
+            Some(Err(reason)) => bail!("{reason}"),
+            None => Ok(&self.default),
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_firm(mut self, firm: Uuid, folder: std::result::Result<PathBuf, String>) -> Self {
+        self.firms.insert(firm, folder);
+        self
+    }
+
+    fn folders(&self) -> BTreeSet<PathBuf> {
+        self.firms.values().flatten().cloned().collect()
+    }
+
+    /// Each root once. The default counts beside Firm folders when it exists.
+    #[must_use]
+    pub fn all(&self) -> Vec<PathBuf> {
+        let mut roots = self.folders();
+        if self.firms.is_empty() || self.default.is_dir() {
+            roots.insert(self.default.clone());
+        }
+        roots.into_iter().collect()
+    }
+}
+
+/// Select the roots for `host`: an explicit or configured root for every
+/// Project, or on a Mac each Firm's
+/// [Firm Shared Folder](../../../docs/glossary/firm-shared-folder.md), with
+/// `~/Navigator` for the Projects of a Firm that names none. `remember` keeps
+/// the folders for commands that name no host.
 pub async fn for_host(
     explicit: Option<&Path>,
     host: Option<&str>,
     remember: bool,
-) -> Result<PathBuf> {
+) -> Result<Roots> {
     if explicit.is_some() || configured().is_some() || !cfg!(target_os = "macos") {
-        return selected(explicit);
+        return Ok(selected(explicit)?.as_path().into());
     }
+    let home = home()?;
+    let mut roots = Roots::from(resolve(&home, None, None)?.as_path());
     let Ok((base, token)) = crate::remote::resolve(host) else {
         // The command reports the missing sign-in itself.
-        return selected(None);
+        return Ok(roots);
     };
     let firms: Vec<FirmFolder> = super::workspace_skills::list_firm_libraries(&base, &token)
         .await
-        .context("read the Firm's shared folder")?;
-    let names: std::collections::BTreeSet<String> = firms
+        .context("read each Firm's shared folder")?;
+    let cloud = home.join("Library/CloudStorage");
+    roots.firms = firms
         .into_iter()
-        .filter_map(|firm| firm.shared_folder)
+        .filter_map(|firm| Some((firm.firm_id?, firm.shared_folder?)))
+        .map(|(firm, name)| {
+            let folder = locate(&cloud, &name).map_err(|error| format!("{error:#}"));
+            (firm, folder)
+        })
         .collect();
-    let mut names = names.into_iter();
-    let Some(name) = names.next() else {
-        return selected(None);
-    };
-    if let Some(other) = names.next() {
-        bail!("your Firms name more than one shared folder ({name}, {other}); choose one with --dir or {WORKSPACE_ROOT_ENV}");
-    }
-    let home = std::env::home_dir().context("cannot locate the home directory")?;
-    let root = locate(&home.join("Library/CloudStorage"), &name)?;
     if remember {
-        std::fs::write(
-            record_path(),
-            root.to_str().context("shared folder path is not UTF-8")?,
-        )
-        .context("remember the Firm's shared folder")?;
+        record(&record_path(), &roots.folders()).context("remember each Firm's shared folder")?;
     }
-    Ok(root)
+    Ok(roots)
 }
 
 #[derive(serde::Deserialize)]
 struct FirmFolder {
+    firm_id: Option<Uuid>,
     #[serde(default)]
     shared_folder: Option<String>,
+}
+
+fn home() -> Result<PathBuf> {
+    std::env::home_dir().context("cannot locate the home directory for Project checkouts")
 }
 
 fn configured() -> Option<PathBuf> {
@@ -102,9 +180,26 @@ fn record_path() -> PathBuf {
     crate::credentials::default_credentials_path().with_file_name(".navigator-workspace")
 }
 
-fn remembered(record: &Path) -> Option<PathBuf> {
-    let path = PathBuf::from(std::fs::read_to_string(record).ok()?.trim());
-    path.is_absolute().then_some(path)
+/// One folder per line. No folders leaves no record.
+fn record(path: &Path, folders: &BTreeSet<PathBuf>) -> Result<()> {
+    if folders.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        };
+    }
+    let lines: Option<Vec<&str>> = folders.iter().map(|folder| folder.to_str()).collect();
+    let lines = lines.context("a shared folder path is not UTF-8")?;
+    Ok(std::fs::write(path, lines.join("\n"))?)
+}
+
+fn remembered(record: &Path) -> Vec<PathBuf> {
+    std::fs::read_to_string(record)
+        .unwrap_or_default()
+        .lines()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .collect()
 }
 
 /// Find the shared drive `name` in Google Drive for desktop. Drive adds a dated
@@ -158,19 +253,25 @@ mod tests {
     }
 
     #[test]
-    fn only_an_absolute_folder_is_remembered() {
+    fn absolute_folders_are_remembered_until_none_are_named() {
         let home = tempfile::tempdir().unwrap();
-        let record = home.path().join("record");
-        assert_eq!(remembered(&record), None);
-        std::fs::write(&record, "relative").unwrap();
-        assert_eq!(remembered(&record), None);
-        std::fs::write(&record, home.path().to_str().unwrap()).unwrap();
-        assert_eq!(remembered(&record).as_deref(), Some(home.path()));
+        let path = home.path().join("record");
+        assert!(remembered(&path).is_empty());
+        std::fs::write(&path, "relative").unwrap();
+        assert!(remembered(&path).is_empty());
+        let folders = BTreeSet::from([home.path().join("a"), home.path().join("b")]);
+        record(&path, &folders).unwrap();
+        assert_eq!(remembered(&path), Vec::from_iter(folders));
+        for _ in 0..2 {
+            record(&path, &BTreeSet::new()).unwrap();
+            assert!(!path.exists());
+        }
+        assert!(record(home.path(), &BTreeSet::new()).is_err());
     }
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn the_firm_folder_is_used_and_remembered_until_a_root_is_configured() {
+    async fn each_firm_uses_its_own_folder_until_a_root_is_configured() {
         use crate::projects::test_login::{answer, signed_in};
 
         let server = wiremock::MockServer::start().await;
@@ -180,56 +281,67 @@ mod tests {
         std::env::remove_var(WORKSPACE_ROOT_ENV);
         let host = server.uri();
         let host = Some(host.as_str());
-        let firms = |names: &[&str]| {
-            serde_json::Value::from_iter(
-                names
-                    .iter()
-                    .map(|name| serde_json::json!({"slug": "example", "shared_folder": name})),
-            )
-        };
-
-        answer(&server, "GET", "/app/api/firm-libraries", 200, firms(&[])).await;
+        let [first, second, unnamed] = [1, 2, 3].map(Uuid::from_u128);
+        let firms = serde_json::json!([
+            {"firm_id": first, "slug": "first", "shared_folder": "Example Team"},
+            {"firm_id": second, "slug": "second", "shared_folder": "Other Team"},
+            {"firm_id": unnamed, "slug": "unnamed", "shared_folder": null},
+        ]);
+        let route = "/app/api/firm-libraries";
+        answer(&server, "GET", route, 200, firms).await;
         let fallback = home.path().join("Navigator");
-        assert_eq!(for_host(None, host, true).await.unwrap(), fallback);
-
-        server.reset().await;
-        answer(
-            &server,
-            "GET",
-            "/app/api/firm-libraries",
-            200,
-            firms(&["Example Team"]),
-        )
-        .await;
-        let error = for_host(None, host, true).await.unwrap_err();
-        assert!(
-            error.to_string().contains("no shared drive named"),
-            "{error}"
-        );
         let cloud = home.path().join("Library/CloudStorage");
         let drive = shared_drive(&cloud, "GoogleDrive-a@example.com", "Example Team");
-        assert_eq!(for_host(None, host, false).await.unwrap(), drive);
+
+        let roots = for_host(None, host, false).await.unwrap();
+        assert_eq!(roots.for_firm(Some(first)).unwrap(), drive);
+        assert_eq!(roots.for_firm(Some(unnamed)).unwrap(), fallback);
+        assert_eq!(roots.for_firm(None).unwrap(), fallback);
+        let missing = roots.for_firm(Some(second)).unwrap_err().to_string();
+        assert!(missing.contains("\"Other Team\""), "{missing}");
+        assert_eq!(roots.all(), std::slice::from_ref(&drive));
         assert_eq!(
             selected(None).unwrap(),
             fallback,
             "a preview records nothing"
         );
-        assert_eq!(for_host(None, host, true).await.unwrap(), drive);
+
+        for_host(None, host, true).await.unwrap();
         assert_eq!(selected(None).unwrap(), drive);
-        assert_eq!(for_host(Some(&cloud), host, true).await.unwrap(), cloud);
-        std::env::set_var(WORKSPACE_ROOT_ENV, "Work");
-        let work = home.path().join("Work");
-        assert_eq!(for_host(None, host, true).await.unwrap(), work);
-        std::env::remove_var(WORKSPACE_ROOT_ENV);
+
+        let other = shared_drive(&cloud, "GoogleDrive-a@example.com", "Other Team");
+        std::fs::create_dir_all(other.join("sample-matter")).unwrap();
+        std::fs::create_dir_all(&fallback).unwrap();
+        let roots = for_host(None, host, true).await.unwrap();
+        assert_eq!(roots.for_firm(Some(second)).unwrap(), other);
+        assert_eq!(roots.all().len(), 3);
+        assert_eq!(selected(None).unwrap(), fallback);
+        assert_eq!(searched(None).unwrap().len(), 3);
+        assert_eq!(
+            checkout("sample-matter").unwrap(),
+            other.join("sample-matter")
+        );
+        assert_eq!(checkout("absent").unwrap(), fallback.join("absent"));
 
         server.reset().await;
-        let two = firms(&["Example Team", "Other Team"]);
-        answer(&server, "GET", "/app/api/firm-libraries", 200, two).await;
-        let error = for_host(None, host, true).await.unwrap_err();
-        assert!(
-            error.to_string().contains("more than one shared folder"),
-            "{error}"
+        answer(&server, "GET", route, 200, serde_json::json!([])).await;
+        let roots = for_host(None, host, true).await.unwrap();
+        assert_eq!(roots.all(), [fallback]);
+        assert_eq!(
+            searched(None).unwrap().len(),
+            1,
+            "a cleared folder is forgotten"
         );
+
+        let elsewhere = home.path().join("elsewhere");
+        let roots = for_host(Some(&elsewhere), host, true).await.unwrap();
+        assert_eq!(roots.for_firm(Some(first)).unwrap(), elsewhere);
+        std::env::set_var(WORKSPACE_ROOT_ENV, &elsewhere);
+        assert_eq!(
+            for_host(None, host, true).await.unwrap().all(),
+            std::slice::from_ref(&elsewhere)
+        );
+        assert_eq!(searched(None).unwrap(), [elsewhere]);
     }
 
     #[test]
