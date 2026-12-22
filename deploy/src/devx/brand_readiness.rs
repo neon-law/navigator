@@ -20,10 +20,9 @@
 //! (`cargo run -p hudson -- ops brand-readiness --deployment <name>`), not a
 //! wait-until-ready gate.
 //!
-//! Every admitted production host must show its own `og:site_name` — the same
-//! marker `features/tests/brand_routing.rs` and `server/tests/routes.rs`
-//! already grep for. Staging has no public home page, so its host must redirect
-//! to sign-in.
+//! Every admitted host must show its own `og:site_name` — the same marker
+//! `features/tests/brand_routing.rs` and `server/tests/routes.rs` already
+//! grep for.
 
 use std::process::Command;
 
@@ -91,8 +90,8 @@ pub(crate) enum Verdict {
     /// Retained for readiness compatibility with deployments that still have
     /// a held-out registry entry.
     UnexpectedlyLive,
-    /// An apex did not redirect to its own brand's canonical host, or the
-    /// staging home page did not redirect to sign-in.
+    /// An apex either did not redirect or redirected somewhere other than
+    /// its own brand's canonical host.
     RedirectFailure,
     /// A registered host answered with a status this check has no other
     /// bucket for.
@@ -189,19 +188,14 @@ pub(crate) fn release_targets(public_host: &str, staging: bool) -> Vec<(BrandKey
         .collect()
 }
 
-/// Where the staging deployment sends `GET /`: it has no public home page.
-const STAGING_HOME_REDIRECT: &str = "/auth/login";
-
 /// Check one registered host: a real TLS handshake and HTTP `GET /` through
-/// the ordinary trust store, then the brand-appropriate expectation — an
-/// admitted brand's own `og:site_name` at `200`, or on staging the `303` to
-/// sign-in.
+/// the ordinary trust store. An admitted brand must serve its own
+/// `og:site_name` at `200`.
 pub(crate) fn check_host<R: CommandRunner>(
     runner: &mut R,
     key: BrandKey,
     host: &'static str,
     expected_site_name: &str,
-    staging: bool,
     timeout_secs: u32,
 ) -> HostReport {
     let url = format!("https://{host}/");
@@ -229,22 +223,6 @@ pub(crate) fn check_host<R: CommandRunner>(
         };
     }
     let status = parse_status_code(&outcome.stdout);
-    if staging {
-        let location = parse_header(&outcome.stdout, "location");
-        let ready = status == Some(303) && location == Some(STAGING_HOME_REDIRECT);
-        return HostReport {
-            key,
-            name: host,
-            verdict: if ready {
-                Verdict::Ready
-            } else {
-                Verdict::RedirectFailure
-            },
-            detail: format!(
-                "expected 303 to {STAGING_HOME_REDIRECT}, got status {status:?} location {location:?}"
-            ),
-        };
-    }
     if key.is_live() {
         if status == Some(200) && declares_brand(&outcome.stdout, expected_site_name) {
             return HostReport {
@@ -367,14 +345,7 @@ pub(crate) fn run_with<R: CommandRunner>(
                 .resolve_branding(&views::brand::DEFAULT_BRANDING)
                 .firm
                 .site_name;
-            check_host(
-                runner,
-                key,
-                host,
-                expected_site_name,
-                cfg.staging,
-                timeout_secs,
-            )
+            check_host(runner, key, host, expected_site_name, timeout_secs)
         })
         .collect();
     // Each apex redirects to its key's own `www` host, so the environment
@@ -635,7 +606,6 @@ mod tests {
             BrandKey::Neon,
             "navigator.example.invalid",
             "Neon Law",
-            false,
             10,
         );
         assert_eq!(report.verdict, Verdict::Ready);
@@ -655,51 +625,9 @@ mod tests {
                 BrandKey::GuiebShook,
                 "www.guiebshook.com",
                 "Guieb & Shook",
-                false,
                 10,
             );
             assert_eq!(report.verdict, Verdict::Ready, "{body}");
-        }
-    }
-
-    fn staging_home(status: u16, location: &str) -> CommandOutcome {
-        CommandOutcome {
-            exit_code: Some(0),
-            stdout: format!("HTTP/2 {status} \r\nlocation: {location}\r\n\r\n"),
-            stderr: String::new(),
-        }
-    }
-
-    #[test]
-    fn the_staging_home_page_must_redirect_to_sign_in() {
-        for (outcome, staging, verdict) in [
-            (staging_home(303, "/auth/login"), true, Verdict::Ready),
-            (
-                staging_home(303, "/elsewhere"),
-                true,
-                Verdict::RedirectFailure,
-            ),
-            (
-                ok_headers_and_body(500, "boom"),
-                true,
-                Verdict::RedirectFailure,
-            ),
-            (
-                staging_home(303, "/auth/login"),
-                false,
-                Verdict::WrongBrandContent,
-            ),
-        ] {
-            let mut runner = ScriptedRunner::new(vec![outcome]);
-            let report = check_host(
-                &mut runner,
-                BrandKey::Neon,
-                "www.neonlaw.com",
-                "Neon Law",
-                staging,
-                10,
-            );
-            assert_eq!(report.verdict, verdict, "{}", report.detail);
         }
     }
 
@@ -714,7 +642,6 @@ mod tests {
             BrandKey::Neon,
             "navigator.example.invalid",
             "Neon Law",
-            false,
             10,
         );
         assert_eq!(report.verdict, Verdict::WrongBrandContent);
@@ -722,16 +649,17 @@ mod tests {
 
     #[test]
     fn a_live_brand_returning_a_non_200_fails() {
-        let mut runner = ScriptedRunner::new(vec![ok_headers_and_body(500, "internal error")]);
-        let report = check_host(
-            &mut runner,
-            BrandKey::Neon,
-            "navigator.example.invalid",
-            "Neon Law",
-            false,
-            10,
-        );
-        assert_eq!(report.verdict, Verdict::WrongBrandContent);
+        for status in [303, 500] {
+            let mut runner = ScriptedRunner::new(vec![ok_headers_and_body(status, "")]);
+            let report = check_host(
+                &mut runner,
+                BrandKey::Neon,
+                views::brand::STAGING_HOST,
+                "Neon Law",
+                10,
+            );
+            assert_eq!(report.verdict, Verdict::WrongBrandContent, "{status}");
+        }
     }
 
     #[test]
@@ -742,7 +670,6 @@ mod tests {
             BrandKey::Daybridge,
             "www.daybridgedivorce.com",
             "Guieb & Shook P.C.",
-            false,
             10,
         );
         assert_eq!(report.verdict, Verdict::WrongBrandContent);
@@ -759,7 +686,6 @@ mod tests {
             BrandKey::Daybridge,
             "www.daybridgedivorce.com",
             "Guieb & Shook P.C.",
-            false,
             10,
         );
         assert_eq!(report.verdict, Verdict::Ready);
@@ -773,7 +699,6 @@ mod tests {
             BrandKey::Daybridge,
             "www.daybridgedivorce.com",
             "Guieb & Shook P.C.",
-            false,
             10,
         );
         assert_eq!(report.verdict, Verdict::WrongBrandContent);
@@ -789,7 +714,6 @@ mod tests {
                 BrandKey::Neon,
                 "navigator.example.invalid",
                 "Neon Law",
-                false,
                 10,
             );
             assert_eq!(report.verdict, Verdict::Unreachable, "exit {exit_code}");
@@ -804,7 +728,6 @@ mod tests {
             BrandKey::Neon,
             "navigator.example.invalid",
             "Neon Law",
-            false,
             10,
         );
         assert_eq!(report.verdict, Verdict::Timeout);
@@ -826,7 +749,6 @@ mod tests {
                 BrandKey::Neon,
                 "navigator.example.invalid",
                 "Neon Law",
-                false,
                 10,
             );
             assert_eq!(
@@ -852,7 +774,6 @@ mod tests {
             BrandKey::Neon,
             "navigator.example.invalid",
             "Neon Law",
-            false,
             10,
         );
         check_apex_redirect(&mut runner, BrandKey::Neon, 10);
@@ -901,14 +822,10 @@ mod tests {
     /// One call per served host, then one apex redirect per live key among
     /// them, scripted in that order.
     fn ready_script(public_host: &str) -> Vec<CommandOutcome> {
-        let staging = views::brand::is_staging_host(public_host);
-        let targets = release_targets(public_host, staging);
+        let targets = release_targets(public_host, views::brand::is_staging_host(public_host));
         let mut outcomes: Vec<CommandOutcome> = targets
             .iter()
             .map(|(key, _)| {
-                if staging {
-                    return staging_home(303, "/auth/login");
-                }
                 let name = key
                     .resolve_branding(&views::brand::DEFAULT_BRANDING)
                     .firm

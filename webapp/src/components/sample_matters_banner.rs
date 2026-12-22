@@ -51,10 +51,11 @@ pub const SAMPLE_MATTERS_BANNER_ID: &str = "sample-matters-banner";
 pub fn SampleMattersBanner() -> Element {
     rsx! {
         div { id: SAMPLE_MATTERS_BANNER_ID, class: "sample-matters-banner",
-            strong { class: "sample-matters-banner__label", "Sample matters" }
+            strong { class: "sample-matters-banner__label", "Simulated matters" }
             span { class: "sample-matters-banner__body",
                 "Every client, case, and document on this deployment is invented for
-                 demonstration. This is purposefully a demo environment."
+                 demonstration. This site provides no legal advice. For legal advice, contact "
+                a { href: "https://www.guiebshook.com/contact", "Guieb & Shook P.C." }
             }
         }
     }
@@ -97,18 +98,17 @@ mod tests {
         dioxus_ssr::render(&dom)
     }
 
-    /// The banner says the two things a reader needs: that every record on the
-    /// page was invented, and that the deployment carrying them is a demo on
-    /// purpose. The second sentence is the one that matters — "sample" alone is
-    /// jargon a visitor can read past.
     #[test]
-    fn the_banner_says_the_matters_are_invented_and_the_deployment_is_a_demo() {
+    fn the_banner_discloses_simulated_matters_and_links_to_the_law_firm() {
         let out = html();
-        assert!(out.contains("Sample matters"), "{out}");
-        assert!(
-            out.contains("invented for") && out.contains("purposefully a demo environment"),
-            "the banner must say outright that this deployment is a demo: {out}"
-        );
+        for text in [
+            "Simulated matters",
+            "invented for",
+            "This site provides no legal advice. For legal advice, contact",
+            r#"<a href="https://www.guiebshook.com/contact">Guieb &#38; Shook P.C.</a>"#,
+        ] {
+            assert!(out.contains(text), "missing {text}: {out}");
+        }
     }
 
     /// The id is the hook the browser walkthrough looks for, so it is asserted
