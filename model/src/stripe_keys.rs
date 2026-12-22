@@ -7,7 +7,30 @@ use strum::{Display, EnumString};
 #[strum(serialize_all = "lowercase")]
 pub enum Account {
     Nevada,
+    California,
+    Washington,
     Operating,
+}
+
+impl Account {
+    /// Every account a Firm can key, state IOLTAs first.
+    pub const ALL: [Self; 4] = [
+        Self::Nevada,
+        Self::California,
+        Self::Washington,
+        Self::Operating,
+    ];
+
+    /// The state IOLTA account with its own Stripe keys, by two-letter state.
+    #[must_use]
+    pub fn for_state(state: &str) -> Option<Self> {
+        match state {
+            "NV" => Some(Self::Nevada),
+            "CA" => Some(Self::California),
+            "WA" => Some(Self::Washington),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Display, EnumString)]

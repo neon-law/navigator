@@ -78,7 +78,7 @@ async fn exercise_advance() {
     std::env::set_var(
         "NAVIGATOR_STRIPE_TRUST_ROUTES",
         json!([
-            {"firm":firm,"state":"NV","account":"acct_AdvanceState","dedicated_nevada":true}
+            {"firm":firm,"state":"NV","account":"acct_AdvanceState","dedicated":true}
         ])
         .to_string(),
     );

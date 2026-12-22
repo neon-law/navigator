@@ -41,7 +41,7 @@ pub struct OperatingRequest {
     pub reason: String,
 }
 
-/// The reason recorded for an invoice of earned work, which collects into Operating without asking.
+/// The reason recorded when a lawyer sends an invoice of earned work to Operating without giving one.
 pub const EARNED_WORK: &str = "Earned work: time worked and expenses the firm paid";
 
 /// The retained audit record of one Operating approval.
