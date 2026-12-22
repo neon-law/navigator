@@ -53,7 +53,7 @@ impl IntegrationProvider {
 /// view builds its "create a secret" choices from this rather than a
 /// hand-kept second list, so a new kind cannot be added to the enum without
 /// also appearing there.
-pub const ALL_KINDS: [IntegrationSecretKind; 15] = [
+pub const ALL_KINDS: [IntegrationSecretKind; 21] = [
     IntegrationSecretKind::MercuryReadToken,
     IntegrationSecretKind::SlackBotToken,
     IntegrationSecretKind::NotionToken,
@@ -69,6 +69,12 @@ pub const ALL_KINDS: [IntegrationSecretKind; 15] = [
     IntegrationSecretKind::StripeNevadaWebhookSecret,
     IntegrationSecretKind::StripeOperatingWebhookSecret,
     IntegrationSecretKind::SlackSigningSecret,
+    IntegrationSecretKind::StripeCaliforniaAppKey,
+    IntegrationSecretKind::StripeCaliforniaPublishableKey,
+    IntegrationSecretKind::StripeCaliforniaWebhookSecret,
+    IntegrationSecretKind::StripeWashingtonAppKey,
+    IntegrationSecretKind::StripeWashingtonPublishableKey,
+    IntegrationSecretKind::StripeWashingtonWebhookSecret,
 ];
 
 /// Typed Firm API credentials and provider webhook verification keys.
@@ -98,6 +104,12 @@ pub enum IntegrationSecretKind {
     /// The Slack app signing secret that verifies an inbound interactivity
     /// callback came from the Firm's own Slack app (LAW-714).
     SlackSigningSecret,
+    StripeCaliforniaAppKey,
+    StripeCaliforniaPublishableKey,
+    StripeCaliforniaWebhookSecret,
+    StripeWashingtonAppKey,
+    StripeWashingtonPublishableKey,
+    StripeWashingtonWebhookSecret,
 }
 
 pub fn stripe_mode() -> Result<Mode, SecretStoreError> {
@@ -130,12 +142,18 @@ impl IntegrationSecretKind {
             (Account::Operating, KeyKind::Secret) => Self::StripeOperatingAppKey,
             (Account::Nevada, KeyKind::Webhook) => Self::StripeNevadaWebhookSecret,
             (Account::Operating, KeyKind::Webhook) => Self::StripeOperatingWebhookSecret,
+            (Account::California, KeyKind::Publishable) => Self::StripeCaliforniaPublishableKey,
+            (Account::California, KeyKind::Secret) => Self::StripeCaliforniaAppKey,
+            (Account::California, KeyKind::Webhook) => Self::StripeCaliforniaWebhookSecret,
+            (Account::Washington, KeyKind::Publishable) => Self::StripeWashingtonPublishableKey,
+            (Account::Washington, KeyKind::Secret) => Self::StripeWashingtonAppKey,
+            (Account::Washington, KeyKind::Webhook) => Self::StripeWashingtonWebhookSecret,
         }
     }
 
     #[must_use]
     pub fn stripe_slot(self) -> Option<(Account, KeyKind)> {
-        [Account::Nevada, Account::Operating]
+        Account::ALL
             .into_iter()
             .flat_map(|account| {
                 [KeyKind::Publishable, KeyKind::Secret, KeyKind::Webhook]
@@ -174,6 +192,12 @@ impl IntegrationSecretKind {
             Self::StripeNevadaWebhookSecret => "stripe_nevada_webhook_secret",
             Self::StripeOperatingWebhookSecret => "stripe_operating_webhook_secret",
             Self::SlackSigningSecret => "slack_signing_secret",
+            Self::StripeCaliforniaAppKey => "stripe_california_app_key",
+            Self::StripeCaliforniaPublishableKey => "stripe_california_publishable_key",
+            Self::StripeCaliforniaWebhookSecret => "stripe_california_webhook_secret",
+            Self::StripeWashingtonAppKey => "stripe_washington_app_key",
+            Self::StripeWashingtonPublishableKey => "stripe_washington_publishable_key",
+            Self::StripeWashingtonWebhookSecret => "stripe_washington_webhook_secret",
         }
     }
 
@@ -193,7 +217,13 @@ impl IntegrationSecretKind {
             | Self::StripeNevadaPublishableKey
             | Self::StripeOperatingPublishableKey
             | Self::StripeNevadaWebhookSecret
-            | Self::StripeOperatingWebhookSecret => IntegrationProvider::Stripe,
+            | Self::StripeOperatingWebhookSecret
+            | Self::StripeCaliforniaAppKey
+            | Self::StripeCaliforniaPublishableKey
+            | Self::StripeCaliforniaWebhookSecret
+            | Self::StripeWashingtonAppKey
+            | Self::StripeWashingtonPublishableKey
+            | Self::StripeWashingtonWebhookSecret => IntegrationProvider::Stripe,
         }
     }
 }
@@ -609,16 +639,19 @@ pub async fn revoke_twilio_auth_token_by_ref(
     }
 }
 
-/// A state trust destination. Nevada can use its dedicated Firm credential.
-/// Other states use an explicitly configured connected account on the Firm's Stripe platform.
+/// A state trust destination. A state with its own Stripe account (Nevada,
+/// California, Washington) uses that account's dedicated Firm credential;
+/// any other state uses a connected account on the Firm's Stripe platform.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustRoute {
     firm: Uuid,
     pub state: String,
     pub account: String,
-    #[serde(default)]
-    pub dedicated_nevada: bool,
+    /// The route uses the state account's own Firm credential.
+    /// `dedicated_nevada` is the spelling deployed routes carried first.
+    #[serde(default, alias = "dedicated_nevada")]
+    pub dedicated: bool,
     /// States whose matters may collect into this Nevada IOLTA while they
     /// have no trust account of their own. Only a Nevada route carries it,
     /// and a state is listed only once the Firm has confirmed that state's
@@ -630,10 +663,11 @@ pub struct TrustRoute {
 impl TrustRoute {
     #[must_use]
     pub fn credential_kind(&self) -> IntegrationSecretKind {
-        if self.dedicated_nevada {
-            IntegrationSecretKind::StripeNevadaAppKey
-        } else {
-            IntegrationSecretKind::StripeOperatingAppKey
+        match Account::for_state(&self.state) {
+            Some(account) if self.dedicated => {
+                IntegrationSecretKind::stripe(account, KeyKind::Secret)
+            }
+            _ => IntegrationSecretKind::StripeOperatingAppKey,
         }
     }
 
@@ -681,7 +715,8 @@ fn trust_routes(config: Option<&str>) -> Result<Vec<TrustRoute>, SecretStoreErro
     let mut destinations = std::collections::HashSet::new();
     let mut states = std::collections::HashSet::new();
     for route in &routes {
-        if ((route.dedicated_nevada || !route.fallback_states.is_empty()) && route.state != "NV")
+        if (route.dedicated && Account::for_state(&route.state).is_none())
+            || (!route.fallback_states.is_empty() && route.state != "NV")
             || route
                 .fallback_states
                 .iter()
@@ -830,6 +865,36 @@ mod trust_route_tests {
         ])
         .to_string();
         assert!(trust_route(Some(firm), Some("CA"), Some(&misplaced)).is_err());
+    }
+
+    #[test]
+    fn a_dedicated_state_route_bills_with_that_states_own_key() {
+        let firm = Uuid::new_v4();
+        let config = serde_json::json!([
+            {"firm": firm, "state": "NV", "account": "acct_Nevada", "dedicated_nevada": true},
+            {"firm": firm, "state": "CA", "account": "acct_California", "dedicated": true},
+            {"firm": firm, "state": "WA", "account": "acct_Washington", "dedicated": true},
+            {"firm": firm, "state": "NY", "account": "acct_Connected"},
+        ])
+        .to_string();
+        let kind = |state: &str| {
+            trust_route(Some(firm), Some(state), Some(&config))
+                .unwrap()
+                .unwrap()
+                .credential_kind()
+        };
+        assert_eq!(kind("NV"), IntegrationSecretKind::StripeNevadaAppKey);
+        assert_eq!(kind("CA"), IntegrationSecretKind::StripeCaliforniaAppKey);
+        assert_eq!(kind("WA"), IntegrationSecretKind::StripeWashingtonAppKey);
+        assert_eq!(kind("NY"), IntegrationSecretKind::StripeOperatingAppKey);
+        let keyless = serde_json::json!([
+            {"firm": firm, "state": "NY", "account": "acct_X", "dedicated": true},
+        ])
+        .to_string();
+        assert!(
+            trust_route(Some(firm), Some("NY"), Some(&keyless)).is_err(),
+            "a state with no account of its own cannot be dedicated"
+        );
     }
 }
 

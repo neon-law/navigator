@@ -514,6 +514,8 @@ fn details_card(view: &LawyerDetailView) -> Element {
                 dt { "Brand" } dd { "{view.brand_name}" }
                 dt { "Jurisdiction" }
                 dd { match &view.jurisdiction { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "Not set" } } } }
+                dt { "Trust account" }
+                dd { match &view.trust_account { Some(name) => rsx! { "{name}" }, None => rsx! { span { class: "muted", "None: trust invoices are refused" } } } }
                 if let Some(jurisdiction) = &view.onboarding_jurisdiction {
                     dt { "Onboarding jurisdiction" } dd { "{jurisdiction}" }
                 }
@@ -1473,7 +1475,8 @@ mod tests {
             entity_name: Some("Cruller LLC".into()),
             brand: "guieb-shook".into(),
             brand_name: "Guieb Shook".into(),
-            jurisdiction: Some("Nevada".into()),
+            jurisdiction: Some("California".into()),
+            trust_account: Some("CA IOLTA".into()),
             onboarding_jurisdiction: Some("CA".into()),
             description: Some("A dispute about donuts.".into()),
             client_dris: vec!["Casey Client".into()],
@@ -1548,7 +1551,8 @@ mod tests {
             "A dispute about donuts.",
             "Cruller LLC",
             "Guieb Shook",
-            "Nevada",
+            "<dt>Jurisdiction</dt><dd>California</dd>",
+            "<dt>Trust account</dt><dd>CA IOLTA</dd>",
             "<dt>Onboarding jurisdiction</dt><dd>CA</dd>",
             r#"datetime="2026-01-02T03:04:05Z" data-local"#,
             "Casey Client",

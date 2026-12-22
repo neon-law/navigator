@@ -106,7 +106,6 @@ pub fn app_destinations(role: ViewerRole) -> Vec<AppNavLink> {
         destinations.push(AppNavLink::new("Home", APP_TEAM_HREF));
     }
     destinations.push(AppNavLink::new("Projects", APP_PROJECTS_HREF));
-    destinations.push(AppNavLink::new("Chat", crate::assistant_chat::PATH));
     if role.is_firm_tier() {
         destinations.push(AppNavLink::new("Inbox", crate::inbox::INBOX_PATH));
     }
@@ -528,7 +527,6 @@ mod tests {
             [
                 "Home",
                 "Projects",
-                "Chat",
                 "Inbox",
                 "Notations",
                 "Purchases",
@@ -544,7 +542,6 @@ mod tests {
                 "Deadlines",
                 "Tasks",
                 "Projects",
-                "Chat",
                 "Inbox",
                 "Contacts",
                 "Documents",

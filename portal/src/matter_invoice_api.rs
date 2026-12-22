@@ -209,8 +209,8 @@ pub(crate) struct DraftInput {
     /// A retainer or deposit: unearned money, which collects into trust.
     #[serde(default)]
     advance: bool,
-    /// Where the payment lands. Unset, an invoice of earned work collects into Operating and an advance
-    /// into trust.
+    /// Where the payment lands. Unset, every invoice collects into the matter's state IOLTA; Operating is an
+    /// explicit exception for earned work.
     #[serde(default)]
     account: Option<Account>,
     #[serde(default)]
@@ -402,12 +402,8 @@ fn destination(
     ),
     InvoiceError,
 > {
-    // Billed work is earned when invoiced, so it belongs to the firm: Operating unless it is an advance.
-    let account = input.account.unwrap_or(if input.advance {
-        Account::Trust
-    } else {
-        Account::Operating
-    });
+    // Every invoice collects into the matter's state IOLTA; Operating is an explicit exception.
+    let account = input.account.unwrap_or(Account::Trust);
     let operating = existing.map_or(account == Account::Operating, |invoice| {
         invoice.destination.as_deref() == Some("operating")
     });
@@ -1363,10 +1359,19 @@ mod tests {
             serde_json::json!({"account": "trust", "operating_reason": "not operating"}),
         );
         assert!(destination(None, &with_reason, Some(route())).is_err());
-        // Invoiced work is earned: unset, it collects into Operating even when a trust route exists.
+        // Unset, a work invoice collects into the state IOLTA; with no route it is refused, never Operating.
         let (chosen, request) =
             destination(None, &base_input(serde_json::json!({})), Some(route())).unwrap();
-        assert!(chosen.is_none());
+        assert!(chosen.is_some());
+        assert!(request.is_none());
+        assert!(destination(None, &base_input(serde_json::json!({})), None).is_err());
+        let (chosen, request) = destination(
+            None,
+            &base_input(serde_json::json!({"account": "operating"})),
+            Some(route()),
+        )
+        .unwrap();
+        assert!(chosen.is_none(), "an explicit Operating exception");
         assert_eq!(request.unwrap().reason, invoice_destinations::EARNED_WORK);
         // An advance is unearned, so unset it collects into trust.
         let (chosen, request) = destination(

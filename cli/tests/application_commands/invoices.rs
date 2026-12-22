@@ -363,11 +363,12 @@ async fn invoices_are_drafted_into_their_account_sent_on_review_and_closed_with_
         let bare = LiveSite::start(Some(bare_firm), None, true).await;
         with_client(&bare).await;
         refused(&bare, &["invoice", "create", "--account", "trust", "--line", "Work=100"], "no trust account");
-        // Billed work is earned, so any firm lawyer's draft collects into
-        // Operating unasked; an advance never does.
+        // Unset, a draft of billed work asks for trust too. Any firm lawyer
+        // may name Operating for earned work; an advance never collects there.
         let colleague = LiveSite::start(Some(bare_firm), None, false).await;
         with_client(&colleague).await;
-        let earned = colleague.json(&["invoice", "create", "--line", "Work=100"]);
+        refused(&colleague, &["invoice", "create", "--line", "Work=100"], "no trust account");
+        let earned = colleague.json(&["invoice", "create", "--line", "Work=100", "--account", "operating"]);
         assert_eq!(earned["destination"], "operating", "{earned:#}");
         refused(
             &bare,

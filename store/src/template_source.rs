@@ -65,6 +65,8 @@ pub enum TemplateSourceError {
     Composition(String),
     #[error("published Project Drafts are unavailable from the authoritative forge")]
     PublicationUnavailable,
+    #[error("Draft `{code}` is kind `{kind}`, which cannot open a Notation")]
+    UnsupportedKind { code: String, kind: String },
     #[error("template `{0}` body is not valid UTF-8")]
     NotUtf8(String),
     #[error("repo: {0}")]
@@ -180,6 +182,9 @@ impl PublishedDraftTree {
 /// Read Drafts at the tip of a Project's verified Forgejo `main`.
 /// `None` means the Project has no source on this deployment's Forgejo.
 ///
+/// A stored GitHub snapshot URL does not skip this read: the Firm's Forgejo
+/// repository named for the Project code is the publication source.
+///
 /// # Errors
 /// A configured but unreadable Project source yields an availability error.
 pub async fn forgejo_draft_tree(
@@ -187,29 +192,50 @@ pub async fn forgejo_draft_tree(
     project: &crate::projects::Project,
 ) -> Result<Option<PublishedDraftTree>, TemplateSourceError> {
     use cloud::forgejo_forge::NAVIGATOR_FORGEJO_ROOT_URL_ENV;
-    let Some((root, repository)) = std::env::var(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
+    let Some(root) = std::env::var(NAVIGATOR_FORGEJO_ROOT_URL_ENV)
         .ok()
         .and_then(|root| url::Url::parse(&root).ok())
-        .zip(
-            project
-                .repository_url
-                .as_deref()
-                .and_then(|url| url::Url::parse(url).ok()),
-        )
     else {
         return Ok(None);
     };
-    if root.origin() != repository.origin() {
-        return Ok(None);
-    }
-    let forge = crate::project_surfaces::forgejo_for_firm_from_projection(
+    let stored = project.repository_url.as_deref();
+    let on_this_forge = stored_repository_is_this_forge(&root, stored);
+    let forge = match crate::project_surfaces::forgejo_for_firm_from_projection(
         application_store,
         project.firm_id,
         |key| std::env::var(key).ok(),
     )
     .await
-    .map_err(|_| TemplateSourceError::PublicationUnavailable)?;
-    read_forgejo_drafts(&forge, &project.code, repository.as_str()).await
+    {
+        Ok(forge) => forge,
+        Err(_) if !on_this_forge => return Ok(None),
+        Err(_) => return Err(TemplateSourceError::PublicationUnavailable),
+    };
+    forgejo_drafts_for_project(&forge, &project.code, stored).await
+}
+
+fn stored_repository_is_this_forge(root: &url::Url, stored: Option<&str>) -> bool {
+    stored
+        .and_then(|url| url::Url::parse(url).ok())
+        .is_some_and(|repository| repository.origin() == root.origin())
+}
+
+/// Read Drafts from the stored Forgejo URL when it is this forge, otherwise
+/// look the Project up by code so a GitHub snapshot URL still opens the
+/// authoritative Draft.
+async fn forgejo_drafts_for_project(
+    forge: &cloud::ForgejoForge,
+    code: &str,
+    stored_repository: Option<&str>,
+) -> Result<Option<PublishedDraftTree>, TemplateSourceError> {
+    if let Some(url) = stored_repository.filter(|url| forge.verify_repository_url(code, url)) {
+        return read_forgejo_drafts(forge, code, url).await;
+    }
+    match forge.lookup(code, false).await {
+        Ok(Some(repo)) => read_forgejo_drafts(forge, code, &repo.url).await,
+        Ok(None) => Ok(None),
+        Err(_) => Err(TemplateSourceError::PublicationUnavailable),
+    }
 }
 
 async fn read_forgejo_drafts(
@@ -520,6 +546,16 @@ fn validate_draft_with_clauses(
     contents: String,
     clauses: &[rules::clauses::LibraryClause],
 ) -> Result<String, TemplateSourceError> {
+    if let Some(kind) = rules::frontmatter::extract(&contents)
+        .and_then(|frontmatter| rules::frontmatter::field(frontmatter, "kind"))
+    {
+        if rules::kind::Kind::parse(&kind).is_some_and(|parsed| !parsed.is_notation()) {
+            return Err(TemplateSourceError::UnsupportedKind {
+                code: code.to_string(),
+                kind,
+            });
+        }
+    }
     // Validate with the same rule set `navigator project gate` runs for a
     // template — the notation set over the canonical question registry, less
     // the rules that need a checkout on disk (`rules::CHECKOUT_ONLY_RULE_CODES`, which
@@ -668,4 +704,112 @@ mod publication_tests {
         .await
         .is_err());
     }
+
+    #[tokio::test]
+    async fn a_github_snapshot_url_still_reads_the_forgejo_draft_by_project_code() {
+        let server = MockServer::start().await;
+        let sha = "b".repeat(40);
+        let repo = "/api/v1/repos/synthetic-firm/example-project";
+        let public_url = format!("{}/synthetic-firm/example-project", server.uri());
+        let forge =
+            cloud::ForgejoForge::new(&server.uri(), "synthetic-firm", "synthetic-token").unwrap();
+        Mock::given(method("GET"))
+            .and(path(repo))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "name": "example-project", "html_url": public_url,
+                "private": true, "owner": { "login": "synthetic-firm" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/branches/main")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "commit": { "id": sha } })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/contents/drafts")))
+            .and(query_param("ref", &sha))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!([{ "name": "declaration.md", "type": "file" }]),
+                ),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/contents/templates")))
+            .and(query_param("ref", &sha))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let draft = "---\nkind: declaration\n---\nExample.\n";
+        Mock::given(method("GET"))
+            .and(path(format!("{repo}/raw/drafts/declaration.md")))
+            .and(query_param("ref", &sha))
+            .respond_with(ResponseTemplate::new(200).set_body_string(draft))
+            .mount(&server)
+            .await;
+        let tree = super::forgejo_drafts_for_project(
+            &forge,
+            "example-project",
+            Some("https://github.com/neon-law/example-project"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(tree.draft("declaration").unwrap(), (draft.into(), sha));
+    }
+
+    #[tokio::test]
+    async fn a_github_snapshot_without_a_forgejo_repository_is_not_a_publication_error() {
+        let server = MockServer::start().await;
+        let forge =
+            cloud::ForgejoForge::new(&server.uri(), "synthetic-firm", "synthetic-token").unwrap();
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/synthetic-firm/example-project"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let tree = super::forgejo_drafts_for_project(
+            &forge,
+            "example-project",
+            Some("https://github.com/neon-law/example-project"),
+        )
+        .await
+        .unwrap();
+        assert!(tree.is_none());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stored_github_urls_are_not_this_deployments_forgejo() {
+    let root = url::Url::parse("https://git.example.test").unwrap();
+    assert!(stored_repository_is_this_forge(
+        &root,
+        Some("https://git.example.test/firm/matter")
+    ));
+    assert!(!stored_repository_is_this_forge(
+        &root,
+        Some("https://github.com/neon-law/matter")
+    ));
+    assert!(!stored_repository_is_this_forge(&root, None));
+}
+
+#[cfg(test)]
+#[test]
+fn a_content_page_kind_cannot_register_as_a_notation_template() {
+    let error = validate_draft("blog", "---\nkind: post\n---\nHello.\n".into()).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TemplateSourceError::UnsupportedKind { ref code, ref kind }
+                if code == "blog" && kind == "post"
+        ),
+        "{error}"
+    );
 }

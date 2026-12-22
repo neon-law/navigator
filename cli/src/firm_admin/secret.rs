@@ -152,6 +152,8 @@ impl Command {
         // Stripe's public route aliases are fixed. The credential travels in the request body.
         let stripe_route = match target.account.context("pass --account for Stripe")? {
             Account::Nevada => "stripe/nevada",
+            Account::California => "stripe/california",
+            Account::Washington => "stripe/washington",
             Account::Operating => "stripe/operating",
         };
         let kind = target.kind.context("pass --kind for Stripe")?;

@@ -144,7 +144,11 @@ async fn git_fixture() -> anyhow::Result<(Prepared, Vec<u8>)> {
         .await;
     Mock::given(method("GET"))
         .and(path("/api/v1/orgs/fixture/repos"))
-        .respond_with(ResponseTemplate::new(200).set_body_json([repository]))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-total-count", "1")
+                .set_body_json([repository]),
+        )
         .mount(&server)
         .await;
     let forge = ForgejoForge::new(&server.uri(), "fixture", "synthetic")?;

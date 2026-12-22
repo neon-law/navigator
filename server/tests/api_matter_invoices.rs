@@ -78,7 +78,7 @@ async fn exercise_advance() {
     std::env::set_var(
         "NAVIGATOR_STRIPE_TRUST_ROUTES",
         json!([
-            {"firm":firm,"state":"NV","account":"acct_AdvanceState","dedicated_nevada":true}
+            {"firm":firm,"state":"NV","account":"acct_AdvanceState","dedicated":true}
         ])
         .to_string(),
     );
@@ -334,25 +334,17 @@ async fn mount_replay_stripe(
     let writes = Arc::new(Mutex::new(BTreeSet::new()));
     Mock::given(matchers::method("GET"))
         .and(matchers::path("/v1/account"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"acct_BatchFixture"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"acct_AdvanceState"})))
         .mount(stripe)
         .await;
-    Mock::given(matchers::method("POST"))
-        .and(matchers::path("/v1/customers"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"id":"cus_BatchFixture","livemode":false})),
-        )
-        .expect(1)
-        .mount(stripe)
-        .await;
+    // The advance already made this client's Customer on the trust account; each attempt reads it back.
     Mock::given(matchers::method("GET"))
-        .and(matchers::path("/v1/customers/cus_BatchFixture"))
+        .and(matchers::path("/v1/customers/cus_AdvanceFixture"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "id":"cus_BatchFixture", "livemode":false, "name":"Synthetic Client",
+            "id":"cus_AdvanceFixture", "livemode":false, "name":"Synthetic Client",
             "email":"advance@example.test", "metadata":{"navigator_person_id":client}
         })))
-        .expect(1)
+        .expect(2)
         .mount(stripe)
         .await;
     let invoices = Arc::clone(&writes);

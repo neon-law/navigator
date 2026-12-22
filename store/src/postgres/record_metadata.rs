@@ -203,6 +203,7 @@ pub(crate) fn columns(name: &str) -> Option<&'static [&'static str]> {
             "value",
             "source",
             "authored_by_person_id",
+            "expires_at",
             "inserted_at",
             "updated_at",
         ]),

@@ -8924,3 +8924,7 @@ $$;
 CREATE TRIGGER claim_member_birth_date_event_immutable
     BEFORE UPDATE OR DELETE ON claim_member_birth_date_event
     FOR EACH ROW EXECUTE FUNCTION reject_claim_member_birth_date_event_mutation();
+
+-- Migration: 20261222140000_answer_expires_at.sql
+-- Optional freshness bound on an Answer. A Project Answer past this instant is asked again.
+ALTER TABLE answer ADD COLUMN expires_at TIMESTAMPTZ;

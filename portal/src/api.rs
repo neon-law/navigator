@@ -13864,7 +13864,7 @@ impl IntoResponse for ApiError {
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({
                     "error": "not_found",
-                    "message": format!("No template `{code}` in this matter's repo or the firm catalog.")
+                    "message": crate::project_notation::missing_template_message(&code)
                 })),
             )
                 .into_response(),
@@ -13876,9 +13876,33 @@ impl IntoResponse for ApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(serde_json::json!({
                     "error": "draft_source_unavailable",
-                    "message": "Published Drafts could not be read from the Project's authoritative Forgejo repository. Check Project source access and retry navigator site notation create."
+                    "message": crate::project_notation::publication_unavailable_message()
                 })),
             ).into_response(),
+            Self::CreateNotation(crate::project_notation::CreateProjectNotationError::Session(
+                workflows::NotationSessionError::TemplateSource(
+                    store::template_source::TemplateSourceError::TemplateNotFound { code },
+                ),
+            )) => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error": "not_found",
+                    "message": crate::project_notation::missing_forgejo_draft_message(&code)
+                })),
+            )
+                .into_response(),
+            Self::CreateNotation(crate::project_notation::CreateProjectNotationError::Session(
+                workflows::NotationSessionError::TemplateSource(
+                    store::template_source::TemplateSourceError::UnsupportedKind { code, kind },
+                ),
+            )) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({
+                    "error": "unsupported_kind",
+                    "message": crate::project_notation::unsupported_kind_message(&code, &kind)
+                })),
+            )
+                .into_response(),
             // The matter's first notation must be the engagement that opens it.
             Self::CreateNotation(crate::project_notation::CreateProjectNotationError::Session(
                 workflows::NotationSessionError::EngagementMustBeFirst { code, kind },
@@ -15553,6 +15577,32 @@ mod tests {
                 ApiError::CreateNotation(Create::Session(Session::TemplateNotFound("nda".into()))),
                 StatusCode::NOT_FOUND,
                 "not_found",
+            ),
+            (
+                ApiError::CreateNotation(Create::Session(Session::TemplateSource(
+                    Source::TemplateNotFound {
+                        code: "declaration".into(),
+                    },
+                ))),
+                StatusCode::NOT_FOUND,
+                "not_found",
+            ),
+            (
+                ApiError::CreateNotation(Create::Session(Session::TemplateSource(
+                    Source::PublicationUnavailable,
+                ))),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "draft_source_unavailable",
+            ),
+            (
+                ApiError::CreateNotation(Create::Session(Session::TemplateSource(
+                    Source::UnsupportedKind {
+                        code: "blog".into(),
+                        kind: "post".into(),
+                    },
+                ))),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported_kind",
             ),
             (
                 ApiError::CreateNotation(Create::Session(Session::EngagementMustBeFirst {

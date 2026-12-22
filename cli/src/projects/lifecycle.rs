@@ -726,9 +726,9 @@ pub(crate) fn published_draft_changed_since(
 }
 
 pub(crate) fn published_draft(root: &Path, relative: &str) -> Result<remote::PublishedDraft> {
-    let remote = "origin";
+    let remote = draft_publication_remote(root)?;
     let main = format!("{remote}/main");
-    git_text(root, &["fetch", "--no-tags", remote, "main"])
+    git_text(root, &["fetch", "--no-tags", &remote, "main"])
         .with_context(|| format!("refresh published Project Draft from {main}"))?;
     let commit_sha = git_text(root, &["rev-parse", "FETCH_HEAD"])?;
     let object = format!("{commit_sha}:{relative}");
@@ -746,6 +746,49 @@ pub(crate) fn published_draft(root: &Path, relative: &str) -> Result<remote::Pub
         "local {relative} differs from {main}; publish the Draft before opening its Notation"
     );
     Ok(remote::PublishedDraft { source, commit_sha })
+}
+
+/// The remote that publishes this checkout's Drafts: Forgejo when `origin` is
+/// GitHub's public snapshot, otherwise `origin`.
+fn draft_publication_remote(root: &Path) -> Result<String> {
+    let names = git_text(root, &["remote"])?;
+    let remotes: Vec<(String, String)> = names
+        .lines()
+        .filter(|name| !name.is_empty())
+        .map(|name| git_text(root, &["remote", "get-url", name]).map(|url| (name.to_string(), url)))
+        .collect::<Result<_>>()?;
+    let origin_is_github = remotes
+        .iter()
+        .find(|(name, _)| name == "origin")
+        .is_some_and(|(_, url)| github_remote(url));
+    if !origin_is_github {
+        return Ok("origin".into());
+    }
+    if let Some((name, _)) = remotes
+        .iter()
+        .find(|(name, url)| name == "forgejo" && !github_remote(url))
+        .or_else(|| {
+            remotes
+                .iter()
+                .find(|(name, url)| name != "origin" && !github_remote(url))
+        })
+    {
+        return Ok(name.clone());
+    }
+    anyhow::bail!(
+        "origin is GitHub; add the Project's authoritative Forgejo remote before opening a Notation"
+    )
+}
+
+fn github_remote(url: &str) -> bool {
+    url.starts_with("git@github.com:")
+        || url.starts_with("git@ssh.github.com:")
+        || url::Url::parse(url).is_ok_and(|parsed| {
+            matches!(
+                (parsed.scheme(), parsed.host_str()),
+                ("https", Some("github.com")) | ("ssh", Some("github.com" | "ssh.github.com"))
+            )
+        })
 }
 
 fn has_signed_pointer(root: &Path, kind: &str) -> Result<bool> {
@@ -1140,6 +1183,74 @@ mod tests {
         .unwrap();
         let changed = require_template_matches_main(root.path(), ONBOARDING).unwrap_err();
         assert!(changed.to_string().contains("differs from origin/main"));
+    }
+
+    #[test]
+    fn a_published_draft_compares_against_forgejo_when_origin_is_github() {
+        let root = tempfile::tempdir().unwrap();
+        init_project_repository(root.path(), ONBOARDING);
+        git_ok(
+            root.path(),
+            &["clone", "--quiet", "--bare", ".origin.git", ".forgejo.git"],
+        );
+        std::fs::write(
+            root.path().join(".git/info/exclude"),
+            ".origin.git/\n.forgejo.git/\n",
+        )
+        .unwrap();
+        git_ok(root.path(), &["remote", "add", "forgejo", ".forgejo.git"]);
+        let draft = template_path(root.path(), ONBOARDING).unwrap();
+        std::fs::write(
+            &draft,
+            "---\nkind: declaration\ntitle: Forgejo Letter\n---\n",
+        )
+        .unwrap();
+        git_ok(
+            root.path(),
+            &["commit", "--quiet", "-am", "Publish the Draft"],
+        );
+        git_ok(root.path(), &["push", "--quiet", "forgejo", "main"]);
+        git_ok(
+            root.path(),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/neon-law/acme.git",
+            ],
+        );
+
+        let published = require_template_matches_main(root.path(), ONBOARDING).unwrap();
+        assert_eq!(published.source, std::fs::read_to_string(&draft).unwrap());
+
+        std::fs::write(&draft, "---\nkind: letter\ntitle: Local edit\n---\n").unwrap();
+        let changed = require_template_matches_main(root.path(), ONBOARDING).unwrap_err();
+        let message = changed.to_string();
+        assert!(message.contains("differs from forgejo/main"), "{message}");
+        assert!(
+            !message.contains("origin/main"),
+            "GitHub origin is not the publication source: {message}"
+        );
+    }
+
+    #[test]
+    fn a_github_origin_without_a_forgejo_remote_cannot_prove_publication() {
+        let root = tempfile::tempdir().unwrap();
+        init_project_repository(root.path(), ONBOARDING);
+        git_ok(
+            root.path(),
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://github.com/neon-law/acme.git",
+            ],
+        );
+        let error = require_template_matches_main(root.path(), ONBOARDING).unwrap_err();
+        assert!(
+            error.to_string().contains("authoritative Forgejo remote"),
+            "{error}"
+        );
     }
 
     /// LAW-530: a run opened from one published revision is stale once its

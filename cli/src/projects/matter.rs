@@ -233,7 +233,7 @@ pub fn with_office_defaults(matter: &mut Matter, manifest_contents: &str, jurisd
     let Ok(Some(office)) = crate::letterhead::office_for_project(
         parsed.brand.as_deref(),
         parsed.host.as_deref(),
-        jurisdiction,
+        parsed.office_selector(jurisdiction),
     ) else {
         return;
     };
@@ -253,12 +253,12 @@ pub fn with_office_defaults(matter: &mut Matter, manifest_contents: &str, jurisd
 }
 
 /// `Y019`'s warning for a pleading whose declared counsel address is in a
-/// different state from its `jurisdiction:` — a Washington paper about to
-/// go out with the Nevada office. `None` when they agree, or when either
-/// does not name a two-letter state.
+/// different state from the letterhead's Firm Office — `project.firm_office`
+/// when named, else the pleading's `jurisdiction:`. `None` when they agree,
+/// or when either does not name a two-letter state.
 #[must_use]
 pub fn counsel_state_mismatch(file: &Path, contents: &str) -> Option<String> {
-    let jurisdiction = jurisdiction_of(contents);
+    let pleading = jurisdiction_of(contents);
     let state_code = |text: &str| -> Option<String> {
         let code = text
             .rsplit(',')
@@ -268,13 +268,16 @@ pub fn counsel_state_mismatch(file: &Path, contents: &str) -> Option<String> {
             .to_string();
         (code.len() == 2 && code.chars().all(|c| c.is_ascii_uppercase())).then_some(code)
     };
-    let jurisdiction = state_code(&jurisdiction)?;
-    let (_, matter) = declared(&find_manifest(file)?).ok()?;
+    let path = find_manifest(file)?;
+    let manifest = std::fs::read_to_string(&path).ok()?;
+    let parsed = manifest::parse(&manifest).ok()?;
+    let office = state_code(parsed.office_selector(&pleading))?;
+    let (_, matter) = declared(&path).ok()?;
     let declared = state_code(matter.counsel.address.last()?)?;
-    (declared != jurisdiction).then(|| {
+    (declared != office).then(|| {
         format!(
-            "matter.counsel.address is in {declared}, but this pleading's jurisdiction is \
-             {jurisdiction}; remove the address to print the Firm's {jurisdiction} office, or \
+            "matter.counsel.address is in {declared}, but the letterhead office is \
+             {office}; remove the address to print the Firm's {office} office, or \
              correct it"
         )
     })
@@ -718,6 +721,39 @@ mod tests {
         assert!(!caption.contains("office:"), "{caption}");
     }
 
+    /// A Project that names a Firm Office fills counsel from that office,
+    /// even when the pleading's `jurisdiction:` is another state.
+    #[test]
+    fn counsel_s_office_defaults_to_the_project_s_firm_office() {
+        let (dir, notice) = washington_tree(NAMED_COUNSEL, "WA");
+        let manifest = dir.path().join("navigator.yaml");
+        let text = std::fs::read_to_string(&manifest).unwrap().replacen(
+            "  name:",
+            "  firm_office: NV\n  name:",
+            1,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let matter = super::read(&manifest, "WA").expect("the named office fills counsel");
+        assert!(
+            matter.counsel.address.last().unwrap().contains("NV"),
+            "{:?}",
+            matter.counsel.address
+        );
+        assert!(
+            !matter
+                .counsel
+                .address
+                .iter()
+                .any(|line| line.contains("WA")),
+            "{:?}",
+            matter.counsel.address
+        );
+        let caption =
+            super::caption_for(&notice, &std::fs::read_to_string(&notice).unwrap()).unwrap();
+        assert!(caption.contains("office: Reno, NV 89523"), "{caption}");
+        assert!(!caption.contains("Vancouver, WA"), "{caption}");
+    }
+
     /// LAW-329: a pleading whose counsel block names only the lawyer takes
     /// the Firm's office in the pleading's jurisdiction — never the Nevada
     /// default when a Washington office exists — and a jurisdiction with no
@@ -757,8 +793,10 @@ mod tests {
         assert!(refused.contains("matter.counsel.address"), "{refused}");
     }
 
-    /// LAW-329: a declared counsel address in another state than the
-    /// pleading's jurisdiction is a warning; an agreeing one is not.
+    /// A declared counsel address in another state than the letterhead's
+    /// Firm Office is a warning; an agreeing one is not. The pleading's
+    /// `jurisdiction:` is not the comparison when `project.firm_office` names
+    /// the office.
     #[test]
     fn a_counsel_address_in_another_state_is_named() {
         let nevada = format!(
@@ -768,7 +806,7 @@ mod tests {
         let contents = std::fs::read_to_string(&notice).unwrap();
         let message = super::counsel_state_mismatch(&notice, &contents).expect("a mismatch");
         assert!(
-            message.contains("in NV") && message.contains("is WA"),
+            message.contains("in NV") && message.contains("WA"),
             "{message}"
         );
 
@@ -778,6 +816,35 @@ mod tests {
         let (_dir, notice) = washington_tree(NAMED_COUNSEL, "WA");
         let contents = std::fs::read_to_string(&notice).unwrap();
         assert_eq!(super::counsel_state_mismatch(&notice, &contents), None);
+
+        let (dir, notice) = washington_tree(&nevada, "WA");
+        let manifest = dir.path().join("navigator.yaml");
+        let text = std::fs::read_to_string(&manifest).unwrap().replacen(
+            "  name:",
+            "  firm_office: NV\n  name:",
+            1,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let contents = std::fs::read_to_string(&notice).unwrap();
+        assert_eq!(super::counsel_state_mismatch(&notice, &contents), None);
+
+        let washington = format!(
+            "{NAMED_COUNSEL}    address:\n      - 1111 Main St\n      - Vancouver, WA 98660\n"
+        );
+        let (dir, notice) = washington_tree(&washington, "WA");
+        let manifest = dir.path().join("navigator.yaml");
+        let text = std::fs::read_to_string(&manifest).unwrap().replacen(
+            "  name:",
+            "  firm_office: NV\n  name:",
+            1,
+        );
+        std::fs::write(&manifest, text).unwrap();
+        let contents = std::fs::read_to_string(&notice).unwrap();
+        let message = super::counsel_state_mismatch(&notice, &contents).expect("a mismatch");
+        assert!(
+            message.contains("in WA") && message.contains("NV"),
+            "{message}"
+        );
     }
 
     /// A blank bar number is filled from the signed-in lawyer's admission in

@@ -80,8 +80,9 @@ ci_matter_content_denied if {
     input.path[2] == "calendars"
 }
 
-# An Assistant Chat belongs to the actual signed-in Person. Even the
-# deployment-wide admin bypass cannot admit automation or a matter preview.
+# `/app/chat` only redirects a signed-in Person to the Inbox; the Assistant Chat
+# lives under `/portal/chat`. Even the deployment-wide admin bypass cannot admit
+# automation here.
 private_chat_path if {
     input.path[0] == "app"
     input.path[1] == "chat"
@@ -93,23 +94,9 @@ private_chat_session_denied if {
 }
 
 route_allow if {
-    input.path == ["app", "chat"]
-    input.method in {"GET", "POST"}
-    is_authenticated(input.session)
-}
-
-route_allow if {
     private_chat_path
-    count(input.path) == 3
+    count(input.path) <= 3
     input.method == "GET"
-    is_authenticated(input.session)
-}
-
-route_allow if {
-    private_chat_path
-    count(input.path) == 4
-    input.path[3] == "turns"
-    input.method == "POST"
     is_authenticated(input.session)
 }
 
@@ -1530,6 +1517,16 @@ route_allow if {
     count(input.path) == 3
     input.path[0] == "app"
     input.path[1] == "client"
+    is_authenticated(input.session)
+}
+
+# One conversation in that workspace's Inbox page, under the same handler rule.
+route_allow if {
+    input.method == "GET"
+    count(input.path) == 4
+    input.path[0] == "app"
+    input.path[1] == "client"
+    input.path[2] == "inbox"
     is_authenticated(input.session)
 }
 

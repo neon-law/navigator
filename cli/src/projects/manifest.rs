@@ -77,6 +77,7 @@ const PROJECT_KEYS: &[&str] = &[
     "client_dri",
     "drive_folder_id",
     "esignature_retainer",
+    "firm_office",
     "jurisdiction",
     "host",
     "lawyer_dri",
@@ -98,6 +99,7 @@ const HANDLE_KEYS: &[&str] = &[
     "shared_notion_page",
     "calendar_id",
     "drive_folder_id",
+    "firm_office",
     "jurisdiction",
 ];
 
@@ -213,6 +215,8 @@ pub struct Manifest {
     pub esignature_retainer: Option<EsignatureRetainer>,
     /// The Project’s governing jurisdiction code.
     pub jurisdiction: Option<String>,
+    /// The Firm Office this matter prints, as a two-letter state code.
+    pub firm_office: Option<String>,
     pub no_live_row: Option<serde_yaml::Value>,
     pub allowed_hosts: BTreeMap<String, String>,
     pub allowed_links: BTreeMap<String, String>,
@@ -257,6 +261,16 @@ impl Manifest {
                 brand.unwrap_or("none"),
             )),
         }
+    }
+
+    /// The Firm Office a notation prints: `project.firm_office` when named,
+    /// else the notation's jurisdiction.
+    #[must_use]
+    pub fn office_selector<'a>(&'a self, jurisdiction: &'a str) -> &'a str {
+        self.firm_office
+            .as_deref()
+            .filter(|code| !code.is_empty())
+            .unwrap_or(jurisdiction)
     }
 }
 
@@ -1116,7 +1130,9 @@ fn lint_handle(path: &Path, key: &str, value: &serde_yaml::Value) -> Vec<Manifes
         | "shared_slack_channel"
         | "shared_notion_page" => is_https_url(&value),
         "legal_plan" => true,
-        "jurisdiction" => value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_uppercase()),
+        "jurisdiction" | "firm_office" => {
+            value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_uppercase())
+        }
         "calendar_id" => model::projects::is_valid_calendar_id(&value),
         "drive_folder_id" => model::projects::is_valid_drive_folder_id(&value),
         _ => false,
@@ -1252,6 +1268,7 @@ pub fn parse(contents: &str) -> Result<Manifest, String> {
             .map(parse_esignature_retainer)
             .transpose()?,
         jurisdiction: values("jurisdiction")?,
+        firm_office: values("firm_office")?,
         no_live_row: mapping.get("no_live_row").cloned(),
         allowed_hosts: parse_reason_map(mapping, "allowed_hosts")?,
         allowed_links: parse_reason_map(mapping, "allowed_links")?,
@@ -1549,6 +1566,26 @@ mod tests {
         assert!(!lint_contents(Path::new(FILE), source)
             .iter()
             .any(|finding| finding.message.contains("jurisdiction")));
+    }
+
+    #[test]
+    fn a_project_firm_office_is_read_from_the_project_mapping() {
+        let source = "project:\n  host: navigator.example.test\n  name: sample-matter\n  \
+             firm_office: NV\n";
+        let manifest = parse(source).unwrap();
+        assert_eq!(manifest.firm_office.as_deref(), Some("NV"));
+        assert_eq!(manifest.office_selector("WA"), "NV");
+        assert!(!lint_contents(Path::new(FILE), source)
+            .iter()
+            .any(|finding| finding.message.contains("firm_office")));
+        assert!(lint_contents(
+            Path::new(FILE),
+            "project:\n  host: navigator.example.test\n  name: sample-matter\n  firm_office: nv\n",
+        )
+        .iter()
+        .any(|finding| finding
+            .message
+            .contains("`project.firm_office` has the wrong shape")));
     }
 
     #[test]

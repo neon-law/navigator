@@ -227,7 +227,7 @@ async fn document_verbs_send_one_command_to_the_projects_document_door() {
             "\"changed\": true",
         ),
         (
-            vec!["retire", &id, "--yes-retire"],
+            vec!["retire", &id, "--yes-retire", "--no-checkout"],
             "POST",
             "/delete",
             Some(json!({"manual": true})),
@@ -260,9 +260,12 @@ async fn document_verbs_send_one_command_to_the_projects_document_door() {
         "{}",
         preview.stdout
     );
-    site.navigator(&retire)
+    site.navigator(&[&retire[..], &["--no-checkout"]].concat())
         .await
         .refused(2, "pass --yes-retire");
+    site.navigator(&[&retire[..], &["--yes-retire"]].concat())
+        .await
+        .refused(2, "--no-checkout");
     let sweep = ["site", "document", "slugless", "--project", "sample"];
     site.navigator(&[&sweep[..], &["--dry-run"]].concat())
         .await

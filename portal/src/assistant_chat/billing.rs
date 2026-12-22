@@ -12,7 +12,7 @@ use crate::agent_router::{AgentRouter, RouterError, Step, TokenUsage, Turn};
 
 const OUT_OF_CREDIT: &str =
     "Your Workspace Credit is too low for another request. Top up from Profile to continue.";
-const OUT_OF_ALLOWANCE: &str =
+pub(super) const OUT_OF_ALLOWANCE: &str =
     "Your Daily Chat Allowance is too low for another request. It resets at midnight Pacific time.";
 
 #[derive(Clone, Copy)]

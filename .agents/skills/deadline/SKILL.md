@@ -84,7 +84,7 @@ navigator project deadline create \
   --category internal \
   --source lawyer \
   --source-document <document id> \
-  --owner <lawyer DRI person id> \
+  --owner <lawyer DRI email or Person id> \
   --internal-lead-days 7 \
   --client-lead-days 3 \
   --visibility client
