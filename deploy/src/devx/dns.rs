@@ -2332,4 +2332,27 @@ mod tests {
         assert!(calls[0].url.contains("/certificates/letsencrypt"));
         assert!(calls[1].url.contains("/certificates/letsencrypt/1/issue"));
     }
+
+    #[test]
+    fn the_provider_needs_a_token_and_an_account_from_the_environment() {
+        let keys = ["DNS_SIMPLE", "DNSIMPLE_API_TOKEN", "DNS_ACCT"];
+        let previous = keys.map(std::env::var_os);
+        for key in keys {
+            std::env::remove_var(key);
+        }
+        let no_token = DnsimpleProvider::from_env().err().map(|e| e.to_string());
+        std::env::set_var("DNSIMPLE_API_TOKEN", "example-value");
+        let no_account = DnsimpleProvider::from_env().err().map(|e| e.to_string());
+        std::env::set_var("DNS_ACCT", "1010");
+        let complete = DnsimpleProvider::from_env().is_ok();
+        for (key, value) in keys.into_iter().zip(previous) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        assert!(no_token.is_some_and(|message| message.contains("DNS_SIMPLE")));
+        assert!(no_account.is_some_and(|message| message.contains("DNS_ACCT")));
+        assert!(complete);
+    }
 }

@@ -455,4 +455,56 @@ mod tests {
         assert_eq!(critical, 0);
         assert!(text.contains("0 job(s), 0 workload(s) inspected"));
     }
+
+    /// `run` reads pods, jobs and deployments through `kubectl` on `PATH`.
+    #[test]
+    fn the_doctor_reads_three_kinds_through_kubectl_and_fails_on_a_wedged_job() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = tempfile::tempdir().unwrap();
+        let d = bin.path().display().to_string();
+        let script = r#"#!/bin/sh
+echo "$*" >> 'DIR/log'
+if [ -f 'DIR/refuse' ]; then echo 'forbidden' >&2; exit 1; fi
+if [ -f "DIR/$4.json" ]; then cat "DIR/$4.json"; else echo '{"items":[]}'; fi
+"#;
+        let kubectl = bin.path().join("kubectl");
+        std::fs::write(&kubectl, script.replace("DIR", &d)).unwrap();
+        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let previous = std::env::var_os("PATH");
+        std::env::set_var("PATH", format!("{d}:/bin:/usr/bin"));
+
+        let healthy = super::run("example");
+        std::fs::write(
+            bin.path().join("jobs.json"),
+            r#"{"items":[{"metadata":{"name":"stuck-trigger"},"status":{"active":1,"startTime":"2020-01-01T00:00:00Z"}}]}"#,
+        )
+        .unwrap();
+        let wedged = super::run("example");
+        std::fs::write(bin.path().join("jobs.json"), "not json").unwrap();
+        let garbled = super::run("example");
+        std::fs::write(bin.path().join("refuse"), "").unwrap();
+        let refused = super::run("example");
+        match previous {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+
+        healthy.expect("an empty namespace has no findings");
+        assert_eq!(wedged.unwrap_err().to_string(), "1 critical finding(s)");
+        assert_eq!(
+            garbled.unwrap_err().to_string(),
+            "parsing kubectl get jobs json"
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "kubectl get pods failed: forbidden"
+        );
+        let log = std::fs::read_to_string(bin.path().join("log")).unwrap();
+        assert!(
+            log.starts_with(
+                "-n example get pods -o json\n-n example get jobs -o json\n-n example get deployments -o json\n"
+            ),
+            "{log}"
+        );
+    }
 }

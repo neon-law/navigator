@@ -509,4 +509,40 @@ mod tests {
         assert_eq!(std::fs::read(&blocker).unwrap(), b"x");
         assert!(!destination.exists());
     }
+
+    #[test]
+    fn preflight_needs_every_tool_and_a_docker_runtime_that_answers() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let bin = tempfile::tempdir().unwrap();
+        let down = bin.path().join("down");
+        for tool in TOOLS {
+            let path = bin.path().join(tool.command);
+            let body = format!("#!/bin/sh\n[ ! -f '{}' ]\n", down.display());
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let previous = std::env::var_os("PATH");
+        std::env::set_var("PATH", format!("{}:/bin:/usr/bin", bin.path().display()));
+        let ready = preflight();
+        std::fs::write(&down, "").unwrap();
+        let stopped = preflight();
+        std::fs::remove_file(bin.path().join("kind")).unwrap();
+        let absent = preflight();
+        match previous {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+        ready.expect("every tool present and Docker answering");
+        let stopped = stopped.unwrap_err().to_string();
+        assert!(
+            stopped.starts_with("the Docker runtime is not running"),
+            "{stopped}"
+        );
+        let absent = absent.unwrap_err().to_string();
+        assert!(
+            absent.starts_with("missing required tools: kind\n"),
+            "{absent}"
+        );
+        assert!(absent.contains("  brew install kind\n"), "{absent}");
+    }
 }

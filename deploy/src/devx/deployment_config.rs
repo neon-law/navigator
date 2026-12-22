@@ -1017,4 +1017,51 @@ mod tests {
         assert!(load("example-project", "bad name").is_err());
         assert!(import(&fixture_root(), "bad/name").is_err());
     }
+
+    /// The operator verbs refuse a malformed request with their own message
+    /// before any Google call; the placeholder credential keeps discovery
+    /// off this machine.
+    #[test]
+    fn the_operator_verbs_refuse_a_malformed_request_before_any_google_call() {
+        let previous = std::env::var_os("DEVX_GCP_FAKE_TOKEN");
+        std::env::set_var("DEVX_GCP_FAKE_TOKEN", "1");
+        let mut request = synthetic_init("example");
+        request.location = "Example Region".into();
+        let location = init(request);
+        let key = secret_set(
+            "example-project",
+            "example",
+            KeySet::Web,
+            "not a key",
+            b"value",
+        );
+        let empty = secret_set(
+            "example-project",
+            "example",
+            KeySet::Web,
+            "EXAMPLE_KEY",
+            b"",
+        );
+        match previous {
+            Some(value) => std::env::set_var("DEVX_GCP_FAKE_TOKEN", value),
+            None => std::env::remove_var("DEVX_GCP_FAKE_TOKEN"),
+        }
+        assert_eq!(
+            location.unwrap_err().to_string(),
+            "--location must be a GCP location"
+        );
+        assert_eq!(
+            key.unwrap_err().to_string(),
+            "`not a key` is not a secret key name"
+        );
+        assert_eq!(
+            empty.unwrap_err().to_string(),
+            "refusing to store an empty value for EXAMPLE_KEY"
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("deployments")).unwrap();
+        let missing = import(root.path(), "missing-row").unwrap_err().to_string();
+        assert!(missing.contains("no deployment `missing-row`"), "{missing}");
+    }
 }

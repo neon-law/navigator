@@ -1590,6 +1590,119 @@ mod tests {
         }
     }
 
+    /// One whole `runner-once` invocation on an operator host: the operator's
+    /// credential comes from `git credential fill`, the cluster is `kubectl`
+    /// on `PATH`, and the loopback Forgejo confirms then forgets registration 7.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn one_invocation_registers_runs_and_removes_its_runner_and_recovery_cleans_up() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _lock = PATH_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bin = tempfile::tempdir().unwrap();
+        let d = bin.path().display().to_string();
+        let kubectl = r#"#!/bin/sh
+echo "$*" >> 'DIR/log'
+shift 4
+case "$1 $2" in
+'create -f') cat > /dev/null ;;
+'get job') if [ -f 'DIR/failed' ]; then echo '{"metadata":{"uid":"u-1"},"status":{"failed":1}}'; else echo '{"metadata":{"uid":"u-1"},"status":{"succeeded":1}}'; fi ;;
+'get namespace') echo '{"metadata":{"labels":{"navigator.neonlaw.org/runner-network-policy":"enforced","pod-security.kubernetes.io/enforce":"restricted"}}}' ;;
+'get networkpolicies') echo '{"items":[]}' ;;
+esac
+exit 0
+"#;
+        for (name, body) in [
+            ("kubectl", kubectl.replace("DIR", &d)),
+            (
+                "git",
+                "#!/bin/sh\ncat\necho password=example-value\n".to_owned(),
+            ),
+        ] {
+            let path = bin.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            let endpoint = "/api/v1/repos/example/sample/actions/runners";
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                    "id": 7, "uuid": "d012e532-c826-4e1d-adb8-58207c520f1b", "token": "synthetic-runner-token"
+                })))
+                .mount(&server)
+                .await;
+            // Each invocation reads its registration back once; the third
+            // read is the completed runner, already gone.
+            let reads = std::sync::atomic::AtomicUsize::new(0);
+            Mock::given(method("GET"))
+                .and(path(format!("{endpoint}/7")))
+                .respond_with(move |_: &wiremock::Request| {
+                    if reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                        ResponseTemplate::new(200).set_body_json(json!({
+                            "id": 7, "uuid": "d012e532-c826-4e1d-adb8-58207c520f1b",
+                            "owner_id": 0, "repo_id": 3, "ephemeral": true
+                        }))
+                    } else {
+                        ResponseTemplate::new(404)
+                    }
+                })
+                .mount(&server)
+                .await;
+            Mock::given(method("DELETE"))
+                .and(path(format!("{endpoint}/7")))
+                .respond_with(ResponseTemplate::new(204))
+                .mount(&server)
+                .await;
+            server
+        });
+        let previous = std::env::var_os("PATH");
+        std::env::set_var("PATH", format!("{d}:/bin:/usr/bin"));
+        let mut options = runner_args();
+        options.url = format!("{}/", server.uri());
+
+        std::fs::write(bin.path().join("failed"), "").unwrap();
+        let failed = run(&options);
+        std::fs::remove_file(bin.path().join("failed")).unwrap();
+        let completed = run(&options);
+        options.cleanup_registration = Some(7);
+        options.cleanup_job = Some(format!("forgejo-job-{}", uuid::Uuid::new_v4().simple()));
+        let recovered = run(&options);
+        match previous {
+            Some(path) => std::env::set_var("PATH", path),
+            None => std::env::remove_var("PATH"),
+        }
+
+        let failed = failed.unwrap_err().to_string();
+        assert!(failed.contains("one-job runner failed"), "{failed}");
+        completed.expect("a succeeded Job whose registration is gone");
+        recovered.expect("explicit recovery removes the named pair");
+        let requests = server_runtime
+            .block_on(server.received_requests())
+            .unwrap_or_default();
+        let count = |verb: &str| {
+            requests
+                .iter()
+                .filter(|request| request.method == verb)
+                .count()
+        };
+        assert_eq!((count("POST"), count("GET"), count("DELETE")), (2, 3, 3));
+        let log = std::fs::read_to_string(bin.path().join("log")).unwrap();
+        assert!(
+            log.lines()
+                .all(|line| line.starts_with("--context gke --namespace runners ")),
+            "{log}"
+        );
+        assert_eq!(log.matches(" create -f -").count(), 8, "{log}");
+        assert_eq!(log.matches(" patch job forgejo-job-").count(), 2, "{log}");
+        assert_eq!(log.matches(" delete job forgejo-job-").count(), 3, "{log}");
+        drop(server);
+        drop(server_runtime);
+    }
+
     #[test]
     fn run_stops_before_the_cluster_when_the_invocation_is_not_explicit() {
         let mut options = runner_args();

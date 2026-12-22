@@ -577,4 +577,28 @@ mod tests {
         let missing = "HTTP/2 404 \r\n";
         assert!(sign_in_detours(missing, "iep.neonlaw.com").is_err());
     }
+
+    #[test]
+    fn host_setup_stops_before_any_lookup_without_dns_credentials() {
+        let keys = ["DNS_SIMPLE", "DNSIMPLE_API_TOKEN", "DNS_ACCT"];
+        let previous = keys.map(std::env::var_os);
+        for key in keys {
+            std::env::remove_var(key);
+        }
+        let outcome = super::run(
+            &deployment("navigator.example.invalid"),
+            "www.example.invalid",
+            None,
+            true,
+            1,
+        );
+        for (key, value) in keys.into_iter().zip(previous) {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
+        let message = outcome.unwrap_err().to_string();
+        assert!(message.contains("DNS_SIMPLE"), "{message}");
+    }
 }

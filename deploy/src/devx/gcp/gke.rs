@@ -318,85 +318,70 @@ mod tests {
         for call in &calls {
             assert_eq!(
                 call.method, "SHELL",
-                "gke calls should be recorded as SHELL, got {}",
-                call.method
+                "gke calls should be recorded as SHELL, got {call:?}"
             );
         }
         assert!(
             calls[0].url.contains("compute addresses create"),
-            "step 1 static IP: {}",
-            calls[0].url
+            "step 1 static IP: {calls:?}"
         );
         assert!(
             calls[0].url.contains(&config.gateway_ip_name),
-            "step 1 mentions IP name: {}",
-            calls[0].url
+            "step 1 mentions IP name: {calls:?}"
         );
         assert!(
             calls[1].url.contains("container clusters create-auto"),
-            "step 2 cluster create: {}",
-            calls[1].url
+            "step 2 cluster create: {calls:?}"
         );
         assert!(
             calls[1].url.contains(&config.cluster_name),
-            "step 2 mentions cluster: {}",
-            calls[1].url
+            "step 2 mentions cluster: {calls:?}"
         );
         assert!(
             calls[1].url.contains("--enable-secret-manager"),
-            "step 2 enables the Secret Manager addon: {}",
-            calls[1].url
+            "step 2 enables the Secret Manager addon: {calls:?}"
         );
         assert!(
             calls[1].url.contains("--enable-private-nodes"),
-            "step 2 keeps Autopilot nodes off public IP quota: {}",
-            calls[1].url
+            "step 2 keeps Autopilot nodes off public IP quota: {calls:?}"
         );
         assert!(
             calls[1].url.contains("--monitoring SYSTEM,DEPLOYMENT"),
-            "step 2 collects only system metrics and the alerted DEPLOYMENT package: {}",
-            calls[1].url
+            "step 2 collects only system metrics and the alerted DEPLOYMENT package: {calls:?}"
         );
         assert!(
             calls[1].url.contains("--enable-fleet"),
-            "step 2 creates the Autopilot cluster as a Fleet member: {}",
-            calls[1].url
+            "step 2 creates the Autopilot cluster as a Fleet member: {calls:?}"
         );
         assert!(
             calls[1]
                 .url
                 .contains(&format!("--network {}", config.vpc_name)),
-            "step 2 attaches the deployment VPC: {}",
-            calls[1].url
+            "step 2 attaches the deployment VPC: {calls:?}"
         );
         assert!(
             calls[1]
                 .url
                 .contains(&format!("--subnetwork {}", config.subnetwork_name)),
-            "step 2 attaches the regional subnet: {}",
-            calls[1].url
+            "step 2 attaches the regional subnet: {calls:?}"
         );
         assert!(
             calls[2].url.contains("fleet config-management enable"),
-            "step 3 fleet enable: {}",
-            calls[2].url
+            "step 3 fleet enable: {calls:?}"
         );
         assert!(
             calls[3]
                 .url
                 .contains("container clusters update navigator-prod"),
-            "step 4 reconciles Fleet through the GKE cluster API: {}",
-            calls[3].url
+            "step 4 reconciles Fleet through the GKE cluster API: {calls:?}"
         );
         assert!(
             calls[3].url.contains("--enable-fleet"),
-            "step 4 enables Fleet on an existing cluster: {}",
-            calls[3].url
+            "step 4 enables Fleet on an existing cluster: {calls:?}"
         );
         assert!(
             calls[4].url.starts_with("kubectl apply"),
-            "step 5 kubectl apply: {}",
-            calls[4].url
+            "step 5 kubectl apply: {calls:?}"
         );
         let stdin = calls[4]
             .body
