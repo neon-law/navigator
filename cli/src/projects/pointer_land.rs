@@ -546,6 +546,31 @@ mod tests {
         assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
     }
 
+    /// A pointer missing from origin/main is written into the isolated
+    /// worktree and handed to the review lane; a lane that cannot deliver
+    /// leaves the pointer in the source checkout and removes the worktree.
+    #[tokio::test]
+    async fn an_undeliverable_review_keeps_the_pointer_local_and_removes_the_worktree() {
+        let remote = tempfile::tempdir().unwrap();
+        let origin = remote.path().join("origin.git");
+        let (site, _login) = bound_site(&origin).await;
+        let manifest = format!("host: {}\nproject: synthetic\n", site.uri());
+        let fixture = published(&origin, &manifest, false);
+        let root = fixture.path();
+        std::fs::create_dir_all(root.join("blobs")).unwrap();
+        std::fs::write(root.join("blobs/first.pdf.yaml"), pointer_yaml()).unwrap();
+        let error = land(root, &[PathBuf::from("blobs/first.pdf.yaml")])
+            .await
+            .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("Pointer files remain"), "{message}");
+        assert!(message.contains("resume repository push"), "{message}");
+        assert!(root.join("blobs/first.pdf.yaml").is_file());
+        let worktrees = git_text(root, &["worktree", "list", "--porcelain"]).unwrap();
+        assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
+        assert!(revision_bytes(root, "blobs/first.pdf.yaml").is_none());
+    }
+
     #[test]
     fn finishing_preserves_a_diverged_or_extra_local_change() {
         let fixture = setup();

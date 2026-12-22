@@ -552,6 +552,72 @@ mod tests {
         assert!(draft.validate().is_err());
     }
     #[test]
+    fn each_review_refusal_names_what_the_draft_is_missing() {
+        let order = json!({"role":"signed_order","id":Uuid::from_u128(2),"sha256_hex":"b".repeat(64),"page":1,"rects":[{"x":0.1,"y":0.1,"width":0.5,"height":0.1}]});
+        let base: Draft = serde_json::from_value(json!({"kind":"signed_order","title":"Synthetic order","timezone":"America/Chicago","due_on":"2030-02-01","evidence":[order]})).unwrap();
+        assert!(base.reviewed_due().is_ok());
+        let refusal = |change: &dyn Fn(&mut Draft)| {
+            let mut draft = base.clone();
+            change(&mut draft);
+            draft.reviewed_due().unwrap_err()
+        };
+        assert_eq!(
+            refusal(&|d| d.title = "x".repeat(201)),
+            "proposal title or evidence is too long"
+        );
+        assert_eq!(
+            refusal(&|d| d.title = "  ".into()),
+            "a reviewed title is required"
+        );
+        assert_eq!(
+            refusal(&|d| d.evidence[0].rects.clear()),
+            "highlight every cited page before confirmation"
+        );
+        assert_eq!(
+            refusal(&|d| d.evidence[0].role = Role::HearingNotice),
+            "these evidence roles cannot be used for this proposal kind"
+        );
+        assert_eq!(
+            refusal(&|d| {
+                d.due_on = None;
+                d.due_at = Some("2030-02-01T09:00:00-06:00".parse().unwrap());
+                d.cutoff = NaiveTime::from_hms_opt(17, 0, 0);
+            }),
+            "only a date-only deadline accepts a cutoff"
+        );
+        assert_eq!(
+            refusal(&|d| {
+                d.calendar_role = Some(CalendarRole::Hearing);
+                d.category = Some(Category::Hearing);
+            }),
+            "an appearance requires a timed start and appearance category"
+        );
+        assert_eq!(
+            refusal(&|d| {
+                d.calendar_role = Some(CalendarRole::Hearing);
+                d.category = Some(Category::Court);
+                d.due_on = None;
+                d.due_at = Some("2030-02-01T09:00:00-06:00".parse().unwrap());
+            }),
+            "a hearing role requires an appearance category"
+        );
+
+        let mut reported = base.clone();
+        reported.kind = Kind::Reported;
+        assert_eq!(
+            reported.validate(),
+            Err("a reported date must be an unverified timed hearing")
+        );
+    }
+
+    #[test]
+    fn only_authority_and_clerk_confirmation_need_a_lawyer() {
+        assert!(Role::Authority.requires_lawyer());
+        assert!(Role::ClerkConfirmation.requires_lawyer());
+        assert!(!Role::SignedOrder.requires_lawyer());
+    }
+
+    #[test]
     fn only_published_law_names_an_authority_class() {
         let calculation = |authority_kind| Calculation {
             trigger: "service".into(),

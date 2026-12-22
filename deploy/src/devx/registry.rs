@@ -246,6 +246,27 @@ mod tests {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[test]
+    fn a_registry_without_a_namespace_is_refused_before_any_request() {
+        let latest = resolve_latest_tag("registry.example", "navigator-web")
+            .unwrap_err()
+            .to_string();
+        assert!(latest.contains("is not `<host>/<namespace>`"), "{latest}");
+        assert!(latest.contains("cannot list tags"), "{latest}");
+        let digest = tag_digest("registry.example", "navigator-web", "26.10.12")
+            .unwrap_err()
+            .to_string();
+        assert!(digest.contains("cannot resolve digest"), "{digest}");
+    }
+
+    #[test]
+    fn the_registry_comes_from_its_one_environment_variable() {
+        std::env::set_var("NAVIGATOR_IMAGE_REGISTRY", TEST_REGISTRY);
+        assert_eq!(registry_from_env().unwrap(), TEST_REGISTRY);
+        std::env::remove_var("NAVIGATOR_IMAGE_REGISTRY");
+        assert!(registry_from_env().is_err());
+    }
+
     #[tokio::test]
     async fn tag_digest_uses_public_pull_token_and_returns_canonical_digest() {
         let server = MockServer::start().await;

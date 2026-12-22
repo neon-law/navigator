@@ -964,6 +964,14 @@ mod tests {
     };
     use crate::postgres::fixtures::{connect, fresh_schema};
 
+    #[test]
+    fn only_registered_reference_columns_may_carry_captured_orphans() {
+        assert!(super::reference_column("testimonial", "person_id"));
+        assert!(super::reference_column("template", "asset_id"));
+        assert!(!super::reference_column("testimonial", "asset_id"));
+        assert!(!super::reference_column("no_such_table", "person_id"));
+    }
+
     #[tokio::test]
     async fn captured_history_owns_a_table_only_after_one_exact_completed_receipt() {
         let Some((options, database)) = fresh_schema().await else {

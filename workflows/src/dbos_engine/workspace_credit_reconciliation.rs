@@ -395,4 +395,20 @@ mod tests {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn an_unlaunched_schedule_retries_its_start_until_the_token_stops_it() {
+        let dbos = DBOS::new(super::super::config(
+            "postgres://example.invalid/navigator",
+            "workspace-credit-test",
+        ));
+        let workflow: Reconciliation = dbos
+            .register_workflow(WORKFLOW, |_: NaiveDate| std::future::pending())
+            .unwrap();
+        let stop = CancellationToken::new();
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(5), schedule(workflow, stop))
+            .await
+            .unwrap();
+    }
 }

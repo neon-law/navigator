@@ -756,6 +756,54 @@ mod tests {
         assert!(matter.contains("href=\"/app/team\""));
     }
 
+    /// Two logged entries (one billable), a running timer, and one proposal awaiting the lawyer's review.
+    #[cfg(feature = "server")]
+    async fn seed_time(
+        pg: &store::postgres::PostgresDb,
+        matter: uuid::Uuid,
+        lawyer: uuid::Uuid,
+        today: chrono::NaiveDate,
+    ) {
+        use store::time_entries::{NewTimeEntry, TimeEntrySource};
+        for (minutes, billable) in [(90, true), (30, false)] {
+            store::time_entries::create(
+                pg,
+                matter,
+                lawyer,
+                &NewTimeEntry {
+                    attorney_id: lawyer,
+                    performed_on: today,
+                    minutes,
+                    description: format!("Synthetic {minutes} minutes"),
+                    activity: None,
+                    billable,
+                    rate_cents_per_hour: 20_000,
+                    source: TimeEntrySource::Manual,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        store::timers::start_timer(pg, lawyer, matter, None)
+            .await
+            .unwrap();
+        store::time_proposals::add(
+            pg,
+            matter,
+            lawyer,
+            &store::time_proposals::NewProposal {
+                request_id: uuid::Uuid::now_v7(),
+                timekeeper_id: lawyer,
+                performed_on: today,
+                minutes: 45,
+                narrative: "Synthetic proposed review".into(),
+                activity: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
     /// The dashboard totals the signed-in lawyer's own time across their matters: today, this week, the period and
     /// what is not yet invoiced, with their timer and the entries awaiting their review.
     #[cfg(feature = "server")]
@@ -766,7 +814,6 @@ mod tests {
         use store::test_support::{
             seed_firm_with_new_brand, seed_project_on_firm, uninitialized_store, with_postgres,
         };
-        use store::time_entries::{NewTimeEntry, TimeEntrySource};
         with_postgres(async {
             let db = uninitialized_store();
             let pg = store::postgres::PostgresDb::application().await.unwrap();
@@ -781,28 +828,7 @@ mod tests {
             .await
             .unwrap();
             let today = chrono::Utc::now().date_naive();
-            for (minutes, billable) in [(90, true), (30, false)] {
-                store::time_entries::create(
-                    &pg,
-                    matter.id,
-                    lawyer,
-                    &NewTimeEntry {
-                        attorney_id: lawyer,
-                        performed_on: today,
-                        minutes,
-                        description: format!("Synthetic {minutes} minutes"),
-                        activity: None,
-                        billable,
-                        rate_cents_per_hour: 20_000,
-                        source: TimeEntrySource::Manual,
-                    },
-                )
-                .await
-                .unwrap();
-            }
-            store::timers::start_timer(&pg, lawyer, matter.id, None)
-                .await
-                .unwrap();
+            seed_time(&pg, matter.id, lawyer, today).await;
 
             let view = serve(
                 ViewerRole::Admin,
@@ -831,6 +857,12 @@ mod tests {
             let html = dioxus_ssr::render_element(dashboard_body(&view));
             assert!(
                 html.contains("Dashboard matter") && html.contains("Synthetic 90 minutes"),
+                "{html}"
+            );
+            assert_eq!(view.pending.len(), 1);
+            assert_eq!(view.pending[0].minutes, 45);
+            assert!(
+                html.contains("Awaiting your review") && html.contains("Synthetic proposed review"),
                 "{html}"
             );
 

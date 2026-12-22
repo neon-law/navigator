@@ -1140,9 +1140,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        classify, content_type_of, file_document, file_preamble, move_to_trash, names_token,
-        parse_where_froms, proposed_slug, trash_root_for, Verdict,
+        classify, clean_confirmed, content_type_of, file_document, file_preamble, match_project,
+        move_to_trash, names_token, parse_where_froms, proposed_slug, scan_dir, trash_root_for,
+        Candidate, Verdict,
     };
+    use uuid::Uuid;
 
     fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
         let path = dir.join(name);
@@ -1589,5 +1591,43 @@ mod tests {
             .evidence
             .iter()
             .any(|line| line == "the filename names matter code `acme`"));
+    }
+
+    fn scanned(dir: &Path, name: &str) -> Candidate {
+        std::fs::write(dir.join(name), b"synthetic download").unwrap();
+        scan_dir(dir, None)
+            .unwrap()
+            .into_iter()
+            .find(|candidate| candidate.filename == name)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_download_names_its_matter_through_its_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut candidate = scanned(dir.path(), "statement.pdf");
+        candidate.where_froms = Some(vec!["https://portal.example.test/acme/statement".into()]);
+        let mut evidence = Vec::new();
+        let projects = [(Uuid::nil(), "acme".to_owned())];
+        assert_eq!(
+            match_project(&candidate, &projects, &mut evidence).as_deref(),
+            Some("acme")
+        );
+        assert_eq!(
+            evidence,
+            ["the provenance names matter code `acme`".to_owned()]
+        );
+    }
+
+    /// A confirmed match that has vanished is reported and fails the run,
+    /// while the others still move.
+    #[test]
+    fn a_vanished_confirmed_match_fails_the_clean() {
+        let dir = tempfile::tempdir().unwrap();
+        let trash = tempfile::tempdir().unwrap();
+        let gone = scanned(dir.path(), "gone.pdf");
+        std::fs::remove_file(dir.path().join("gone.pdf")).unwrap();
+        let error = clean_confirmed(dir.path(), &[&gone], Some(trash.path())).unwrap_err();
+        assert!(error.to_string().contains("1 confirmed matches"), "{error}");
     }
 }

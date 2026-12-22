@@ -593,7 +593,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_revision_refuses_foreign_kinds_missing_projects_and_a_stale_head() {
-        crate::test_support::with_native_application_fixture(|db, _pg| async move {
+        crate::test_support::with_native_application_fixture(|db, pg| async move {
             let project = crate::test_support::seed_project(&db, "Synthetic revision matter")
                 .await
                 .id;
@@ -665,6 +665,24 @@ mod tests {
                 .await,
                 Ok(Filed::Revision(_))
             ));
+
+            let stored = super::rows(
+                &pg,
+                "AND r.id=($1->>'id')::uuid",
+                serde_json::json!({"id": first.asset_id}),
+            )
+            .await
+            .unwrap()
+            .pop()
+            .expect("the first revision reads back");
+            assert!(matches!(
+                super::patch(&pg, stored.id, serde_json::json!({"project_id": Uuid::now_v7()})).await,
+                Err(crate::assets::AssetError::Authority(_))
+            ));
+            assert!(super::patch(&pg, Uuid::now_v7(), serde_json::json!({}))
+                .await
+                .unwrap()
+                .is_none());
         })
         .await;
     }

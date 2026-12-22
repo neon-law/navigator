@@ -208,6 +208,14 @@ mod tests {
     use super::*;
     use store::firms::{FirmMembership, NewPersonFirmRole};
     use store::jurisdictions::NewJurisdiction;
+
+    #[test]
+    fn a_storage_failure_is_reported_without_its_detail() {
+        assert!(matches!(
+            storage_error("synthetic bucket refusal"),
+            ApiError::Db(message) if message == "counsel storage is unavailable"
+        ));
+    }
     use store::persons::NewPerson;
     use store::test_support::{ensure_person, seed_firm_with_new_brand, with_required_postgres};
 

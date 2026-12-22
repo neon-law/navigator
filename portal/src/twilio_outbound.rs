@@ -437,6 +437,17 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn a_store_failure_and_an_unverified_submission_name_themselves() {
+        assert!(
+            matches!(database("synthetic refusal"), ApiError::Db(message) if message == "synthetic refusal")
+        );
+        assert!(matches!(
+            submission_unverified(),
+            ApiError::CommunicationInvalid(message) if message.contains("reuse the same request ID")
+        ));
+    }
+
     #[tokio::test]
     async fn the_mounted_voice_callback_requires_the_signed_attempt_and_retains_first_terminal_receipt(
     ) {

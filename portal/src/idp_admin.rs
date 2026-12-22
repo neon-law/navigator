@@ -303,6 +303,13 @@ impl IdentityAdminConfig {
 #[cfg(test)]
 mod tests {
     use super::IdentityAdminConfig;
+
+    #[test]
+    fn the_admin_door_is_off_without_a_project() {
+        // Nextest runs each test in its own process, so the environment is this test's alone.
+        std::env::remove_var("NAVIGATOR_GCP_PROJECT_ID");
+        assert!(IdentityAdminConfig::from_env().is_none());
+    }
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

@@ -254,6 +254,16 @@ pub fn enforce_deployment_invariants<F: Fn(&str) -> Option<String>>(
 #[cfg(test)]
 mod tests {
     use super::{enforce_deployment_invariants, AppConfig, ConfigError};
+
+    #[test]
+    fn from_env_reads_the_process_environment() {
+        // Nextest runs each test in its own process, so the environment is this test's alone.
+        std::env::set_var("PORT", "4123");
+        assert_eq!(
+            AppConfig::from_env().map(|config| config.port).ok(),
+            Some(4123)
+        );
+    }
     use cloud::workspace::NAVIGATOR_GITHUB_ORG;
     use std::collections::HashMap;
     use store::DeploymentEnvironment;

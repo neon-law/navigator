@@ -69,6 +69,16 @@ pub(crate) async fn refresh(request: Request, next: Next) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_runs_only_when_asked_for_on_a_dev_deployment() {
+        // Nextest runs each test in its own process, so the environment is this test's alone.
+        std::env::set_var("NAVIGATOR_DEV_RELOAD", "1");
+        std::env::set_var("NAVIGATOR_ENVIRONMENT", "production");
+        assert!(!enabled());
+        std::env::set_var("NAVIGATOR_ENVIRONMENT", "dev");
+        assert!(enabled());
+    }
     use axum::{routing::get, Router};
     use tower::ServiceExt;
 

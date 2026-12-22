@@ -1914,6 +1914,44 @@ mod tests {
             assert!(
                 dioxus_ssr::render_element(invoices_body(&drafts)).contains("No drafts waiting")
             );
+            let now = chrono::Utc::now();
+            store::billing_batches::insert(
+                &pg,
+                &store::billing_batches::MatterBillingBatch {
+                    id: Uuid::now_v7(),
+                    project_id: hourly.id,
+                    status: "pending".into(),
+                    reference: "Synthetic draft".into(),
+                    contact_name: "Synthetic Client".into(),
+                    contact_email: "client@example.com".into(),
+                    billed_person_id: None,
+                    stripe_account_id: None,
+                    stripe_iolta: false,
+                    trust_state: None,
+                    stripe_invoice_id: None,
+                    due_date: today + chrono::Days::new(14),
+                    first_attempted_at: None,
+                    line_items: serde_json::json!([]),
+                    total_cents: 42_000,
+                    currency: "USD".into(),
+                    entry_ids: vec![Uuid::now_v7()],
+                    cost_ids: Vec::new(),
+                    matter_invoice_id: None,
+                    destination_approval_id: None,
+                    flat_fee_cents: None,
+                    actor_id: lawyer,
+                    inserted_at: now,
+                    updated_at: now,
+                },
+            )
+            .await
+            .unwrap();
+            let waiting = as_lawyer!("", get_billing_invoices());
+            assert_eq!(waiting.drafts.len(), 1);
+            assert_eq!(
+                (waiting.drafts[0].entries, waiting.drafts[0].total_cents),
+                (1, 42_000)
+            );
 
             for which in ["which=cur", "which=prev", "which=all"] {
                 let reports = as_lawyer!(which, get_billing_reports());
@@ -1940,6 +1978,26 @@ mod tests {
                 "{html}"
             );
 
+            let owner = store::persons::find_or_create(
+                &db,
+                &store::persons::NewPerson::new("Synthetic Owner", "owner-rates@test.invalid"),
+            )
+            .await
+            .unwrap()
+            .id;
+            let every_firm = serve(
+                ViewerRole::Owner,
+                Some(owner),
+                "",
+                db.clone(),
+                get_billing_rates(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                every_firm.firms.iter().any(|f| f.id == firm),
+                "an Owner outside every firm sees each firm's rates"
+            );
             let rates = as_lawyer!("error=Refused", get_billing_rates());
             assert_eq!(rates.error.as_deref(), Some("Refused"));
             let firm_rates = rates.firms.iter().find(|f| f.id == firm).unwrap();

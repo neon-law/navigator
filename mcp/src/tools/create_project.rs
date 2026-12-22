@@ -756,6 +756,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_client_or_an_unscoped_brand_is_refused() {
+        store::test_support::with_postgres(async {
+            let application_store = crate::test_fixtures::handle();
+            let eid = seed_entity(&application_store).await;
+            let cid = seed_client(&application_store).await;
+            seed_firm_principal(&application_store).await;
+            let refusal = |arguments: serde_json::Value| {
+                let application_store = application_store.clone();
+                async move { call(&application_store, None, &arguments).await.unwrap_err() }
+            };
+            let missing = refusal(json!({
+                "name": "No Client", "code": "no-client", "entity_id": eid, "attestation": true
+            }))
+            .await;
+            assert!(
+                matches!(missing, ToolError::InvalidArguments(ref m) if m.contains("client_dri_person_id is required")),
+                "{missing:?}"
+            );
+            let unscoped = refusal(json!({
+                "name": "Branded", "code": "branded", "entity_id": eid,
+                "client_dri_person_id": cid, "attestation": true, "brand": "neon"
+            }))
+            .await;
+            assert!(
+                matches!(unscoped, ToolError::InvalidArguments(ref m) if m.contains("Firm-scoped connector")),
+                "{unscoped:?}"
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn empty_name_is_invalid() {
         store::test_support::with_postgres(async {
             let application_store = crate::test_fixtures::handle();

@@ -952,6 +952,31 @@ mod tests {
         .await;
     }
 
+    #[test]
+    fn the_schema_checker_reads_each_json_type_and_object_constraint() {
+        for (ty, accepted, refused) in [
+            ("boolean", json!(true), json!("true")),
+            ("number", json!(1.5), json!("1.5")),
+            ("integer", json!(3), json!(3.5)),
+            ("array", json!([]), json!({})),
+            ("null", json!(null), json!(0)),
+            ("tuple", json!(null), json!(null)),
+        ] {
+            let schema = json!({ "type": ty });
+            assert_eq!(schema_accepts(&schema, &accepted), ty != "tuple", "{ty}");
+            assert!(!schema_accepts(&schema, &refused), "{ty}");
+        }
+        let object =
+            json!({ "required": ["a"], "additionalProperties": false, "properties": { "a": {} } });
+        assert!(!schema_accepts(&object, &json!("not an object")));
+        assert!(!schema_accepts(&json!({ "required": [1] }), &json!({})));
+        assert!(!schema_accepts(&object, &json!({})));
+        assert!(!schema_accepts(&object, &json!({ "a": 1, "b": 2 })));
+        assert!(schema_accepts(&object, &json!({ "a": 1 })));
+        let either = json!({ "oneOf": [{ "type": "string" }, { "type": "string" }] });
+        assert!(!schema_accepts(&either, &json!("both")));
+    }
+
     /// `inputSchema` and `decode_args` accept the same objects. A string that
     /// is empty or only whitespace decodes, then the existing trim check
     /// rejects it. Anything else the schema rejects fails before a write.

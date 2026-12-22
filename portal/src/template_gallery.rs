@@ -283,6 +283,16 @@ mod tests {
     }
 
     #[test]
+    fn each_template_names_its_download_file_and_route() {
+        let first = &gallery()[0];
+        assert_eq!(first.download_filename(), "us__form_990.md");
+        assert_eq!(
+            first.download_path(),
+            format!("{}/download", first.detail_path())
+        );
+    }
+
+    #[test]
     fn gallery_leads_with_the_federal_form_990() {
         let first = &gallery()[0];
         assert_eq!(first.name, "us__form_990");

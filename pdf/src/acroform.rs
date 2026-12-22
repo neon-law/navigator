@@ -4287,4 +4287,57 @@ mod tests {
             "only the printable, checked, located box is stamped"
         );
     }
+
+    #[test]
+    fn helper_readers_cover_name_values_absent_fields_and_odd_xfa_entries() {
+        use lopdf::{Document, Object};
+        let blank = super::blank_acroform(&["choice", "empty"]);
+        let mut doc = Document::load_mem(&blank).unwrap();
+        let (_, fields) = super::locate_acroform(&doc).unwrap();
+        let choice = fields
+            .iter()
+            .find(|field| field.name == "choice")
+            .unwrap()
+            .id;
+        doc.get_object_mut(choice)
+            .and_then(Object::as_dict_mut)
+            .unwrap()
+            .set("V", Object::Name(b"Yes".to_vec()));
+        let empty = fields
+            .iter()
+            .find(|field| field.name == "empty")
+            .unwrap()
+            .id;
+        doc.get_object_mut(empty)
+            .and_then(Object::as_dict_mut)
+            .unwrap()
+            .remove(b"V");
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let values = super::read_field_values(&bytes).unwrap();
+        assert_eq!(values.get("choice").map(String::as_str), Some("Yes"));
+        assert!(!values.contains_key("empty"));
+        assert_eq!(
+            super::read_widget_appearance_state(&bytes, "absent", None),
+            None
+        );
+        assert!(!super::xfa_has_required_dynamic_render(
+            &Document::new(),
+            &Object::Integer(1)
+        ));
+    }
+
+    #[test]
+    fn a_looping_annots_reference_chain_names_no_slot() {
+        use lopdf::{dictionary, Document, Object};
+        let mut doc = Document::with_version("1.7");
+        let first = doc.new_object_id();
+        let second = doc.new_object_id();
+        doc.objects.insert(first, Object::Reference(second));
+        doc.objects.insert(second, Object::Reference(first));
+        let page = doc.add_object(dictionary! { "Type" => "Page", "Annots" => first });
+        assert!(super::annots_slot(&doc, page).is_none());
+        let other = doc.add_object(dictionary! { "Type" => "Page", "Annots" => 7 });
+        assert!(super::annots_slot(&doc, other).is_none());
+    }
 }

@@ -180,6 +180,19 @@ impl<E: EmailService + Clone> EmailService for RetryingEmail<E> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_process_environment_selects_the_capturing_backend_by_default() {
+        // Nextest runs each test in its own process, so the environment is this test's alone.
+        std::env::remove_var("NAVIGATOR_EMAIL_BACKEND");
+        assert!(super::from_env().is_ok());
+        std::env::set_var("NAVIGATOR_EMAIL_BACKEND", "sendgrid");
+        std::env::remove_var("SENDGRID_API_KEY");
+        assert!(matches!(
+            super::from_env().err(),
+            Some(super::EmailConfigError::MissingApiKey)
+        ));
+    }
+
     use super::{
         select_backend, CapturingEmail, EmailConfigError, EmailError, EmailService, OutboundEmail,
         RetryingEmail, SendReceipt, DEFAULT_FROM_EMAIL,

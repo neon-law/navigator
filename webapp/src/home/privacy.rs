@@ -174,3 +174,35 @@ fn Cloak() -> Element {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_plans_render_as_cards_that_book_through_the_contact_link() {
+        let content = HomeContent {
+            contact_href: "https://booking.example.com/privacy".into(),
+            contact_label: "Book a call".into(),
+            ..HomeContent::default()
+        };
+        let privacy = PrivacyContent {
+            monthly_label: "Monthly".into(),
+            price: "$20".into(),
+            price_term: "per month".into(),
+            annual_label: "Annual".into(),
+            annual_price: "$200".into(),
+            annual_term: String::new(),
+            annual_household_note: "Billed once a year".into(),
+            ..PrivacyContent::default()
+        };
+        let html = dioxus_ssr::render_element(PrivacyHome(PrivacyHomeProps { content, privacy }));
+        assert!(html.contains("$20") && html.contains("$200"), "{html}");
+        assert!(html.contains("Billed once a year"), "{html}");
+        assert!(
+            html.contains(r#"href="https://booking.example.com/privacy""#)
+                && html.contains("noopener noreferrer"),
+            "{html}"
+        );
+    }
+}

@@ -205,6 +205,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_well_formed_date_and_clock_marks_an_export() {
+        assert!(supported("\u{feff}[11/3/26, 9:01:00 AM] Pat: Hello"));
+        assert!(supported("11/3/2026, 21:01 - Pat: Hello"));
+        assert!(!supported("[Nov 3, 9:01 AM] Pat: Hello"));
+        assert!(!supported("[11/3/26, 9h01] Pat: Hello"));
+        assert!(!supported("[11/3, 9:01] Pat: Hello"));
+        assert!(!supported("No timestamps in this note."));
+    }
+
+    #[test]
     #[cfg(feature = "server")]
     fn filed_image_appears_between_chat_entries_and_carries_its_date_provenance() {
         let image = TimelineImage {

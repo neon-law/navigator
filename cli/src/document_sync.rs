@@ -3983,6 +3983,83 @@ mod tests {
     use std::path::Path;
     use uuid::Uuid;
 
+    /// A missing Authority copy is staged only when the archive the
+    /// deployment returns has the recorded digest and size; a mismatch or a
+    /// refused download is reported and nothing is staged for it.
+    #[tokio::test]
+    async fn an_authority_copy_is_staged_only_when_its_archive_matches() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let body: &[u8] = b"authority archive";
+        let root = tempfile::tempdir().unwrap();
+        let copy = |label: &str, sha256: String, size_bytes: i64| super::AuthorityCopy {
+            label: label.into(),
+            authority_id: Uuid::now_v7(),
+            target: root.path().join("documents/Authorities").join(label),
+            sha256,
+            size_bytes,
+            missing: true,
+        };
+        let digest = model::documents::sha256_hex(body);
+        let length = i64::try_from(body.len()).unwrap();
+        let copies = [
+            copy("matching.pdf", digest.clone(), length),
+            copy("altered.pdf", "0".repeat(64), length),
+            copy("truncated.pdf", digest, length + 1),
+            copy("refused.pdf", "0".repeat(64), length),
+        ];
+        for served in &copies[..3] {
+            Mock::given(method("GET"))
+                .and(path(format!(
+                    "/app/api/authorities/{}/archive",
+                    served.authority_id
+                )))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(body.to_vec()))
+                .mount(&server)
+                .await;
+        }
+        let client = crate::remote::DocumentClient::for_check_tests(server.uri(), Uuid::now_v7());
+        let staging = tempfile::tempdir().unwrap();
+        let (staged, unreadable) = super::stage_project_sync(&[], &copies, &client, &staging)
+            .await
+            .unwrap();
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].target, copies[0].target);
+        assert_eq!(std::fs::read(&staged[0].staged).unwrap(), body);
+        assert_eq!(unreadable.len(), 3, "{unreadable:?}");
+        assert!(unreadable[0].contains("sha256 mismatch"), "{unreadable:?}");
+        assert!(unreadable[1].contains("size mismatch"), "{unreadable:?}");
+        assert!(unreadable[2].starts_with("refused.pdf: could not read"));
+    }
+
+    /// The documents tree must be a real directory of regular files and
+    /// folders: a file in its place, a symlink, or a FIFO is refused.
+    #[test]
+    fn the_documents_tree_refuses_a_file_root_a_symlink_or_a_fifo() {
+        let root = tempfile::tempdir().unwrap();
+        let documents = root.path().join("documents");
+        std::fs::write(&documents, b"not a folder").unwrap();
+        let error = super::ensure_documents_tree_is_safe(&documents).unwrap_err();
+        assert!(error.to_string().contains("is not a directory"), "{error}");
+        std::fs::remove_file(&documents).unwrap();
+
+        std::fs::create_dir(&documents).unwrap();
+        std::os::unix::fs::symlink(root.path(), documents.join("loop")).unwrap();
+        let error = discover(&documents).unwrap_err();
+        assert!(error.to_string().contains("symlink"), "{error}");
+        std::fs::remove_file(documents.join("loop")).unwrap();
+
+        let fifo = documents.join("pipe");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let error = super::ensure_documents_tree_is_safe(&documents).unwrap_err();
+        assert!(error.to_string().contains("unsupported"), "{error}");
+    }
+
     fn onboarding_pointer(
         docusign_envelope_id: Option<Uuid>,
     ) -> store::document_pointers::DocumentPointer {

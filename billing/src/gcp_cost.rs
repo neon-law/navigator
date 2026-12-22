@@ -507,6 +507,14 @@ mod tests {
     };
     use serde_json::json;
 
+    #[tokio::test]
+    async fn a_fake_token_variable_skips_application_default_credentials() {
+        std::env::set_var("BILLING_FAKE_TOKEN", "1");
+        let provider = super::adc_token_provider().await.unwrap();
+        std::env::remove_var("BILLING_FAKE_TOKEN");
+        assert_eq!(provider.token().await.unwrap(), "unused");
+    }
+
     #[test]
     fn cost_sql_aggregates_by_service_over_the_window() {
         let sql = format_cost_sql("proj.billing_export.gcp_billing_export_v1_X", 30);

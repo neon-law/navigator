@@ -283,6 +283,52 @@ fn delete_failed(error: sqlx::Error) -> ProjectCommandError {
 mod tests {
     use super::*;
 
+    async fn assert_stale_counts_and_unretired_calendars_refuse(
+        pg: &PostgresDb,
+        project: Uuid,
+        firm: Uuid,
+        actor: Uuid,
+        preview: &ClosedPitchDeletion,
+    ) {
+        let recounted = ClosedPitchDeletion {
+            code: preview.code.clone(),
+            closed_at: preview.closed_at.clone(),
+            deadlines: preview.deadlines + 1,
+            tasks: preview.tasks,
+        };
+        assert!(matches!(
+            delete_on(pg, project, actor, Some(recounted)).await,
+            Err(ProjectCommandError::Invalid(_))
+        ));
+        sqlx::query("UPDATE project SET calendar_id='synthetic-calendar' WHERE id=$1")
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            delete_on(pg, project, actor, None).await,
+            Err(ProjectCommandError::Invalid(_))
+        ));
+        sqlx::query("UPDATE project SET calendar_id=NULL WHERE id=$1")
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+                "INSERT INTO project_calendar_retirement(project_id,firm_id,calendar_id,owner_mailbox,event_versions,content_sha256)
+                 VALUES ($1,$2,'synthetic-calendar','calendar@example.com','{}'::jsonb,repeat('0',64))",
+            ).bind(project).bind(firm).execute(pg.pool()).await.unwrap();
+        assert!(matches!(
+            delete_on(pg, project, actor, None).await,
+            Err(ProjectCommandError::Invalid(_))
+        ));
+        sqlx::query("DELETE FROM project_calendar_retirement WHERE project_id=$1")
+            .bind(project)
+            .execute(pg.pool())
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn closed_pitch_preview_rolls_back_and_delete_retains_task_audit() {
         crate::test_support::with_postgres(async {
@@ -356,7 +402,9 @@ mod tests {
                 tasks: preview.tasks,
             };
             assert!(matches!(delete_on(&pg, project, actor, Some(stale)).await, Err(ProjectCommandError::Invalid(_))));
-            delete_on(&pg, project, actor, Some(preview)).await.unwrap();
+            assert_stale_counts_and_unretired_calendars_refuse(&pg, project, firm, actor, &preview).await;
+            let application_store = crate::application_store::ApplicationStore::uninitialized();
+            delete_closed_pitch(&application_store, project, actor, Some(preview)).await.unwrap();
 
             let live: (i64, i64, i64) = sqlx::query_as(
                 "SELECT (SELECT count(*) FROM project WHERE id=$1),

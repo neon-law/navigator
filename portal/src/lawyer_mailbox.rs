@@ -183,7 +183,7 @@ async fn ingest_for_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{ingest_for_config, Config};
+    use super::{ingest, ingest_for_config, Config};
     use crate::inbound_email::{InboundAttachment, InboundEmail, SmtpEnvelope};
     use store::persons::{NewPerson, Role};
     use store::test_support::{ensure_person, with_required_postgres};
@@ -300,6 +300,20 @@ mod tests {
             .await
             .unwrap();
         assert!(ingested.is_none());
+    }
+
+    /// Without the deployment's routing variables the channel is off, so a
+    /// delivery to a lawyer address is not routed. Nextest runs each test in
+    /// its own process, so the environment is this test's alone.
+    #[tokio::test]
+    async fn an_unconfigured_deployment_routes_nothing() {
+        std::env::remove_var("NAVIGATOR_INBOX_FIRM_ID");
+        std::env::remove_var("NAVIGATOR_LAWYER_MAILBOXES");
+        assert_eq!(Config::from_env(), None);
+        let db = store::application_store::ApplicationStore::uninitialized();
+        let storage = storage().await;
+        let email = email("Client <client@example.com>", "Lawyer <lawyer@example.com>");
+        assert!(ingest(&db, &storage, &email).await.unwrap().is_none());
     }
 
     #[tokio::test]

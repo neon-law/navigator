@@ -1622,6 +1622,8 @@ mod tests {
              "decision": {"decision": "proposed", "project_id": null}, "applied": false},
             {"message": Uuid::from_u128(5), "from": "d@example.test", "subject": "Hey",
              "decision": {"decision": "left_in_inbox", "reason": null}, "applied": false},
+            {"message": Uuid::from_u128(7), "from": "f@example.test", "subject": "Filed",
+             "decision": {"decision": "already_filed", "project_id": project}, "applied": false},
             {"message": Uuid::from_u128(6), "from": "e@example.test", "subject": "Yo",
              "decision": {"decision": "deferred"}, "applied": false}
         ]);

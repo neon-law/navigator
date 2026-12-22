@@ -95,6 +95,26 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn the_daily_schedule_registers_and_stops_with_its_token() {
+        let runtime = dbos::DBOS::new(super::super::config(
+            "postgres://example.invalid/navigator",
+            "daily-cost-test",
+        ));
+        let table = ExportTable::parse(
+            "example-project.billing.export",
+            concat!("reader@", "example", ".iam.gserviceaccount.com"),
+        )
+        .unwrap();
+        let starter = register(&runtime, table).unwrap();
+        let stop = dbos::CancellationToken::new();
+        stop.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(5), starter(stop))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn retry_and_duplicate_start_share_one_daily_cost_report() {
         store::test_support::with_postgres(async {
             let pg = store::postgres::PostgresDb::application().await.unwrap();

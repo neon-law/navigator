@@ -302,7 +302,7 @@ pub async fn for_entity(
 
 #[cfg(test)]
 mod tests {
-    use super::{all, find, for_entity, for_person, grant};
+    use super::{all, find, for_entity, for_firms, for_person, grant};
     use crate::application_store::ApplicationStore;
     use uuid::Uuid;
 
@@ -359,6 +359,33 @@ mod tests {
             assert_eq!(for_entity(&db, acme).await.unwrap(), vec![tie.clone()]);
             assert_eq!(find(&db, holder, acme, "manages").await.unwrap(), Some(tie));
             assert_eq!(find(&db, holder, acme, "owns").await.unwrap(), None);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn firm_listings_hold_only_ties_attributed_to_those_firms() {
+        crate::test_support::with_postgres(async {
+            let db = ApplicationStore::uninitialized();
+            let holder = person(&db, "Firm Tie Holder").await;
+            let acme = entity(&db, "Firm Tie LLC").await;
+            let tie = grant(&db, holder, acme, "manages").await.unwrap();
+            let pg = crate::postgres::PostgresDb::application().await.unwrap();
+            let firm = Uuid::new_v4();
+            sqlx::query("INSERT INTO firm(id,name,status,slug) VALUES ($1,'Synthetic Tie Firm','active',$2)")
+                .bind(firm)
+                .bind(firm.to_string())
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE entity_role SET firm_id=$1 WHERE person_id=$2")
+                .bind(firm)
+                .bind(holder)
+                .execute(pg.pool())
+                .await
+                .unwrap();
+            assert_eq!(for_firms(&[firm]).await.unwrap(), vec![tie]);
+            assert!(for_firms(&[Uuid::new_v4()]).await.unwrap().is_empty());
         })
         .await;
     }

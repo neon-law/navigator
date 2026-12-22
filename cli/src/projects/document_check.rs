@@ -3637,6 +3637,64 @@ mod tests {
             .contains("signed engagement letter PDF"));
     }
 
+    /// An integration's finding about a live asset fails the check under that
+    /// asset's id, naming the integration and its outcome.
+    #[tokio::test]
+    async fn an_integration_finding_fails_the_check_under_its_asset() {
+        let (server, project_id, _) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        gitignore(dir.path());
+        let asset_id = Uuid::now_v7();
+        mount_integrity(
+            &server,
+            project_id,
+            serde_json::json!({
+                "assets": [],
+                "integrations": [{
+                    "asset_id": asset_id, "integration": "docusign",
+                    "outcome": "mismatch", "detail": "the envelope names another revision",
+                }],
+            }),
+        )
+        .await;
+
+        let outcome = check(dir.path(), &client(&server, project_id), true, false)
+            .await
+            .unwrap();
+
+        assert!(outcome.rejects(false), "{outcome:?}");
+        assert_eq!(outcome.errors.len(), 1, "{outcome:?}");
+        assert_eq!(outcome.errors[0].location, asset_id.to_string());
+        assert_eq!(
+            outcome.errors[0].message,
+            "docusign: mismatch: the envelope names another revision"
+        );
+    }
+
+    /// Two committed pointers for one slug (`.yaml` beside `.yml`) are both
+    /// unusable and reported, never reconciled against the live row.
+    #[test]
+    fn two_committed_pointers_for_one_slug_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = dir.path().join("blobs");
+        std::fs::create_dir_all(&blobs).unwrap();
+        let yaml = pointer_yaml(Uuid::now_v7(), SHA);
+        std::fs::write(blobs.join("twin.pdf.yaml"), &yaml).unwrap();
+        std::fs::write(blobs.join("twin.pdf.yml"), &yaml).unwrap();
+        let mut errors = Vec::new();
+        let locals = index_pointers(dir.path(), &mut errors).unwrap();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].message.contains("two committed pointers name"),
+            "{errors:?}"
+        );
+        assert_eq!(locals.len(), 1);
+        assert!(matches!(
+            locals.values().next().unwrap(),
+            Local::Unusable { .. }
+        ));
+    }
+
     /// LAW-81: a bare legacy slug and its extension-carrying twin both
     /// resolve to the same pointer key. Reconciling either one in turn would
     /// rewrite `documents/x.md.yaml` back and forth forever; the check must

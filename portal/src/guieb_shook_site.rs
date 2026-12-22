@@ -339,6 +339,20 @@ mod tests {
         dir
     }
 
+    /// The site loads only from a folder that holds `index.html`. Nextest runs
+    /// each test in its own process, so the environment is this test's alone.
+    #[test]
+    fn from_env_needs_a_folder_with_an_index_page() {
+        std::env::remove_var(SITE_DIR_ENV);
+        assert!(GuiebShookSite::from_env(sessions(), Router::new()).is_none());
+        let empty = tempfile::tempdir().unwrap();
+        std::env::set_var(SITE_DIR_ENV, empty.path());
+        assert!(GuiebShookSite::from_env(sessions(), Router::new()).is_none());
+        let site = site_dir();
+        std::env::set_var(SITE_DIR_ENV, site.path());
+        assert!(GuiebShookSite::from_env(sessions(), Router::new()).is_some());
+    }
+
     fn sessions() -> SessionStore {
         SessionStore::new(b"test-key-test-key-test-key-test-key".to_vec())
     }

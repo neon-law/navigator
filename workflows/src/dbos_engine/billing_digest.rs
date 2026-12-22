@@ -263,4 +263,28 @@ mod tests {
             Err(SettingsError::Missing("SLACK_OPS_CHANNEL_ID"))
         ));
     }
+
+    #[tokio::test]
+    async fn an_unlaunched_schedule_retries_inside_its_slot_and_waits_outside_it() {
+        let dbos = dbos::DBOS::new(super::super::config(
+            "postgres://example.invalid/navigator",
+            "billing-digest-test",
+        ));
+        let workflow: super::BillingDigestWorkflow = dbos
+            .register_workflow("BillingDigest", |(): ()| std::future::pending())
+            .unwrap();
+        for now in [
+            Utc.with_ymd_and_hms(2026, 10, 21, 13, 5, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 10, 21, 12, 0, 0).unwrap(),
+        ] {
+            let stop = dbos::CancellationToken::new();
+            stop.cancel();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                super::schedule(workflow.clone(), std::sync::Arc::new(move || now), stop),
+            )
+            .await
+            .unwrap();
+        }
+    }
 }

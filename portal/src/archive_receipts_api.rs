@@ -218,4 +218,75 @@ mod tests {
         })
         .await;
     }
+
+    async fn error_code(response: Response) -> (StatusCode, String) {
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        (
+            status,
+            value["error"].as_str().unwrap_or_default().to_owned(),
+        )
+    }
+
+    /// An unreadable deployment environment refuses before any store read, and
+    /// a deployment without a reachable receipt store answers 503 on both doors.
+    /// Nextest runs each test in its own process, so the environment is this
+    /// test's alone; a spawned task does not inherit the fixture's pool.
+    #[tokio::test]
+    async fn the_doors_answer_503_without_an_environment_or_a_store() {
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let state = crate::expense_forms::tests::api_state(db).await;
+            let person = Some(uuid::Uuid::now_v7());
+            let body = || {
+                Json(RequestReceipt {
+                    release: "26.12.20".into(),
+                    rollout_id: "synthetic-rollout".into(),
+                    phase: Phase::Post,
+                })
+            };
+            std::env::set_var(store::config::NAVIGATOR_STAGING, "sometimes");
+            let unknown = request(State(state.clone()), admin(person), body())
+                .await
+                .unwrap();
+            assert_eq!(
+                error_code(unknown).await,
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "deployment_environment_unknown".to_owned()
+                )
+            );
+
+            std::env::set_var(store::config::NAVIGATOR_STAGING, "true");
+            std::env::remove_var("NAVIGATOR_POSTGRES_HOST");
+            let detached = state.clone();
+            let (requested, read_back) = tokio::spawn(async move {
+                let requested = request(State(detached.clone()), admin(person), body())
+                    .await
+                    .unwrap();
+                let read_back = read(
+                    State(detached),
+                    admin(person),
+                    Path(("synthetic-rollout".into(), "post".into())),
+                )
+                .await
+                .unwrap();
+                (requested, read_back)
+            })
+            .await
+            .unwrap();
+            for response in [requested, read_back] {
+                assert_eq!(
+                    error_code(response).await,
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "archive_receipt_store_unavailable".to_owned()
+                    )
+                );
+            }
+        })
+        .await;
+    }
 }

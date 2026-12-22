@@ -522,6 +522,17 @@ mod tests {
         Mock, MockServer, ResponseTemplate,
     };
 
+    #[tokio::test]
+    async fn migrate_without_a_configured_database_fails_the_command() {
+        if std::env::var_os("NAVIGATOR_POSTGRES_HOST").is_some() {
+            return;
+        }
+        assert_eq!(
+            run(Uuid::nil(), None, JournalCmd::Migrate).await,
+            ExitCode::FAILURE
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_unreachable_journal_service_is_retried_then_reported() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

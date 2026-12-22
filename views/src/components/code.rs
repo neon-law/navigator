@@ -319,6 +319,21 @@ fn html_escape(value: &str) -> String {
 mod tests {
     use super::{code_block, contrast_ratio, highlight, AA_CONTRAST_FLOOR, THEME};
 
+    #[test]
+    fn contrast_lifting_skips_a_theme_without_colours_and_a_scope_without_a_foreground() {
+        use syntect::highlighting::{Theme, ThemeItem};
+        let mut bare = Theme::default();
+        bare.scopes.push(ThemeItem::default());
+        let before = bare.scopes[0].style.foreground;
+        super::raise_to_reading_contrast(&mut bare);
+        assert_eq!(bare.scopes[0].style.foreground, before);
+
+        let mut themed = THEME.clone();
+        themed.scopes.push(ThemeItem::default());
+        super::raise_to_reading_contrast(&mut themed);
+        assert_eq!(themed.scopes.last().unwrap().style.foreground, None);
+    }
+
     /// Source covering the token classes Navigator's fences actually produce:
     /// a comment, a doc comment, keywords, a string, a number, a type, a
     /// macro, and an attribute.

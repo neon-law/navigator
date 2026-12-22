@@ -805,4 +805,40 @@ mod tests {
             "{html}"
         );
     }
+
+    #[test]
+    fn two_dates_on_one_day_share_its_heading_and_show_their_times() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let mut timed = entry("Deadline", Some("court"), "/app/projects/a");
+        timed.date = today.checked_add_days(Days::new(1));
+        timed.time = Some("09:30".into());
+        timed.title = "File the synthetic brief".into();
+        let mut all_day = entry("Deadline", Some("court"), "/app/projects/a");
+        all_day.date = timed.date;
+        all_day.title = "Serve the synthetic notice".into();
+        let mut view = crate::workspace_agenda::tests::sample_agenda();
+        view.today = today;
+        view.entries = vec![timed, all_day];
+        let scoped: Vec<&Entry> = view.entries.iter().collect();
+        let carry = Carry {
+            firm: None,
+            mode: "focused",
+            assignee: "mine",
+            range: String::new(),
+            kind: "",
+            day: Some("2026-12-03".into()),
+        };
+        assert!(carry.hidden("mode").contains(&("day", "2026-12-03".into())));
+        let html =
+            dioxus_ssr::render_element(agenda_card(&view, &scoped, true, false, 7, "", &carry));
+        assert!(
+            html.contains("File the synthetic brief")
+                && html.contains("Serve the synthetic notice"),
+            "{html}"
+        );
+        assert!(
+            html.contains("9:30 AM") && html.contains("All day"),
+            "{html}"
+        );
+    }
 }

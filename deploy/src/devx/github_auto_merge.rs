@@ -817,4 +817,38 @@ mod tests {
         assert!(describe_automerge_run(Some(&run("completed", None)))
             .contains("completed without a conclusion"));
     }
+
+    /// The verb resolves its repository and token from the environment, then
+    /// reports a settled pull request without arming it.
+    #[test]
+    fn the_verb_reports_closed_draft_and_already_armed_pull_requests() {
+        let server_runtime = tokio::runtime::Runtime::new().unwrap();
+        let slug = "neon-law/example-repository".to_string();
+        let server = server_runtime.block_on(async {
+            let server = MockServer::start().await;
+            for (number, overrides) in [
+                (1, serde_json::json!({ "state": "closed" })),
+                (2, serde_json::json!({ "draft": true })),
+                (3, serde_json::json!({ "auto_merge": { "enabled_by": { "login": "example-app" } } })),
+                (4, serde_json::json!({ "auto_merge": {} })),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(format!("/repos/{slug}/pulls/{number}")))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(pull(&overrides)))
+                    .mount(&server)
+                    .await;
+            }
+            server
+        });
+        std::env::set_var("NAVIGATOR_GITHUB_API_BASE", server.uri());
+        std::env::set_var("GITHUB_TOKEN", "synthetic");
+        let target = RepositoryTarget::resolve(Some(slug.clone())).unwrap();
+        for number in 1..=4 {
+            run(&target, number, 0).unwrap();
+        }
+        std::env::remove_var("GITHUB_TOKEN");
+        assert!(run(&target, 1, 0).is_err());
+        std::env::remove_var("NAVIGATOR_GITHUB_API_BASE");
+        drop(server);
+    }
 }

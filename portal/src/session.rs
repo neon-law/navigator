@@ -352,6 +352,18 @@ pub fn now_unix_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_session_secret_comes_from_the_environment() {
+        // Nextest runs each test in its own process, so the environment is this test's alone.
+        std::env::remove_var("SESSION_SECRET");
+        assert!(super::SessionStore::from_env().is_none());
+        std::env::set_var(
+            "SESSION_SECRET",
+            "synthetic-session-key-synthetic-session-key",
+        );
+        assert!(super::SessionStore::from_env().is_some());
+    }
+
     /// A cookie from the retired client impersonation names the client as
     /// its subject, so it must not decode as theirs.
     #[test]

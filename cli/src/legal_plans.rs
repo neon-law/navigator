@@ -1684,6 +1684,42 @@ mod private_configuration_tests {
         assert!(!format!("{error:#}").contains("SYNTHETIC_MARKER"));
     }
 
+    fn receipt(file: std::path::PathBuf) -> ClaimReceipt {
+        ClaimReceipt {
+            claim: Uuid::nil(),
+            on: NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),
+            provider_reference: "SYNTH-1".into(),
+            filed_cents: Some(4200),
+            message_id: None,
+            file,
+        }
+    }
+
+    #[test]
+    fn a_claim_receipt_body_names_each_confirmation_type_and_refuses_others() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, content_type) in [
+            ("proof.pdf", "application/pdf"),
+            ("proof.PNG", "image/png"),
+            ("proof.jpeg", "image/jpeg"),
+            ("proof.eml", "message/rfc822"),
+            ("proof.htm", "text/html"),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"abc").unwrap();
+            let body = receipt(path).body().unwrap();
+            assert_eq!(body["content_type"], content_type);
+            assert_eq!(body["filename"], name);
+            assert_eq!(body["content_base64"], "YWJj");
+            assert_eq!(body["filed_on"], "2026-01-02");
+            assert_eq!(body["filed_cents"], 4200);
+        }
+        let refused = receipt(dir.path().join("proof.txt")).body().unwrap_err();
+        assert!(refused.to_string().contains(".pdf, .png"));
+        let missing = receipt(dir.path().join("absent.pdf")).body().unwrap_err();
+        assert!(missing.to_string().starts_with("read "));
+    }
+
     #[test]
     fn filing_review_can_omit_amounts_including_for_configured_plans() {
         let report = json!({"filing_review": {

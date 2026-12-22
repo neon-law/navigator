@@ -1719,4 +1719,52 @@ mod tests {
             ExitCode::from(1)
         );
     }
+
+    /// An output path that cannot take the bytes refuses after rendering,
+    /// and a redline whose staging directory is missing refuses before it.
+    #[test]
+    fn unwritable_outputs_refuse_the_render_and_the_redline() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = will(dir.path(), "first.md", "I give my property to my sister.");
+        let occupied = dir.path().join("occupied.docx");
+        std::fs::create_dir(&occupied).unwrap();
+        assert_eq!(
+            run(RenderCmd::Word {
+                file: first.clone(),
+                out: occupied.clone(),
+                answers: Vec::new(),
+                preview: true,
+                redline_against: None,
+                redline_author: None,
+            }),
+            ExitCode::from(2)
+        );
+        let previous = dir.path().join("previous.docx");
+        assert_eq!(
+            run_render(&first, &previous, &[], "docx", true, false),
+            ExitCode::SUCCESS
+        );
+        assert_eq!(
+            run_word_redline(
+                &first,
+                &occupied,
+                &[],
+                true,
+                &previous,
+                Some("Sample Counsel")
+            ),
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            run_word_redline(
+                &first,
+                &dir.path().join("missing").join("redlined.docx"),
+                &[],
+                true,
+                &previous,
+                Some("Sample Counsel")
+            ),
+            ExitCode::from(2)
+        );
+    }
 }

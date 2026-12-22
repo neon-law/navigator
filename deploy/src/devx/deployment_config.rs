@@ -1006,4 +1006,15 @@ mod tests {
             assert!(validate_project(project).is_err());
         }
     }
+
+    #[test]
+    fn load_and_import_refuse_bad_selectors_before_any_cloud_call() {
+        let project_error = load("Bad", "example-deployment").unwrap_err();
+        assert_eq!(
+            project_error.to_string(),
+            "--project-id must be a GCP project ID"
+        );
+        assert!(load("example-project", "bad name").is_err());
+        assert!(import(&fixture_root(), "bad/name").is_err());
+    }
 }

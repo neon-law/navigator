@@ -112,6 +112,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_admin_state_lends_its_assets_bucket_and_registry() {
+        use axum::extract::FromRef as _;
+        store::test_support::with_native_application_fixture(|db, _| async move {
+            let admin = crate::expense_forms::tests::admin_state(db).await;
+            let state = GovFormsState::from_ref(&admin);
+            assert!(Arc::ptr_eq(&state.forms_registry, &admin.forms_registry));
+            assert!(Arc::ptr_eq(&state.assets_storage, &admin.assets_storage));
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn downloads_a_pull_verified_blank_as_pdf() {
         let state = state_with_staged_blanks().await;
         let resp = download_get(State(state), Path("nv__llc_formation.pdf".into())).await;

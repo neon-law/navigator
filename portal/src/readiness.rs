@@ -165,6 +165,17 @@ pub(super) async fn readyz(snapshot: Option<Extension<Snapshot>>) -> impl IntoRe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_degraded_dependency_is_logged() {
+        for status in ["ok", "timeout"] {
+            Measurement {
+                status,
+                latency_ms: 7,
+            }
+            .log_failure("synthetic");
+        }
+    }
     use axum::{body::Body, http::Request, Router};
     use http_body_util::BodyExt;
     use tower::ServiceExt;

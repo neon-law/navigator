@@ -407,6 +407,20 @@ mod tests {
     use super::{local_brand_ports_from_lookup, strip_port, CanonicalHost};
     use views::brand::BrandKey;
 
+    /// The environment names the canonical host; an empty value disables it.
+    /// Nextest runs each test in its own process, so the environment is this
+    /// test's alone.
+    #[test]
+    fn from_env_reads_the_canonical_host_and_treats_empty_as_unset() {
+        std::env::set_var("CANONICAL_HOST", "www.example.test");
+        std::env::set_var("NAVIGATOR_SLACK_CALLBACK_HOST", "slack.example.test");
+        let configured = CanonicalHost::from_env();
+        assert_eq!(configured.host(), Some("www.example.test"));
+        assert!(configured.is_enforced());
+        std::env::set_var("CANONICAL_HOST", "");
+        assert_eq!(CanonicalHost::from_env().host(), None);
+    }
+
     #[test]
     fn the_sign_in_host_matches_the_callback_host_on_its_default_port() {
         let http = CanonicalHost::new(None)

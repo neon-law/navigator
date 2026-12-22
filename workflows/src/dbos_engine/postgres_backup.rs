@@ -518,6 +518,37 @@ mod tests {
                 "no WAL has been archived in 30 minutes".to_owned(),
             ])
         );
+        let silent = workloads(
+            &pods(
+                "2026-12-17T10:00:00Z",
+                json!([probe("2026-12-17T11:50:00Z", 1, " ; ")]),
+            ),
+            &json!({}),
+            now(),
+        );
+        assert_eq!(
+            silent.probe,
+            Some(vec!["the backup health probe failed".to_owned()])
+        );
+    }
+
+    #[tokio::test]
+    async fn health_alerts_nothing_and_an_unlaunched_monitor_stops_with_its_token() {
+        let slack = crate::notify::CapturingSlackBot::new();
+        alert(&slack, "C000FIXTURE", now(), &[]).await.unwrap();
+        assert!(slack.posted_messages().is_empty());
+        let dbos = dbos::DBOS::new(super::super::config(
+            "postgres://example.invalid/navigator",
+            "backup-monitor-test",
+        ));
+        let monitor: Scheduled = dbos
+            .register_workflow(MONITOR, |_: DateTime<Utc>| std::future::pending())
+            .unwrap();
+        let stop = CancellationToken::new();
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(5), schedule(monitor, stop))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

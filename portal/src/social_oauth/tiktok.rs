@@ -253,6 +253,88 @@ mod tests {
         }
     }
 
+    /// Each malformed provider answer refuses the exchange with its own reason.
+    #[tokio::test]
+    async fn exchange_refuses_each_malformed_provider_answer() {
+        async fn refusal(
+            token: ResponseTemplate,
+            info: Option<serde_json::Value>,
+            profile: Option<serde_json::Value>,
+        ) -> String {
+            let server = MockServer::start().await;
+            Mock::given(matchers::method("POST"))
+                .and(matchers::path("/tt_user/oauth2/token/"))
+                .respond_with(token)
+                .mount(&server)
+                .await;
+            if let Some(info) = info {
+                Mock::given(matchers::method("POST"))
+                    .and(matchers::path("/tt_user/token_info/get/"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({"code":0,"data":info})),
+                    )
+                    .mount(&server)
+                    .await;
+            }
+            if let Some(profile) = profile {
+                Mock::given(matchers::method("GET"))
+                    .and(matchers::path("/business/get/"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({"code":0,"data":profile})),
+                    )
+                    .mount(&server)
+                    .await;
+            }
+            exchange(
+                &reqwest::Client::new(),
+                &config(),
+                &server.uri(),
+                "synthetic-code",
+            )
+            .await
+            .err()
+            .expect("the exchange is refused")
+        }
+        let grant = |expires_in: i64| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"code":0,"data":{
+                "access_token":"synthetic-access","refresh_token":"synthetic-refresh","expires_in":expires_in,
+                "open_id":"chosen-account","scope":"video.publish"
+            }}))
+        };
+        let info = |scope: &str| serde_json::json!({"app_id":"synthetic-app","creator_id":"chosen-account","scope":scope});
+        let all = "video.publish,video.list,user.info.basic,user.info.username";
+        for (token, expected) in [
+            (ResponseTemplate::new(500), "could not verify"),
+            (
+                ResponseTemplate::new(200).set_body_string("x".repeat(64 * 1024 + 1)),
+                "too large",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"code":1})),
+                "refused",
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"code":0})),
+                "data is missing",
+            ),
+            (grant(0), "incomplete"),
+        ] {
+            let reason = refusal(token, None, None).await;
+            assert!(reason.contains(expected), "{reason}");
+        }
+        let reason = refusal(grant(3600), Some(info("video.publish")), None).await;
+        assert!(reason.contains("did not grant"), "{reason}");
+        let reason = refusal(
+            grant(3600),
+            Some(info(all)),
+            Some(serde_json::json!({"username":" ","display_name":"Synthetic"})),
+        )
+        .await;
+        assert!(reason.contains("username"), "{reason}");
+    }
+
     #[tokio::test]
     async fn exchange_requires_matching_app_account_and_granted_permissions() {
         let server = MockServer::start().await;

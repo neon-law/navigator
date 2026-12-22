@@ -207,6 +207,50 @@ Content-Type: text/plain; charset=utf-8\r\n\
 Can I sign electronically?\r\n";
 
     #[test]
+    fn a_cid_image_the_html_shows_is_inline_and_files_nowhere() {
+        let raw = "Message-ID: <inline-1@example.test>\r\n\
+From: client@example.test\r\n\
+To: Front Desk <>\r\n\
+Subject: Logo\r\n\
+Date: Fri, 30 Oct 2026 14:03:00 +0000\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/related; boundary=\"b\"\r\n\
+\r\n\
+--b\r\n\
+Content-Type: text/html; charset=utf-8\r\n\
+\r\n\
+<p>Signed copy attached.</p><img src=\"cid:logo-1\">\r\n\
+--b\r\n\
+Content-Type: image/png; name=\"logo.png\"\r\n\
+Content-ID: <logo-1>\r\n\
+Content-Disposition: inline; filename=\"logo.png\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+iVBORw0KGgo=\r\n\
+--b\r\n\
+Content-Type: image/png; name=\"scan.png\"\r\n\
+Content-ID: <scan-1>\r\n\
+Content-Disposition: attachment; filename=\"scan.png\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+iVBORw0KGgo=\r\n\
+--b--\r\n";
+        let parsed = parse_eml(raw.as_bytes(), None).unwrap();
+        assert_eq!(parsed.inline_images, vec!["logo.png".to_string()]);
+        assert_eq!(parsed.attachments.len(), 1);
+        assert_eq!(parsed.from, "client@example.test");
+    }
+
+    #[test]
+    fn bytes_without_a_from_header_are_not_an_email() {
+        let raw = PLAIN.replace("From: Client <client@example.test>\r\n", "");
+        assert!(matches!(
+            parse_eml(raw.as_bytes(), None),
+            Err(EmlParseError::NotMime)
+        ));
+    }
+
+    #[test]
     fn reference_filing_matches_the_address_not_the_display_name() {
         assert!(reference_sender_matches(
             "Lawyer <Lawyer@Example.test>",

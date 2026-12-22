@@ -1764,4 +1764,18 @@ mod tests {
         assert_eq!(access_label("lawyer"), "Attorney");
         assert_eq!(tab_label("Court docket"), "Docket");
     }
+
+    #[test]
+    fn an_untitled_deadline_without_text_is_named_by_its_category() {
+        let name = |category: &str| {
+            deadline_name(&crate::project_deadlines::DeadlineRow {
+                category: category.into(),
+                ..crate::project_deadlines::DeadlineRow::default()
+            })
+        };
+        assert_eq!(name("Hearing"), "Court date");
+        assert_eq!(name(""), "Deadline");
+        assert_eq!(name("Uncategorized"), "Deadline");
+        assert_eq!(name("Discovery"), "Discovery deadline");
+    }
 }
