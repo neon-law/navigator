@@ -3757,7 +3757,6 @@ async fn slash_opens_the_destination_palette_and_escape_restores_focus() {
             "/app/deadlines",
             "/app/tasks",
             "/app/projects",
-            webapp::assistant_chat::PATH,
             "/app/inbox",
             "/app/contacts",
             "/app/documents",
@@ -5048,14 +5047,13 @@ async fn lawyer_workbench_card_opens_the_unified_inbox() {
     activate_inbox_link(&c, &format!("#inbox-row-{}", saved.conversation_id)).await;
     wait_for_path(
         &c,
-        &format!("/app/inbox/{}", saved.conversation_id),
+        &format!(
+            "/app/inbox/{}?channel=sms&brand=neon&unread=true",
+            saved.conversation_id
+        ),
         Duration::from_secs(10),
     )
     .await;
-    assert_eq!(
-        c.current_url().await.unwrap().query(),
-        Some("channel=sms&brand=neon&unread=true")
-    );
     c.wait()
         .at_most(Duration::from_secs(10))
         .for_element(Locator::Css("#inbox-thread .inbox-chat__transcript"))
