@@ -56,12 +56,10 @@ bands:
           - - text: >-
                 If your residence is conditional because of marriage, review removal of
                 conditions. If you want U.S. citizenship, review the naturalization requirements.
-      # Benchmark checked through Exa on 2026-12-12. Luo & Associates lists $2,999 for a standard petition.
-      # https://luoassociates.com/h-1b/
       - id: h1b
         after: [start]
         title: H-1B employer sponsorship
-        price: "$2,399.20"
+        price: "$3,000"
         cadence: flat attorney fee
         body:
           - - text: >-
@@ -71,8 +69,7 @@ bands:
           - - text: USCIS H-1B guidance
               href: https://www.uscis.gov/working-in-the-united-states/temporary-workers/h-1b-specialty-occupations
         details:
-          - Covers the labor condition application and one standard H-1B petition.
-          - Registration, complex petitions, and notice responses are quoted separately.
+          - Covers most H-1B matters, including preparation of the labor condition application and petition.
       # Green Chavez lists $3,800 per combined filing below, and $1,500 for a joint I-751.
       # https://www.greenchavez.com/services/family-immigration/
       - id: adjustment
