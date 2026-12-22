@@ -741,6 +741,16 @@ mod tests {
                 reason(gate(Some(b"not a MIME message"), receipt(&digest), project).await),
                 "no readable sender"
             );
+            let text = b"From: +15555550100 <sms@twilio.invalid>\r\n\r\nA text\r\n";
+            assert_eq!(
+                reason(gate(Some(text), receipt(&digest), project).await),
+                "phone identity is not approved for this provider account"
+            );
+            let storage: Arc<dyn StorageService> = Arc::new(MemoryStorage {
+                bytes: Some(ARCHIVE.to_vec()),
+            });
+            let step = super::check_sender_step(storage, &db, &receipt(&digest), project).await;
+            assert_eq!(reason(step), unapproved);
         })
         .await;
     }

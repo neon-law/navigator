@@ -445,11 +445,25 @@ mod tests {
         );
     }
 
-    /// The launched schedule starts the minute's sweep and stops with its token.
+    /// The launched schedule starts the minute's sweep, which posts a recent open once, and stops with its token.
     #[tokio::test]
     async fn the_launched_schedule_starts_a_sweep_and_stops_with_its_token() {
+        use store::persons::{NewPerson, Role};
+        use store::test_support::{seed_firm_with_new_brand, seed_project_on_firm};
+
         store::test_support::with_postgres(async {
             let pg = PostgresDb::application().await.unwrap();
+            let db = ApplicationStore::uninitialized();
+            let (firm_id, _) = seed_firm_with_new_brand(&db, "neon").await;
+            let project = seed_project_on_firm(&db, Some(firm_id), "Client open sweep").await;
+            projects::set_internal_slack_channel_id(&db, project.id, "CSWEEP")
+                .await
+                .unwrap();
+            let email = format!("client-sweep-{}@example.test", Uuid::now_v7().simple());
+            let client = NewPerson::with_role("Synthetic Client", email, Role::Client);
+            let client = persons::create(&db, &client).await.unwrap();
+            let opened = client_project_opens::record(&pg, project.id, client.id, Utc::now()).await;
+            assert!(opened.unwrap().is_some());
             let dbos = crate::launched_dbos::launch(&pg, "client-open-sweep-test");
             let capturing = Arc::new(workflows::CapturingSlackBot::new());
             let starter = register(
@@ -462,12 +476,21 @@ mod tests {
             let stop = dbos::CancellationToken::new();
             let task = starter(stop.clone());
             tokio::time::sleep(Duration::from_secs(3)).await;
+            for _ in 0..100 {
+                if !capturing.posted_messages().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
             stop.cancel();
             tokio::time::timeout(Duration::from_secs(5), task)
                 .await
                 .unwrap()
                 .unwrap();
             crate::launched_dbos::release(dbos).await;
+            let posted = capturing.posted_messages();
+            assert_eq!(posted.len(), 1, "{posted:#?}");
+            assert_eq!(posted[0].0, "CSWEEP");
         })
         .await;
     }
