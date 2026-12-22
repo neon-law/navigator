@@ -1276,21 +1276,21 @@ mod tests {
     #[test]
     fn the_work_product_subfolders_nest_under_work_product() {
         for folder in MatterFolder::ALL {
+            let folder_str = folder.as_str();
             assert_eq!(
                 folder.is_work_product_subfolder(),
                 folder.as_str().starts_with("Work Product/"),
-                "{}",
-                folder.as_str()
+                "{folder_str}"
             );
         }
         // Every nested subfolder — Work Product's seven and Client
         // Production's two — hangs under its parent and nowhere else.
         for folder in MatterFolder::ALL {
+            let folder_str = folder.as_str();
             assert_eq!(
                 folder.is_nested_subfolder(),
                 folder.as_str().contains('/'),
-                "{}",
-                folder.as_str()
+                "{folder_str}"
             );
         }
         assert_eq!(
@@ -1405,6 +1405,67 @@ mod tests {
         assert_eq!(
             envelope_id_from_asset_metadata(Some(&serde_json::json!({ "other": "key" }))),
             None
+        );
+    }
+
+    #[test]
+    fn a_pointer_refuses_each_malformed_field() {
+        let broken = |edit: fn(&mut DocumentPointer)| {
+            let mut pointer = pointer();
+            edit(&mut pointer);
+            pointer.validate()
+        };
+        assert_eq!(
+            broken(|p| p.checkout_path = Some("documents/../secret.pdf".into())),
+            Err(PointerError::CheckoutPath)
+        );
+        assert_eq!(
+            broken(|p| p.kind = "no-such-kind".into()),
+            Err(PointerError::Kind("no-such-kind".into()))
+        );
+        assert_eq!(
+            broken(|p| p.visibility = "public".into()),
+            Err(PointerError::Visibility)
+        );
+        assert_eq!(
+            broken(|p| p.current_version.version = 0),
+            Err(PointerError::Version)
+        );
+        assert_eq!(
+            broken(|p| p.current_version.sha256 = "0123".into()),
+            Err(PointerError::Sha256)
+        );
+        assert_eq!(
+            broken(|p| p.current_version.size_bytes = 0),
+            Err(PointerError::Size)
+        );
+        let blank_claim = |p: &mut DocumentPointer| {
+            p.evidence = Some(crate::documents::Evidence {
+                dated_at: None,
+                source: Some("an email".into()),
+                confidence: None,
+                supports: vec![" ".into()],
+            });
+        };
+        assert_eq!(
+            broken(blank_claim),
+            Err(PointerError::Evidence(
+                crate::documents::EvidenceError::Claim(0)
+            ))
+        );
+        let blank_source = |p: &mut DocumentPointer| {
+            p.evidence = Some(crate::documents::Evidence {
+                dated_at: None,
+                source: Some(" ".into()),
+                confidence: None,
+                supports: Vec::new(),
+            });
+        };
+        assert_eq!(
+            broken(blank_source),
+            Err(PointerError::Evidence(
+                crate::documents::EvidenceError::Source
+            ))
         );
     }
 }

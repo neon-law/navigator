@@ -994,4 +994,21 @@ mod tests {
             "`<firm-slug>/library` is the Firm Library, so `library` cannot be a Project code"
         );
     }
+
+    #[test]
+    fn a_repository_url_without_a_path_or_a_scheme_is_not_navigators_own() {
+        assert!(!is_navigator_repository("HTTPS://Forge.Example.Test"));
+        assert!(!is_navigator_repository("forge.example.test"));
+    }
+
+    #[test]
+    fn the_environment_supplies_the_deployment_coordinates() {
+        std::env::set_var(NAVIGATOR_GCP_PROJECT_ID, "example-project");
+        std::env::set_var(NAVIGATOR_GITHUB_ORG, AN_ORGANIZATION);
+        std::env::remove_var(NAVIGATOR_GIT_HOST);
+        assert!(DeploymentWorkspace::from_env().is_ok());
+        let workspace = WorkspaceConfig::from_env().unwrap();
+        assert_eq!(workspace.organization, AN_ORGANIZATION);
+        assert_eq!(workspace.host, DEFAULT_GIT_HOST);
+    }
 }

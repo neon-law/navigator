@@ -128,4 +128,10 @@ mod tests {
         assert!(lead_transaction_id("4242", "  ").is_err());
         assert!(lead_transaction_id("", "F77").is_err());
     }
+
+    #[test]
+    fn a_transaction_id_with_a_space_is_refused() {
+        let refused = super::normalize_transaction_id("ENV 123").unwrap_err();
+        assert!(refused.ends_with("characters with no spaces"), "{refused}");
+    }
 }

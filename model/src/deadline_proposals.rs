@@ -647,4 +647,42 @@ mod tests {
             assert_eq!(calculation(other).authority_class(), None);
         }
     }
+
+    #[test]
+    fn misplaced_excerpts_bad_digests_and_unreviewed_attendance_are_refused() {
+        let input = |evidence: serde_json::Value, hearing: serde_json::Value| {
+            let draft = json!({
+                "kind":"court_setting", "title":"Synthetic hearing", "timezone":"America/New_York",
+                "due_at":"2030-07-16T10:00:00-04:00", "category":"hearing", "calendar_role":"hearing",
+                "evidence":[evidence], "hearing":hearing
+            });
+            serde_json::from_value::<Draft>(draft)
+                .unwrap()
+                .reviewed_due()
+                .unwrap_err()
+        };
+        let calendar = |digest: String| {
+            json!({
+                "role":"court_calendar", "id":Uuid::new_v4(), "sha256_hex":digest,
+                "page":1, "rects":[{"x":0.1,"y":0.1,"width":0.7,"height":0.2}]
+            })
+        };
+        let mut excerpted = calendar("ab".repeat(32));
+        excerpted["excerpt"] = json!("The hearing is confirmed.");
+        assert_eq!(
+            input(excerpted, json!(null)),
+            "only a filed clerk email accepts an excerpt"
+        );
+        assert_eq!(
+            input(calendar("zz".repeat(32)), json!(null)),
+            "evidence requires a source digest and one-based page"
+        );
+        assert_eq!(
+            input(
+                calendar("ab".repeat(32)),
+                json!({"attendance":{"mode":"remote"}})
+            ),
+            "record the reviewed authorization for remote appearance"
+        );
+    }
 }

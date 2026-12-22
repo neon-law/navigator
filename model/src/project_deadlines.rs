@@ -1593,4 +1593,111 @@ mod tests {
         assert_eq!(instant, "2026-07-15T00:00:00-06:00");
         assert_eq!(kept, Some(on));
     }
+
+    fn refused(hearing: serde_json::Value, category: Category) -> &'static str {
+        serde_json::from_value::<Hearing>(hearing)
+            .unwrap()
+            .validate_appearance(Some(category), at("2026-12-22T10:00:00-08:00"))
+            .unwrap_err()
+    }
+
+    #[test]
+    fn hearing_attendance_needs_reviewed_evidence_that_precedes_the_hearing() {
+        let attended = |attendance: serde_json::Value| {
+            refused(
+                serde_json::json!({ "attendance": attendance }),
+                Category::Hearing,
+            )
+        };
+        assert_eq!(
+            attended(serde_json::json!({"mode": "remote"})),
+            "record the reviewed authorization for remote appearance"
+        );
+        assert_eq!(
+            attended(serde_json::json!({"mode": "in_person", "in_person_reason": " "})),
+            "give the reason for appearing in person"
+        );
+        let far = serde_json::json!({"mode": "in_person", "in_person_reason": "ordered", "travel_minutes": 721});
+        assert!(attended(far).starts_with("hearing travel is limited to 720 minutes"));
+        let late = serde_json::json!({"remote_allowed": true, "remote_requested_at": "2026-12-22T10:00:00-08:00"});
+        assert_eq!(
+            attended(late),
+            "the remote appearance request must precede the hearing"
+        );
+        let reviewed: Hearing =
+            serde_json::from_value(serde_json::json!({"attendance": {"remote_allowed": true}}))
+                .unwrap();
+        let start = at("2026-12-22T10:00:00-08:00");
+        assert_eq!(
+            reviewed.validate_appearance(Some(Category::Hearing), start),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn trial_and_deposition_details_must_fit_their_category() {
+        let trial = serde_json::json!({
+            "duration_minutes": 60,
+            "location": "Department 1",
+            "appearance": {"kind": "trial_day", "additional_starts": ["2026-12-21T10:00:00-08:00"]},
+        });
+        assert_eq!(
+            refused(trial.clone(), Category::TrialDay),
+            "trial starts must be in date order, with at most 120 days"
+        );
+        let mismatch = "trial and deposition details must match the deadline category";
+        assert_eq!(refused(trial, Category::Hearing), mismatch);
+        assert_eq!(
+            refused(serde_json::json!({}), Category::Deposition),
+            mismatch
+        );
+        let deposition = serde_json::json!({
+            "appearance": {"kind": "deposition", "deponent_role": "party", "taken_by": "firm"},
+        });
+        assert_eq!(
+            refused(deposition, Category::Deposition),
+            "a trial day or deposition requires a duration and location or remote link"
+        );
+        let prep = serde_json::json!({
+            "prep": [{"title": " ", "due_at": "2026-12-01T10:00:00-08:00", "effort_minutes": 30}],
+        });
+        assert!(refused(prep, Category::Hearing).starts_with("preparation needs a title"));
+    }
+
+    #[test]
+    fn hearing_policy_bounds_its_cap_and_adds_travel_to_an_in_person_buffer() {
+        let policy = HearingPolicy::default().validate().unwrap();
+        let zero_cap = HearingPolicy {
+            daily_cap: 0,
+            ..policy
+        };
+        assert!(zero_cap
+            .validate()
+            .unwrap_err()
+            .contains("daily cap must be between 1 and 30"));
+        let in_person: Hearing = serde_json::from_value(serde_json::json!({
+            "attendance": {"mode": "in_person", "in_person_reason": "ordered", "travel_minutes": 45},
+        }))
+        .unwrap();
+        assert_eq!(policy.buffer_minutes(Some(&in_person)), 105);
+        assert_eq!(policy.buffer_minutes(None), 30);
+        let scheduling = SchedulingPolicy::default().with_hearing_policy(zero_cap);
+        assert_eq!(scheduling.hearing_policy(), zero_cap);
+        assert_eq!(scheduling.buffer_minutes(), 15);
+    }
+
+    #[test]
+    fn a_due_date_outside_the_supported_years_has_no_instant() {
+        let due = DueOn {
+            date: NaiveDate::from_ymd_opt(10_000, 1, 1).unwrap(),
+            timezone: chrono_tz::America::Los_Angeles,
+            cutoff: None,
+        };
+        assert!(due
+            .instant()
+            .unwrap_err()
+            .starts_with("calendar date or cutoff is outside"));
+        assert!(is_court_hearing("hearing", None));
+        assert!(!is_court_hearing("filing", Some(Category::Court)));
+    }
 }

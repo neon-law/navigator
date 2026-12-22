@@ -499,11 +499,11 @@ mod tests {
                     qt.as_str()
                 ),
                 Kind::Record | Kind::Reference => {
+                    let qt_str = qt.as_str();
                     assert_eq!(
                         qt.entity_table(),
                         real,
-                        "{} must ground to its declared table",
-                        qt.as_str()
+                        "{qt_str} must ground to its declared table"
                     );
                 }
             }
@@ -540,10 +540,10 @@ mod tests {
         ];
         for qt in QuestionType::iter() {
             if let Some(table) = qt.entity_table() {
+                let qt_str = qt.as_str();
                 assert!(
                     !DENY.contains(&table),
-                    "{} grounds to deny-listed table `{table}`",
-                    qt.as_str()
+                    "{qt_str} grounds to deny-listed table `{table}`"
                 );
             }
         }
@@ -555,21 +555,13 @@ mod tests {
             if let Some(plural) = qt.plural() {
                 assert_eq!(qt.cardinality(), Cardinality::Singular);
                 assert_eq!(plural.cardinality(), Cardinality::Aggregate);
-                assert_eq!(
-                    plural.singular(),
-                    Some(qt),
-                    "{} plural round-trips",
-                    qt.as_str()
-                );
+                let qt_str = qt.as_str();
+                assert_eq!(plural.singular(), Some(qt), "{qt_str} plural round-trips");
             }
             if let Some(singular) = qt.singular() {
                 assert_eq!(qt.cardinality(), Cardinality::Aggregate);
-                assert_eq!(
-                    singular.plural(),
-                    Some(qt),
-                    "{} singular round-trips",
-                    qt.as_str()
-                );
+                let qt_str = qt.as_str();
+                assert_eq!(singular.plural(), Some(qt), "{qt_str} singular round-trips");
             }
         }
     }
