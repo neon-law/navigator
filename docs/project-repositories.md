@@ -693,11 +693,11 @@ Each document lands at `documents/Docket Filings/DKT NNNN - <title>.pdf`, with i
 transcript; `--kind` overrides it. A free-look link is single-use, so bytes are written to disk before anything else. A
 failed upload leaves them there, and the next run uses them without spending another free look. An entry already filed
 is skipped by its DKT identity or an existing Pointer matching the notice's original filename. Distinct docket numbers
-keep distinct Document Identities even when their bytes match. Each numbered attachment gets its own linked
-Docket Entry.
-`docket add --slug` and `docket link-document` apply the linked entry's DKT name too. `docket renumber --apply`
-reconciles existing names; ambiguous links and colliding names stop it. An unresolved docket link is left as filed: the
-command invents no entry number and does not rewrite those bytes.
+keep distinct Document Identities even when their bytes match. Each numbered attachment gets its own linked Docket
+Entry. `docket add --slug` and `docket link-document` apply the linked entry's DKT name too. They also record the linked
+document's live visibility on its Pointer and say so when that changed: linking a verified court copy shares it with the
+client. `docket renumber --apply` reconciles existing names; ambiguous links and colliding names stop it. An unresolved
+docket link is left as filed: the command invents no entry number and does not rewrite those bytes.
 
 ### Docket entries by hand
 
@@ -705,6 +705,13 @@ command invents no entry number and does not rewrite those bytes.
 Entries](glossary/docket-entry.md) through `GET`/`POST /app/api/projects/{id}/docket` at Lawyer tier, scoped to a
 participant; `docket ingest` records one entry per court notice through the same door. The synced `case-timeline` Agent
 Skill is how a Project keeps its timeline here rather than in a memo.
+
+Linking a filed document shares it with the client only when the PDF is the court's copy of that entry. A court stamp
+must name the entry's case, number and filing date; a copy with no stamp must name the case number in its text. `add`,
+`link-document` and `supersede` answer with `client_sharing`, and print the reason when a document stays internal:
+`no_stamp_found`, `stamp_mismatch`, `ineligible_document`, or `already_linked` when the entry already linked it and its
+visibility was left alone. A lawyer who has read the document can still share it with `navigator site document
+visibility`.
 
 An eFileNV service notice can link a filed PDF while its court entry number is pending. Use `navigator project docket
 add --number-pending` when the number is missing and supply the date the court set for a hearing. A pending entry
@@ -1019,10 +1026,10 @@ hides a Pointer, restore canonical rules with `navigator project repository sync
 
 `navigator jj push` checks only the Pointers the pushed revision adds, edits or removes since its merge base with the
 fetched `main`, reading each one's live chain. It prints each Pointer it verifies, refuses a Pointer whose revision the
-live document lacks, and refuses a removed Pointer whose live document is still open until `navigator project sync`
-handles the deletion. The required `gate / gate (pull_request)` check still covers the whole committed tree. Pass
-`--full-document-check` to run the whole-Project check before pushing. The whole-Project check reads integrity pages
-concurrently and prints progress as it reads asset rows and live chains.
+live document lacks or whose visibility is not the live document's, and refuses a removed Pointer whose live document is
+still open until `navigator project sync` handles the deletion. The required `gate / gate (pull_request)` check still
+covers the whole committed tree. Pass `--full-document-check` to run the whole-Project check before pushing. The
+whole-Project check reads integrity pages concurrently and prints progress as it reads asset rows and live chains.
 
 Forgejo enforces the branch and merge settings; client-visibility decisions remain part of human review.
 `hudson ops forgejo setup` reconciles each repository's `main` protection and squash-only settings (see [Forgejo beside

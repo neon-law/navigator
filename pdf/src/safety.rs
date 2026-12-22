@@ -4,7 +4,7 @@
 //! will later serve back to browsers: reject files that are not PDFs, are too
 //! large for the upload surface, or declare active PDF features.
 
-use lopdf::{Document, Object};
+use lopdf::{Document, Object, Stream};
 use thiserror::Error;
 
 /// Initial upload cap for a portal-facing PDF: 25 MiB.
@@ -75,6 +75,9 @@ pub fn validate_pdf_with_limit(bytes: &[u8], max_bytes: usize) -> Result<(), Pdf
     let doc = Document::load_mem(bytes).map_err(|e| PdfSafetyError::Parse(e.to_string()))?;
     for object in doc.objects.values() {
         if let Object::Stream(stream) = object {
+            if is_coded_image(stream) {
+                continue;
+            }
             let decoded = stream
                 .decompressed_content()
                 .map_err(|e| PdfSafetyError::Parse(e.to_string()))?;
@@ -83,6 +86,28 @@ pub fn validate_pdf_with_limit(bytes: &[u8], max_bytes: usize) -> Result<(), Pdf
     }
 
     Ok(())
+}
+
+/// An image whose only or last filter is an image codec: a scanned page, a
+/// photographed exhibit, a court seal. What it decodes to is pixels, so there
+/// are no names in it to scan, and lopdf decodes none of these codecs. Its
+/// dictionary is still scanned with the raw bytes.
+fn is_coded_image(stream: &Stream) -> bool {
+    let is_image = matches!(
+        stream.dict.get(b"Subtype").and_then(Object::as_name),
+        Ok(b"Image")
+    );
+    let is_coded = stream
+        .filters()
+        .ok()
+        .and_then(|filters| filters.last().copied())
+        .is_some_and(|filter| {
+            matches!(
+                filter,
+                b"DCTDecode" | b"JPXDecode" | b"CCITTFaxDecode" | b"JBIG2Decode"
+            )
+        });
+    is_image && is_coded
 }
 
 fn scan_pdf_names(bytes: &[u8]) -> Result<(), PdfSafetyError> {
@@ -217,6 +242,49 @@ trailer
         let err = validate_pdf(pdf).unwrap_err();
 
         assert!(matches!(err, PdfSafetyError::Parse(_)));
+    }
+
+    fn pdf_with_stream(dictionary: &str) -> Vec<u8> {
+        format!(
+            "%PDF-1.7\n1 0 obj\n<< /Length 4 {dictionary} >>\nstream\nzzzz\nendstream\nendobj\n\
+             trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn accepts_the_image_codecs_scanned_pages_carry() {
+        for codec in ["DCTDecode", "JPXDecode", "CCITTFaxDecode", "JBIG2Decode"] {
+            validate_pdf(&pdf_with_stream(&format!(
+                "/Type /XObject /Subtype /Image /Filter /{codec}"
+            )))
+            .unwrap_or_else(|error| panic!("{codec}: {error}"));
+        }
+    }
+
+    /// The codec exemption covers pixels only: a stream that is not an image,
+    /// an unknown filter, and an active name beside an image all still fail.
+    #[test]
+    fn an_image_codec_does_not_exempt_anything_but_an_image() {
+        for dictionary in [
+            "/Filter /DCTDecode",
+            "/Subtype /Image /Filter /UnknownDecode",
+            "/Subtype /Image /Filter [/DCTDecode /UnknownDecode]",
+        ] {
+            assert!(
+                matches!(
+                    validate_pdf(&pdf_with_stream(dictionary)),
+                    Err(PdfSafetyError::Parse(_))
+                ),
+                "{dictionary}"
+            );
+        }
+        assert_eq!(
+            validate_pdf(&pdf_with_stream(
+                "/Subtype /Image /Filter /DCTDecode /OpenAction 2 0 R"
+            )),
+            Err(PdfSafetyError::ActiveFeature("OpenAction".into()))
+        );
     }
 
     #[test]

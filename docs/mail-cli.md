@@ -127,11 +127,12 @@ the Project code. Watching checks every 30 seconds and ends with Ctrl-C. It read
 lawyer's sent follow-ups in those conversations; drafts stay unfiled until the lawyer sends them. It never changes Gmail
 messages or labels. The supplied kind classifies attachments, which remain internal.
 
-Each message keeps its Gmail message ID scoped to the source mailbox for idempotency. Gmail's SENT label determines
-direction, including messages sent from another address on that account. The Communication links a content-addressed raw
-email Asset preserving From, To, Cc, Date, Subject, MIME and attachments; its normalized body uses the shared
-quoted-history and signature stripping. Replays reuse the Communication and attachment documents. Email bytes stay in
-Navigator storage.
+Each message keeps its Gmail message ID scoped to the source mailbox for idempotency. Gmail's SENT label marks a message
+as outbound, including one sent from another address on that account. Without it, the sender's address decides, as in
+[Parse one message into the log](#parse-one-message-into-the-log). The Communication links a content-addressed raw email
+Asset preserving From, To, Cc, Date, Subject, MIME and attachments; its normalized body uses the shared quoted-history
+and signature stripping. Replays reuse the Communication and attachment documents. Email bytes stay in Navigator
+storage.
 
 ## Provision Gmail for navigator mail
 
@@ -390,12 +391,15 @@ makes for a whole thread, but for a single message the lawyer points at:
   messages, select one message ID. The CLI fetches its RFC 822 bytes and warns if participants differ from the Project
   contact.
 - **Local .eml.** A saved message files from its own MIME bytes. A Gmail save receipt supplies the source mailbox,
-  message ID, and SENT label. For other exports, pass `--mailbox` to identify the Firm mailbox. Without a Gmail receipt,
-  a message files as outbound when its From is that mailbox, one of the filing lawyer's own addresses or aliases, or an
-  address on a domain of the Project's Firm's Brands. On a refile, verified sender information can correct the direction
-  of the existing Communication. Use `--visibility client` to share the full original, including its embedded parts. The
-  evidence source uses the saved Gmail thread ID, the `X-GM-THRID` header, or the message reference. For an older saved
-  copy, pass a verified `--gmail-thread-id`.
+  message ID, and SENT label. For other exports, pass `--mailbox` to identify the Firm mailbox. On a refile, verified
+  sender information can correct the direction of the existing Communication. Use `--visibility client` to share the
+  full original, including its embedded parts. The evidence source uses the saved Gmail thread ID, the `X-GM-THRID`
+  header, or the message reference. For an older saved copy, pass a verified `--gmail-thread-id`.
+- **Direction.** A message files as outbound when Gmail labels it SENT, or when its From is the filing mailbox, an
+  address or alias of the filing lawyer or of a member of the Project's Firm, or an address on a domain of that Firm's
+  Brands. A copy without the SENT label still files as outbound when a colleague sent it. The counterparty is the
+  recipient outside the Firm, from To and then Cc. A message whose every recipient is also the Firm's files as
+  `internal`, which no client view shows. Each Firm mailbox's copy of one message reports `deduped`.
 - **Other local files.** The path uploads as an internal document of kind `letter`. Use `--kind` to classify it.
 
 Both mail inputs file an internal original, a Communication, and one document per non-inline attachment. The Message-ID
@@ -460,9 +464,10 @@ navigator mail attachments "https://mail.google.com/mail/u/0/#inbox/18fa3bc2d4e5
   only to disk, never to stdout.
 - **Filenames.** Each file keeps its attachment's filename, with surrounding whitespace trimmed. A name with a path
   separator or a control character, or one that is empty or only dots, refuses the run before anything is written. Pass
-  `--only` to pick the other attachments. An unnamed part becomes `attachment-<n>.<ext>`, with the extension from its
-  MIME type. Two attachments with the same name and identical bytes produce one file. With different bytes, the later
-  one gets `-2`, `-3`, and so on before the extension.
+  `--only` to pick the other attachments. An unnamed part takes its name from its media type: `invite.ics` for a
+  calendar part, and otherwise `attachment` with that type's extension, or `.bin` when the type is unknown. `mail parse`
+  files the same name after the message date, as `<date>_invite.ics`. Two attachments with the same name and identical
+  bytes produce one file. With different bytes, the later one gets `-2`, `-3`, and so on before the extension.
 - **Never clobbers.** An existing file with identical bytes is left alone, so a re-run is idempotent. An existing file
   with different bytes refuses the whole run before anything is written.
 - **`--only <glob>`.** Writes only filenames matching the glob. `*` matches any run of characters and `?` matches one.

@@ -194,7 +194,7 @@ pub(crate) async fn process_nef(
         });
     }
 
-    crate::docket_api::share_verified_court_copy(state, project_id, &entry).await?;
+    crate::docket_api::share_verified_court_copy(state, project_id, &entry, true).await?;
 
     Ok(NefOutcome::Filed {
         case_id: case.id,
@@ -282,7 +282,7 @@ async fn record_attachment_entries(
             .map_err(|error| case_error(&error))?;
             let entry = crate::docket_api::capture_stamp(state, case.project_id, entry).await?;
             if share {
-                crate::docket_api::share_verified_court_copy(state, case.project_id, &entry)
+                crate::docket_api::share_verified_court_copy(state, case.project_id, &entry, true)
                     .await?;
             }
         }

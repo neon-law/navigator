@@ -4398,6 +4398,7 @@ async fn stage_eml_filing(
         "source_ref": parsed.source_ref,
         "from": parsed.from,
         "to": parsed.to,
+        "cc": parsed.cc,
         "subject": parsed.subject,
         "text_body": parsed.body,
         "occurred_at": parsed.occurred_at,
@@ -4461,6 +4462,7 @@ struct ParsedEmlFile {
     source_ref: String,
     from: String,
     to: String,
+    cc: String,
     subject: Option<String>,
     /// RFC 3339 instant the message was sent or received.
     occurred_at: String,
@@ -4519,14 +4521,19 @@ fn parse_eml_for_filing(raw: &[u8]) -> Option<ParsedEmlFile> {
     });
     let from = address_list_text(message.from());
     let to = address_list_text(message.to());
+    let cc = address_list_text(message.cc());
     let html = message.body_html(0).unwrap_or_default();
     let mut attachments = Vec::new();
     for part in message.attachments() {
-        let filename = part.attachment_name().unwrap_or_default().to_string();
         let content_type = part.content_type().map_or_else(
             || "application/octet-stream".to_string(),
             |mime| format!("{}/{}", mime.ctype(), mime.subtype().unwrap_or_default()),
         );
+        let filename = part
+            .attachment_name()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| model::mail_attachments::unnamed_part_filename(&content_type))
+            .to_string();
         let shown = part
             .content_type()
             .is_some_and(|mime| mime.ctype().eq_ignore_ascii_case("image"))
@@ -4556,6 +4563,7 @@ fn parse_eml_for_filing(raw: &[u8]) -> Option<ParsedEmlFile> {
         message_ref,
         from,
         to,
+        cc,
         subject: message.subject().map(str::to_string),
         occurred_at,
         dated_at,
@@ -7808,6 +7816,190 @@ SYNTHETIC-DOCX-BYTES\r\n\
         );
         assert_mail_pointer_evidence(&pointer);
         assert_eq!(pointer.folder.unwrap().as_str(), "Emails");
+    }
+
+    const INVITATION: &[u8] = b"From: Client <client@example.test>\r\nTo: lawyer@example.test\r\n\
+Message-ID: <invitation-1@example.test>\r\nDate: Thu, 09 Oct 2025 10:00:00 -0700\r\nSubject: Meeting\r\n\
+MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+--b\r\nContent-Type: text/plain\r\n\r\nPlease join.\r\n\
+--b\r\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\r\nContent-Disposition: attachment\r\n\r\n\
+BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n--b--\r\n";
+
+    /// Files [`INVITATION`] against a site that already holds its calendar
+    /// part under `held`, and returns the checkout with the PATCH and POST
+    /// bodies the documents door received.
+    #[allow(clippy::too_many_lines)]
+    async fn file_invitation(
+        held: Option<&str>,
+    ) -> (
+        tempfile::TempDir,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+    ) {
+        use wiremock::matchers::{method, path, path_regex};
+        use wiremock::{Mock, Request, ResponseTemplate};
+
+        let parsed = parse_eml_for_filing(INVITATION).unwrap();
+        let digest = model::documents::sha256_hex(&parsed.attachments[0].bytes);
+        let size = parsed.attachments[0].bytes.len();
+        let server = wiremock::MockServer::start().await;
+        let project = Uuid::now_v7();
+        let client = crate::remote::DocumentClient::for_check_tests(server.uri(), project);
+        let documents = format!("/app/api/projects/{project}/documents");
+        let asset = Uuid::now_v7();
+        let version = |sha256: &str, size: usize| {
+            json!({
+                "asset_id": asset, "version": 1, "created_at": "2026-11-20T12:00:00Z",
+                "sha256": sha256, "size_bytes": size,
+            })
+        };
+        let calendar = version(&digest, size);
+        let source = version(&model::documents::sha256_hex(INVITATION), INVITATION.len());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join(crate::projects::manifest::FILE),
+            "project: sample-mail\nversion: 26.12.5\n",
+        )
+        .unwrap();
+        let inventory = held.map(|slug| {
+            let pointer = serde_json::from_value(json!({
+                "kind": "letter", "visibility": "internal", "current_version": calendar,
+            }))
+            .unwrap();
+            crate::document_sync::write_uploaded_pointer(root.path(), slug, &pointer).unwrap();
+            json!({
+                "id": asset, "slug": slug, "kind": "letter", "visibility": "internal",
+                "filename": slug.rsplit('/').next(), "sha256_hex": digest, "byte_size": size,
+                "content_type": "text/calendar", "inserted_at": "2026-11-20T12:00:00Z",
+            })
+        });
+        Mock::given(method("GET"))
+            .and(path(documents.clone()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(Vec::from_iter(inventory)))
+            .mount(&server)
+            .await;
+        let previous = held.map(str::to_owned);
+        Mock::given(method("PATCH"))
+            .and(path_regex(format!("^{documents}/")))
+            .respond_with(move |request: &Request| {
+                let mut body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                body["previous_slug"] = json!(previous);
+                ResponseTemplate::new(200).set_body_json(body)
+            })
+            .mount(&server)
+            .await;
+        let (of_part, of_source) = (calendar.clone(), source.clone());
+        Mock::given(method("GET"))
+            .and(path(format!("{documents}/revisions")))
+            .respond_with(move |request: &Request| {
+                let slug = request
+                    .url
+                    .query_pairs()
+                    .find(|(key, _)| key == "slug")
+                    .unwrap()
+                    .1;
+                let mut revision = if slug.contains("_meeting") {
+                    &of_source
+                } else {
+                    &of_part
+                }
+                .clone();
+                revision["filename"] = json!(slug.rsplit('/').next());
+                revision["operative"] = json!(true);
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"kind": "letter", "revisions": [revision]}))
+            })
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(documents.clone()))
+            .respond_with(move |request: &Request| {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                let slug = body["slug"].as_str().unwrap();
+                let version = if slug.contains("_meeting") {
+                    &source
+                } else {
+                    &calendar
+                };
+                ResponseTemplate::new(201).set_body_json(json!({
+                    "kind": "letter", "visibility": "internal", "current_version": version,
+                }))
+            })
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/app/api/projects/{project}/mail/eml")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "source_ref": "eml:invitation-1@example.test", "direction": "inbound",
+                "deduped": held.is_some(),
+            })))
+            .mount(&server)
+            .await;
+
+        let eml = root.path().join("2025.10.09_Meeting.eml");
+        let source = source::SourceFile {
+            path: &eml,
+            saved: true,
+            checkout: Some(root.path()),
+            visibility: "internal",
+            thread_id: None,
+        };
+        let filing = EmlFiling {
+            land: false,
+            kind: "letter",
+            mailbox: None,
+            gmail_message_id: None,
+            sent: None,
+            body_receipt: receipt_body::Request::Skip,
+        };
+        let (filed, _) = upload_and_file_eml(&client, &source, &parsed, INVITATION, filing)
+            .await
+            .unwrap();
+        assert_eq!(filed["deduped"], held.is_some());
+        let requests = server.received_requests().await.unwrap();
+        let bodies = |verb: &str| {
+            requests
+                .iter()
+                .filter(|request| {
+                    request.method.as_str() == verb && request.url.path().starts_with(&documents)
+                })
+                .map(|request| serde_json::from_slice(&request.body).unwrap())
+                .collect()
+        };
+        (root, bodies("PATCH"), bodies("POST"))
+    }
+
+    #[tokio::test]
+    async fn an_unnamed_calendar_part_files_as_an_invite_whatever_it_was_filed_as_before() {
+        let folder = "Emails/invitation-1-example.test";
+        let invite = format!("{folder}/2025.10.09_invite.ics");
+        let untyped = format!("{folder}/2025.10.09_attachment.bin");
+        for held in [None, Some(&untyped), Some(&invite)] {
+            let (root, patches, posts) = file_invitation(held.map(String::as_str)).await;
+            let part = posts
+                .iter()
+                .find(|body| body["slug"] == invite.as_str())
+                .unwrap_or_else(|| panic!("no invite among {posts:#?}"));
+            assert_eq!(part["filename"], "2025.10.09_invite.ics");
+            assert_eq!(part["content_type"], "text/calendar");
+            assert_eq!(posts.len(), 2, "the message and its calendar part");
+            // The document filed under the untyped name keeps its history
+            // under the new one, live and in the checkout.
+            let renamed = patches
+                .iter()
+                .any(|body| body["slug"] == invite.as_str() && body["dry_run"] == false);
+            assert_eq!(renamed, held == Some(&untyped), "{patches:#?}");
+            assert!(root.path().join(format!("blobs/{invite}.yaml")).is_file());
+            assert!(!root.path().join(format!("blobs/{untyped}.yaml")).exists());
+        }
+
+        let every = attachments::Selection {
+            only: None,
+            include_inline: false,
+        };
+        let written = attachments::extract(INVITATION, &every).unwrap();
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].name, "invite.ics");
     }
 
     fn assert_filed_eml_documents(

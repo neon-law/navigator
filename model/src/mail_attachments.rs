@@ -79,6 +79,39 @@ pub fn filename_with_extension(filename: &str) -> String {
     }
 }
 
+/// The name of an attachment part that carries none, from its media type: a
+/// meeting request is `invite.ics`, any other part `attachment` with its
+/// type's extension, and `.bin` only when the type is unknown.
+#[must_use]
+pub fn unnamed_part_filename(content_type: &str) -> &'static str {
+    let essence = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match essence.as_str() {
+        "text/calendar" => "invite.ics",
+        "application/pdf" => "attachment.pdf",
+        "application/msword" => "attachment.doc",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
+            "attachment.docx"
+        }
+        "application/vnd.ms-excel" => "attachment.xls",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "attachment.xlsx",
+        "application/zip" => "attachment.zip",
+        "message/rfc822" => "attachment.eml",
+        "image/png" => "attachment.png",
+        "image/jpeg" | "image/jpg" => "attachment.jpg",
+        "image/gif" => "attachment.gif",
+        "image/tiff" => "attachment.tif",
+        "text/plain" => "attachment.txt",
+        "text/html" => "attachment.html",
+        "text/csv" => "attachment.csv",
+        _ => "attachment.bin",
+    }
+}
+
 /// The deterministic slug for part `index` of the message `message_id`,
 /// received on `received_on`: `mail/<message_id>/<YYYY.MM.DD>_<name>-<index>.<ext>`.
 /// `filename` should already carry its extension
@@ -126,7 +159,7 @@ pub fn is_inline_image(filename: &str, content_type: &str, size: usize) -> bool 
 mod tests {
     use super::{
         eml_directory_segment, eml_provenance_id, filename_with_extension, is_inline_image, slug,
-        INLINE_IMAGE_MAX_BYTES,
+        unnamed_part_filename, INLINE_IMAGE_MAX_BYTES,
     };
     use chrono::NaiveDate;
 
@@ -178,6 +211,23 @@ mod tests {
         assert_eq!(filename_with_extension(" "), "attachment.bin");
         assert_eq!(filename_with_extension("dir/.hidden"), ".hidden.bin");
         assert_eq!(filename_with_extension("C:\\scan.tif"), "scan.tif");
+    }
+
+    #[test]
+    fn an_unnamed_part_is_named_from_its_media_type() {
+        for (content_type, expected) in [
+            ("text/calendar", "invite.ics"),
+            ("Text/Calendar; method=REQUEST", "invite.ics"),
+            ("application/pdf", "attachment.pdf"),
+            ("message/rfc822", "attachment.eml"),
+            ("image/png", "attachment.png"),
+            ("image/jpeg", "attachment.jpg"),
+            ("text/plain", "attachment.txt"),
+            ("application/octet-stream", "attachment.bin"),
+            ("", "attachment.bin"),
+        ] {
+            assert_eq!(unnamed_part_filename(content_type), expected);
+        }
     }
 
     #[test]

@@ -702,7 +702,7 @@ async fn project_provider_ingest_exposes_one_integrity_pointer_after_replay() {
 }
 
 #[tokio::test]
-async fn unlabeled_mail_from_the_firm_files_outbound_and_the_gmail_label_still_decides() {
+async fn mail_from_the_firm_files_outbound_with_or_without_the_gmail_label() {
     with_required_postgres(async {
         let f = Fixture::new().await;
         store::persons::add_alias(&f.db, f.lawyer.id, "alias@second-firm.example.test")
@@ -746,7 +746,8 @@ async fn unlabeled_mail_from_the_firm_files_outbound_and_the_gmail_label_still_d
             ("Firm <desk@firm-brand.example.test>", None, "outbound"),
             ("Client <client@example.test>", None, "inbound"),
             ("Colleague <outsider@example.test>", None, "inbound"),
-            ("Firm <desk@firm-brand.example.test>", Some(false), "inbound"),
+            ("Firm <desk@firm-brand.example.test>", Some(false), "outbound"),
+            ("Client <client@example.test>", Some(false), "inbound"),
             ("Client <client@example.test>", Some(true), "outbound"),
         ] {
             assert_eq!(direction(from, gmail_sent).await, expected, "{from} {gmail_sent:?}");
@@ -771,6 +772,106 @@ async fn unlabeled_mail_from_the_firm_files_outbound_and_the_gmail_label_still_d
             .await;
         assert_eq!(status, StatusCode::OK, "{reference:#}");
         assert_eq!(reference["direction"], "outbound");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_colleagues_email_files_outbound_from_any_firm_mailbox() {
+    with_required_postgres(async {
+        let f = Fixture::new().await;
+        let colleague = person(&f.db, "colleague@second-firm.example.test", Role::Lawyer).await;
+        store::persons::add_alias(&f.db, colleague.id, "alias@second-firm.example.test")
+            .await
+            .unwrap();
+        for member in [&f.lawyer, &colleague] {
+            store::firms::add_membership(
+                &f.db,
+                &store::firms::NewPersonFirmRole {
+                    person_id: member.id,
+                    firm_id: f.project.firm_id.unwrap(),
+                    membership: store::firms::FirmMembership::Lawyer,
+                    is_dri: false,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // Files one mailbox's copy the way `mail parse` does: the original
+        // first, then the Communication that refers to it.
+        let file = async |name: &str, from: &str, to: &str, cc: &str, copy: (&str, &str, bool)| {
+            let (mailbox, gmail_id, sent) = copy;
+            let raw = format!("Delivered-To: {mailbox}\r\nFrom: {from}\r\nTo: {to}\r\nCc: {cc}\r\n\r\nSynthetic.\r\n");
+            let (status, source) = f
+                .project_request(&f.lawyer, f.project.id, Method::POST, "/documents", json!({
+                    "filename": "source.eml",
+                    "slug": format!("mail/{name}/source.eml"),
+                    "content_base64": base64::engine::general_purpose::STANDARD.encode(raw),
+                    "content_type": "message/rfc822",
+                    "kind": "letter",
+                }))
+                .await;
+            assert!(status.is_success(), "{source:#}");
+            let (status, receipt) = f
+                .project_request(&f.lawyer, f.project.id, Method::POST, "/mail/eml", json!({
+                    "source_document": source["current_version"]["asset_id"],
+                    "source_ref": format!("eml:{name}@example.test"),
+                    "from": from, "to": to, "cc": cc,
+                    "subject": "Synthetic update",
+                    "text_body": "Synthetic.",
+                    "occurred_at": OCCURRED,
+                    "mailbox": mailbox,
+                    "gmail_message_id": gmail_id,
+                    "gmail_sent": sent,
+                }))
+                .await;
+            assert!(status.is_success(), "{receipt:#}");
+            receipt
+        };
+        let stored = async |receipt: &Value| {
+            communications::for_project(&f.db, f.project.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| receipt["communication_id"] == row.id.to_string())
+                .unwrap()
+        };
+        let own = "lawyer@example.test";
+        let theirs = "colleague@second-firm.example.test";
+        let client = "Client <client@example.test>";
+
+        // The colleague's email to the client, from the copy the filing
+        // lawyer received by Cc, then from the colleague's own sent copy.
+        let copied = file("update", theirs, client, own, (own, "18fa3bc2d4e5f6a7", false)).await;
+        assert_eq!(copied["direction"], "outbound");
+        let sent = file("update", theirs, client, own, (theirs, "28fa3bc2d4e5f6a7", true)).await;
+        assert_eq!(sent["deduped"], true, "{sent:#}");
+        assert_eq!(sent["direction"], "outbound");
+        assert_eq!(sent["communication_id"], copied["communication_id"]);
+        let row = stored(&copied).await;
+        assert_eq!((row.channel.as_str(), row.direction.as_str()), ("email_outbound", "outbound"));
+        assert_eq!(row.counterparty.as_deref(), Some(client));
+
+        // An alias speaks for the Firm, and the counterparty is the
+        // recipient outside it, wherever the message names them.
+        let alias = "Colleague <alias@second-firm.example.test>";
+        let to_us = file("cc", alias, own, client, (own, "38fa3bc2d4e5f6a7", false)).await;
+        assert_eq!(to_us["direction"], "outbound");
+        assert_eq!(stored(&to_us).await.counterparty.as_deref(), Some(client));
+
+        let reply = file("reply", client, theirs, own, (own, "48fa3bc2d4e5f6a7", false)).await;
+        assert_eq!(reply["direction"], "inbound");
+        assert_eq!(stored(&reply).await.counterparty.as_deref(), Some(client));
+
+        // Mail between Firm addresses is nobody's client correspondence,
+        // from either side's copy.
+        let internal = file("internal", theirs, own, "", (own, "58fa3bc2d4e5f6a7", false)).await;
+        assert_eq!(internal["direction"], "internal");
+        let again = file("internal", theirs, own, "", (theirs, "68fa3bc2d4e5f6a7", true)).await;
+        assert_eq!((&again["deduped"], &again["direction"]), (&json!(true), &json!("internal")));
+        let visible = communications::for_project_client_visible(&f.db, f.project.id).await.unwrap();
+        assert_eq!(visible.len(), 3);
+        assert!(visible.iter().all(|row| internal["communication_id"] != row.id.to_string()));
     })
     .await;
 }

@@ -11,6 +11,7 @@ input. Repeating the filing reuses the documents and the Communication.
 
 The raw RFC 822 variant of `POST /app/api/projects/{id}/mail/eml` parses and files server-side. Its Gmail import callers
 may supply a provider message ID and mailbox for a source reference of `gmail:<mailbox>:<message-id>`. The reference
-variant accepts uploaded document IDs. Both variants use the existing `communication` table. The firm mailbox or Gmail's
-SENT label determines outbound direction. The shared correspondence parser strips quoted history and signatures from the
-Communication body.
+variant accepts uploaded document IDs. Both variants use the existing `communication` table. A message is outbound when
+Gmail labels it SENT or its sender is the filing mailbox, a member of the Project's Firm, or an address on a domain of
+that Firm's Brands. It is `internal` when every recipient is also the Firm's. The shared correspondence parser strips
+quoted history and signatures from the Communication body.

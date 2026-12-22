@@ -471,6 +471,7 @@ pub async fn correct(
         .map(str::trim)
         .filter(|value| !value.is_empty());
     if row.channel == corrected_channel
+        && row.direction == corrected_direction
         && counterparty.is_none_or(|value| row.counterparty.as_deref() == Some(value))
     {
         return Err(CommunicationError::Invalid(format!(
@@ -757,7 +758,9 @@ pub struct EmailDetails<'a> {
     pub gmail_source_ref: Option<&'a str>,
 }
 
-/// Ingest an email with its counterparty role and receipt relation.
+/// Ingest an email with its counterparty role and receipt relation. An email
+/// between Firm addresses is `email_outbound` with direction `internal`, so it
+/// dedupes with the Firm's other sent mail and no client view reads it.
 ///
 /// # Errors
 /// Rejects invalid roles, receipt directions, and targets outside the Project.
@@ -770,7 +773,10 @@ pub async fn ingest_email(
     if !matches!(
         (args.channel, args.direction),
         (channel::EMAIL_INBOUND, direction::INBOUND)
-            | (channel::EMAIL_OUTBOUND, direction::OUTBOUND)
+            | (
+                channel::EMAIL_OUTBOUND,
+                direction::OUTBOUND | direction::INTERNAL
+            )
     ) {
         return Err(CommunicationError::Invalid(
             "email channel and direction must agree".into(),
@@ -848,17 +854,17 @@ pub async fn ingest(
     ingest_with_details(db, args, EmailDetails::default()).await
 }
 
-/// File an already-saved EML and return its stored direction. A matching sender can correct an
-/// inbound copy of the same Project document without replacing its row.
+/// File an already-saved EML and return its stored direction. A matching Firm sender can correct
+/// an inbound copy of the same Project document without replacing its row.
 ///
 /// # Errors
 /// Rejects a conflicting filing and propagates storage errors.
 pub async fn ingest_filed_eml(
     db: &ApplicationStore,
     args: &IngestArgs<'_>,
-    outbound_sender: Option<&str>,
+    firm_sender: Option<&str>,
     gmail_source_ref: Option<&str>,
-) -> Result<(Ingested, &'static str), CommunicationError> {
+) -> Result<(Ingested, String), CommunicationError> {
     if let (Some(source_ref), Some(asset_id)) = (
         args.source_ref.filter(|value| value.starts_with("eml:")),
         args.asset_id,
@@ -879,7 +885,8 @@ pub async fn ingest_filed_eml(
                     "source reference already belongs to a different filing".into(),
                 ));
             }
-            if let Some(sender) = outbound_sender {
+            let mut stored = previous.direction.clone();
+            if let Some(sender) = firm_sender {
                 if previous.counterparty.as_deref() != Some(sender) {
                     return Err(CommunicationError::Invalid(
                         "sender differs from the existing inbound filing".into(),
@@ -892,8 +899,8 @@ pub async fn ingest_filed_eml(
                      WHERE id = $4 AND project_id = $5 AND channel = $6 AND asset_id = $7 \
                      AND direction = $8 AND counterparty = $9 AND retired_at IS NULL",
                 )
-                .bind(channel::EMAIL_OUTBOUND)
-                .bind(direction::OUTBOUND)
+                .bind(args.channel)
+                .bind(args.direction)
                 .bind(args.counterparty)
                 .bind(previous.id)
                 .bind(args.project_id)
@@ -910,6 +917,7 @@ pub async fn ingest_filed_eml(
                         "the existing inbound filing changed before correction".into(),
                     ));
                 }
+                args.direction.clone_into(&mut stored);
             }
             record_gmail_reference(&previous, gmail_source_ref).await?;
             return Ok((
@@ -917,7 +925,7 @@ pub async fn ingest_filed_eml(
                     communication_id: previous.id,
                     deduped: true,
                 },
-                direction::OUTBOUND,
+                stored,
             ));
         }
     }
@@ -930,12 +938,15 @@ pub async fn ingest_filed_eml(
         },
     )
     .await?;
-    let direction = if args.channel == channel::EMAIL_OUTBOUND {
-        direction::OUTBOUND
+    let stored = if ingested.deduped {
+        find(db, args.project_id, ingested.communication_id).await?
     } else {
-        direction::INBOUND
+        None
     };
-    Ok((ingested, direction))
+    Ok((
+        ingested,
+        stored.map_or_else(|| args.direction.to_owned(), |row| row.direction),
+    ))
 }
 
 /// Verify the existing source record belongs to this ingest before replaying it.
@@ -973,6 +984,8 @@ async fn replayed(
     }))
 }
 
+/// Record the Gmail copy a filing came from. The first mailbox's copy stays on
+/// the row: another Firm mailbox holds its own copy of the same message.
 async fn record_gmail_reference(
     row: &Communication,
     reference: Option<&str>,
@@ -981,7 +994,11 @@ async fn record_gmail_reference(
         return Ok(());
     };
     match row.gmail_source_ref.as_deref() {
-        Some(existing) if existing == reference => return Ok(()),
+        Some(existing)
+            if existing == reference || gmail_mailbox(existing) != gmail_mailbox(reference) =>
+        {
+            return Ok(())
+        }
         Some(_) => return Err(gmail_reference_conflict()),
         None => {}
     }
@@ -1000,6 +1017,11 @@ async fn record_gmail_reference(
         Err(error) if error.violates(GMAIL_SOURCE_REF_INDEX) => Err(gmail_reference_conflict()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The mailbox half of a `gmail:<mailbox>:<message id>` reference.
+fn gmail_mailbox(reference: &str) -> Option<&str> {
+    reference.rsplit_once(':').map(|(mailbox, _)| mailbox)
 }
 
 fn gmail_reference_conflict() -> CommunicationError {
