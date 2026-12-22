@@ -91,6 +91,26 @@ pub async fn run(request: SetRequest<'_>) -> ExitCode {
     }
 }
 
+/// Refresh only the checkout manifest from its declared live Project.
+pub(super) async fn refresh_from_live(dir: &Path) -> Result<()> {
+    set_at(
+        dir,
+        SetRequest {
+            host_override: None,
+            project_override: None,
+            from_live: true,
+            apply_legal_plan: false,
+            supplied: [None; 4],
+            live_fields: LiveFields::default(),
+            firm: None,
+            brand: None,
+            dry_run: false,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 async fn set(request: SetRequest<'_>) -> Result<Vec<String>> {
     set_at(Path::new("."), request).await
 }

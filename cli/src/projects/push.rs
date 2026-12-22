@@ -76,13 +76,13 @@ pub async fn dispatch_with_documents(
     dry_run: bool,
     documents: &[PathBuf],
 ) -> Result<()> {
-    if documents.is_empty() {
-        return dispatch(dir, base, branch, title, body, dry_run).await;
+    if documents.is_empty() && dry_run {
+        return dispatch(dir, base, branch, title, body, true).await;
     }
     let root = super::pointer_land::require_checkout(dir)?;
     let documents = selected_document_paths(&root, documents)?;
-    let forge = checkout_forge(&root)?;
     if dry_run {
+        checkout_forge(&root)?;
         for document in &documents {
             println!(
                 "would file {} and verify its Pointer in the review",
@@ -97,20 +97,39 @@ pub async fn dispatch_with_documents(
         require_manifest(&root).as_deref(),
         env!("CARGO_PKG_VERSION"),
     )?;
-    run_forge_preflight(forge.as_ref()).await?;
+    let forge = super::release_review::verify_manifest_review_destination(&root).await?;
+    run_forge_preflight(&forge).await?;
+    super::set::refresh_from_live(&root).await?;
+    let diff = git_text(
+        &root,
+        &["diff", "--no-ext-diff", "HEAD", "--", manifest::FILE],
+    )?;
+    let manifest_diff = super::release_review::manifest_review_diff(&diff);
+    let body = [body.unwrap_or_default(), &manifest_diff]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let pointers = prepare_selected_pointers(&root, &documents).await?;
     run_document_preflight(&root).await?;
+    anyhow::ensure!(
+        super::gate::live_status(&root, false).await == std::process::ExitCode::SUCCESS,
+        "live Project check needs attention"
+    );
     let report = run(
         &root,
         base,
         branch,
         title,
-        body,
+        Some(&body),
         false,
-        forge.as_ref(),
+        &forge,
         tokio::time::sleep,
     )
     .await?;
+    if pointers.is_empty() {
+        return Ok(());
+    }
     verify_review_pointers(&root, &report.merge_commit, &pointers)
 }
 
@@ -2367,6 +2386,8 @@ mod tests {
     /// the push before any branch or review exists.
     #[tokio::test]
     async fn named_documents_are_filed_before_the_review_lane() {
+        use crate::projects::test_login::{answer, site};
+        use serde_json::json;
         use wiremock::matchers::{method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
         if crate::test_paths::run_in_subprocess(concat!(
@@ -2376,14 +2397,44 @@ mod tests {
             return;
         }
         let id = uuid::Uuid::new_v4();
-        let (site, _login) =
-            crate::projects::test_login::site(serde_json::json!([{"id": id, "code": "sample"}]))
-                .await;
+
+        let firm = uuid::Uuid::from_u128(8);
+        let (site, _login) = site(json!([
+            {"id": id, "code": "sample", "firm_id": firm, "brand": "neon"}
+        ]))
+        .await;
         let forge = MockServer::start().await;
+        let origin = format!("{}/firm/sample.git", forge.uri());
+        answer(
+            &site,
+            "GET",
+            &format!("/app/api/projects/{id}"),
+            200,
+            json!({
+                "code": "sample", "status": "open", "firm_id": firm, "brand": "neon",
+                "repository_remotes": {"origin": origin}
+            }),
+        )
+        .await;
+        answer(&site, "GET", &format!("/app/api/project-surfaces/{id}"), 200, json!({
+            "code": "sample", "lawyer_dri": ["lawyer@example.com"], "client_dri": ["client@example.com"]
+        })).await;
+        let host = "firm.example.test";
+        let credential_path = crate::credentials::default_credentials_path();
+        let mut sessions = crate::credentials::load(&credential_path).unwrap();
+        sessions.served_by.insert(
+            crate::credentials::origin(host),
+            crate::credentials::ServedBy {
+                base: site.uri(),
+                checked_at: chrono::Utc::now().timestamp(),
+            },
+        );
+        crate::credentials::save(&credential_path, &sessions).unwrap();
         Mock::given(method("GET"))
             .and(path("/api/v1/repos/firm/sample/"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "full_name": "firm/sample", "permissions": {"push": true}
+                "full_name": "firm/sample", "permissions": {"push": true},
+                "private": true, "archived": false, "default_branch": "main"
             })))
             .mount(&forge)
             .await;
@@ -2401,24 +2452,15 @@ mod tests {
         std::fs::write(
             dir.join("navigator.yaml"),
             format!(
-                "version: \"{}\"\nproject:\n  host: {}\n  name: sample\n",
-                env!("CARGO_PKG_VERSION"),
-                site.uri()
+                "version: \"{}\"\nproject:\n  host: {host}\n  name: sample\n  private_slack_channel: not provisioned\n",
+                env!("CARGO_PKG_VERSION")
             ),
         )
         .unwrap();
         std::fs::write(dir.join(".gitignore"), "documents/\n").unwrap();
         git_sh(Some(&dir), &["add", "-A"]);
         git_sh(Some(&dir), &["commit", "--quiet", "-m", "bind the host"]);
-        git_sh(
-            Some(&dir),
-            &[
-                "remote",
-                "set-url",
-                "origin",
-                &format!("{}/firm/sample.git", forge.uri()),
-            ],
-        );
+        git_sh(Some(&dir), &["remote", "set-url", "origin", &origin]);
         std::fs::create_dir_all(dir.join("documents")).unwrap();
         std::fs::write(dir.join("documents/letter.txt"), "synthetic").unwrap();
         let documents = [PathBuf::from("documents/letter.txt")];

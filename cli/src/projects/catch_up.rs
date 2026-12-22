@@ -368,6 +368,14 @@ async fn verify_gates(root: &Path, host: &str, code: &str) -> Result<()> {
         ],
     )
     .await?;
+    if let Ok(origin) = command(root, "git", &["remote", "get-url", "origin"]).await {
+        command(
+            temporary.path(),
+            "git",
+            &["remote", "set-url", "origin", origin.trim()],
+        )
+        .await?;
+    }
     command(
         temporary.path(),
         "git",

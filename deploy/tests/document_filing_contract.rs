@@ -33,7 +33,7 @@ fn manifest(root: &Path, host: &str) {
         root,
         "navigator.yaml",
         format!(
-            "version: \"{}\"\nproject:\n  host: {host}\n  name: acme\n",
+            "version: \"{}\"\nproject:\n  host: {host}\n  name: acme\n  lawyer_dri: lawyer@example.com\n  client_dri: client@example.com\n  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n",
             env!("CARGO_PKG_VERSION")
         ),
     );
@@ -76,7 +76,7 @@ async fn mount_project_lookup(server: &MockServer, project_id: Uuid) {
     Mock::given(method("GET"))
         .and(path("/app/api/projects"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-            {"id": project_id, "code": "acme"}
+            {"id": project_id, "code": "acme", "status": "open"}
         ])))
         .mount(server)
         .await;
@@ -199,6 +199,14 @@ async fn direct_upload_then_gate_check_then_log_files_and_verifies_a_document() 
     let sha = sha256(BYTES);
 
     mount_project_lookup(&server, project_id).await;
+    Mock::given(method("GET"))
+        .and(path(format!("/app/api/project-surfaces/{project_id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": "acme", "lawyer_dri": ["lawyer@example.com"],
+            "client_dri": ["client@example.com"]
+        })))
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .and(path(format!("/app/api/projects/{project_id}/documents")))
         .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
@@ -252,10 +260,11 @@ async fn direct_upload_then_gate_check_then_log_files_and_verifies_a_document() 
                 "slug": "motion.pdf",
                 "exists": true,
                 "recorded_size": BYTES.len(),
-                "size_bytes": BYTES.len()
+                "size_bytes": BYTES.len(),
+                "docket_name_matches": true
             }]
         })))
-        .expect(1)
+        .expect(2)
         .mount(&server)
         .await;
     Mock::given(method("GET"))

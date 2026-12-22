@@ -908,11 +908,12 @@ Before any review opens, the command reads each Project's live status. A closed 
 with the reason, and no review opens for it. No `--exclude` is needed.
 
 The command verifies the staging registry and lands the signed staging review before beginning fleet delivery. It
-prepares each release from the verified source in a disposable clone, runs the local and live document preflight, and
-signs the release topic. An open review resumes from its saved head. The command follows the required checks, the
-protected merge and the exact-commit deployment, and refreshes the local checkout when it can fast-forward safely. The
-summary counts verified repositories and lists the ones that need attention. `--draft` requires a verified staging
-delivery and stops with draft review URLs.
+prepares each release from the verified source in a disposable clone. It refreshes the manifest as
+`navigator project set <code> --from-live` does, reconciles missing Pointers, and runs the live and local gates before
+publishing the signed release topic. The review body shows the `navigator.yaml` diff. An open review resumes from its
+saved head. The command follows the required checks, protected merge, and exact-commit deployment. It refreshes the
+local checkout when it can fast-forward safely. The summary counts verified repositories and lists the ones that need
+attention. `--draft` requires a verified staging delivery and stops with draft review URLs.
 
 Before modifying a checkout, the bump reports Navigator sessions for manifest and registered Brand hosts and checks the
 [`navigator-release` token](#the-navigator-release-token) for each Forgejo host the checkouts' `origin` remotes name.
@@ -1008,12 +1009,13 @@ Git credential helper for that exact origin: the standing `navigator-release` to
 login` stores after one Navigator sign-in for the checkout's `origin`. Sign in again when a session expires.
 `NAVIGATOR_FORGEJO_ROOT_URL` overrides the origin. A remote containing an embedded password is refused.
 
-`navigator project repository push` checks the live document ledger with the local site session before it branches,
-stages files, or opens a pull request. The check writes nothing. It prints every Pointer path it would create or repair,
-including paths Git currently ignores, and stops for review. If a root ignore rule hides a Pointer, restore canonical
-rules with `navigator project repository sync-skills`. Then run `navigator project gate --check` to reconcile the
-checkout, review the YAML under `blobs/`, and retry. Root `/mail/` and `/notes/` rules keep private material out of Git
-without hiding a Pointer under `blobs/mail/`.
+`navigator project repository push` refreshes the manifest from the live Project before opening a review and shows the
+`navigator.yaml` diff in the review body. It checks live Project coordinates, Matter Folders, and the document ledger
+with the local site session before it branches, stages files, or opens a pull request. The checks are read-only. The
+command reports Pointer paths that need repairs, including ignored paths, and stops for review. If a root ignore rule
+hides a Pointer, restore canonical rules with `navigator project repository sync-skills`. Then run
+`navigator project gate --check` to reconcile the checkout, review the YAML under `blobs/`, and retry. Root `/mail/` and
+`/notes/` rules keep private material out of Git without hiding a Pointer under `blobs/mail/`.
 
 `navigator jj push` checks only the Pointers the pushed revision adds, edits or removes since its merge base with the
 fetched `main`, reading each one's live chain. It prints each Pointer it verifies, refuses a Pointer whose revision the

@@ -189,6 +189,7 @@ enum Command {
         #[arg(long, conflicts_with = "bump")]
         source: bool,
         /// Prepare or resume a signed Project release through verified deployment.
+        /// The proposal refreshes live Project coordinates and shows the manifest diff in its review.
         #[arg(long)]
         bump: Option<String>,
         /// Stop at open drafts after verifying a protected staging delivery.
@@ -1888,11 +1889,9 @@ pub enum ProjectsCmd {
     /// A Project uses the exact release pinned in `navigator.yaml`. A missing
     /// release is downloaded, verified, and cached before any content check or fix.
     ///
-    /// `--check` (LAW-62) runs only the live document check, comparing
-    /// committed pointers with the live record and checking transcript source
-    /// revisions, and skips every offline pass above entirely — a separate CI
-    /// job asks it after `verify` has already run those, including the origin
-    /// pass, over the same tree.
+    /// `--check` compares Pointers, Project coordinates, and Matter Folders
+    /// with the live site and checks transcript source revisions. It skips
+    /// the offline content, layout, and origin passes.
     Gate {
         /// Run `Y024` and `Y028`: every git-tracked or stageable file must be
         /// Markdown or YAML, or one of the canonical files at its release
@@ -1904,8 +1903,8 @@ pub enum ProjectsCmd {
         tracked_files: bool,
         /// Never writes to the live site.
         ///
-        /// Checks only the live document record; every offline pass above is
-        /// skipped (LAW-62). Rewrites a drifted pointer, writes a missing
+        /// Checks live Project and document records. Every offline pass above is
+        /// skipped. Rewrites a drifted pointer, writes a missing
         /// pointer, and moves pointers left under `documents/` to `blobs/`. A missing or
         /// corrupt object, or a live row with no slug, needs a person. Under
         /// `--ci` any of those fixes fails the job and names the fix.
@@ -2315,11 +2314,9 @@ pub enum ProjectRepositoryCmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Land this checkout's change and follow it through the merge loop:
-    /// read-only live-document preflight, branch, signed commit, push, the
-    /// review request ready for review, merge-when-green armed and read back, the required check
-    /// watched to a verdict, the merge commit captured, and the deployment
-    /// run for the merge commit watched to a verdict.
+    /// Refresh the Project coordinates from the live site, check the live
+    /// documents, and open a signed review with the manifest diff.
+    /// Follow the required check, merge, and deployment through completion.
     Push {
         /// Project repository root. Defaults to the current directory.
         #[arg(long, default_value = ".")]
@@ -6730,17 +6727,8 @@ pub fn run_validate_scan(dir: &std::path::Path, errors_only: bool) -> ExitCode {
 
 /// `navigator project gate` — the one check over one repository.
 ///
-/// Fixes what is safe to fix, reports what needs a human, and fails on either
-/// an Error-severity finding or, under `--ci`, a file it had to fix. With
-/// `--ci` it also asks the deployment whether `navigator.yaml` agrees with the
-/// live row, which is the one question an offline pass cannot answer.
-///
-/// `--check` (LAW-62) runs only the live document check, comparing committed
-/// pointers against what the deployment holds: it makes no offline pass over
-/// the tree at all. That offline pass — content rules, YAML, seeds, layout,
-/// and, once it has built, the origin pass reading `dist/` — is `verify`'s
-/// job; running it again here from a checkout that `documents` never builds
-/// is both redundant and, for the origin pass specifically, impossible.
+/// Fixes safe local findings and reports what needs a human. The Project
+/// and document checks share the live gate in CI and local check mode.
 #[allow(clippy::fn_params_excessive_bools)] // One independent switch per CLI flag.
 pub async fn run_gate(ci: bool, check: bool, deep: bool, offline: bool) -> ExitCode {
     run_gate_with_visibility(ci, check, deep, offline, false).await
@@ -7174,11 +7162,7 @@ pub fn run_documents_check(
     }
 }
 
-/// `--check` alone (LAW-62): the live document check, and nothing an offline
-/// pass could have already told the caller. `verify` runs the full offline
-/// gate — including this same live-row question, at the end of [`run_gate`]
-/// above — so this makes only the one request unique to `documents`:
-/// comparing committed pointers against what the deployment holds.
+/// Run the live checks without the offline repository pass.
 pub async fn run_document_check_gate(dir: &std::path::Path, ci: bool, deep: bool) -> ExitCode {
     let mut gate_errors = Vec::new();
     if deep {
@@ -7199,10 +7183,11 @@ pub async fn run_document_check_gate(dir: &std::path::Path, ci: bool, deep: bool
     if !gate_errors.is_empty() {
         return ExitCode::from(1);
     }
-    if !ci || !is_project_repository(dir) {
+    if !is_project_repository(dir) {
         return ExitCode::SUCCESS;
     }
-    projects::gate::live_status(dir, true).await
+    eprintln!("navigator project gate: live project status");
+    projects::gate::live_status(dir, ci).await
 }
 
 pub(crate) async fn run_changed_pointer_gate(dir: &Path, reference: &str) -> ExitCode {

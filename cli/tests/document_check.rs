@@ -538,10 +538,19 @@ const MEMO_POINTER: &str = "blobs/memo.md.yaml";
 
 /// A checkout whose one pointer and live record agree with `MEMO`, behind a
 /// mock deployment that reports a clean deep integrity result.
-async fn deep_fixture() -> (MockServer, TempDir, TempDir, std::path::PathBuf) {
+async fn deep_fixture(
+    matter_folder: Option<&str>,
+) -> (MockServer, TempDir, TempDir, std::path::PathBuf) {
     let server = MockServer::start().await;
     let host = server.uri();
     let root = root_with_manifest(&host);
+    let manifest_path = root.path().join("navigator.yaml");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    fs::write(
+        manifest_path,
+        format!("{manifest}  lawyer_dri: lawyer@example.com\n  client_dri: client@example.com\n  private_slack_channel: not provisioned\n  private_notion_page: not provisioned\n"),
+    )
+    .unwrap();
     let creds = TempDir::new().unwrap();
     let credential_path = credentials(creds.path(), &host);
     let project_id = Uuid::now_v7();
@@ -562,8 +571,15 @@ async fn deep_fixture() -> (MockServer, TempDir, TempDir, std::path::PathBuf) {
     Mock::given(method("GET"))
         .and(path("/app/api/projects"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
-            {"id": project_id, "code": "acme"}
+            {"id": project_id, "code": "acme", "status": "open"}
         ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("/app/api/project-surfaces/{project_id}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "code": "acme", "lawyer_dri": ["lawyer@example.com"], "client_dri": ["client@example.com"]
+        })))
         .mount(&server)
         .await;
     Mock::given(method("GET"))
@@ -580,7 +596,9 @@ async fn deep_fixture() -> (MockServer, TempDir, TempDir, std::path::PathBuf) {
                 "exists": true,
                 "size_bytes": size,
                 "recorded_size": size,
-                "sha256_matches": true
+                "sha256_matches": true,
+                "docket_name_matches": true,
+                "matter_folder": matter_folder
             }],
             "integrations": []
         })))
@@ -610,7 +628,7 @@ async fn deep_fixture() -> (MockServer, TempDir, TempDir, std::path::PathBuf) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn project_gate_check_deep_passes_a_clean_checkout() {
-    let (_server, root, _creds, credential_path) = deep_fixture().await;
+    let (_server, root, _creds, credential_path) = deep_fixture(None).await;
     navigator()
         .current_dir(root.path())
         .env("NAVIGATOR_CREDENTIALS_FILE", &credential_path)
@@ -623,8 +641,73 @@ async fn project_gate_check_deep_passes_a_clean_checkout() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn local_gate_check_rejects_live_coordinate_drift() {
+    let (server, root, _creds, credential_path) = deep_fixture(None).await;
+    let path = root.path().join("navigator.yaml");
+    let manifest = fs::read_to_string(&path)
+        .unwrap()
+        .replace("lawyer@example.com", "previous@example.com");
+    fs::write(&path, &manifest).unwrap();
+
+    navigator()
+        .current_dir(root.path())
+        .env("NAVIGATOR_CREDENTIALS_FILE", &credential_path)
+        .args(["project", "gate", "--check"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "live Project coordinates check is inconclusive or disagrees: navigator.yaml coordinates differ from the live Project: lawyer_dri",
+        ));
+    assert_eq!(fs::read_to_string(path).unwrap(), manifest);
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_gate_check_reports_a_live_document_without_a_pointer() {
+    let (server, root, _creds, credential_path) = deep_fixture(None).await;
+    let pointer = root.path().join(MEMO_POINTER);
+    fs::remove_file(&pointer).unwrap();
+    navigator()
+        .current_dir(root.path())
+        .env("NAVIGATOR_CREDENTIALS_FILE", &credential_path)
+        .args(["project", "gate", "--check"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(MEMO_POINTER));
+    assert!(pointer.is_file());
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.method.as_str() == "GET"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn project_gate_check_reports_a_live_matter_folder_disagreement() {
+    let (_server, root, _creds, credential_path) = deep_fixture(Some("Docket Filings")).await;
+    let path = root.path().join(MEMO_POINTER);
+    let pointer = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("folder: Drafts\n{pointer}")).unwrap();
+    navigator()
+        .current_dir(root.path())
+        .env("NAVIGATOR_CREDENTIALS_FILE", &credential_path)
+        .args(["project", "gate", "--check"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "memo.md: the live document is in Docket Filings; reconcile its Matter Folder with project sync",
+        ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn project_gate_check_deep_fails_a_tampered_file() {
-    let (_server, root, _creds, credential_path) = deep_fixture().await;
+    let (_server, root, _creds, credential_path) = deep_fixture(None).await;
     let bytes = root.path().join("documents/memo.md");
     fs::write(&bytes, format!("{MEMO}tamper\n")).unwrap();
     navigator()
@@ -646,7 +729,7 @@ async fn project_gate_check_deep_fails_a_tampered_file() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn project_gate_check_deep_reports_missing_bytes_and_passes() {
-    let (_server, root, _creds, credential_path) = deep_fixture().await;
+    let (_server, root, _creds, credential_path) = deep_fixture(None).await;
     fs::remove_file(root.path().join("documents/memo.md")).unwrap();
     navigator()
         .current_dir(root.path())
@@ -662,7 +745,7 @@ async fn project_gate_check_deep_reports_missing_bytes_and_passes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn project_gate_check_without_deep_does_not_read_local_bytes() {
-    let (_server, root, _creds, credential_path) = deep_fixture().await;
+    let (_server, root, _creds, credential_path) = deep_fixture(None).await;
     fs::write(root.path().join("documents/memo.md"), "edited\n").unwrap();
     navigator()
         .current_dir(root.path())
