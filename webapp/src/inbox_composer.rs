@@ -78,7 +78,7 @@ pub(crate) fn Composer(target: ReplyTarget) -> Element {
                 label { r#for: "inbox-composer-text", "{label}" }
                 if offers_assistant {
                     button {
-                        class: "inbox-switch",
+                        class: "nav-switch",
                         r#type: "button",
                         role: "switch",
                         aria_checked: "{assisted()}",
@@ -86,7 +86,7 @@ pub(crate) fn Composer(target: ReplyTarget) -> Element {
                             assisted.set(!assisted());
                             error.set(None);
                         },
-                        span { class: "inbox-switch__track", aria_hidden: "true", span { class: "inbox-switch__thumb" } }
+                        span { class: "nav-switch__track", aria_hidden: "true", span { class: "nav-switch__thumb" } }
                         "Draft with AI"
                     }
                 }

@@ -708,13 +708,13 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
 .inbox-composer__foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .inbox-composer__foot p { margin: 0; }
 .inbox-composer__error { margin: 0; color: var(--danger, #b42318); font-size: 13px; }
-.inbox-switch { all: unset; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--ink-2); }
-.inbox-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 99px; }
-.inbox-switch__track { position: relative; width: 32px; height: 18px; border-radius: 99px; background: var(--rule); transition: background .15s; }
-.inbox-switch__thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-1); transition: transform .15s; }
-.inbox-switch[aria-checked="true"] { color: var(--ink); }
-.inbox-switch[aria-checked="true"] .inbox-switch__track { background: var(--accent); }
-.inbox-switch[aria-checked="true"] .inbox-switch__thumb { transform: translateX(14px); }
+.nav-switch { all: unset; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--ink-2); }
+.nav-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 99px; }
+.nav-switch__track { position: relative; width: 32px; height: 18px; border-radius: 99px; background: var(--rule); transition: background .15s; }
+.nav-switch__thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: var(--shadow-1); transition: transform .15s; }
+.nav-switch[aria-checked="true"] { color: var(--ink); }
+.nav-switch[aria-checked="true"] .nav-switch__track { background: var(--accent); }
+.nav-switch[aria-checked="true"] .nav-switch__thumb { transform: translateX(14px); }
 /* The Reply Review reads as a separate, safe place: nothing in it has left Navigator until Send. */
 .inbox-review { border: 2px solid var(--amber, #b54708); }
 .inbox-review__banner { padding: 10px 12px; border-radius: 8px; background: var(--amber-soft, #fffaeb); }
