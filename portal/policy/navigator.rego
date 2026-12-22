@@ -2198,7 +2198,7 @@ private_term_screening_session_denied if {
 }
 
 # A CLI user with a firm role may request blinded screening. The handler
-# verifies source repository push permission and scopes Projects.
+# scopes Projects to the caller.
 route_allow if {
     input.path == ["app", "api", "private-term-screening"]
     input.method == "POST"

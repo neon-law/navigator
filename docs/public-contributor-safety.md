@@ -47,11 +47,10 @@ Run this check on a lawyer machine, where client data can be present. A [Softwar
 remain subject to every rule in [What may never be public](#what-may-never-be-public) and to the always-required public
 snapshot audit and PII scan. A factory that receives client data loses the exemption until the material is removed.
 
-Sign in with `navigator site login` for the Firm whose identifiers must be protected. A Clerk, Lawyer, Admin, or Owner
-can run the authenticated check with GitHub push permission to the Navigator source repository. Set
-`NAVIGATOR_SCREENING_GITHUB_TOKEN` to a fine-grained token for that repository so the selected Navigator deployment can
-verify the permission with GitHub. Use `--host` to select the trusted deployment. The check sends blinded candidates and
-keeps the draft local.
+The authenticated check applies when your Git `user.email` is on `neonlaw.com` or `guiebshook.com`, the identities that
+hold matter data. Sign in to the guiebshook.com site as a Clerk, Lawyer, Admin, or Owner with `navigator site login
+--host`; that site session is the only credential. The check sends blinded candidates and keeps the draft local. For any
+other Git identity, `feedback-check` skips Project screening and runs the local checks.
 
 Cover each relevant Firm and add known terms outside the visible Projects with `--term`. A finding or incomplete scan
 stops publication. Fix the material or restore coverage and rerun the check.

@@ -1248,8 +1248,8 @@ pub enum ProjectsCmd {
         action: ProjectEnvelopeCmd,
     },
     /// Check draft or Git content for private identifiers before sharing.
-    /// Draft text stays local. Project screening uses the site login and verifies
-    /// source repository push permission with `NAVIGATOR_SCREENING_GITHUB_TOKEN`.
+    /// Draft text stays local. Project screening uses the site login and runs only
+    /// for a neonlaw.com or guiebshook.com Git `user.email`.
     FeedbackCheck {
         /// Draft title and body; reads stdin when no other text is given.
         #[arg(long)]

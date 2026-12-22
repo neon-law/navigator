@@ -466,25 +466,33 @@ pub async fn run(
     all_projects: bool,
     host: Option<&str>,
 ) -> ExitCode {
-    let credential = std::env::var("NAVIGATOR_SCREENING_GITHUB_TOKEN").ok();
-    run_with_screening_token(
-        sources,
-        terms,
-        projects,
-        all_projects,
-        host,
-        credential.as_deref(),
-    )
-    .await
+    let author = git(Path::new("."), &["config", "user.email"]).unwrap_or_default();
+    run_as(sources, terms, projects, all_projects, host, &author).await
 }
 
-async fn run_with_screening_token(
+/// Firm commit identities. Only they can hold matter data, so only they run
+/// the authenticated Project screening.
+const FIRM_EMAIL_DOMAINS: [&str; 2] = ["neonlaw.com", "guiebshook.com"];
+
+fn is_firm_author(email: &str) -> bool {
+    email
+        .trim()
+        .rsplit_once('@')
+        .is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && FIRM_EMAIL_DOMAINS
+                    .iter()
+                    .any(|firm| domain.eq_ignore_ascii_case(firm))
+        })
+}
+
+async fn run_as(
     sources: Sources,
     terms: &[String],
     projects: &[String],
     all_projects: bool,
     host: Option<&str>,
-    screening_token: Option<&str>,
+    author: &str,
 ) -> ExitCode {
     if sources.public_brand_assets
         && (!all_projects
@@ -515,17 +523,16 @@ async fn run_with_screening_token(
         sources.public_brand_assets,
     );
     let mut unresolved = 0;
-    if !projects.is_empty() || all_projects {
+    let project_scope = !projects.is_empty() || all_projects;
+    if project_scope && !is_firm_author(author) {
+        eprintln!("navigator: Project screening applies only to firm commit identities; skipped");
+    } else if project_scope {
         let read = async {
             let (base, token) =
                 remote::resolve(host).map_err(|_| anyhow!("site login unavailable or expired"))?;
-            let credential = screening_token.ok_or_else(|| {
-                anyhow!("set NAVIGATOR_SCREENING_GITHUB_TOKEN to verify source repository push permission")
-            })?;
             super::private_term_screening::scan(
                 &base,
                 &token,
-                credential,
                 projects,
                 &sections,
                 sources.public_brand_assets,
@@ -1313,7 +1320,7 @@ mod tests {
         use crate::projects::test_login::site;
         use model::private_term_screening as screening;
         use wiremock::{
-            matchers::{header, method, path},
+            matchers::{method, path},
             Mock, Request, ResponseTemplate,
         };
 
@@ -1321,7 +1328,6 @@ mod tests {
         let (server, _login) = site(serde_json::json!([])).await;
         Mock::given(method("POST"))
             .and(path("/app/api/private-term-screening"))
-            .and(header("x-navigator-screening-github-token", "source-token"))
             .respond_with(|request: &Request| {
                 let body: screening::Request = request.body_json().unwrap();
                 let serialized = String::from_utf8_lossy(&request.body);
@@ -1342,27 +1348,46 @@ mod tests {
         let draft = |body: &str| drafted(dir.path(), body, "Fix rule");
         let host = server.uri();
         let here = Some(host.as_str());
-        let repo_token = Some("source-token");
-        let clean =
-            run_with_screening_token(draft("Wrong rule.\n"), &[], &one, false, here, repo_token)
-                .await;
+        let firm = "lawyer@GuiebShook.com";
+        let clean = run_as(draft("Wrong rule.\n"), &[], &one, false, here, firm).await;
         assert_eq!(clean, ExitCode::SUCCESS);
-        let named = run_with_screening_token(
+        let named = run_as(
             draft("Harper Cruller wrote.\n"),
             &[],
             &one,
             false,
             here,
-            repo_token,
+            firm,
         )
         .await;
         assert_eq!(named, ExitCode::FAILURE);
-        let partial =
-            run_with_screening_token(draft("Wrong rule.\n"), &[], &[], true, here, repo_token)
-                .await;
+        let partial = run_as(
+            draft("Wrong rule.\n"),
+            &[],
+            &[],
+            true,
+            here,
+            "a@neonlaw.com",
+        )
+        .await;
         assert_eq!(partial, ExitCode::from(2));
-        let missing_credential =
-            run_with_screening_token(draft("Wrong rule.\n"), &[], &one, false, here, None).await;
-        assert_eq!(missing_credential, ExitCode::from(2));
+        // An outside contributor holds no matter data: no screening request.
+        for outside in [
+            "dev@example.com",
+            "x@neonlaw.com.example",
+            "",
+            "@neonlaw.com",
+        ] {
+            let skipped = run_as(
+                draft("Harper Cruller wrote.\n"),
+                &[],
+                &one,
+                false,
+                here,
+                outside,
+            )
+            .await;
+            assert_eq!(skipped, ExitCode::SUCCESS, "{outside:?}");
+        }
     }
 }

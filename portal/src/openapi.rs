@@ -5599,10 +5599,7 @@ fn canonical_document(base: &str) -> Value {
         "/app/api/private-term-screening": {
           "post": {
             "summary": "Evaluate blinded Pre-Filing PII Check candidates",
-            "description": "Evaluates RFC 9497 VOPRF candidates and returns keyed Project term outputs. Requires a Navigator CLI session, a firm role, and verified push permission to the Navigator source repository. Resolves only Projects visible to the caller.",
-            "parameters": [
-              { "name": "X-Navigator-Screening-GitHub-Token", "in": "header", "required": true, "schema": { "type": "string" } }
-            ],
+            "description": "Evaluates RFC 9497 VOPRF candidates and returns keyed Project term outputs. Requires a Navigator CLI session with a firm role. Resolves only Projects visible to the caller.",
             "requestBody": { "required": true, "content": { "application/json": { "schema": {
               "type": "object", "required": ["projects", "candidates"],
               "properties": {
@@ -5614,7 +5611,7 @@ fn canonical_document(base: &str) -> Value {
               "200": { "description": "Evaluations, proof, keyed term outputs, and unresolved Project count" },
               "400": { "description": "Invalid blinded elements or batch size" },
               "401": { "description": "No authenticated session" },
-              "403": { "description": "CLI role or source repository push permission not verified" },
+              "403": { "description": "Not a firm-role Navigator CLI session" },
               "404": { "description": "Requested Project unavailable or ambiguous" },
               "429": { "description": "Screening budget exhausted" },
               "503": { "description": "Evaluation unavailable" }
