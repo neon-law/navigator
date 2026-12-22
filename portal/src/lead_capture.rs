@@ -722,6 +722,50 @@ mod tests {
             "lead-csrf",
             after(10)
         ));
+        for malformed in ["no-separator", "soon:lead-csrf"] {
+            let signed = sessions.encode_signed_bytes(malformed.as_bytes());
+            assert!(!scriptless_dwell_passes(
+                &sessions,
+                &signed,
+                "lead-csrf",
+                after(10)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn contact_intake_names_what_to_correct_and_saves_nothing() {
+        store::test_support::with_required_postgres(async {
+            let db = store::application_store::ApplicationStore::uninitialized();
+            let contact_brand = BrandKey::GuiebShook;
+            store::test_support::seed_firm_with_new_brand(&db, contact_brand.as_str()).await;
+            let state = crate::test_support::app_state(db.clone()).await;
+            let (app, sessions) = test_app_with_state(state, RateLimit::disabled());
+            let token = "synthetic-contact-token";
+            for (address, submitted_name) in [
+                ("visitor@example.test", " "),
+                ("not-an-address", "contact-fixture-02"),
+            ] {
+                let fields = [
+                    ("email", address),
+                    ("source_path", "/contact"),
+                    ("consent_version", CONSENT),
+                    ("csrf_token", token),
+                    ("name", submitted_name),
+                    ("concern", "Review a business agreement"),
+                ];
+                let mut req = request(encoded(&fields), Some(csrf_cookie(&sessions, token)));
+                req.extensions_mut().insert(contact_brand);
+                let response = app.clone().oneshot(req).await.unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "{address}"
+                );
+            }
+            assert!(store::leads::list(&db).await.unwrap().is_empty());
+        })
+        .await;
     }
 
     #[tokio::test]

@@ -547,6 +547,12 @@ mod tests {
                 "/auth/cli/start",
                 StatusCode::NOT_FOUND,
             ),
+            // No sign-in detour applies, so the canonical host redirect answers.
+            (
+                "other.example.test",
+                "/about",
+                StatusCode::PERMANENT_REDIRECT,
+            ),
         ] {
             let response = app
                 .clone()

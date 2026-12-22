@@ -449,6 +449,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines)]
     async fn the_mounted_voice_callback_requires_the_signed_attempt_and_retains_first_terminal_receipt(
     ) {
         store::test_support::with_required_postgres(async {
@@ -524,6 +525,27 @@ mod tests {
                 .unwrap()
                 .status
                 .is_none());
+            let other_phase = dial.replace("/dial", "/status");
+            let padding = "x".repeat(65 * 1024);
+            let mut oversized = fields.to_vec();
+            oversized.push(("Padding", padding.as_str()));
+            let unknown_attempt = callback_path(Uuid::new_v4(), Phase::Dial);
+            for (path, sent, expected) in [
+                (&other_phase, &fields[..], StatusCode::NOT_FOUND),
+                (&dial, &oversized[..], StatusCode::PAYLOAD_TOO_LARGE),
+                (&dial, &fields[..3], StatusCode::BAD_REQUEST),
+                (&unknown_attempt, &fields[..], StatusCode::NOT_FOUND),
+            ] {
+                let refused = send_callback(&app, path, sent, Some(&token)).await;
+                assert_eq!(refused.status(), expected, "{path}");
+            }
+            let unregistered = crate::router(crate::test_support::app_state(db.clone()).await);
+            assert_eq!(
+                send_callback(&unregistered, &dial, &fields, Some(&token))
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
             let accepted = send_callback(&app, &dial, &fields, Some(&token)).await;
             assert_eq!(accepted.status(), StatusCode::OK);
             assert_eq!(accepted.headers()[header::CONTENT_TYPE], "text/xml");
@@ -691,6 +713,24 @@ mod tests {
                     .as_deref(),
                 Some("Synthetic request"),
             );
+            assert!(outbound_call::record_sid(&pg, id, CALL_SID).await.unwrap());
+            let (status, placed) = start_response(&app, project, actor, &request).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(placed["state"], "requested");
+            assert_eq!(placed["call_sid"], CALL_SID);
+
+            let unidentified = json!({"request_id": Uuid::nil(), "preview": {"to":CONTACT}});
+            let (status, body) = start_response(&app, project, actor, &unidentified).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.to_string().contains("supply a request ID"));
+            let own_number = json!({
+                "request_id": Uuid::new_v4(),
+                "preview": {"to":"+12025550178"},
+            });
+            let (status, body) = start_response(&app, project, actor, &own_number).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.to_string().contains("different from the Brand"));
+
             let mut changed = request;
             changed["preview"]["to"] = json!("+12025550179");
             let (status, body) = start_response(&app, project, actor, &changed).await;

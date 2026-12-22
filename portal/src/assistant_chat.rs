@@ -458,3 +458,46 @@ fn chat_url(id: Uuid, role: Role) -> String {
     };
     format!("{base}/{id}")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chat_router_needs_a_project_and_a_model_and_defaults_its_location() {
+        let project = ("NAVIGATOR_GCP_PROJECT_ID", "synthetic-project");
+        let model = ("NAVIGATOR_CLAUDE_CHAT_MODEL", "synthetic-model");
+        let blank_location = ("NAVIGATOR_CLAUDE_CHAT_LOCATION", " ");
+        let configured = |settings: &[(&str, &str)]| {
+            configured_router(|key| {
+                settings
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+            .is_some()
+        };
+        assert!(!configured(&[]));
+        assert!(!configured(&[project]));
+        assert!(!configured(&[project, ("NAVIGATOR_CLAUDE_CHAT_MODEL", "")]));
+        assert!(configured(&[project, model, blank_location]));
+    }
+
+    #[test]
+    fn a_missing_chat_is_not_found_and_a_storage_failure_names_no_detail() {
+        assert_eq!(
+            ChatError::NotFound.into_response().status(),
+            StatusCode::NOT_FOUND
+        );
+        for failure in [
+            ChatError::ProjectAccess,
+            ChatError::Skill,
+            ChatError::Billing,
+        ] {
+            assert_eq!(
+                failure.into_response().status(),
+                StatusCode::INTERNAL_SERVER_ERROR
+            );
+        }
+    }
+}

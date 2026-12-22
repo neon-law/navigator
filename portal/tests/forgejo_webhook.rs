@@ -644,3 +644,121 @@ async fn only_bounded_authenticated_forgejo_bodies_reach_the_json_parser() {
         Err(portal::forgejo_webhook::WebhookError::PayloadTooLarge)
     ));
 }
+
+/// Journal one pending receipt for `ref_name` whose stored bytes are
+/// `payload`, as a crash between journal and consumption leaves it.
+async fn journal_pending(
+    pg: &store::postgres::PostgresDb,
+    ref_name: &str,
+    payload: String,
+) -> ForgejoPushReceipt {
+    forgejo_push_webhook_journal::journal_verified_push(
+        pg,
+        &NewPushReceipt {
+            delivered_at: chrono::Utc::now(),
+            repo_full_name: "firm-slug/project-code".into(),
+            ref_updates: serde_json::json!([{
+                "ref": ref_name,
+                "before": "0000000000000000000000000000000000000000",
+                "after": "9f3ba2c7114e0d5689c0b1a2f4e5d6c7b8a9f0e1",
+            }]),
+            payload,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// The sweep re-classifies each receipt from its stored bytes: bytes that
+/// no longer parse and a tail that fails are named on the receipt, and a
+/// delivery that names no push ref is skipped without reaching the tail.
+#[tokio::test]
+async fn the_boot_sweep_names_what_it_cannot_recover_and_skips_what_is_not_a_push() {
+    let Some(fixture) = fixture(1).await else {
+        return;
+    };
+    let unreadable =
+        journal_pending(&fixture.pg, "refs/heads/push/aaaaaaa", "not json".into()).await;
+    let topic_body = String::from_utf8(push_body("refs/heads/topic")).unwrap();
+    let topic = journal_pending(&fixture.pg, "refs/heads/topic", topic_body).await;
+    let pushed = String::from_utf8(push_body("refs/heads/push/bbbbbbb")).unwrap();
+    let failing = journal_pending(&fixture.pg, "refs/heads/push/bbbbbbb", pushed).await;
+
+    portal::forgejo_webhook::replay_pending_receipts(&fixture_state(&fixture).await, 100)
+        .await
+        .unwrap();
+
+    let read = |key: String| {
+        let pg = fixture.pg.clone();
+        async move {
+            forgejo_push_webhook_journal::by_event_key(&pg, &key)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let unreadable = read(unreadable.event_key).await;
+    assert_eq!(
+        unreadable.status,
+        forgejo_push_webhook_journal::ReceiptStatus::Failed
+    );
+    assert!(unreadable
+        .failure_detail
+        .is_some_and(|detail| detail.contains("stored payload no longer parses")));
+    assert_eq!(
+        read(topic.event_key).await.status,
+        forgejo_push_webhook_journal::ReceiptStatus::Skipped
+    );
+    let failed = read(failing.event_key).await;
+    assert_eq!(
+        failed.status,
+        forgejo_push_webhook_journal::ReceiptStatus::Failed
+    );
+    assert!(failed
+        .failure_detail
+        .is_some_and(|detail| detail.contains("slack unavailable")));
+    assert_eq!(fixture.consumer.calls(), vec![failing.id]);
+}
+
+/// A receiver with no path secret accepts any path token once the body's
+/// signature verifies, and the default tail delivers the receipt.
+#[tokio::test]
+async fn a_receiver_without_a_path_secret_verifies_the_signature_alone() {
+    let Some(pg) = database().await else { return };
+    let mut state = portal::test_support::app_state(
+        store::application_store::ApplicationStore::uninitialized(),
+    )
+    .await;
+    let hmac_key = hmac_key();
+    state.forgejo_webhook_hmac_key = Some(hmac_key.clone());
+    state.forgejo_push_store = Some(std::sync::Arc::new(pg.clone()));
+    let app = portal::router(state);
+    let body = push_body("refs/heads/push/qvrpxyq");
+
+    let signature = portal::webhook_auth::sign_hmac_sha256_hex(hmac_key.as_bytes(), &body);
+    let status = post_with(&app, &body, Some(&signature)).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let receipt = forgejo_push_webhook_journal::by_event_key(&pg, &event_key_for(&body))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        receipt.status,
+        forgejo_push_webhook_journal::ReceiptStatus::Delivered
+    );
+}
+
+/// A deployment without a journal store has nothing to sweep.
+#[tokio::test]
+async fn the_boot_sweep_without_a_journal_store_does_nothing() {
+    let state = portal::test_support::app_state(
+        store::application_store::ApplicationStore::uninitialized(),
+    )
+    .await;
+    assert!(
+        portal::forgejo_webhook::replay_pending_receipts(&state, 100)
+            .await
+            .is_ok()
+    );
+}

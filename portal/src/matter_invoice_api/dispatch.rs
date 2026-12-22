@@ -205,6 +205,49 @@ mod tests {
         assert!(moved.to_string().contains("HTTP 409"));
     }
 
+    #[tokio::test]
+    async fn a_send_answers_from_the_workflow_outcome_and_the_stored_invoice() {
+        use sqlx::ConnectOptions;
+        store::test_support::with_postgres(async {
+            let pg = store::postgres::PostgresDb::application().await.unwrap();
+            let url = pg.pool().connect_options().to_url_lossy();
+            let dbos = dbos::DBOS::new(workflows::dbos_engine::config(
+                url.as_str(),
+                "invoice-dispatch-refusal",
+            ));
+            let workflow = register(
+                &dbos,
+                ApplicationStore::from(pg),
+                Arc::new(cloud::NoRuntimeKms),
+            )
+            .unwrap();
+            let completed: Workflow = dbos
+                .register_workflow("SyntheticCompletedSend", |_: Request| async {
+                    dbos::Result::<(), Failure>::Ok(())
+                })
+                .unwrap();
+            let (project, invoice) = (Uuid::now_v7(), Uuid::now_v7());
+
+            // Before the workflow host launches, nothing durable accepts the request.
+            let (status, body) = error_body(send(&workflow, project, invoice).await).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                body["error"],
+                "Check the invoice status before retrying the send."
+            );
+
+            dbos.launch().await.unwrap();
+            // The workflow's own refusal keeps its status.
+            let (status, _) = error_body(send(&workflow, project, invoice).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            // A completed workflow still answers from the stored invoice.
+            let (status, _) = error_body(send(&completed, project, Uuid::now_v7()).await).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            dbos.shutdown().await;
+        })
+        .await;
+    }
+
     #[test]
     fn an_unavailable_database_is_a_retryable_service_failure() {
         let dbos::Error::Application(failure) = Failure::database_unavailable() else {

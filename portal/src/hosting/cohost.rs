@@ -244,13 +244,14 @@ mod tests {
             },
             |_, ready| async move {
                 assert!(ready.send(test_readiness()).is_ok());
+                // Yield so the host observes readiness before this worker returns.
+                tokio::task::yield_now().await;
                 Ok(())
             },
         )
         .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("workflow host stopped"));
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("workflow host stopped"), "{message}");
+        assert!(!message.contains("before readiness"), "{message}");
     }
 }

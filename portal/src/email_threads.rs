@@ -1794,6 +1794,7 @@ mod tests {
         );
         assert_eq!(extract_addr("plain@example.com"), "plain@example.com");
         assert_eq!(extract_addr("UPPER@Example.COM"), "upper@example.com");
+        assert_eq!(extract_addr("Reversed> <Brackets"), "reversed> <brackets");
         assert_eq!(
             extract_name("Navigator MCP Smoke <smoke@neonlaw.com>").as_deref(),
             Some("Navigator MCP Smoke")
