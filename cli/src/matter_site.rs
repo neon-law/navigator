@@ -388,8 +388,8 @@ pub enum DocumentAction {
     /// Refuses a target equal to the current slug and a target that already
     /// names a chain on this matter. The whole revision chain moves together;
     /// `sha256`, the storage key, and `kind` stay unchanged. After a real
-    /// move, the committed pointer under `--dir` and its sibling bytes follow
-    /// the slug together, or the command leaves both in place.
+    /// move, the Pointer and any downloaded copy follow the slug. The
+    /// command lands the Pointer through the Project review lane.
     Reslug {
         #[command(flatten)]
         host: HostOpt,
@@ -408,12 +408,15 @@ pub enum DocumentAction {
         /// Validate and print the result. The row and the checkout are left unchanged.
         #[arg(long)]
         dry_run: bool,
+        /// Acknowledge that the Pointer move must be landed separately outside a checkout.
+        #[arg(long)]
+        no_checkout: bool,
     },
-    /// Retire a mistaken document chain without a pointer-removal commit
+    /// Retire a mistaken document chain and land its Pointer removal
     /// (`POST /app/api/projects/{id}/documents/{asset_id}/delete`).
     ///
     /// This keeps the chain recoverable for 180 days. It requires an explicit
-    /// `--yes-retire`; afterward, remove any local pointer and byte copy for the retired slug.
+    /// `--yes-retire`. The checkout lands the Pointer removal through Project review.
     Retire {
         #[command(flatten)]
         host: HostOpt,
@@ -428,6 +431,9 @@ pub enum DocumentAction {
         /// Confirm soft-deletion of the entire revision chain for 180 days.
         #[arg(long)]
         yes_retire: bool,
+        /// Acknowledge that the Pointer removal must be landed separately outside a checkout.
+        #[arg(long)]
+        no_checkout: bool,
     },
     /// Slug or retire the live rows an inbound email thread filed without a
     /// slug, which `project gate --check` fails a Project on.
@@ -1081,6 +1087,7 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
             slug,
             dir,
             dry_run,
+            no_checkout,
         } => {
             remote::document_reslug(
                 host.host.as_deref(),
@@ -1089,6 +1096,7 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
                 &slug,
                 &dir,
                 dry_run,
+                no_checkout,
             )
             .await
         }
@@ -1098,6 +1106,7 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
             asset_id,
             dry_run,
             yes_retire,
+            no_checkout,
         } => {
             remote::document_retire(
                 host.host.as_deref(),
@@ -1105,6 +1114,7 @@ pub async fn run_document(action: DocumentAction) -> ExitCode {
                 asset_id,
                 dry_run,
                 yes_retire,
+                no_checkout,
             )
             .await
         }
@@ -1583,6 +1593,7 @@ mod tests {
                 slug: "letter".into(),
                 dir: dir.path().to_path_buf(),
                 dry_run: true,
+                no_checkout: false,
             },
             DocumentAction::Retire {
                 host: host(),
@@ -1590,6 +1601,7 @@ mod tests {
                 asset_id: id,
                 dry_run: true,
                 yes_retire: false,
+                no_checkout: false,
             },
             DocumentAction::Slugless {
                 host: host(),

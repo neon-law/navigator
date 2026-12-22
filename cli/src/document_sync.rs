@@ -2167,7 +2167,8 @@ async fn project_sync(root: &Path, request: SyncRequest, only: Option<&Path>) ->
         Approval::Refuse
     };
     let scoped = only.is_some();
-    reconcile_project(
+    let mut removals = Vec::new();
+    let reconciled = reconcile_project_with_removals(
         &root,
         &client,
         SyncMode {
@@ -2178,8 +2179,13 @@ async fn project_sync(root: &Path, request: SyncRequest, only: Option<&Path>) ->
             pull,
             force_open,
         },
+        Some(&mut removals),
     )
-    .await?;
+    .await;
+    crate::projects::pointer_land::land_removals(&root, &client, &removals)
+        .await
+        .context("live chains were soft-deleted; finish landing the Pointer removals")?;
+    reconciled?;
     // A run scoped to one document path, and a pull, leave the Project's
     // pages and caption alone.
     if scoped || pull {
@@ -2644,8 +2650,17 @@ struct Tally {
     failures: Vec<String>,
 }
 
-#[allow(clippy::too_many_lines)]
 pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncMode) -> Result<()> {
+    reconcile_project_with_removals(root, client, mode, None).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn reconcile_project_with_removals(
+    root: &Path,
+    client: &DocumentClient,
+    mode: SyncMode,
+    mut removals: Option<&mut Vec<String>>,
+) -> Result<()> {
     // A refused inventory is never an empty one: nothing is uploaded over what
     // could not be read.
     let inventory = client
@@ -2991,6 +3006,9 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
         if *step != Step::Delete {
             continue;
         }
+        if removals.is_some() {
+            crate::projects::pointer_land::require_checkout(root)?;
+        }
         let commit = plan.removed_in.as_deref().unwrap_or_default();
         match client
             .soft_delete(plan.pointer.current_version.asset_id, commit)
@@ -3001,6 +3019,9 @@ pub async fn reconcile_project(root: &Path, client: &DocumentClient, mode: SyncM
                 // Remember the deletion was carried out, so restoring the
                 // document brings its pointer back instead of asking again.
                 if let Some(slug) = plan.slug.as_deref() {
+                    if let Some(removals) = removals.as_deref_mut() {
+                        removals.push(slug.to_owned());
+                    }
                     if let Err(error) = record_actioned(root, slug, commit) {
                         eprintln!("{}: could not record the deletion: {error}", plan.label);
                     }

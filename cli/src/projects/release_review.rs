@@ -50,7 +50,7 @@ impl Source {
         Ok(self.archived)
     }
 
-    fn writable(&self) -> Result<()> {
+    pub(super) fn writable(&self) -> Result<()> {
         ensure!(self.private, "Project source must be private");
         ensure!(
             !self.archived && self.permissions.as_ref().is_some_and(|p| p.push),

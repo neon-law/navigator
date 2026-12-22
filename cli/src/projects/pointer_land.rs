@@ -23,7 +23,8 @@ pub fn require_checkout(root: &Path) -> Result<PathBuf> {
 
 struct SelectedPointer {
     relative: String,
-    bytes: Vec<u8>,
+    bytes: Option<Vec<u8>>,
+    removal_base: Option<Vec<u8>>,
 }
 
 fn selected_pointers(root: &Path, paths: &[PathBuf]) -> Result<Vec<SelectedPointer>> {
@@ -46,7 +47,11 @@ fn selected_pointers(root: &Path, paths: &[PathBuf]) -> Result<Vec<SelectedPoint
     }
     Ok(selected
         .into_iter()
-        .map(|(relative, bytes)| SelectedPointer { relative, bytes })
+        .map(|(relative, bytes)| SelectedPointer {
+            relative,
+            bytes: Some(bytes),
+            removal_base: None,
+        })
         .collect())
 }
 
@@ -63,10 +68,64 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<Delivery> {
     }
     let root = require_checkout(root)?;
     let pointers = selected_pointers(&root, paths)?;
-    let origin = git_text(&root, &["remote", "get-url", "origin"])?;
-    super::workspace::verify_checkout_binding(&root, &origin).await?;
+    land_selected(&root, &pointers).await
+}
+
+/// Land only the confirmed removals, even if sync repaired other files locally.
+pub(crate) async fn land_removals(
+    root: &Path,
+    client: &crate::remote::DocumentClient,
+    slugs: &[String],
+) -> Result<()> {
+    if slugs.is_empty() {
+        return Ok(());
+    }
+    let root = require_checkout(root)?;
+    refresh_source(&root).await?;
+    let mut removals = Vec::new();
+    for slug in slugs {
+        for extension in crate::document_sync::POINTER_READ_EXTENSIONS {
+            let relative = format!("blobs/{slug}.{extension}");
+            let Some(bytes) = revision_bytes(&root, &relative) else {
+                continue;
+            };
+            let pointer =
+                model::document_pointers::DocumentPointer::from_yaml(std::str::from_utf8(&bytes)?)?;
+            let chain = client.list_revisions(slug).await?;
+            ensure!(
+                chain
+                    .revisions
+                    .iter()
+                    .all(|revision| revision.deleted_at.is_some())
+                    && chain
+                        .revisions
+                        .iter()
+                        .any(|revision| revision.asset_id == pointer.current_version.asset_id),
+                "the live chain at {slug} no longer matches the confirmed removal"
+            );
+            removals.push(SelectedPointer {
+                relative,
+                bytes: None,
+                removal_base: Some(bytes),
+            });
+        }
+    }
+    if !removals.is_empty() {
+        land_from_fetched_source(&root, &removals).await?;
+    }
+    Ok(())
+}
+
+async fn land_selected(root: &Path, pointers: &[SelectedPointer]) -> Result<Delivery> {
+    refresh_source(root).await?;
+    land_from_fetched_source(root, pointers).await
+}
+
+async fn refresh_source(root: &Path) -> Result<()> {
+    let origin = git_text(root, &["remote", "get-url", "origin"])?;
+    super::workspace::verify_checkout_binding(root, &origin).await?;
     git_text(
-        &root,
+        root,
         &[
             "fetch",
             "--no-tags",
@@ -75,22 +134,27 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<Delivery> {
         ],
     )
     .context("refresh the Project's origin/main")?;
-    if pointers.iter().all(|pointer| {
-        revision_bytes(&root, &pointer.relative).is_some_and(|bytes| bytes == pointer.bytes)
-    }) {
+    Ok(())
+}
+
+async fn land_from_fetched_source(root: &Path, pointers: &[SelectedPointer]) -> Result<Delivery> {
+    if pointers
+        .iter()
+        .all(|pointer| revision_bytes(root, &pointer.relative) == pointer.bytes)
+    {
         println!("All generated pointers are already on origin/main.");
-        finish_checkout(&root)?;
+        finish_checkout(root)?;
         return Ok(Delivery::AlreadyPresent);
     }
     let scratch = tempfile::tempdir().context("prepare isolated Project landing worktree")?;
     let checkout = scratch.path().join("checkout");
     let checkout_arg = checkout.to_str().context("unsupported worktree path")?;
     git_text(
-        &root,
+        root,
         &["worktree", "add", "--detach", "--", checkout_arg, MAIN],
     )?;
     let result = async {
-        let working = super::manifest::read(&root).context("read source checkout manifest")?;
+        let working = super::manifest::read(root).context("read source checkout manifest")?;
         let reviewed = super::manifest::read(&checkout).context("read origin/main manifest")?;
         ensure!(
             working.project == reviewed.project
@@ -99,18 +163,15 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<Delivery> {
                 && working.brand == reviewed.brand,
             "origin/main is bound to a different Project, host, Firm, or Brand"
         );
-        land_isolated(&checkout, &pointers).await
+        land_isolated(&checkout, pointers).await
     }
     .await;
     // A failed remote review keeps its topic branch for the existing push resume command.
-    let cleanup = git_text(
-        &root,
-        &["worktree", "remove", "--force", "--", checkout_arg],
-    );
+    let cleanup = git_text(root, &["worktree", "remove", "--force", "--", checkout_arg]);
     match (result, cleanup) {
         (Ok(()), Ok(_)) => {
             git_text(
-                &root,
+                root,
                 &[
                     "fetch",
                     "--no-tags",
@@ -118,8 +179,8 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<Delivery> {
                     "+refs/heads/main:refs/remotes/origin/main",
                 ],
             )?;
-            verify_published_pointers(&root, &pointers)?;
-            finish_checkout(&root)?;
+            verify_published_pointers(root, pointers)?;
+            finish_checkout(root)?;
             Ok(Delivery::Verified)
         }
         (Err(error), _) => Err(error.context("Pointer files remain in the source checkout")),
@@ -136,7 +197,7 @@ pub async fn land(root: &Path, paths: &[PathBuf]) -> Result<Delivery> {
 fn verify_published_pointers(root: &Path, pointers: &[SelectedPointer]) -> Result<()> {
     for pointer in pointers {
         ensure!(
-            revision_bytes(root, &pointer.relative).is_some_and(|bytes| bytes == pointer.bytes),
+            revision_bytes(root, &pointer.relative) == pointer.bytes,
             "the published Project revision does not contain the exact pointer: {}",
             pointer.relative
         );
@@ -148,18 +209,28 @@ async fn land_isolated(checkout: &Path, pointers: &[SelectedPointer]) -> Result<
     for pointer in pointers {
         let path = checkout.join(&pointer.relative);
         crate::document_sync::ensure_documents_tree_is_safe(&checkout.join("blobs"))?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+        if let Some(bytes) = &pointer.bytes {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            crate::document_sync::ensure_document_path_is_safe(checkout, &path, true, true)?;
+            std::fs::write(path, bytes)?;
+        } else {
+            crate::document_sync::ensure_document_path_is_safe(checkout, &path, false, true)?;
+            ensure!(
+                pointer.removal_base.as_deref() == Some(std::fs::read(&path)?.as_slice()),
+                "origin/main changed {} after its removal was verified",
+                pointer.relative
+            );
+            std::fs::remove_file(path)?;
         }
-        crate::document_sync::ensure_document_path_is_safe(checkout, &path, true, true)?;
-        std::fs::write(path, &pointer.bytes)?;
     }
-    let branch = format!("codex/file-documents-{}", uuid::Uuid::now_v7());
+    let branch = format!("push/document-{}", uuid::Uuid::now_v7());
     super::push::dispatch(
         checkout,
         "main",
         Some(&branch),
-        "File Project documents",
+        "Update Project document Pointers",
         None,
         false,
     )
@@ -204,7 +275,34 @@ fn dirty_paths(root: &Path) -> Result<Vec<String>> {
 fn all_match_upstream(root: &Path, paths: &[String]) -> bool {
     paths.iter().all(|relative| {
         let local = root.join(relative);
-        let Ok(metadata) = local.symlink_metadata() else {
+        let metadata = local.symlink_metadata();
+        if metadata
+            .as_ref()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            let path = Path::new(relative);
+            return path.starts_with("blobs")
+                && crate::document_sync::slug_for_pointer(path).is_some()
+                && git(root, &["cat-file", "-e", &format!("HEAD:{relative}")])
+                    .is_ok_and(|result| result.status.success())
+                && revision_bytes(root, relative).is_none()
+                && [MAIN, "HEAD"].iter().any(|revision| {
+                    git(
+                        root,
+                        &[
+                            "--literal-pathspecs",
+                            "diff",
+                            "--cached",
+                            "--quiet",
+                            revision,
+                            "--",
+                            relative,
+                        ],
+                    )
+                    .is_ok_and(|result| result.status.success())
+                });
+        }
+        let Ok(metadata) = metadata else {
             return false;
         };
         if !metadata.is_file()
@@ -348,7 +446,8 @@ mod tests {
 
         let pointer = |bytes: &[u8]| SelectedPointer {
             relative: path.into(),
-            bytes: bytes.to_vec(),
+            bytes: Some(bytes.to_vec()),
+            removal_base: None,
         };
         assert!(verify_published_pointers(root, &[pointer(b"published pointer")]).is_ok());
         assert!(verify_published_pointers(root, &[pointer(b"revised pointer")]).is_err());
@@ -569,6 +668,29 @@ mod tests {
         let worktrees = git_text(root, &["worktree", "list", "--porcelain"]).unwrap();
         assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
         assert!(revision_bytes(root, "blobs/first.pdf.yaml").is_none());
+    }
+
+    #[test]
+    fn finishing_fast_forwards_a_pointer_removal_that_already_landed() {
+        let fixture = setup();
+        let root = fixture.path();
+        let relative = "blobs/retired.pdf.yaml";
+        std::fs::create_dir(root.join("blobs")).unwrap();
+        std::fs::write(root.join(relative), pointer_yaml()).unwrap();
+        git_text(root, &["add", "--", relative]).unwrap();
+        git_text(root, &["commit", "-m", "File Pointer"]).unwrap();
+        git_text(root, &["switch", "-c", "reviewed"]).unwrap();
+        git_text(root, &["rm", "--", relative]).unwrap();
+        git_text(root, &["commit", "-m", "Remove retired Pointer"]).unwrap();
+        let merged = git_text(root, &["rev-parse", "HEAD"]).unwrap();
+        git_text(root, &["update-ref", MAIN, &merged]).unwrap();
+        git_text(root, &["switch", "main"]).unwrap();
+        std::fs::remove_file(root.join(relative)).unwrap();
+
+        assert!(stale_checkout(root));
+        finish_checkout(root).unwrap();
+        assert_eq!(git_text(root, &["rev-parse", "HEAD"]).unwrap(), merged);
+        assert!(dirty_paths(root).unwrap().is_empty());
     }
 
     #[test]

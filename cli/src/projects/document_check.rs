@@ -735,6 +735,17 @@ pub async fn check_with(
     let (resolved, colliding, unread) =
         resolve_live_slugs(&session, &integrity.assets, &locals, deep, &mut errors).await;
     claimed.extend(colliding.iter().cloned());
+    if write {
+        repair_reslugged_pointers(
+            dir,
+            &resolved,
+            &colliding,
+            &assets_by_id,
+            deep,
+            &mut locals,
+            &mut fixes,
+        )?;
+    }
     let mismatched = report_pointer_path_mismatches(&resolved, &locals, &mut errors, &mut warnings);
     claimed.extend(mismatched.iter().cloned());
     for (slug, live, key) in resolved {
@@ -790,6 +801,79 @@ fn report_git_ignored_pointers(
 fn inside_git_work_tree(dir: &Path) -> bool {
     super::lifecycle::git(dir, &["rev-parse", "--is-inside-work-tree"])
         .is_ok_and(|output| output.status.success() && output.stdout.starts_with(b"true"))
+}
+
+/// Move only a uniquely identified Pointer whose operative revision still matches.
+fn repair_reslugged_pointers(
+    dir: &Path,
+    resolved: &[(String, RevisionsResponse, String)],
+    colliding: &BTreeSet<String>,
+    assets: &BTreeMap<Uuid, &IntegrityAsset>,
+    deep: bool,
+    locals: &mut BTreeMap<String, Local>,
+    fixes: &mut Vec<CheckFix>,
+) -> Result<()> {
+    let mut sources = BTreeMap::<Uuid, Vec<String>>::new();
+    for (key, local) in &*locals {
+        if let Some(pointer) = local_pointer(Some(local)) {
+            if pointer.authority_id.is_none() {
+                sources
+                    .entry(pointer.current_version.asset_id)
+                    .or_default()
+                    .push(key.clone());
+            }
+        }
+    }
+    let live_keys: BTreeSet<_> = resolved.iter().map(|(_, _, key)| key.as_str()).collect();
+    for (slug, live, key) in resolved {
+        if slug != key || colliding.contains(key) || locals.contains_key(key) {
+            continue;
+        }
+        let Some(head) = live
+            .revisions
+            .iter()
+            .find(|row| row.operative && row.deleted_at.is_none())
+        else {
+            continue;
+        };
+        if assets.get(&head.asset_id).is_none_or(|asset| {
+            slug_of(asset) != Some(slug.as_str()) || storage_problem(asset, deep).is_some()
+        }) {
+            continue;
+        }
+        let Some([source]) = sources.get(&head.asset_id).map(Vec::as_slice) else {
+            continue;
+        };
+        if live_keys.contains(source.as_str()) {
+            continue;
+        }
+        let pointer = local_pointer(locals.get(source)).expect("indexed Pointer");
+        if pointer.current_version.sha256 != head.sha256
+            || pointer.current_version.size_bytes != head.size_bytes
+        {
+            continue;
+        }
+        let Some(relative) = crate::remote::move_reslugged_pointer(dir, source, key)? else {
+            continue;
+        };
+        let absolute = dir.join(&relative);
+        let pointer = read_pointer(&absolute)?.context("read the moved Pointer")?;
+        locals.remove(source);
+        locals.insert(
+            key.clone(),
+            Local::Pointer {
+                relative: relative.clone(),
+                absolute,
+                pointer: Box::new(pointer),
+            },
+        );
+        fixes.push(CheckFix {
+            path: relative,
+            action: format!("move the Pointer from {}", pointer_relative(source)),
+            pointer_sha256: None,
+        });
+    }
+    Ok(())
 }
 
 /// The checked-in path and live slug can move independently. Match the
@@ -3034,6 +3118,76 @@ mod tests {
         .unwrap();
         assert_eq!(pointer.current_version.asset_id, asset_id);
         assert_eq!(pointer.current_version.sha256, SHA);
+    }
+
+    #[tokio::test]
+    async fn a_matching_live_reslug_moves_the_pointer_locally() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let old = "blobs/old.pdf.yaml";
+        let new = "blobs/new.pdf.yaml";
+        write_tree(dir.path(), old, &pointer_yaml(asset_id, SHA));
+        gitignore(dir.path());
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/documents/integrity"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "assets": [asset(asset_id, Some("new.pdf"), true, None)]
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let revision = revision_json(asset_id, 1, "2026-09-05T12:00:00Z", SHA, true);
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/app/api/projects/{project_id}/documents/revisions"
+            )))
+            .and(query_param("slug", "new.pdf"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "kind": "filing", "revisions": [revision]
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let client = client(&server, project_id);
+        let ci = check(dir.path(), &client, false, false).await.unwrap();
+        assert!(ci.rejects(true));
+        assert!(dir.path().join(old).is_file());
+
+        let local = check(dir.path(), &client, true, false).await.unwrap();
+        assert!(!local.rejects(false), "{local:?}");
+        assert!(!dir.path().join(old).exists());
+        assert!(dir.path().join(new).is_file());
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET"));
+    }
+
+    #[tokio::test]
+    async fn a_soft_deleted_chain_keeps_its_pointer_for_review() {
+        let (server, project_id, asset_id) = server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let slug = "pleadings/summons.pdf";
+        let relative = pointer_relative(slug);
+        write_tree(dir.path(), &relative, &pointer_yaml(asset_id, SHA));
+        gitignore(dir.path());
+        mount_integrity(&server, project_id, serde_json::json!({"assets": []})).await;
+        let mut revision = revision_json(asset_id, 1, "2026-09-05T12:00:00Z", SHA, false);
+        revision["deleted_at"] = serde_json::json!("2026-12-21T12:00:00Z");
+        mount_revisions_chain(&server, project_id, slug, vec![revision]).await;
+        let local = check(dir.path(), &client(&server, project_id), true, false)
+            .await
+            .unwrap();
+        assert!(local
+            .errors
+            .iter()
+            .any(|error| error.message.contains("the live chain is soft-deleted")));
+        assert!(dir.path().join(relative).is_file());
     }
 
     #[tokio::test]
