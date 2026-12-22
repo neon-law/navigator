@@ -227,6 +227,7 @@ async fn inventory_reconciles_closed_projects_across_pages_and_reports_unavailab
             };
             std::future::ready(Ok(rows))
         },
+        &NonProjectRepositories::new(),
     )
     .await?;
     assert_eq!(inventory.eligible.len(), 1);

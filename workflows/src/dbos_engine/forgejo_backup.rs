@@ -1,10 +1,15 @@
 //! Daily restore-verified Git recovery points for Forgejo Project repositories.
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{ensure, Context as _};
 use chrono::{DateTime, TimeDelta, Utc};
 use cloud::{
+    forgejo_organization::FORGEJO_NON_PROJECT_REPOSITORIES,
     git_bundle::{self, BundleIntent},
     ForgejoForge, GcsStorage, StorageError, StorageService,
 };
@@ -34,6 +39,7 @@ pub struct Context {
     postgres: PostgresDb,
     slack: Arc<dyn SlackBot>,
     channel: String,
+    non_project: NonProjectRepositories,
 }
 
 impl Context {
@@ -59,10 +65,12 @@ impl Context {
             .arg("--version")
             .output()?;
         ensure!(git.status.success(), "{ENABLED_ENV} requires Git");
+        let non_project = non_project_repositories(&lookup)?;
         Ok(Some(Self {
             postgres,
             slack,
             channel,
+            non_project,
         }))
     }
 
@@ -120,9 +128,28 @@ struct Inventory {
     unavailable: usize,
     unexpected: usize,
     firm_library: usize,
+    /// Repositories the deployment lists as holding no Project. Archived
+    /// manifests can lack this count.
+    #[serde(default)]
+    non_project: usize,
 }
 
 type Repositories = BTreeMap<String, cloud::forgejo_forge::BackupRepository>;
+type NonProjectRepositories = BTreeMap<Uuid, BTreeSet<String>>;
+
+fn non_project_repositories(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> anyhow::Result<NonProjectRepositories> {
+    lookup(FORGEJO_NON_PROJECT_REPOSITORIES)
+        .filter(|value| !value.trim().is_empty())
+        .map_or_else(
+            || Ok(NonProjectRepositories::new()),
+            |value| {
+                serde_json::from_str(&value)
+                    .with_context(|| format!("invalid {FORGEJO_NON_PROJECT_REPOSITORIES}"))
+            },
+        )
+}
 
 impl Inventory {
     fn record_project(
@@ -154,12 +181,20 @@ impl Inventory {
         }
     }
 
-    fn record_other_repositories(&mut self, firm: Uuid, mut repositories: Repositories) {
+    fn record_other_repositories(
+        &mut self,
+        firm: Uuid,
+        mut repositories: Repositories,
+        non_project: Option<&BTreeSet<String>>,
+    ) {
         if repositories
             .remove(store::firm_library::REPOSITORY)
             .is_some()
         {
             self.firm_library += 1;
+        }
+        for name in non_project.into_iter().flatten() {
+            self.non_project += usize::from(repositories.remove(name).is_some());
         }
         for repository in repositories.values() {
             tracing::warn!(%firm, repository = repository.id, "Forgejo repository matches no Project of its Firm");
@@ -178,6 +213,7 @@ async fn inventory(context: &Context) -> anyhow::Result<Inventory> {
         |firm, after, limit| {
             projects::firm_project_sources_on(&context.postgres, firm, after, limit)
         },
+        &context.non_project,
     )
     .await
 }
@@ -186,6 +222,7 @@ async fn reconcile_inventory<Forge, ForgeResult, Projects, ProjectsResult>(
     firms: impl IntoIterator<Item = Uuid> + Send,
     repositories_for: Forge,
     projects_for: Projects,
+    non_project: &NonProjectRepositories,
 ) -> anyhow::Result<Inventory>
 where
     Forge: Fn(Uuid) -> ForgeResult + Sync,
@@ -233,7 +270,7 @@ where
             }
         }
         if let Some(repositories) = repositories {
-            inventory.record_other_repositories(firm, repositories);
+            inventory.record_other_repositories(firm, repositories, non_project.get(&firm));
         }
     }
     Ok(inventory)
@@ -549,6 +586,7 @@ async fn capture(context: &Context, selected_slot: DateTime<Utc>) -> dbos::Resul
         unavailable = manifest.inventory.unavailable,
         unexpected = manifest.inventory.unexpected,
         firm_library = manifest.inventory.firm_library,
+        non_project = manifest.inventory.non_project,
         "daily Forgejo Git backup inventory recorded"
     );
     Ok(())
@@ -1106,6 +1144,7 @@ mod tests {
                         repository(9, false),
                     ),
                     ("stray".to_owned(), repository(10, false)),
+                    ("shared-rules".to_owned(), repository(17, false)),
                 ]))
             },
             |firm, after, _limit| async move {
@@ -1132,6 +1171,18 @@ mod tests {
                 .filter(|project| after.is_none_or(|after| project.id > after))
                 .collect())
             },
+            // `stray` is listed for another Firm, and listing a Project's own
+            // repository never hides it.
+            &non_project_repositories(|_| {
+                Some(
+                    serde_json::json!({
+                        readable.to_string(): ["shared-rules", "eligible", "absent"],
+                        unreadable.to_string(): ["stray"],
+                    })
+                    .to_string(),
+                )
+            })
+            .unwrap(),
         )
         .await
         .unwrap();
@@ -1145,9 +1196,23 @@ mod tests {
                 inventory.unavailable,
                 inventory.unexpected,
                 inventory.firm_library,
+                inventory.non_project,
             ),
-            (1, 1, 1, 3, 1, 1)
+            (1, 1, 1, 3, 1, 1, 1)
         );
+    }
+
+    #[test]
+    fn non_project_repositories_are_optional_and_refuse_an_unreadable_map() {
+        for unset in [None, Some(" ".to_owned())] {
+            assert!(non_project_repositories(|_| unset.clone())
+                .unwrap()
+                .is_empty());
+        }
+        let error = non_project_repositories(|_| Some("shared-rules".into())).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("NAVIGATOR_FORGEJO_NON_PROJECT_REPOSITORIES"));
     }
 
     #[test]
@@ -1173,6 +1238,7 @@ mod tests {
                 postgres: PostgresDb::application().await.unwrap(),
                 slack: Arc::new(crate::CapturingSlackBot::new()),
                 channel: "C-OPS".into(),
+                non_project: BTreeMap::new(),
             };
 
             let inventory = inventory(&context).await.unwrap();
@@ -1226,6 +1292,7 @@ mod tests {
                 postgres: PostgresDb::application().await.unwrap(),
                 slack: slack.clone(),
                 channel: "C-OPS".into(),
+                non_project: BTreeMap::new(),
             };
             let checked_at = Utc.with_ymd_and_hms(2026, 12, 17, 12, 0, 0).unwrap();
             assert!(matches!(
