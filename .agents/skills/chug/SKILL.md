@@ -5,6 +5,13 @@ description: Triage Linear, ship five ready issues in one pull request, close th
 
 # Chug
 
+Keep the run active while authorized work can advance. When a prerequisite fails, record the failure and who can resolve
+it, attempt recovery, and continue independent work. A confidentiality failure blocks commits and external writes that
+require the check. Continue read-only Linear triage, GitHub and worktree inventory, source verification, and permitted
+local work while restoring access. Ask for any required user action while that work continues. Recheck the blocker when
+access changes and resume from the saved state. If the user requests read-only Linear access, skip all Linear writes,
+including reconciliation notes and the audit report.
+
 1. **Inventory.** Fetch `origin/main`. Record every open PR, drafts and other bases included, with its changed paths
    and linked issues, and every active worktree with its branch.
 2. **Triage.** Follow [triage-projects](../triage-projects/SKILL.md) for `LAW` and Engineering, in its order. Linear
@@ -30,7 +37,9 @@ description: Triage Linear, ship five ready issues in one pull request, close th
    Read each issue back to verify its state.
 8. **Re-triage.** Rerun steps 1–3 against the new `main` and report the next five ready issues.
 9. **Clean up.** [Remove](../../../docs/agent-workflows.md#finish-a-merged-pr-locally) task-owned worktrees and
-   runtimes. At a stop, save state with [working-notes](../working-notes/SKILL.md). Report the PR, merge commit, each
-   issue's state, and the blockers that remain.
+   runtimes after delivery. When the ready queue is exhausted, finish any work already in progress and follow open PRs
+   through merge. End after delivery and re-triage, at the user's request, or when every remaining step depends on an
+   external blocker. If work remains, save the coverage, prerequisites, and next action with
+   [working-notes](../working-notes/SKILL.md). Report the PR, merge commit, each issue's state, and remaining blockers.
 
 Keep roadmap and client details in Linear and the chat. Roll out through the deployment workflow.
