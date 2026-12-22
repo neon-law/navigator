@@ -1081,9 +1081,9 @@ async fn recovery_stale_creation_oid_refuses_before_sealing_same_name_replacemen
             first.pool().acquire().await.unwrap().close().await.unwrap();
         }
         assert!(!first.pool().is_closed());
-        let sessions:i64=sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datid=(SELECT oid FROM pg_database WHERE datname=$1)")
-            .bind(&name).fetch_one(admin.pool()).await.unwrap();
-        assert_eq!(sessions,0,"only our drained sessions may have used A1");
+        // Only our drained sessions used A1. A closed session leaves
+        // `pg_stat_activity` when its backend exits, after the client returns.
+        wait_for(&admin,&format!("SELECT NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datid=(SELECT oid FROM pg_database WHERE datname='{name}'))")).await;
         sqlx::query(AssertSqlSafe(format!("DROP DATABASE \"{name}\""))).execute(admin.pool()).await.unwrap();
         acknowledged=false;
         let created=create(options.clone(),creation,tier()).await.unwrap();
